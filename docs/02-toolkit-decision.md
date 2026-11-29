@@ -6,7 +6,7 @@
 
 **GPUI** (Zed's UI framework), pinned to a git revision of Zed's `main`, is the toolkit for the native client. It is the only candidate that meets the native-chrome criteria of the agreed UI direction (a real macOS menu bar, traffic-light placement, and blurred or Mica window backgrounds) as toolkit options with no platform code from us, it renders a terminal in production today (Zed's terminal is `alacritty_terminal` drawn by GPUI), and its accessibility tree was verified here with Orca.
 
-Its costs are real and recorded: no usable crates.io release, a single vendor whose monorepo moves daily, a toolchain that tracks the newest stable Rust (1.100 as of this revision), and macOS VoiceOver focus bugs open upstream. The decision is therefore **gated**: the M0 VoiceOver check on the spike (`spikes/README.md` §4) must show VoiceOver following keyboard focus into the modal and the table. If it does not, the fallback is **egui**, with the macOS menu bar and window materials moved to the v2 list.
+Its costs are real and recorded: no usable crates.io release, a single vendor whose monorepo moves daily, a toolchain that tracks the newest stable Rust (1.100 as of this revision), and macOS VoiceOver focus bugs open upstream. The decision is not gated: the owner chose on 2026-11-29 not to block on VoiceOver now. The macOS screen-reader check (`spikes/README.md` §4) is repeated at each GPUI revision bump and must pass before the M4 release; **egui** remains the named fallback (with the macOS menu bar and window materials moved to v2) if GPUI accessibility on macOS has not stabilised by then.
 
 ## 2. Candidates and why four were eliminated before the spike
 
