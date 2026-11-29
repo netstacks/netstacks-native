@@ -1,0 +1,6 @@
+CORE-RTR-01#show interfaces status
+Port      Name       Status       Vlan
+Gi0/1     uplink     connected    100
+Gi0/2     lab        notconnect   200
+Gi0/3     storage    disabled     300
+CORE-RTR-01#

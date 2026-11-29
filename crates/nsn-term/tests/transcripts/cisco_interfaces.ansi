@@ -1,0 +1,6 @@
+[2J[HCORE-RTR-01#show interfaces status
+Port      Name       Status       Vlan
+Gi0/1     uplink     [32mconnected[0m    100
+Gi0/2     lab        [33mnotconnect[0m   200
+Gi0/3     obsolete   disabled     999[2KGi0/3     storage    [31mdisabled[0m     300
+CORE-RTR-01#

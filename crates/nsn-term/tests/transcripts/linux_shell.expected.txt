@@ -1,0 +1,7 @@
+user@build:~$ printf 'failure'
+error: disk full
+user@build:~$ printf 'ok'
+ok
+user@build:~$ echo -e '\tindented'
+        indented
+user@build:~$

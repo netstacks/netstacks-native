@@ -41,6 +41,9 @@ jobs:
         run: cargo build
       - name: Test
         run: cargo test
+      - name: Terminal 100 MiB release throughput
+        if: runner.os == 'Linux'
+        run: cargo test --release -p nsn-term --test performance feed_100_mib_under_3_seconds_release -- --exact --nocapture
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Check dependencies
