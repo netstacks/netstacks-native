@@ -1,0 +1,7 @@
+[?25luser@build:~$ printf 'failure'
+error: disk full
+[2Kuser@build:~$ printf 'ok'
+ok
+user@build:~$ echo -e '\tindented'
+        indented
+user@build:~$ [?25h

@@ -1,0 +1,11 @@
+{master:0}
+admin@edge-01> show chassis hardware
+Hardware inventory:
+Item             Version  Part number  Serial number
+Chassis                                EX4300-48P
+Routing Engine 0 REV B   750-021308  ABCD1234
+FPC 0            REV B   711-021309  EFGH5678
+  CPU            REV B   710-021310  
+Power Supply 0   REV 02  740-041234  PSU9012
+{master:0}
+admin@edge-01>

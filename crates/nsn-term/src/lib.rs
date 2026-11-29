@@ -1,3 +1,23 @@
-//! Terminal model, selection, search, damage, and terminal policy.
+//! Terminal emulation, owned render snapshots, selection, search, and input policy.
 
 #![forbid(unsafe_code)]
+
+pub mod generator;
+pub mod highlight;
+pub mod input;
+pub mod local_shell;
+pub mod model;
+pub mod theme;
+
+pub use alacritty_terminal::event::{Event as TerminalEvent, WindowSize};
+pub use alacritty_terminal::term::{ClipboardType, TermMode};
+pub use alacritty_terminal::tty::{ChildEvent, Shell};
+pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
+pub use generator::OutputGenerator;
+pub use highlight::{HighlightRule, HighlightStyle, PatternError};
+pub use model::{
+    CellStyle, CursorSnapshot, Damage, GridPoint, LineDamage, Osc52Policy, RenderRun, Scroll,
+    SearchMatch, SearchStatus, SelectionSide, SnapshotLine, TerminalModel, TerminalSize,
+    TerminalSnapshot, UnderlineStyle,
+};
+pub use theme::{TerminalTheme, rgb};
