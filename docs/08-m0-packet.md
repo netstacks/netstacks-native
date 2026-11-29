@@ -2,9 +2,9 @@
 
 > Status: 2026-11-29. Tasks T1 to T5 are for an implementing session (any model). Tasks T6 to T8 are reserved for the design session and are **not** to be started by the implementer. Each task is one branch and one pull request, reviewed against this packet and the binding docs before merge.
 
-## Stop line
+## Stop line (updated after review: stop after T5.1)
 
-**Stop after T5 is merged.** Do not begin T6, T7 or T8, and do not modify anything they own: `nsn-core::error`, `nsn-backend`, `nsn-ui::widgets::{modal, popover}`, `nsn-ui::skin`, or any `WindowOptions`, menu, or window-chrome code. If a T1–T5 task seems to need one of those, write the need into the PR description and stop there.
+**Stop after T5.1 is merged** (T5.1 is defined at the end of this document). Do not begin T6, T7 or T8, and do not modify anything they own: `nsn-core::error`, `nsn-backend`, `nsn-ui::widgets::{modal, popover}`, `nsn-ui::skin`, or any `WindowOptions`, menu, or window-chrome code. If a T1–T5 task seems to need one of those, write the need into the PR description and stop there.
 
 ## Ground rules for every task
 
@@ -49,3 +49,18 @@ Acceptance: the example runs on Linux (Xvfb) and macOS; the table scrolls 10k ro
 - **T6.** `nsn-core` typed errors and `UserFacing`; the `Backend` trait and sub-traits (`docs/01` §3 and §7).
 - **T7.** `nsn-ui::widgets::{modal, popover}` with focus trapping, inert page, Enter-never-trusts, accessibility node attributes (`docs/06` §6 and §7).
 - **T8.** The three skins' window setup: `WindowOptions` per platform, native menus, the floating sidebar, the title-bar tabs, the header bar (`docs/06` §4 and `docs/02` §7).
+
+## Review of T1–T5 (2026-11-29) and T5.1
+
+**Verdict: accepted.** All gates pass locally and in CI on Linux, macOS and Windows; no `unsafe`, no placeholders, no dependency outside the list, GPUI confined to `nsn-ui`, every crate tested. The defects below are follow-up work in one PR, **T5.1**, which the implementer may do. The stop line then moves to "stop after T5.1 is merged".
+
+### T5.1 Fixes from review (implementer)
+
+1. **Font tokens are prose, not font families.** `TypographyTokens::font_ui` and `font_mono` hold strings such as `"SF Mono → Menlo"` and `"system (SF)"`, copied from the table in `docs/06` §3, and `TerminalView` hands `font_mono` to GPUI as a family name, so on macOS the terminal falls back to GPUI's default font. Change both to ordered family lists (`&'static [&'static str]`, for example `&["SF Mono", "Menlo", "DejaVu Sans Mono"]` and `&["Cascadia Mono", "Consolas"]`, `&["monospace"]` on GNOME), resolve the first family the text system can load (and fall back to the platform's default monospace), and add a test that every list entry is a bare family name. `docs/06` §3 now states the lists. (Cause: the design doc; not the implementer's error.)
+2. **Schema v1 is missing fields the inventory requires.** Because nothing has shipped, migration 1 may still be rewritten in place (rule: until the first release, migration 1 is editable; afterwards only appended migrations). Add to `credential_profiles`: `kind TEXT NOT NULL CHECK (kind IN ('password','key','agent','certificate'))`, `snmp_version`, `snmp_community_record_id` (vault record), `auto_commands TEXT` (JSON array), `jump_host_id`. Add to `saved_sessions`: `legacy_algorithms INTEGER NOT NULL DEFAULT 0`, `keepalive_seconds INTEGER`, `auto_commands TEXT`, `osc52_policy TEXT NOT NULL DEFAULT 'disabled'`, `log_to_file INTEGER NOT NULL DEFAULT 0`, `record INTEGER NOT NULL DEFAULT 0`, `agent_forwarding INTEGER NOT NULL DEFAULT 0`. Add `CHECK` constraints on closed sets the way `host_keys.source` has one: `saved_sessions.protocol IN ('ssh','telnet','serial','local','console')`, `tunnels.direction IN ('local','remote','dynamic')`, `saved_sessions.serial_parity`, `serial_flow_control`. Update the repositories, patches and tests.
+3. **Windows CI is no longer advisory.** It passed on every run; remove `continue-on-error` for `windows-latest` and note the change in the workflow comment.
+4. **No panics on the product path.** `nsn_ui::run` uses `expect` when the window cannot open. Print the error to stderr and exit with a non-zero status instead; the `# Panics` section goes away. The `expect` in `nsn-term/src/theme.rs` (built-in default theme) is acceptable because the value is a compile-time constant; add a unit test that `builtin("default")` exists so the invariant is tested rather than assumed.
+5. **Note, no change:** `TerminalElement` shapes every run on every frame with no per-line cache. Acceptable for M0. The first time a profile shows it in a frame budget, add a line cache keyed by run text and style, as Zed's terminal does.
+6. **Note, no change:** keyboard input to the device and "any key scrolls to bottom" are not in `TerminalView`; they arrive with the session wiring in T6+ by design.
+
+Acceptance for T5.1: the four gates; the font-family test; the migration test still passing with the rewritten migration 1; CI required on all three OSes.
