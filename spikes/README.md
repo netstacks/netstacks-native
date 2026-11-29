@@ -91,7 +91,7 @@ frames and average frame time.
 
 ## 4. Screen readers
 
-### macOS, VoiceOver (the decisive check for `docs/02` and D-NAT-02)
+### macOS, VoiceOver (a follow-up due by M4, not a blocker)
 
 1. Build and run `spike-gpui` and `spike-egui` (one at a time).
 2. `⌘F5` turns VoiceOver on. With the spike window frontmost:

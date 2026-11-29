@@ -1,6 +1,6 @@
 # 05. Plan
 
-> Status: draft 2026-11-29. Standalone parity first, then the enterprise client, which is gated on the controller's v1 (D-021) and on the controller work in `docs/04` §6. Milestones are vertical: each ships working features with tests, no placeholders (D-022 applies to this repository too). The toolkit is GPUI, pinned to a Zed revision, gated at M0 on the VoiceOver check (`docs/02-toolkit-decision.md` §9); egui is the fallback.
+> Status: draft 2026-11-29. Standalone parity first, then the enterprise client, which is gated on the controller's v1 (D-021) and on the controller work in `docs/04` §6. Milestones are vertical: each ships working features with tests, no placeholders (D-022 applies to this repository too). The toolkit is GPUI, pinned to a Zed revision (`docs/02-toolkit-decision.md`); the macOS VoiceOver check is due by M4, and egui is the fallback if it fails then.
 
 ## 1. Milestones
 
