@@ -121,13 +121,13 @@ pub struct ColorTokens {
     pub overlay: OverlayTokens,
 }
 
-/// Font stacks and logical-point type sizes.
+/// Ordered font-family lists and logical-point type sizes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TypographyTokens {
-    /// UI font stack.
-    pub font_ui: &'static str,
-    /// Default monospace font stack; the user can override it.
-    pub font_mono: &'static str,
+    /// UI font families, in preference order.
+    pub font_ui: &'static [&'static str],
+    /// Default monospace font families, in preference order; the user can override them.
+    pub font_mono: &'static [&'static str],
     /// Body text size in logical points.
     pub body: u16,
     /// Caption text size in logical points.
@@ -306,8 +306,8 @@ impl Theme {
         Self {
             colors,
             typography: TypographyTokens {
-                font_ui: "system (SF)",
-                font_mono: "SF Mono → Menlo",
+                font_ui: &["SF Pro Text", "Helvetica Neue"],
+                font_mono: &["SF Mono", "Menlo", "DejaVu Sans Mono"],
                 body: 13,
                 caption: 11,
                 title: 15,
@@ -379,8 +379,8 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
         Skin::MacOs => theme,
         Skin::Windows11 => Theme {
             typography: TypographyTokens {
-                font_ui: "system (Segoe UI Variable)",
-                font_mono: "Cascadia Mono → Consolas",
+                font_ui: &["Segoe UI Variable", "Segoe UI"],
+                font_mono: &["Cascadia Mono", "Consolas", "DejaVu Sans Mono"],
                 body: 14,
                 caption: 12,
                 title: 20,
@@ -412,8 +412,8 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
         },
         Skin::Gnome => Theme {
             typography: TypographyTokens {
-                font_ui: "system (Cantarell or GTK default)",
-                font_mono: "monospace",
+                font_ui: &["Cantarell", "Noto Sans", "DejaVu Sans"],
+                font_mono: &["monospace", "DejaVu Sans Mono"],
                 body: 14,
                 caption: 12,
                 title: 15,

@@ -23,8 +23,8 @@ success=#2e7932
 overlay.scrim=#0f1b2d66
 
 [typography]
-font.ui=system (SF)
-font.mono=SF Mono → Menlo
+font.ui=["SF Pro Text", "Helvetica Neue"]
+font.mono=["SF Mono", "Menlo", "DejaVu Sans Mono"]
 type.body=13
 type.caption=11
 type.title=15

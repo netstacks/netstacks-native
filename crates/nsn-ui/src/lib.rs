@@ -19,12 +19,11 @@ impl Render for EmptyWindow {
 
 /// Runs the application event loop with one empty `NetStacks` window.
 ///
-/// # Panics
-///
-/// Panics if GPUI cannot open the initial window.
+/// If GPUI cannot open the initial window, this prints the error to stderr and
+/// exits the process with a non-zero status.
 pub fn run() {
     gpui_platform::application().run(|cx: &mut App| {
-        cx.open_window(
+        if let Err(error) = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("NetStacks".into()),
@@ -33,8 +32,10 @@ pub fn run() {
                 ..Default::default()
             },
             |_, cx| cx.new(|_| EmptyWindow),
-        )
-        .expect("failed to open the NetStacks window");
+        ) {
+            eprintln!("failed to open the NetStacks window: {error}");
+            std::process::exit(1);
+        }
         cx.activate(true);
     });
 }

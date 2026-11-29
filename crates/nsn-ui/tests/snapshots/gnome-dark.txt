@@ -23,8 +23,8 @@ success=#3fb950
 overlay.scrim=#0000008c
 
 [typography]
-font.ui=system (Cantarell or GTK default)
-font.mono=monospace
+font.ui=["Cantarell", "Noto Sans", "DejaVu Sans"]
+font.mono=["monospace", "DejaVu Sans Mono"]
 type.body=14
 type.caption=12
 type.title=15

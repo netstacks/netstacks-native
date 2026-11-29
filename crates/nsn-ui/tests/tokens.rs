@@ -31,8 +31,8 @@ fn windows11_applies_exact_value_overrides() {
     assert_eq!(
         skinned.typography,
         TypographyTokens {
-            font_ui: "system (Segoe UI Variable)",
-            font_mono: "Cascadia Mono → Consolas",
+            font_ui: &["Segoe UI Variable", "Segoe UI"],
+            font_mono: &["Cascadia Mono", "Consolas", "DejaVu Sans Mono"],
             body: 14,
             caption: 12,
             title: 20,
@@ -79,8 +79,8 @@ fn gnome_applies_exact_value_overrides() {
     assert_eq!(
         skinned.typography,
         TypographyTokens {
-            font_ui: "system (Cantarell or GTK default)",
-            font_mono: "monospace",
+            font_ui: &["Cantarell", "Noto Sans", "DejaVu Sans"],
+            font_mono: &["monospace", "DejaVu Sans Mono"],
             body: 14,
             caption: 12,
             title: 15,
@@ -115,6 +115,30 @@ fn gnome_applies_exact_value_overrides() {
         }
     );
     assert_shadow(skinned.elevation, (0, 4, 12, 31), (0, 8, 24, 41));
+}
+
+#[test]
+fn font_tokens_are_nonempty_lists_of_bare_family_names() {
+    for (skin, skin_name) in SKINS {
+        let typography = tokens(skin, Theme::light()).typography;
+        for (token_name, families) in [
+            ("font.ui", typography.font_ui),
+            ("font.mono", typography.font_mono),
+        ] {
+            assert!(!families.is_empty(), "{skin_name} {token_name} is empty");
+            for family in families {
+                assert!(!family.trim().is_empty(), "{skin_name} {token_name}");
+                assert_eq!(*family, family.trim(), "{skin_name} {token_name}");
+                assert!(!family.contains("->"), "{skin_name} {token_name}");
+                for character in ['(', ')', '→'] {
+                    assert!(
+                        !family.contains(character),
+                        "{skin_name} {token_name} contains {character:?}: {family:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -358,8 +382,8 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
 
     let typography = theme.typography;
     line!(output, "[typography]");
-    line!(output, "font.ui={}", typography.font_ui);
-    line!(output, "font.mono={}", typography.font_mono);
+    line!(output, "font.ui={:?}", typography.font_ui);
+    line!(output, "font.mono={:?}", typography.font_mono);
     line!(output, "type.body={}", typography.body);
     line!(output, "type.caption={}", typography.caption);
     line!(output, "type.title={}", typography.title);

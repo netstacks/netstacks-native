@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::tokens::{Color, Theme};
+use crate::views::select_font_family;
 
 const PAGE_SIZE: usize = 64;
 const PAGE_CACHE_LIMIT: usize = 32;
@@ -510,8 +511,11 @@ impl Focusable for TableView {
 }
 
 impl Render for TableView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.theme.colors;
+        let available_fonts = window.text_system().all_font_names();
+        let font_family = select_font_family(self.theme.typography.font_ui, &available_fonts)
+            .unwrap_or("sans-serif");
         let focus_color = gpui_color(self.theme.focus.color);
         let unfocused_color = gpui_color(colors.border.normal);
         let header_background = gpui_color(colors.bg.panel_tint);
@@ -581,7 +585,7 @@ impl Render for TableView {
             .overflow_hidden()
             .bg(gpui_color(colors.bg.app))
             .text_color(gpui_color(colors.fg.text))
-            .font_family(self.theme.typography.font_ui)
+            .font_family(font_family)
             .text_size(px(f32::from(self.theme.typography.body)))
             .border(px(f32::from(self.theme.focus.width)))
             .border_color(unfocused_color)

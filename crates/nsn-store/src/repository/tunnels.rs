@@ -1,8 +1,47 @@
+use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params};
 
-use super::{delete_by_id, optional, push_patch, push_required, update_by_id};
+use super::{delete_by_id, optional, push_patch, push_required, text_enum, update_by_id};
 use crate::error::Result;
 use crate::{Patch, RequiredPatch};
+
+/// The direction of a port forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TunnelDirection {
+    /// Listen locally and forward through the remote endpoint.
+    Local,
+    /// Listen remotely and forward to the local client.
+    Remote,
+    /// A dynamic SOCKS forward.
+    Dynamic,
+}
+
+impl TunnelDirection {
+    /// The stable string persisted in SQLite.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Remote => "remote",
+            Self::Dynamic => "dynamic",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "local" => Some(Self::Local),
+            "remote" => Some(Self::Remote),
+            "dynamic" => Some(Self::Dynamic),
+            _ => None,
+        }
+    }
+}
+
+impl From<TunnelDirection> for Value {
+    fn from(direction: TunnelDirection) -> Self {
+        Self::Text(direction.as_str().to_owned())
+    }
+}
 
 /// A local, remote, or dynamic port-forward definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,7 +53,7 @@ pub struct Tunnel {
     /// Owning saved session.
     pub session_id: String,
     /// Direction: `local`, `remote`, or `dynamic`.
-    pub direction: String,
+    pub direction: TunnelDirection,
     /// Listening interface or remote bind address.
     pub listen_host: String,
     /// Listening or remote bind port.
@@ -41,7 +80,7 @@ pub struct NewTunnel {
     /// Owning saved-session identifier.
     pub session_id: String,
     /// Direction string.
-    pub direction: String,
+    pub direction: TunnelDirection,
     /// Listening interface or remote bind address.
     pub listen_host: String,
     /// Listening or remote bind port.
@@ -66,7 +105,7 @@ pub struct TunnelPatch {
     /// Replace or retain the owning saved session.
     pub session_id: RequiredPatch<String>,
     /// Replace or retain the direction.
-    pub direction: RequiredPatch<String>,
+    pub direction: RequiredPatch<TunnelDirection>,
     /// Replace or retain the listen host.
     pub listen_host: RequiredPatch<String>,
     /// Replace or retain the listen port.
@@ -104,7 +143,7 @@ impl<'connection> TunnelRepository<'connection> {
                 new.id,
                 new.name,
                 new.session_id,
-                new.direction,
+                new.direction.as_str(),
                 new.listen_host,
                 new.listen_port,
                 new.target_host,
@@ -210,7 +249,7 @@ fn map_tunnel(row: &Row<'_>) -> rusqlite::Result<Tunnel> {
         id: row.get(0)?,
         name: row.get(1)?,
         session_id: row.get(2)?,
-        direction: row.get(3)?,
+        direction: text_enum(row, 3, "tunnel direction", TunnelDirection::parse)?,
         listen_host: row.get(4)?,
         listen_port: row.get(5)?,
         target_host: row.get(6)?,
@@ -224,8 +263,8 @@ fn map_tunnel(row: &Row<'_>) -> rusqlite::Result<Tunnel> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NewSavedSession;
     use crate::repository::test_store;
+    use crate::{NewSavedSession, Osc52Policy, SessionProtocol};
 
     fn create_session(store: &crate::Store, id: &str) {
         store
@@ -235,7 +274,7 @@ mod tests {
                 name: id.into(),
                 folder_id: None,
                 position: 0,
-                protocol: "ssh".into(),
+                protocol: SessionProtocol::Ssh,
                 host: Some("host".into()),
                 port: Some(22),
                 credential_profile_id: None,
@@ -254,6 +293,13 @@ mod tests {
                 serial_baud_rate: None,
                 serial_parity: None,
                 serial_flow_control: None,
+                legacy_algorithms: false,
+                keepalive_seconds: None,
+                auto_commands: None,
+                osc52_policy: Osc52Policy::Disabled,
+                log_to_file: false,
+                record: false,
+                agent_forwarding: false,
                 created_at: 1,
                 updated_at: 1,
             })
@@ -270,7 +316,7 @@ mod tests {
             id: "tunnel-1".into(),
             name: "Web".into(),
             session_id: "session-1".into(),
-            direction: "local".into(),
+            direction: TunnelDirection::Local,
             listen_host: "127.0.0.1".into(),
             listen_port: 8080,
             target_host: Some("10.0.0.1".into()),
@@ -284,7 +330,7 @@ mod tests {
                 id: original.id.clone(),
                 name: original.name.clone(),
                 session_id: original.session_id.clone(),
-                direction: original.direction.clone(),
+                direction: original.direction,
                 listen_host: original.listen_host.clone(),
                 listen_port: original.listen_port,
                 target_host: original.target_host.clone(),
@@ -309,7 +355,7 @@ mod tests {
                 TunnelPatch {
                     name: RequiredPatch::Set("SOCKS".into()),
                     session_id: RequiredPatch::Set("session-2".into()),
-                    direction: RequiredPatch::Set("dynamic".into()),
+                    direction: RequiredPatch::Set(TunnelDirection::Dynamic),
                     listen_host: RequiredPatch::Set("::1".into()),
                     listen_port: RequiredPatch::Set(1080),
                     target_host: Patch::Clear,
@@ -324,7 +370,7 @@ mod tests {
             Some(Tunnel {
                 name: "SOCKS".into(),
                 session_id: "session-2".into(),
-                direction: "dynamic".into(),
+                direction: TunnelDirection::Dynamic,
                 listen_host: "::1".into(),
                 listen_port: 1080,
                 target_host: None,
@@ -355,5 +401,12 @@ mod tests {
         assert_eq!(changed.target_host, Some("target".into()));
         assert_eq!(changed.target_port, Some(443));
         assert!(repository.delete("tunnel-1").unwrap());
+    }
+
+    #[test]
+    fn every_tunnel_direction_has_its_exact_persisted_spelling() {
+        assert_eq!(TunnelDirection::Local.as_str(), "local");
+        assert_eq!(TunnelDirection::Remote.as_str(), "remote");
+        assert_eq!(TunnelDirection::Dynamic.as_str(), "dynamic");
     }
 }
