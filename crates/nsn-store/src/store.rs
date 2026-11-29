@@ -1,0 +1,298 @@
+//! A migrated SQLite connection and access to typed repositories.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use crate::error::{Result, io};
+use crate::repository::{
+    ClipRepository, ControllerProfileRepository, CredentialProfileRepository, FolderRepository,
+    HighlightRuleRepository, HostKeyRepository, JumpHostRepository, RecordingRepository,
+    SavedSessionRepository, SettingRepository, TerminalThemeRepository, TunnelRepository,
+    VaultMetaRepository, VaultRecordRepository, WindowLayoutRepository,
+};
+use crate::schema;
+
+/// An open, migrated application database.
+///
+/// File-backed connections always enable WAL and foreign-key enforcement. The
+/// connection is synchronous and should be used from the blocking pool described
+/// in the architecture rather than from the UI thread.
+pub struct Store {
+    pub(crate) connection: Connection,
+    path: Option<PathBuf>,
+}
+
+impl Store {
+    /// Open and migrate a file-backed database, creating it when absent.
+    ///
+    /// On Unix the database and SQLite WAL/shared-memory sidecars are restricted
+    /// to mode `0600`. The parent directory must already exist; use
+    /// [`crate::DataDir::open_store`] to create the standard directory layout.
+    ///
+    /// # Errors
+    /// Returns a filesystem, SQLite, or migration error. Newer schemas are refused.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        prepare_database_file(path)?;
+        let mut connection = Connection::open(path)?;
+        configure_file_connection(&connection)?;
+        let result = schema::migrate(&mut connection);
+        set_private_file_permissions(path)?;
+        set_private_file_permissions(&sidecar(path, "-wal"))?;
+        set_private_file_permissions(&sidecar(path, "-shm"))?;
+        result?;
+        Ok(Self {
+            connection,
+            path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// Open and migrate an isolated in-memory database.
+    ///
+    /// Foreign keys are enabled. WAL is not applicable to SQLite in-memory
+    /// databases; production file connections always use [`Store::open`].
+    ///
+    /// # Errors
+    /// Returns a SQLite or migration error.
+    pub fn open_in_memory() -> Result<Self> {
+        let mut connection = Connection::open_in_memory()?;
+        connection.execute_batch("PRAGMA foreign_keys = ON")?;
+        schema::migrate(&mut connection)?;
+        Ok(Self {
+            connection,
+            path: None,
+        })
+    }
+
+    /// The file path, or `None` for an in-memory store.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The applied `PRAGMA user_version`.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite cannot read the pragma.
+    pub fn schema_version(&self) -> Result<u32> {
+        schema::schema_version(&self.connection)
+    }
+
+    /// Access application settings.
+    #[must_use]
+    pub fn settings(&self) -> SettingRepository<'_> {
+        SettingRepository::new(&self.connection)
+    }
+
+    /// Access saved-session folders.
+    #[must_use]
+    pub fn folders(&self) -> FolderRepository<'_> {
+        FolderRepository::new(&self.connection)
+    }
+
+    /// Access saved sessions.
+    #[must_use]
+    pub fn saved_sessions(&self) -> SavedSessionRepository<'_> {
+        SavedSessionRepository::new(&self.connection)
+    }
+
+    /// Access non-secret credential-profile metadata.
+    #[must_use]
+    pub fn credential_profiles(&self) -> CredentialProfileRepository<'_> {
+        CredentialProfileRepository::new(&self.connection)
+    }
+
+    /// Access SSH jump hosts.
+    #[must_use]
+    pub fn jump_hosts(&self) -> JumpHostRepository<'_> {
+        JumpHostRepository::new(&self.connection)
+    }
+
+    /// Access port-forward definitions.
+    #[must_use]
+    pub fn tunnels(&self) -> TunnelRepository<'_> {
+        TunnelRepository::new(&self.connection)
+    }
+
+    /// Access trusted SSH host keys.
+    #[must_use]
+    pub fn host_keys(&self) -> HostKeyRepository<'_> {
+        HostKeyRepository::new(&self.connection)
+    }
+
+    /// Access the singleton encrypted vault metadata envelope.
+    #[must_use]
+    pub fn vault_meta(&self) -> VaultMetaRepository<'_> {
+        VaultMetaRepository::new(&self.connection)
+    }
+
+    /// Access opaque encrypted vault records.
+    #[must_use]
+    pub fn vault_records(&self) -> VaultRecordRepository<'_> {
+        VaultRecordRepository::new(&self.connection)
+    }
+
+    /// Access sanitized clipboard-history entries.
+    #[must_use]
+    pub fn clips(&self) -> ClipRepository<'_> {
+        ClipRepository::new(&self.connection)
+    }
+
+    /// Access recording metadata; recording bytes remain in files.
+    #[must_use]
+    pub fn recordings(&self) -> RecordingRepository<'_> {
+        RecordingRepository::new(&self.connection)
+    }
+
+    /// Access terminal-output highlighting rules.
+    #[must_use]
+    pub fn highlight_rules(&self) -> HighlightRuleRepository<'_> {
+        HighlightRuleRepository::new(&self.connection)
+    }
+
+    /// Access terminal colour themes.
+    #[must_use]
+    pub fn terminal_themes(&self) -> TerminalThemeRepository<'_> {
+        TerminalThemeRepository::new(&self.connection)
+    }
+
+    /// Access non-secret controller sign-in profiles.
+    #[must_use]
+    pub fn controller_profiles(&self) -> ControllerProfileRepository<'_> {
+        ControllerProfileRepository::new(&self.connection)
+    }
+
+    /// Access saved native-window layouts.
+    #[must_use]
+    pub fn window_layouts(&self) -> WindowLayoutRepository<'_> {
+        WindowLayoutRepository::new(&self.connection)
+    }
+}
+
+fn configure_file_connection(connection: &Connection) -> Result<()> {
+    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+    let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(rusqlite::Error::InvalidQuery.into());
+    }
+    Ok(())
+}
+
+fn prepare_database_file(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).map_err(|error| io(path, error))?;
+    set_private_file_permissions(path)
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
+fn set_private_file_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io(path, error)),
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn every_file_connection_uses_wal_and_foreign_keys() {
+        let temp = TempDir::new();
+        let path = temp.path().join("store.db");
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            let journal_mode: String = store
+                .connection
+                .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                .unwrap();
+            let foreign_keys: i64 = store
+                .connection
+                .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(journal_mode, "wal");
+            assert_eq!(foreign_keys, 1);
+
+            let error = store
+                .connection
+                .execute(
+                    "INSERT INTO saved_sessions \
+                     (id, name, folder_id, position, protocol, scrollback_lines, \
+                      auto_reconnect, created_at, updated_at) \
+                     VALUES ('s', 'Session', 'missing', 0, 'ssh', 1000, 0, 1, 1)",
+                    [],
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                rusqlite::Error::SqliteFailure(_, Some(message))
+                    if message.contains("FOREIGN KEY")
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_and_sidecars_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new();
+        let path = temp.path().join("store.db");
+        let store = Store::open(&path).unwrap();
+        for file in [&path, &sidecar(&path, "-wal"), &sidecar(&path, "-shm")] {
+            let metadata = std::fs::metadata(file).unwrap();
+            assert_eq!(
+                metadata.permissions().mode() & 0o777,
+                0o600,
+                "{}",
+                file.display()
+            );
+        }
+        drop(store);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(reopened);
+    }
+
+    #[test]
+    fn data_dir_creates_the_layout_and_opens_a_store() {
+        let temp = TempDir::new();
+        let data = crate::DataDir::new(temp.path().join("data"));
+        let store = data.open_store().unwrap();
+        assert_eq!(store.schema_version().unwrap(), crate::SCHEMA_VERSION);
+        for path in [
+            data.root(),
+            &data.recordings_dir(),
+            &data.logs_dir(),
+            &data.profiles_dir(),
+        ] {
+            assert!(path.is_dir());
+        }
+    }
+}
