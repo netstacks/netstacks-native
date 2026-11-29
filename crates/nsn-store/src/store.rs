@@ -199,6 +199,7 @@ fn prepare_database_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut value = path.as_os_str().to_os_string();
     value.push(suffix);
