@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod tokens;
+pub mod views;
 
 use gpui::{
     App, AppContext, Context, IntoElement, Render, TitlebarOptions, Window, WindowOptions, div,

@@ -25,7 +25,8 @@ jobs:
             build-essential pkg-config clang cmake libxkbcommon-dev \
             libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev \
             libfreetype-dev libasound2-dev libx11-xcb-dev libvulkan1 \
-            mesa-vulkan-drivers vulkan-tools libgl1-mesa-dev libegl1-mesa-dev
+            mesa-vulkan-drivers vulkan-tools libgl1-mesa-dev libegl1-mesa-dev \
+            xvfb xauth
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -41,6 +42,17 @@ jobs:
         run: cargo build
       - name: Test
         run: cargo test
+      - name: Terminal view example smoke (Linux)
+        if: runner.os == 'Linux'
+        env:
+          NSN_TERMINAL_EXAMPLE_SMOKE: '1'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a cargo run -p nsn-ui --example terminal_view
+      - name: Terminal view example smoke (macOS)
+        if: runner.os == 'macOS'
+        env:
+          NSN_TERMINAL_EXAMPLE_SMOKE: '1'
+        run: cargo run -p nsn-ui --example terminal_view
       - name: Terminal 100 MiB release throughput
         if: runner.os == 'Linux'
         run: cargo test --release -p nsn-term --test performance feed_100_mib_under_3_seconds_release -- --exact --nocapture
