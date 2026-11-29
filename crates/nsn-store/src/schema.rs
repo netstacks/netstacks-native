@@ -34,8 +34,13 @@ CREATE TABLE folders (
 CREATE TABLE credential_profiles (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('password', 'key', 'agent', 'certificate')),
     username TEXT,
     vault_record_id TEXT REFERENCES vault_records(id) ON DELETE SET NULL,
+    snmp_version TEXT,
+    snmp_community_record_id TEXT REFERENCES vault_records(id) ON DELETE SET NULL,
+    auto_commands TEXT,
+    jump_host_id TEXT REFERENCES jump_hosts(id) ON DELETE SET NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -78,7 +83,7 @@ CREATE TABLE saved_sessions (
     name TEXT NOT NULL,
     folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
     position INTEGER NOT NULL,
-    protocol TEXT NOT NULL,
+    protocol TEXT NOT NULL CHECK (protocol IN ('ssh', 'telnet', 'serial', 'local', 'console')),
     host TEXT,
     port INTEGER,
     credential_profile_id TEXT REFERENCES credential_profiles(id) ON DELETE SET NULL,
@@ -95,8 +100,16 @@ CREATE TABLE saved_sessions (
     console_wake_delay_ms INTEGER,
     serial_device TEXT,
     serial_baud_rate INTEGER,
-    serial_parity TEXT,
-    serial_flow_control TEXT,
+    serial_parity TEXT CHECK (serial_parity IN ('none', 'even', 'odd')),
+    serial_flow_control TEXT CHECK (serial_flow_control IN ('none', 'software', 'hardware')),
+    legacy_algorithms INTEGER NOT NULL DEFAULT 0,
+    keepalive_seconds INTEGER,
+    auto_commands TEXT,
+    osc52_policy TEXT NOT NULL DEFAULT 'disabled'
+        CHECK (osc52_policy IN ('disabled', 'only-copy')),
+    log_to_file INTEGER NOT NULL DEFAULT 0,
+    record INTEGER NOT NULL DEFAULT 0,
+    agent_forwarding INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -105,7 +118,7 @@ CREATE TABLE tunnels (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     session_id TEXT NOT NULL REFERENCES saved_sessions(id) ON DELETE CASCADE,
-    direction TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('local', 'remote', 'dynamic')),
     listen_host TEXT NOT NULL,
     listen_port INTEGER NOT NULL,
     target_host TEXT,
@@ -242,6 +255,183 @@ mod tests {
             })
             .unwrap();
         rows.collect::<std::result::Result<String, _>>().unwrap()
+    }
+
+    fn insert_session(
+        connection: &Connection,
+        id: &str,
+        protocol: &str,
+        parity: Option<&str>,
+        flow_control: Option<&str>,
+        osc52_policy: &str,
+    ) -> rusqlite::Result<usize> {
+        connection.execute(
+            "INSERT INTO saved_sessions \
+             (id, name, position, protocol, scrollback_lines, auto_reconnect, serial_parity, \
+              serial_flow_control, osc52_policy, created_at, updated_at) \
+             VALUES (?1, ?1, 0, ?2, 1000, 0, ?3, ?4, ?5, 1, 1)",
+            rusqlite::params![id, protocol, parity, flow_control, osc52_policy],
+        )
+    }
+
+    fn assert_constraint_violation(result: rusqlite::Result<usize>) {
+        let error = result.expect_err("invalid closed-set value was accepted");
+        assert!(matches!(
+            error,
+            rusqlite::Error::SqliteFailure(error, _)
+                if error.code == rusqlite::ErrorCode::ConstraintViolation
+        ));
+    }
+
+    #[test]
+    fn credential_kind_constraint_accepts_every_valid_value_and_rejects_invalid_values() {
+        let store = crate::Store::open_in_memory().unwrap();
+        for kind in ["password", "key", "agent", "certificate"] {
+            store
+                .connection
+                .execute(
+                    "INSERT INTO credential_profiles (id, name, kind, created_at, updated_at) \
+                     VALUES (?1, ?1, ?2, 1, 1)",
+                    rusqlite::params![kind, kind],
+                )
+                .unwrap();
+        }
+        assert_constraint_violation(store.connection.execute(
+            "INSERT INTO credential_profiles (id, name, kind, created_at, updated_at) \
+             VALUES ('invalid', 'invalid', 'private-key', 1, 1)",
+            [],
+        ));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn saved_session_closed_sets_and_new_defaults_are_enforced() {
+        let store = crate::Store::open_in_memory().unwrap();
+        for protocol in ["ssh", "telnet", "serial", "local", "console"] {
+            insert_session(
+                &store.connection,
+                protocol,
+                protocol,
+                None,
+                None,
+                "disabled",
+            )
+            .unwrap();
+        }
+        let defaults = store
+            .connection
+            .query_row(
+                "SELECT legacy_algorithms, keepalive_seconds, auto_commands, osc52_policy, \
+                        log_to_file, record, agent_forwarding FROM saved_sessions WHERE id = 'ssh'",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, bool>(4)?,
+                        row.get::<_, bool>(5)?,
+                        row.get::<_, bool>(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            defaults,
+            (false, None, None, "disabled".into(), false, false, false)
+        );
+        assert_constraint_violation(insert_session(
+            &store.connection,
+            "bad-protocol",
+            "rlogin",
+            None,
+            None,
+            "disabled",
+        ));
+
+        for (index, parity) in ["none", "even", "odd"].into_iter().enumerate() {
+            insert_session(
+                &store.connection,
+                &format!("parity-{index}"),
+                "serial",
+                Some(parity),
+                None,
+                "disabled",
+            )
+            .unwrap();
+        }
+        assert_constraint_violation(insert_session(
+            &store.connection,
+            "bad-parity",
+            "serial",
+            Some("mark"),
+            None,
+            "disabled",
+        ));
+
+        for (index, flow_control) in ["none", "software", "hardware"].into_iter().enumerate() {
+            insert_session(
+                &store.connection,
+                &format!("flow-{index}"),
+                "serial",
+                None,
+                Some(flow_control),
+                "disabled",
+            )
+            .unwrap();
+        }
+        assert_constraint_violation(insert_session(
+            &store.connection,
+            "bad-flow",
+            "serial",
+            None,
+            Some("rtscts"),
+            "disabled",
+        ));
+
+        insert_session(
+            &store.connection,
+            "osc-copy",
+            "ssh",
+            None,
+            None,
+            "only-copy",
+        )
+        .unwrap();
+        assert_constraint_violation(insert_session(
+            &store.connection,
+            "bad-osc",
+            "ssh",
+            None,
+            None,
+            "always",
+        ));
+    }
+
+    #[test]
+    fn tunnel_direction_constraint_accepts_every_valid_value_and_rejects_invalid_values() {
+        let store = crate::Store::open_in_memory().unwrap();
+        insert_session(&store.connection, "session", "ssh", None, None, "disabled").unwrap();
+        for direction in ["local", "remote", "dynamic"] {
+            store
+                .connection
+                .execute(
+                    "INSERT INTO tunnels \
+                     (id, name, session_id, direction, listen_host, listen_port, enabled, \
+                      created_at, updated_at) \
+                     VALUES (?1, ?1, 'session', ?1, '127.0.0.1', 8080, 1, 1, 1)",
+                    [direction],
+                )
+                .unwrap();
+        }
+        assert_constraint_violation(store.connection.execute(
+            "INSERT INTO tunnels \
+             (id, name, session_id, direction, listen_host, listen_port, enabled, \
+              created_at, updated_at) \
+             VALUES ('invalid', 'invalid', 'session', 'reverse', '127.0.0.1', 8080, 1, 1, 1)",
+            [],
+        ));
     }
 
     #[test]

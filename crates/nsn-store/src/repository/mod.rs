@@ -20,7 +20,8 @@ pub use controller_profiles::{
     ControllerProfile, ControllerProfilePatch, ControllerProfileRepository, NewControllerProfile,
 };
 pub use credential_profiles::{
-    CredentialProfile, CredentialProfilePatch, CredentialProfileRepository, NewCredentialProfile,
+    CredentialKind, CredentialProfile, CredentialProfilePatch, CredentialProfileRepository,
+    NewCredentialProfile,
 };
 pub use folders::{Folder, FolderPatch, FolderRepository, NewFolder};
 pub use highlight_rules::{
@@ -30,13 +31,14 @@ pub use host_keys::{HostKey, HostKeyPatch, HostKeyRepository, HostKeySource, New
 pub use jump_hosts::{JumpHost, JumpHostPatch, JumpHostRepository, NewJumpHost};
 pub use recordings::{NewRecording, Recording, RecordingPatch, RecordingRepository};
 pub use saved_sessions::{
-    NewSavedSession, SavedSession, SavedSessionPatch, SavedSessionRepository,
+    NewSavedSession, Osc52Policy, SavedSession, SavedSessionPatch, SavedSessionRepository,
+    SerialFlowControl, SerialParity, SessionProtocol,
 };
 pub use settings::{NewSetting, Setting, SettingPatch, SettingRepository};
 pub use terminal_themes::{
     NewTerminalTheme, TerminalTheme, TerminalThemePatch, TerminalThemeRepository,
 };
-pub use tunnels::{NewTunnel, Tunnel, TunnelPatch, TunnelRepository};
+pub use tunnels::{NewTunnel, Tunnel, TunnelDirection, TunnelPatch, TunnelRepository};
 pub use vault::{
     NewVaultMeta, NewVaultRecord, VaultMeta, VaultMetaPatch, VaultMetaRepository, VaultRecord,
     VaultRecordPatch, VaultRecordRepository,
@@ -45,8 +47,8 @@ pub use window_layouts::{
     NewWindowLayout, WindowLayout, WindowLayoutPatch, WindowLayoutRepository,
 };
 
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, params_from_iter};
+use rusqlite::types::{Type, Value};
+use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
 use crate::error::Result;
 use crate::{Patch, RequiredPatch};
@@ -107,6 +109,40 @@ fn delete_by_id(connection: &Connection, table: &'static str, id: &str) -> Resul
 
 fn optional<T>(result: std::result::Result<T, rusqlite::Error>) -> Result<Option<T>> {
     Ok(result.optional()?)
+}
+
+fn text_enum<T>(
+    row: &Row<'_>,
+    index: usize,
+    field: &'static str,
+    parse: fn(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
+    let value: String = row.get(index)?;
+    parse(&value).ok_or_else(|| invalid_text_enum(index, field, &value))
+}
+
+fn optional_text_enum<T>(
+    row: &Row<'_>,
+    index: usize,
+    field: &'static str,
+    parse: fn(&str) -> Option<T>,
+) -> rusqlite::Result<Option<T>> {
+    let value: Option<String> = row.get(index)?;
+    value
+        .map(|value| parse(&value).ok_or_else(|| invalid_text_enum(index, field, &value)))
+        .transpose()
+}
+
+fn invalid_text_enum(index: usize, field: &'static str, value: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        index,
+        Type::Text,
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("unknown {field} {value}"),
+        )
+        .into(),
+    )
 }
 
 #[cfg(test)]

@@ -286,6 +286,11 @@ mod tests {
     }
 
     #[test]
+    fn default_builtin_theme_exists() {
+        assert!(TerminalTheme::builtin("default").is_some());
+    }
+
+    #[test]
     fn custom_theme_preserves_base_colors() {
         let base = TerminalTheme::default();
         let custom = TerminalTheme::custom("mine", "My theme", &base);

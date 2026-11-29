@@ -211,8 +211,13 @@ mod tests {
             .create(&NewCredentialProfile {
                 id: "credential".into(),
                 name: "Credential".into(),
+                kind: crate::CredentialKind::Password,
                 username: None,
                 vault_record_id: Some("secret".into()),
+                snmp_version: None,
+                snmp_community_record_id: None,
+                auto_commands: None,
+                jump_host_id: None,
                 created_at: 1,
                 updated_at: 1,
             })

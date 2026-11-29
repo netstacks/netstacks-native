@@ -20,6 +20,7 @@ use nsn_term::{
 };
 
 use crate::tokens::{Color, Theme};
+use crate::views::select_font_family;
 
 #[derive(Clone, Copy, Debug)]
 struct TerminalGeometry {
@@ -273,7 +274,7 @@ impl Render for TerminalView {
         let accessibility = TerminalAccessibility::from_snapshot(&snapshot);
         let focus_color = gpui_token_color(self.theme.focus.color);
         let unfocused_color = gpui_token_color(self.theme.colors.bg.app);
-        let font_family = self.theme.typography.font_mono;
+        let font_families = self.theme.typography.font_mono;
         let font_size = px(f32::from(self.theme.typography.body));
         let line_height = font_size * 1.4;
         let geometry = self.geometry.clone();
@@ -301,7 +302,7 @@ impl Render for TerminalView {
             .child(TerminalElement::new(
                 snapshot,
                 terminal_theme,
-                font_family,
+                font_families,
                 font_size,
                 line_height,
                 self.ligatures,
@@ -353,7 +354,7 @@ fn gpui_terminal_color(color: nsn_term::Rgb) -> Hsla {
 struct TerminalElement {
     snapshot: ModelSnapshot,
     theme: TerminalTheme,
-    font_family: &'static str,
+    font_families: &'static [&'static str],
     font_size: Pixels,
     line_height: Pixels,
     ligatures: bool,
@@ -364,7 +365,7 @@ impl TerminalElement {
     fn new(
         snapshot: ModelSnapshot,
         theme: TerminalTheme,
-        font_family: &'static str,
+        font_families: &'static [&'static str],
         font_size: Pixels,
         line_height: Pixels,
         ligatures: bool,
@@ -373,7 +374,7 @@ impl TerminalElement {
         Self {
             snapshot,
             theme,
-            font_family,
+            font_families,
             font_size,
             line_height,
             ligatures,
@@ -440,12 +441,15 @@ impl Element for TerminalElement {
         } else {
             FontFeatures::disable_ligatures()
         };
+        let text_system = window.text_system();
+        let available_fonts = text_system.all_font_names();
+        let font_family =
+            select_font_family(self.font_families, &available_fonts).unwrap_or("monospace");
         let font = Font {
-            family: SharedString::from(self.font_family),
+            family: SharedString::from(font_family),
             features,
             ..Font::default()
         };
-        let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);
         let cell_width = text_system
             .advance(font_id, self.font_size, 'M')

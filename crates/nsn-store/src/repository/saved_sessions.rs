@@ -1,14 +1,174 @@
+use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params};
 
-use super::{delete_by_id, optional, push_patch, push_required, update_by_id};
+use super::{
+    delete_by_id, optional, optional_text_enum, push_patch, push_required, text_enum, update_by_id,
+};
 use crate::error::Result;
 use crate::{Patch, RequiredPatch};
+
+/// A saved session's connection protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionProtocol {
+    /// Secure Shell.
+    Ssh,
+    /// Telnet.
+    Telnet,
+    /// A physical serial port.
+    Serial,
+    /// A local shell.
+    Local,
+    /// An out-of-band console connection.
+    Console,
+}
+
+impl SessionProtocol {
+    /// The stable string persisted in SQLite.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Telnet => "telnet",
+            Self::Serial => "serial",
+            Self::Local => "local",
+            Self::Console => "console",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "ssh" => Some(Self::Ssh),
+            "telnet" => Some(Self::Telnet),
+            "serial" => Some(Self::Serial),
+            "local" => Some(Self::Local),
+            "console" => Some(Self::Console),
+            _ => None,
+        }
+    }
+}
+
+impl From<SessionProtocol> for Value {
+    fn from(protocol: SessionProtocol) -> Self {
+        Self::Text(protocol.as_str().to_owned())
+    }
+}
+
+/// Serial-port parity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SerialParity {
+    /// No parity bit.
+    None,
+    /// Even parity.
+    Even,
+    /// Odd parity.
+    Odd,
+}
+
+impl SerialParity {
+    /// The stable string persisted in SQLite.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Even => "even",
+            Self::Odd => "odd",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "even" => Some(Self::Even),
+            "odd" => Some(Self::Odd),
+            _ => None,
+        }
+    }
+}
+
+impl From<SerialParity> for Value {
+    fn from(parity: SerialParity) -> Self {
+        Self::Text(parity.as_str().to_owned())
+    }
+}
+
+/// Serial-port flow control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SerialFlowControl {
+    /// No flow control.
+    None,
+    /// XON/XOFF software flow control.
+    Software,
+    /// RTS/CTS hardware flow control.
+    Hardware,
+}
+
+impl SerialFlowControl {
+    /// The stable string persisted in SQLite.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Software => "software",
+            Self::Hardware => "hardware",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "software" => Some(Self::Software),
+            "hardware" => Some(Self::Hardware),
+            _ => None,
+        }
+    }
+}
+
+impl From<SerialFlowControl> for Value {
+    fn from(flow_control: SerialFlowControl) -> Self {
+        Self::Text(flow_control.as_str().to_owned())
+    }
+}
+
+/// A session's OSC 52 clipboard-write policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Osc52Policy {
+    /// Ignore device clipboard writes.
+    Disabled,
+    /// Allow device clipboard writes only for copy operations.
+    OnlyCopy,
+}
+
+impl Osc52Policy {
+    /// The stable string persisted in SQLite.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::OnlyCopy => "only-copy",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "disabled" => Some(Self::Disabled),
+            "only-copy" => Some(Self::OnlyCopy),
+            _ => None,
+        }
+    }
+}
+
+impl From<Osc52Policy> for Value {
+    fn from(policy: Osc52Policy) -> Self {
+        Self::Text(policy.as_str().to_owned())
+    }
+}
 
 /// A saved terminal target and its terminal/connection preferences.
 ///
 /// Secret overrides are represented only by vault-record identifiers. Optional
 /// target fields allow one table to represent SSH, Telnet, serial, console, and
 /// local-shell sessions without inventing placeholder hosts or ports.
+#[allow(clippy::struct_excessive_bools)] // Independent persisted switches mirror the schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSession {
     /// Caller-supplied stable identifier.
@@ -19,8 +179,8 @@ pub struct SavedSession {
     pub folder_id: Option<String>,
     /// Display position within the folder.
     pub position: i64,
-    /// Target protocol, such as `ssh`, `telnet`, `serial`, or `local`.
-    pub protocol: String,
+    /// Target protocol.
+    pub protocol: SessionProtocol,
     /// Target host for network protocols.
     pub host: Option<String>,
     /// Target TCP port for network protocols.
@@ -54,9 +214,23 @@ pub struct SavedSession {
     /// Optional serial baud rate.
     pub serial_baud_rate: Option<i64>,
     /// Optional serial parity setting.
-    pub serial_parity: Option<String>,
+    pub serial_parity: Option<SerialParity>,
     /// Optional serial flow-control setting.
-    pub serial_flow_control: Option<String>,
+    pub serial_flow_control: Option<SerialFlowControl>,
+    /// Whether legacy SSH algorithms are explicitly enabled.
+    pub legacy_algorithms: bool,
+    /// Optional SSH keepalive interval in seconds.
+    pub keepalive_seconds: Option<i64>,
+    /// Optional opaque JSON array of automatic commands.
+    pub auto_commands: Option<String>,
+    /// OSC 52 clipboard-write policy.
+    pub osc52_policy: Osc52Policy,
+    /// Whether terminal output is logged to a file.
+    pub log_to_file: bool,
+    /// Whether the session is recorded.
+    pub record: bool,
+    /// Whether SSH agent forwarding is explicitly enabled.
+    pub agent_forwarding: bool,
     /// Creation timestamp.
     pub created_at: i64,
     /// Last modification timestamp.
@@ -64,6 +238,7 @@ pub struct SavedSession {
 }
 
 /// Values required to create a saved session.
+#[allow(clippy::struct_excessive_bools)] // Independent creation values mirror the persisted switches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewSavedSession {
     /// Stable identifier.
@@ -75,7 +250,7 @@ pub struct NewSavedSession {
     /// Display position.
     pub position: i64,
     /// Target protocol.
-    pub protocol: String,
+    pub protocol: SessionProtocol,
     /// Optional target host.
     pub host: Option<String>,
     /// Optional target port.
@@ -109,9 +284,23 @@ pub struct NewSavedSession {
     /// Optional serial baud rate.
     pub serial_baud_rate: Option<i64>,
     /// Optional serial parity.
-    pub serial_parity: Option<String>,
+    pub serial_parity: Option<SerialParity>,
     /// Optional serial flow control.
-    pub serial_flow_control: Option<String>,
+    pub serial_flow_control: Option<SerialFlowControl>,
+    /// Legacy SSH algorithm preference.
+    pub legacy_algorithms: bool,
+    /// Optional SSH keepalive interval in seconds.
+    pub keepalive_seconds: Option<i64>,
+    /// Optional opaque JSON array of automatic commands.
+    pub auto_commands: Option<String>,
+    /// OSC 52 clipboard-write policy.
+    pub osc52_policy: Osc52Policy,
+    /// Session file-logging preference.
+    pub log_to_file: bool,
+    /// Session recording preference.
+    pub record: bool,
+    /// SSH agent-forwarding preference.
+    pub agent_forwarding: bool,
     /// Creation timestamp.
     pub created_at: i64,
     /// Last modification timestamp.
@@ -128,7 +317,7 @@ pub struct SavedSessionPatch {
     /// Replace or retain the display position.
     pub position: RequiredPatch<i64>,
     /// Replace or retain the protocol.
-    pub protocol: RequiredPatch<String>,
+    pub protocol: RequiredPatch<SessionProtocol>,
     /// Set, clear, or retain the target host.
     pub host: Patch<String>,
     /// Set, clear, or retain the target port.
@@ -162,9 +351,23 @@ pub struct SavedSessionPatch {
     /// Set, clear, or retain the serial baud rate.
     pub serial_baud_rate: Patch<i64>,
     /// Set, clear, or retain the serial parity.
-    pub serial_parity: Patch<String>,
+    pub serial_parity: Patch<SerialParity>,
     /// Set, clear, or retain serial flow control.
-    pub serial_flow_control: Patch<String>,
+    pub serial_flow_control: Patch<SerialFlowControl>,
+    /// Replace or retain the legacy SSH algorithm preference.
+    pub legacy_algorithms: RequiredPatch<bool>,
+    /// Set, clear, or retain the SSH keepalive interval.
+    pub keepalive_seconds: Patch<i64>,
+    /// Set, clear, or retain the opaque automatic-command JSON array.
+    pub auto_commands: Patch<String>,
+    /// Replace or retain the OSC 52 policy.
+    pub osc52_policy: RequiredPatch<Osc52Policy>,
+    /// Replace or retain session file logging.
+    pub log_to_file: RequiredPatch<bool>,
+    /// Replace or retain session recording.
+    pub record: RequiredPatch<bool>,
+    /// Replace or retain SSH agent forwarding.
+    pub agent_forwarding: RequiredPatch<bool>,
     /// Replace or retain the modification timestamp.
     pub updated_at: RequiredPatch<i64>,
 }
@@ -178,7 +381,9 @@ const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
      credential_profile_id, credential_override_id, jump_host_id, cli_flavour, \
      terminal_theme_id, font_family, font_size, scrollback_lines, auto_reconnect, \
      console_host, console_port, console_wake_delay_ms, serial_device, \
-     serial_baud_rate, serial_parity, serial_flow_control, created_at, updated_at";
+     serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
+     keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
+     created_at, updated_at";
 
 impl<'connection> SavedSessionRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
@@ -189,21 +394,19 @@ impl<'connection> SavedSessionRepository<'connection> {
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn create(&self, new: &NewSavedSession) -> Result<()> {
+        let sql = format!(
+            "INSERT INTO saved_sessions ({COLUMNS}) VALUES \
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+              ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)"
+        );
         self.connection.execute(
-            "INSERT INTO saved_sessions \
-             (id, name, folder_id, position, protocol, host, port, credential_profile_id, \
-              credential_override_id, jump_host_id, cli_flavour, terminal_theme_id, \
-              font_family, font_size, scrollback_lines, auto_reconnect, console_host, \
-              console_port, console_wake_delay_ms, serial_device, serial_baud_rate, \
-              serial_parity, serial_flow_control, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
-                     ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+            &sql,
             params![
                 new.id,
                 new.name,
                 new.folder_id,
                 new.position,
-                new.protocol,
+                new.protocol.as_str(),
                 new.host,
                 new.port,
                 new.credential_profile_id,
@@ -220,8 +423,15 @@ impl<'connection> SavedSessionRepository<'connection> {
                 new.console_wake_delay_ms,
                 new.serial_device,
                 new.serial_baud_rate,
-                new.serial_parity,
-                new.serial_flow_control,
+                new.serial_parity.map(SerialParity::as_str),
+                new.serial_flow_control.map(SerialFlowControl::as_str),
+                new.legacy_algorithms,
+                new.keepalive_seconds,
+                new.auto_commands,
+                new.osc52_policy.as_str(),
+                new.log_to_file,
+                new.record,
+                new.agent_forwarding,
                 new.created_at,
                 new.updated_at
             ],
@@ -298,6 +508,13 @@ impl<'connection> SavedSessionRepository<'connection> {
         nullable!(serial_baud_rate);
         nullable!(serial_parity);
         nullable!(serial_flow_control);
+        required!(legacy_algorithms);
+        nullable!(keepalive_seconds);
+        nullable!(auto_commands);
+        required!(osc52_policy);
+        required!(log_to_file);
+        required!(record);
+        required!(agent_forwarding);
         required!(updated_at);
         update_by_id(
             self.connection,
@@ -322,7 +539,7 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         name: row.get(1)?,
         folder_id: row.get(2)?,
         position: row.get(3)?,
-        protocol: row.get(4)?,
+        protocol: text_enum(row, 4, "session protocol", SessionProtocol::parse)?,
         host: row.get(5)?,
         port: row.get(6)?,
         credential_profile_id: row.get(7)?,
@@ -339,10 +556,22 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         console_wake_delay_ms: row.get(18)?,
         serial_device: row.get(19)?,
         serial_baud_rate: row.get(20)?,
-        serial_parity: row.get(21)?,
-        serial_flow_control: row.get(22)?,
-        created_at: row.get(23)?,
-        updated_at: row.get(24)?,
+        serial_parity: optional_text_enum(row, 21, "serial parity", SerialParity::parse)?,
+        serial_flow_control: optional_text_enum(
+            row,
+            22,
+            "serial flow control",
+            SerialFlowControl::parse,
+        )?,
+        legacy_algorithms: row.get(23)?,
+        keepalive_seconds: row.get(24)?,
+        auto_commands: row.get(25)?,
+        osc52_policy: text_enum(row, 26, "OSC 52 policy", Osc52Policy::parse)?,
+        log_to_file: row.get(27)?,
+        record: row.get(28)?,
+        agent_forwarding: row.get(29)?,
+        created_at: row.get(30)?,
+        updated_at: row.get(31)?,
     })
 }
 
@@ -350,7 +579,10 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
 mod tests {
     use super::*;
     use crate::repository::test_store;
-    use crate::{NewCredentialProfile, NewFolder, NewJumpHost, NewTerminalTheme, NewVaultRecord};
+    use crate::{
+        CredentialKind, NewCredentialProfile, NewFolder, NewJumpHost, NewTerminalTheme,
+        NewVaultRecord,
+    };
 
     fn create_references(store: &crate::Store) {
         store
@@ -378,8 +610,13 @@ mod tests {
             .create(&NewCredentialProfile {
                 id: "credential".into(),
                 name: "Credential".into(),
+                kind: CredentialKind::Password,
                 username: Some("admin".into()),
                 vault_record_id: None,
+                snmp_version: None,
+                snmp_community_record_id: None,
+                auto_commands: None,
+                jump_host_id: None,
                 created_at: 1,
                 updated_at: 1,
             })
@@ -417,7 +654,7 @@ mod tests {
             name: "Core router".into(),
             folder_id: Some("folder".into()),
             position: 2,
-            protocol: "ssh".into(),
+            protocol: SessionProtocol::Ssh,
             host: Some("Core.Example.com".into()),
             port: Some(22),
             credential_profile_id: Some("credential".into()),
@@ -434,8 +671,15 @@ mod tests {
             console_wake_delay_ms: Some(500),
             serial_device: Some("/dev/ttyUSB0".into()),
             serial_baud_rate: Some(9_600),
-            serial_parity: Some("none".into()),
-            serial_flow_control: Some("none".into()),
+            serial_parity: Some(SerialParity::None),
+            serial_flow_control: Some(SerialFlowControl::None),
+            legacy_algorithms: true,
+            keepalive_seconds: Some(30),
+            auto_commands: Some(r#"["enable","terminal length 0"]"#.into()),
+            osc52_policy: Osc52Policy::OnlyCopy,
+            log_to_file: true,
+            record: true,
+            agent_forwarding: true,
             created_at: 10,
             updated_at: 11,
         }
@@ -454,7 +698,7 @@ mod tests {
                 name: original.name.clone(),
                 folder_id: original.folder_id.clone(),
                 position: original.position,
-                protocol: original.protocol.clone(),
+                protocol: original.protocol,
                 host: original.host.clone(),
                 port: original.port,
                 credential_profile_id: original.credential_profile_id.clone(),
@@ -471,8 +715,15 @@ mod tests {
                 console_wake_delay_ms: original.console_wake_delay_ms,
                 serial_device: original.serial_device.clone(),
                 serial_baud_rate: original.serial_baud_rate,
-                serial_parity: original.serial_parity.clone(),
-                serial_flow_control: original.serial_flow_control.clone(),
+                serial_parity: original.serial_parity,
+                serial_flow_control: original.serial_flow_control,
+                legacy_algorithms: original.legacy_algorithms,
+                keepalive_seconds: original.keepalive_seconds,
+                auto_commands: original.auto_commands.clone(),
+                osc52_policy: original.osc52_policy,
+                log_to_file: original.log_to_file,
+                record: original.record,
+                agent_forwarding: original.agent_forwarding,
                 created_at: original.created_at,
                 updated_at: original.updated_at,
             })
@@ -494,7 +745,7 @@ mod tests {
                     name: RequiredPatch::Set("Serial router".into()),
                     folder_id: Patch::Clear,
                     position: RequiredPatch::Set(3),
-                    protocol: RequiredPatch::Set("serial".into()),
+                    protocol: RequiredPatch::Set(SessionProtocol::Serial),
                     host: Patch::Clear,
                     port: Patch::Clear,
                     credential_profile_id: Patch::Clear,
@@ -511,8 +762,15 @@ mod tests {
                     console_wake_delay_ms: Patch::Clear,
                     serial_device: Patch::Set("/dev/ttyUSB1".into()),
                     serial_baud_rate: Patch::Set(115_200),
-                    serial_parity: Patch::Set("even".into()),
-                    serial_flow_control: Patch::Set("hardware".into()),
+                    serial_parity: Patch::Set(SerialParity::Even),
+                    serial_flow_control: Patch::Set(SerialFlowControl::Hardware),
+                    legacy_algorithms: RequiredPatch::Set(false),
+                    keepalive_seconds: Patch::Clear,
+                    auto_commands: Patch::Clear,
+                    osc52_policy: RequiredPatch::Set(Osc52Policy::Disabled),
+                    log_to_file: RequiredPatch::Set(false),
+                    record: RequiredPatch::Set(false),
+                    agent_forwarding: RequiredPatch::Set(false),
                     updated_at: RequiredPatch::Set(12),
                 },
             )
@@ -523,7 +781,7 @@ mod tests {
                 name: "Serial router".into(),
                 folder_id: None,
                 position: 3,
-                protocol: "serial".into(),
+                protocol: SessionProtocol::Serial,
                 host: None,
                 port: None,
                 credential_profile_id: None,
@@ -540,8 +798,15 @@ mod tests {
                 console_wake_delay_ms: None,
                 serial_device: Some("/dev/ttyUSB1".into()),
                 serial_baud_rate: Some(115_200),
-                serial_parity: Some("even".into()),
-                serial_flow_control: Some("hardware".into()),
+                serial_parity: Some(SerialParity::Even),
+                serial_flow_control: Some(SerialFlowControl::Hardware),
+                legacy_algorithms: false,
+                keepalive_seconds: None,
+                auto_commands: None,
+                osc52_policy: Osc52Policy::Disabled,
+                log_to_file: false,
+                record: false,
+                agent_forwarding: false,
                 updated_at: 12,
                 ..original.clone()
             })
@@ -573,26 +838,82 @@ mod tests {
                     serial_baud_rate: Patch::Clear,
                     serial_parity: Patch::Clear,
                     serial_flow_control: Patch::Clear,
+                    legacy_algorithms: RequiredPatch::Set(true),
+                    keepalive_seconds: Patch::Set(60),
+                    auto_commands: Patch::Set(r#"["show version"]"#.into()),
+                    osc52_policy: RequiredPatch::Set(Osc52Policy::OnlyCopy),
+                    log_to_file: RequiredPatch::Set(true),
+                    record: RequiredPatch::Set(true),
+                    agent_forwarding: RequiredPatch::Set(true),
                     updated_at: RequiredPatch::Keep,
                 },
             )
             .unwrap();
-        let changed = repository.get("session").unwrap().unwrap();
-        assert_eq!(changed.folder_id, Some("folder".into()));
-        assert_eq!(changed.host, Some("host".into()));
-        assert_eq!(changed.port, Some(22));
-        assert_eq!(changed.credential_profile_id, Some("credential".into()));
-        assert_eq!(changed.credential_override_id, Some("override".into()));
-        assert_eq!(changed.jump_host_id, Some("jump".into()));
-        assert_eq!(changed.cli_flavour, Some("juniper".into()));
-        assert_eq!(changed.terminal_theme_id, Some("theme".into()));
-        assert_eq!(changed.font_family, Some("Mono".into()));
-        assert_eq!(changed.font_size, Some(16));
-        assert_eq!(changed.console_host, Some("console".into()));
-        assert_eq!(changed.console_port, Some(2000));
-        assert_eq!(changed.console_wake_delay_ms, Some(100));
-        assert_eq!(changed.serial_device, None);
-        assert_eq!(changed.updated_at, 12);
+        assert_eq!(
+            repository.get("session").unwrap(),
+            Some(SavedSession {
+                name: "Serial router".into(),
+                folder_id: Some("folder".into()),
+                position: 3,
+                protocol: SessionProtocol::Serial,
+                host: Some("host".into()),
+                port: Some(22),
+                credential_profile_id: Some("credential".into()),
+                credential_override_id: Some("override".into()),
+                jump_host_id: Some("jump".into()),
+                cli_flavour: Some("juniper".into()),
+                terminal_theme_id: Some("theme".into()),
+                font_family: Some("Mono".into()),
+                font_size: Some(16),
+                scrollback_lines: 20_000,
+                auto_reconnect: false,
+                console_host: Some("console".into()),
+                console_port: Some(2000),
+                console_wake_delay_ms: Some(100),
+                serial_device: None,
+                serial_baud_rate: None,
+                serial_parity: None,
+                serial_flow_control: None,
+                legacy_algorithms: true,
+                keepalive_seconds: Some(60),
+                auto_commands: Some(r#"["show version"]"#.into()),
+                osc52_policy: Osc52Policy::OnlyCopy,
+                log_to_file: true,
+                record: true,
+                agent_forwarding: true,
+                updated_at: 12,
+                ..original
+            })
+        );
         assert!(repository.delete("session").unwrap());
+    }
+
+    #[test]
+    fn every_closed_set_has_its_exact_persisted_spellings() {
+        for (protocol, spelling) in [
+            (SessionProtocol::Ssh, "ssh"),
+            (SessionProtocol::Telnet, "telnet"),
+            (SessionProtocol::Serial, "serial"),
+            (SessionProtocol::Local, "local"),
+            (SessionProtocol::Console, "console"),
+        ] {
+            assert_eq!(protocol.as_str(), spelling);
+        }
+        for (parity, spelling) in [
+            (SerialParity::None, "none"),
+            (SerialParity::Even, "even"),
+            (SerialParity::Odd, "odd"),
+        ] {
+            assert_eq!(parity.as_str(), spelling);
+        }
+        for (flow_control, spelling) in [
+            (SerialFlowControl::None, "none"),
+            (SerialFlowControl::Software, "software"),
+            (SerialFlowControl::Hardware, "hardware"),
+        ] {
+            assert_eq!(flow_control.as_str(), spelling);
+        }
+        assert_eq!(Osc52Policy::Disabled.as_str(), "disabled");
+        assert_eq!(Osc52Policy::OnlyCopy.as_str(), "only-copy");
     }
 }

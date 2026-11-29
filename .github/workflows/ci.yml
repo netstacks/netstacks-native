@@ -12,9 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    # Windows remains advisory until the toolchain is confirmed on a Windows machine.
-    # Linux and macOS are required checks.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    # Linux, macOS, and Windows are all required checks.
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux build dependencies
