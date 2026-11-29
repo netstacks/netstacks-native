@@ -1,0 +1,72 @@
+[workspace]
+members = [
+    ".",
+    "crates/nsn-core",
+    "crates/nsn-backend",
+    "crates/nsn-term",
+    "crates/nsn-ssh",
+    "crates/nsn-telnet",
+    "crates/nsn-serial",
+    "crates/nsn-vault",
+    "crates/nsn-store",
+    "crates/nsn-ai",
+    "crates/nsn-backend-local",
+    "crates/nsn-backend-controller",
+    "crates/nsn-ui",
+    "crates/nsn-update",
+]
+default-members = [
+    ".",
+    "crates/nsn-core",
+    "crates/nsn-backend",
+    "crates/nsn-term",
+    "crates/nsn-ssh",
+    "crates/nsn-telnet",
+    "crates/nsn-serial",
+    "crates/nsn-vault",
+    "crates/nsn-store",
+    "crates/nsn-ai",
+    "crates/nsn-backend-local",
+    "crates/nsn-backend-controller",
+    "crates/nsn-ui",
+    "crates/nsn-update",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0"
+
+[workspace.dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", features = ["font-kit", "wayland", "x11"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+dead_code = "deny"
+unused = { level = "deny", priority = -1 }
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+
+[package]
+name = "netstacks-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+nsn-ui = { path = "crates/nsn-ui" }
+
+[lints]
+workspace = true
+
+[profile.release]
+panic = "unwind"
