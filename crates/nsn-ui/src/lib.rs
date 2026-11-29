@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod tokens;
+
 use gpui::{
     App, AppContext, Context, IntoElement, Render, TitlebarOptions, Window, WindowOptions, div,
 };
