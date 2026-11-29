@@ -1,0 +1,417 @@
+//! Value, snapshot, motion, skin-override, and WCAG contrast tests for UI tokens.
+
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use nsn_ui::tokens::{
+    Color, ElevationTokens, MotionTokens, RadiusTokens, Skin, SpacingTokens, Theme,
+    TypographyTokens, tokens,
+};
+
+const SKINS: [(Skin, &str); 3] = [
+    (Skin::MacOs, "macos"),
+    (Skin::Windows11, "windows11"),
+    (Skin::Gnome, "gnome"),
+];
+
+#[test]
+fn macos_preserves_the_base_theme() {
+    for base in [Theme::light(), Theme::dark()] {
+        assert_eq!(tokens(Skin::MacOs, base), base);
+    }
+}
+
+#[test]
+fn windows11_applies_exact_value_overrides() {
+    let base = Theme::dark();
+    let skinned = tokens(Skin::Windows11, base);
+
+    assert_eq!(skinned.colors, base.colors);
+    assert_eq!(skinned.focus, base.focus);
+    assert_eq!(
+        skinned.typography,
+        TypographyTokens {
+            font_ui: "system (Segoe UI Variable)",
+            font_mono: "Cascadia Mono → Consolas",
+            body: 14,
+            caption: 12,
+            title: 20,
+            title_weight: 600,
+        }
+    );
+    assert_eq!(
+        skinned.spacing,
+        SpacingTokens {
+            space_1: 4,
+            space_2: 8,
+            space_3: 12,
+            space_4: 16,
+            space_5: 24,
+            space_6: 32,
+        }
+    );
+    assert_eq!(
+        skinned.radius,
+        RadiusTokens {
+            control: 4,
+            panel: 8,
+            dialog: 8,
+            capsule: 999,
+        }
+    );
+    assert_eq!(
+        skinned.motion,
+        MotionTokens {
+            fast: Duration::from_millis(100),
+            normal: Duration::from_millis(170),
+        }
+    );
+    assert_shadow(skinned.elevation, (0, 8, 16, 36), (0, 16, 32, 51));
+}
+
+#[test]
+fn gnome_applies_exact_value_overrides() {
+    let base = Theme::light();
+    let skinned = tokens(Skin::Gnome, base);
+
+    assert_eq!(skinned.colors, base.colors);
+    assert_eq!(skinned.focus, base.focus);
+    assert_eq!(
+        skinned.typography,
+        TypographyTokens {
+            font_ui: "system (Cantarell or GTK default)",
+            font_mono: "monospace",
+            body: 14,
+            caption: 12,
+            title: 15,
+            title_weight: 700,
+        }
+    );
+    assert_eq!(
+        skinned.spacing,
+        SpacingTokens {
+            space_1: 6,
+            space_2: 12,
+            space_3: 18,
+            space_4: 24,
+            space_5: 36,
+            space_6: 48,
+        }
+    );
+    assert_eq!(
+        skinned.radius,
+        RadiusTokens {
+            control: 8,
+            panel: 12,
+            dialog: 16,
+            capsule: 999,
+        }
+    );
+    assert_eq!(
+        skinned.motion,
+        MotionTokens {
+            fast: Duration::from_millis(150),
+            normal: Duration::from_millis(250),
+        }
+    );
+    assert_shadow(skinned.elevation, (0, 4, 12, 31), (0, 8, 24, 41));
+}
+
+#[test]
+fn reduced_motion_zeroes_both_durations_for_every_combination() {
+    for (skin, _) in SKINS {
+        for base in [Theme::light(), Theme::dark()] {
+            let reduced = tokens(skin, base).with_reduced_motion();
+            assert_eq!(reduced.motion.fast, Duration::ZERO);
+            assert_eq!(reduced.motion.normal, Duration::ZERO);
+        }
+    }
+}
+
+#[test]
+fn token_snapshots_match_checked_in_fixtures() {
+    for (skin, skin_name) in SKINS {
+        for (mode, base) in [("light", Theme::light()), ("dark", Theme::dark())] {
+            let actual = canonical_text(skin_name, mode, tokens(skin, base));
+            let expected = expected_snapshot(skin_name, mode);
+            assert_eq!(
+                actual, expected,
+                "token snapshot mismatch for {skin_name}/{mode}"
+            );
+        }
+    }
+}
+
+#[test]
+fn token_snapshot_serialization_is_deterministic() {
+    for (skin, skin_name) in SKINS {
+        for (mode, base) in [("light", Theme::light()), ("dark", Theme::dark())] {
+            let first = canonical_text(skin_name, mode, tokens(skin, base));
+            let second = canonical_text(skin_name, mode, tokens(skin, base));
+            assert_eq!(first, second, "non-deterministic {skin_name}/{mode}");
+        }
+    }
+}
+
+#[test]
+fn all_applicable_pairs_meet_wcag_aa_in_every_combination() {
+    for (skin, skin_name) in SKINS {
+        for (mode, base) in [("light", Theme::light()), ("dark", Theme::dark())] {
+            let theme = tokens(skin, base);
+            let colors = theme.colors;
+            let context = format!("{skin_name}/{mode}");
+            let text_surfaces = [
+                ("bg.app", colors.bg.app),
+                ("bg.panel", colors.bg.panel),
+                ("bg.panel.tint", colors.bg.panel_tint),
+                ("bg.selected.subtle", colors.bg.selected_subtle),
+            ];
+            let text_color_name = if mode == "light" { "brand" } else { "link" };
+            let text_color = if mode == "light" {
+                colors.brand
+            } else {
+                colors.link
+            };
+            let text_colors = [
+                ("fg.text", colors.fg.text),
+                ("fg.muted", colors.fg.muted),
+                (text_color_name, text_color),
+                ("warning", colors.warning),
+                ("danger", colors.danger),
+                ("success", colors.success),
+            ];
+
+            for (foreground_name, foreground) in text_colors {
+                for (background_name, background) in text_surfaces {
+                    assert_contrast(
+                        &context,
+                        foreground_name,
+                        foreground,
+                        background_name,
+                        background,
+                        4.5,
+                    );
+                }
+            }
+
+            assert_contrast(
+                &context,
+                "fg.on-selected",
+                colors.fg.on_selected,
+                "bg.selected",
+                colors.bg.selected,
+                4.5,
+            );
+            assert_contrast(
+                &context,
+                "fg.on-chrome",
+                colors.fg.on_chrome,
+                "bg.chrome",
+                colors.bg.chrome,
+                4.5,
+            );
+
+            let control_surfaces = [
+                ("bg.app", colors.bg.app),
+                ("bg.panel", colors.bg.panel),
+                ("bg.panel.tint", colors.bg.panel_tint),
+                ("bg.selected.subtle", colors.bg.selected_subtle),
+                ("bg.chrome", colors.bg.chrome),
+            ];
+            for (control_name, control) in [
+                ("border.control", colors.border.control),
+                ("focus", theme.focus.color),
+            ] {
+                for (background_name, background) in control_surfaces {
+                    assert_contrast(
+                        &context,
+                        control_name,
+                        control,
+                        background_name,
+                        background,
+                        3.0,
+                    );
+                }
+            }
+
+            assert_contrast(
+                &context,
+                "bg.selected pill",
+                colors.bg.selected,
+                "bg.selected.subtle",
+                colors.bg.selected_subtle,
+                3.0,
+            );
+        }
+    }
+}
+
+fn assert_contrast(
+    context: &str,
+    foreground_name: &str,
+    foreground: Color,
+    background_name: &str,
+    background: Color,
+    minimum: f64,
+) {
+    let ratio = contrast_ratio(foreground, background);
+    assert!(
+        ratio >= minimum,
+        "{context}: {foreground_name} on {background_name} has contrast {ratio:.6}:1; expected at least {minimum}:1"
+    );
+}
+
+fn contrast_ratio(first: Color, second: Color) -> f64 {
+    let first_luminance = relative_luminance(first);
+    let second_luminance = relative_luminance(second);
+    let lighter = first_luminance.max(second_luminance);
+    let darker = first_luminance.min(second_luminance);
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+fn relative_luminance(color: Color) -> f64 {
+    fn linearize(channel: u8) -> f64 {
+        let srgb = f64::from(channel) / 255.0;
+        if srgb <= 0.04045 {
+            srgb / 12.92
+        } else {
+            ((srgb + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    0.2126 * linearize(color.red) + 0.7152 * linearize(color.green) + 0.0722 * linearize(color.blue)
+}
+
+fn assert_shadow(
+    elevation: ElevationTokens,
+    popover: (i16, i16, u16, u8),
+    modal: (i16, i16, u16, u8),
+) {
+    let actual_popover = elevation.popover;
+    assert_eq!(
+        (
+            actual_popover.offset_x,
+            actual_popover.offset_y,
+            actual_popover.blur,
+            actual_popover.color.alpha,
+        ),
+        popover
+    );
+    let actual_modal = elevation.modal;
+    assert_eq!(
+        (
+            actual_modal.offset_x,
+            actual_modal.offset_y,
+            actual_modal.blur,
+            actual_modal.color.alpha,
+        ),
+        modal
+    );
+}
+
+fn expected_snapshot(skin: &str, mode: &str) -> &'static str {
+    match (skin, mode) {
+        ("macos", "light") => include_str!("snapshots/macos-light.txt"),
+        ("macos", "dark") => include_str!("snapshots/macos-dark.txt"),
+        ("windows11", "light") => include_str!("snapshots/windows11-light.txt"),
+        ("windows11", "dark") => include_str!("snapshots/windows11-dark.txt"),
+        ("gnome", "light") => include_str!("snapshots/gnome-light.txt"),
+        ("gnome", "dark") => include_str!("snapshots/gnome-dark.txt"),
+        _ => panic!("unknown snapshot combination: {skin}/{mode}"),
+    }
+}
+
+fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
+    macro_rules! line {
+        ($output:expr, $($argument:tt)*) => {
+            writeln!($output, $($argument)*).expect("writing to a String cannot fail")
+        };
+    }
+
+    let mut output = String::new();
+    line!(output, "[theme]");
+    line!(output, "skin={skin}");
+    line!(output, "mode={mode}");
+    line!(output, "");
+
+    let colors = theme.colors;
+    line!(output, "[color]");
+    line!(output, "bg.app={}", colors.bg.app);
+    line!(output, "bg.panel={}", colors.bg.panel);
+    line!(output, "bg.panel.tint={}", colors.bg.panel_tint);
+    line!(output, "bg.chrome={}", colors.bg.chrome);
+    line!(output, "bg.selected={}", colors.bg.selected);
+    line!(output, "bg.selected.subtle={}", colors.bg.selected_subtle);
+    line!(output, "fg.text={}", colors.fg.text);
+    line!(output, "fg.muted={}", colors.fg.muted);
+    line!(output, "fg.on-selected={}", colors.fg.on_selected);
+    line!(output, "fg.on-chrome={}", colors.fg.on_chrome);
+    line!(output, "border={}", colors.border.normal);
+    line!(output, "border.control={}", colors.border.control);
+    line!(output, "brand={}", colors.brand);
+    line!(output, "link={}", colors.link);
+    line!(output, "warning={}", colors.warning);
+    line!(output, "danger={}", colors.danger);
+    line!(output, "success={}", colors.success);
+    line!(output, "overlay.scrim={}", colors.overlay.scrim);
+    line!(output, "");
+
+    let typography = theme.typography;
+    line!(output, "[typography]");
+    line!(output, "font.ui={}", typography.font_ui);
+    line!(output, "font.mono={}", typography.font_mono);
+    line!(output, "type.body={}", typography.body);
+    line!(output, "type.caption={}", typography.caption);
+    line!(output, "type.title={}", typography.title);
+    line!(output, "type.title.weight={}", typography.title_weight);
+    line!(output, "");
+
+    let spacing = theme.spacing;
+    line!(output, "[spacing]");
+    line!(output, "space.1={}", spacing.space_1);
+    line!(output, "space.2={}", spacing.space_2);
+    line!(output, "space.3={}", spacing.space_3);
+    line!(output, "space.4={}", spacing.space_4);
+    line!(output, "space.5={}", spacing.space_5);
+    line!(output, "space.6={}", spacing.space_6);
+    line!(output, "");
+
+    let radius = theme.radius;
+    line!(output, "[radius]");
+    line!(output, "radius.control={}", radius.control);
+    line!(output, "radius.panel={}", radius.panel);
+    line!(output, "radius.dialog={}", radius.dialog);
+    line!(output, "radius.capsule={}", radius.capsule);
+    line!(output, "");
+
+    line!(output, "[elevation.popover]");
+    canonical_shadow(&mut output, theme.elevation.popover);
+    line!(output, "");
+    line!(output, "[elevation.modal]");
+    canonical_shadow(&mut output, theme.elevation.modal);
+    line!(output, "");
+
+    line!(output, "[motion]");
+    line!(output, "motion.fast_ms={}", theme.motion.fast.as_millis());
+    line!(
+        output,
+        "motion.normal_ms={}",
+        theme.motion.normal.as_millis()
+    );
+    line!(output, "");
+
+    line!(output, "[focus]");
+    line!(output, "focus.color={}", theme.focus.color);
+    line!(output, "focus.width={}", theme.focus.width);
+    line!(output, "focus.offset={}", theme.focus.offset);
+    output
+}
+
+fn canonical_shadow(output: &mut String, shadow: nsn_ui::tokens::Shadow) {
+    writeln!(output, "shadow.offset_x={}", shadow.offset_x)
+        .expect("writing to a String cannot fail");
+    writeln!(output, "shadow.offset_y={}", shadow.offset_y)
+        .expect("writing to a String cannot fail");
+    writeln!(output, "shadow.blur={}", shadow.blur).expect("writing to a String cannot fail");
+    writeln!(output, "shadow.color={}", shadow.color).expect("writing to a String cannot fail");
+}

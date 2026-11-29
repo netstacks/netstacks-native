@@ -1,0 +1,447 @@
+//! Toolkit-neutral design tokens and per-skin value overrides.
+
+use std::fmt;
+use std::time::Duration;
+
+/// An 8-bit-per-channel sRGB colour with an independent alpha channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Color {
+    /// Red channel.
+    pub red: u8,
+    /// Green channel.
+    pub green: u8,
+    /// Blue channel.
+    pub blue: u8,
+    /// Alpha channel, where 255 is opaque.
+    pub alpha: u8,
+}
+
+impl Color {
+    /// Creates an opaque sRGB colour.
+    #[must_use]
+    pub const fn rgb(red: u8, green: u8, blue: u8) -> Self {
+        Self::rgba(red, green, blue, u8::MAX)
+    }
+
+    /// Creates an sRGB colour with alpha.
+    #[must_use]
+    pub const fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> Self {
+        Self {
+            red,
+            green,
+            blue,
+            alpha,
+        }
+    }
+}
+
+impl fmt::Display for Color {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "#{:02x}{:02x}{:02x}",
+            self.red, self.green, self.blue
+        )?;
+        if self.alpha != u8::MAX {
+            write!(formatter, "{:02x}", self.alpha)?;
+        }
+        Ok(())
+    }
+}
+
+/// Background surfaces used by the shared widget set.
+///
+/// Terminal backgrounds are deliberately absent: they belong to the separate
+/// terminal colour themes, not to the UI theme.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BackgroundTokens {
+    /// Window background behind panels.
+    pub app: Color,
+    /// Sidebar, sheet, popover, and modal background.
+    pub panel: Color,
+    /// Flat material background where vibrancy is unavailable.
+    pub panel_tint: Color,
+    /// Windows title-bar and dark GNOME header-bar background.
+    pub chrome: Color,
+    /// Selected rows, capsule segments, and the Windows selection pill.
+    pub selected: Color,
+    /// Hover and inactive-selection background.
+    pub selected_subtle: Color,
+}
+
+/// Foreground colours used by the shared widget set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ForegroundTokens {
+    /// Body text.
+    pub text: Color,
+    /// Secondary text and captions.
+    pub muted: Color,
+    /// Text on `bg.selected`.
+    pub on_selected: Color,
+    /// Text on `bg.chrome`.
+    pub on_chrome: Color,
+}
+
+/// Border colours used by the shared widget set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BorderTokens {
+    /// Decorative panel and field border.
+    pub normal: Color,
+    /// Control border meeting the non-text contrast requirement.
+    pub control: Color,
+}
+
+/// Overlay colours used by the shared widget set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OverlayTokens {
+    /// Scrim behind modals.
+    pub scrim: Color,
+}
+
+/// All colour tokens for one theme.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ColorTokens {
+    /// Background surfaces.
+    pub bg: BackgroundTokens,
+    /// Foreground colours.
+    pub fg: ForegroundTokens,
+    /// Borders.
+    pub border: BorderTokens,
+    /// Primary actions and light-theme links.
+    pub brand: Color,
+    /// Link text.
+    pub link: Color,
+    /// Warning text and paths.
+    pub warning: Color,
+    /// Destructive actions and changed-host-key warnings.
+    pub danger: Color,
+    /// Connected and trusted states.
+    pub success: Color,
+    /// Modal overlays.
+    pub overlay: OverlayTokens,
+}
+
+/// Font stacks and logical-point type sizes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TypographyTokens {
+    /// UI font stack.
+    pub font_ui: &'static str,
+    /// Default monospace font stack; the user can override it.
+    pub font_mono: &'static str,
+    /// Body text size in logical points.
+    pub body: u16,
+    /// Caption text size in logical points.
+    pub caption: u16,
+    /// Title text size in logical points.
+    pub title: u16,
+    /// Title font weight on the CSS/OpenType 1–1000 scale.
+    pub title_weight: u16,
+}
+
+/// The six shared spacing steps, in logical pixels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpacingTokens {
+    /// Spacing step 1.
+    pub space_1: u16,
+    /// Spacing step 2.
+    pub space_2: u16,
+    /// Spacing step 3.
+    pub space_3: u16,
+    /// Spacing step 4.
+    pub space_4: u16,
+    /// Spacing step 5.
+    pub space_5: u16,
+    /// Spacing step 6.
+    pub space_6: u16,
+}
+
+/// Corner radii, in logical pixels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RadiusTokens {
+    /// Controls and rounded list rows.
+    pub control: u16,
+    /// Floating panels and popovers.
+    pub panel: u16,
+    /// Dialogs.
+    pub dialog: u16,
+    /// Capsules and the Windows pill marker.
+    pub capsule: u16,
+}
+
+/// A single drop shadow.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Shadow {
+    /// Horizontal offset in logical pixels.
+    pub offset_x: i16,
+    /// Vertical offset in logical pixels.
+    pub offset_y: i16,
+    /// Blur radius in logical pixels.
+    pub blur: u16,
+    /// Shadow colour, including opacity.
+    pub color: Color,
+}
+
+/// Elevation shadows for transient surfaces.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ElevationTokens {
+    /// Popover shadow.
+    pub popover: Shadow,
+    /// Modal shadow.
+    pub modal: Shadow,
+}
+
+/// Animation durations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MotionTokens {
+    /// Fast transitions.
+    pub fast: Duration,
+    /// Normal transitions.
+    pub normal: Duration,
+}
+
+/// Visible keyboard-focus treatment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FocusTokens {
+    /// Focus-ring colour, selected for contrast on panels and chrome.
+    pub color: Color,
+    /// Ring width in logical pixels.
+    pub width: u16,
+    /// Outward offset in logical pixels.
+    pub offset: u16,
+}
+
+/// A complete set of values for the shared widget set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Theme {
+    /// Colour tokens.
+    pub colors: ColorTokens,
+    /// Typography tokens.
+    pub typography: TypographyTokens,
+    /// Spacing tokens.
+    pub spacing: SpacingTokens,
+    /// Radius tokens.
+    pub radius: RadiusTokens,
+    /// Elevation tokens.
+    pub elevation: ElevationTokens,
+    /// Motion tokens.
+    pub motion: MotionTokens,
+    /// Focus-ring tokens.
+    pub focus: FocusTokens,
+}
+
+impl Theme {
+    /// Creates the light theme with the macOS base values.
+    #[must_use]
+    pub const fn light() -> Self {
+        Self::macos_base(
+            ColorTokens {
+                bg: BackgroundTokens {
+                    app: Color::rgb(0xee, 0xf1, 0xf5),
+                    panel: Color::rgb(0xff, 0xff, 0xff),
+                    panel_tint: Color::rgb(0xf6, 0xf8, 0xfb),
+                    chrome: Color::rgb(0x0f, 0x1b, 0x2d),
+                    selected: Color::rgb(0x1f, 0x5f, 0xbf),
+                    selected_subtle: Color::rgb(0xe4, 0xed, 0xfa),
+                },
+                fg: ForegroundTokens {
+                    text: Color::rgb(0x1b, 0x24, 0x30),
+                    muted: Color::rgb(0x5b, 0x66, 0x75),
+                    on_selected: Color::rgb(0xff, 0xff, 0xff),
+                    on_chrome: Color::rgb(0xe6, 0xed, 0xf3),
+                },
+                border: BorderTokens {
+                    normal: Color::rgb(0xdd, 0xe3, 0xea),
+                    control: Color::rgb(0x7a, 0x88, 0x99),
+                },
+                brand: Color::rgb(0x1f, 0x5f, 0xbf),
+                link: Color::rgb(0x1f, 0x5f, 0xbf),
+                warning: Color::rgb(0xb5, 0x47, 0x08),
+                danger: Color::rgb(0xc6, 0x28, 0x28),
+                success: Color::rgb(0x2e, 0x79, 0x32),
+                overlay: OverlayTokens {
+                    scrim: Color::rgba(0x0f, 0x1b, 0x2d, 102),
+                },
+            },
+            Color::rgb(0x47, 0x76, 0xad),
+        )
+    }
+
+    /// Creates the dark theme with the macOS base values.
+    #[must_use]
+    pub const fn dark() -> Self {
+        Self::macos_base(
+            ColorTokens {
+                bg: BackgroundTokens {
+                    app: Color::rgb(0x0d, 0x11, 0x17),
+                    panel: Color::rgb(0x16, 0x1b, 0x22),
+                    panel_tint: Color::rgb(0x1b, 0x21, 0x29),
+                    chrome: Color::rgb(0x0b, 0x13, 0x20),
+                    selected: Color::rgb(0x5b, 0x4b, 0xd6),
+                    selected_subtle: Color::rgb(0x14, 0x10, 0x27),
+                },
+                fg: ForegroundTokens {
+                    text: Color::rgb(0xe6, 0xed, 0xf3),
+                    muted: Color::rgb(0x8b, 0x94, 0x9e),
+                    on_selected: Color::rgb(0xff, 0xff, 0xff),
+                    on_chrome: Color::rgb(0xe6, 0xed, 0xf3),
+                },
+                border: BorderTokens {
+                    normal: Color::rgb(0x30, 0x36, 0x3d),
+                    control: Color::rgb(0x6e, 0x76, 0x81),
+                },
+                brand: Color::rgb(0x5b, 0x4b, 0xd6),
+                link: Color::rgb(0xa9, 0x9c, 0xff),
+                warning: Color::rgb(0xf0, 0x88, 0x3e),
+                danger: Color::rgb(0xf8, 0x51, 0x49),
+                success: Color::rgb(0x3f, 0xb9, 0x50),
+                overlay: OverlayTokens {
+                    scrim: Color::rgba(0x00, 0x00, 0x00, 140),
+                },
+            },
+            Color::rgb(0xa9, 0x9c, 0xff),
+        )
+    }
+
+    const fn macos_base(colors: ColorTokens, focus_color: Color) -> Self {
+        Self {
+            colors,
+            typography: TypographyTokens {
+                font_ui: "system (SF)",
+                font_mono: "SF Mono → Menlo",
+                body: 13,
+                caption: 11,
+                title: 15,
+                title_weight: 600,
+            },
+            spacing: SpacingTokens {
+                space_1: 4,
+                space_2: 8,
+                space_3: 12,
+                space_4: 16,
+                space_5: 24,
+                space_6: 32,
+            },
+            radius: RadiusTokens {
+                control: 6,
+                panel: 10,
+                dialog: 10,
+                capsule: 999,
+            },
+            elevation: ElevationTokens {
+                popover: shadow(8, 24, 46),
+                modal: shadow(16, 48, 61),
+            },
+            motion: MotionTokens {
+                fast: Duration::from_millis(120),
+                normal: Duration::from_millis(200),
+            },
+            focus: FocusTokens {
+                color: focus_color,
+                width: 2,
+                offset: 2,
+            },
+        }
+    }
+
+    /// Returns this theme with all animation durations set to zero.
+    #[must_use]
+    pub fn with_reduced_motion(mut self) -> Self {
+        self.motion.fast = Duration::ZERO;
+        self.motion.normal = Duration::ZERO;
+        self
+    }
+}
+
+const fn shadow(offset_y: i16, blur: u16, alpha: u8) -> Shadow {
+    Shadow {
+        offset_x: 0,
+        offset_y,
+        blur,
+        color: Color::rgba(0, 0, 0, alpha),
+    }
+}
+
+/// A supported native visual skin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Skin {
+    /// macOS with SF type and a floating sidebar.
+    MacOs,
+    /// Windows 11 with Segoe UI type and title-bar tabs.
+    Windows11,
+    /// GNOME-style Linux with Cantarell type and a header bar.
+    Gnome,
+}
+
+/// Applies one skin's exact value overrides to a light or dark base theme.
+#[must_use]
+pub fn tokens(skin: Skin, theme: Theme) -> Theme {
+    match skin {
+        Skin::MacOs => theme,
+        Skin::Windows11 => Theme {
+            typography: TypographyTokens {
+                font_ui: "system (Segoe UI Variable)",
+                font_mono: "Cascadia Mono → Consolas",
+                body: 14,
+                caption: 12,
+                title: 20,
+                title_weight: 600,
+            },
+            spacing: SpacingTokens {
+                space_1: 4,
+                space_2: 8,
+                space_3: 12,
+                space_4: 16,
+                space_5: 24,
+                space_6: 32,
+            },
+            radius: RadiusTokens {
+                control: 4,
+                panel: 8,
+                dialog: 8,
+                capsule: 999,
+            },
+            elevation: ElevationTokens {
+                popover: shadow(8, 16, 36),
+                modal: shadow(16, 32, 51),
+            },
+            motion: MotionTokens {
+                fast: Duration::from_millis(100),
+                normal: Duration::from_millis(170),
+            },
+            ..theme
+        },
+        Skin::Gnome => Theme {
+            typography: TypographyTokens {
+                font_ui: "system (Cantarell or GTK default)",
+                font_mono: "monospace",
+                body: 14,
+                caption: 12,
+                title: 15,
+                title_weight: 700,
+            },
+            spacing: SpacingTokens {
+                space_1: 6,
+                space_2: 12,
+                space_3: 18,
+                space_4: 24,
+                space_5: 36,
+                space_6: 48,
+            },
+            radius: RadiusTokens {
+                control: 8,
+                panel: 12,
+                dialog: 16,
+                capsule: 999,
+            },
+            elevation: ElevationTokens {
+                popover: shadow(4, 12, 31),
+                modal: shadow(8, 24, 41),
+            },
+            motion: MotionTokens {
+                fast: Duration::from_millis(150),
+                normal: Duration::from_millis(250),
+            },
+            ..theme
+        },
+    }
+}
