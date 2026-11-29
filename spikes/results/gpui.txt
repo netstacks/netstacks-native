@@ -1,0 +1,19 @@
+toolkit=gpui
+date=2026-11-29T16:20:56Z
+host=Linux 6.8.0-151-generic x86_64 cpu=8 rustc=1.95.0
+renderer=Xvfb + Mesa llvmpipe/lavapipe (software)
+binary_bytes=19952384
+binary_mib=19.0
+first_frame_ms_runs=318.4 311.7 317.1 309.8 313.9
+first_frame_ms_median=313.9
+idle_rss_kb_5s=150644
+idle_threads_5s=36
+idle_first_frame_ms=18.3
+idle_rss_kb_first_frame=122068
+cat_ms=4892.2
+cat_frames=100
+cat_mib=100
+rss_kb_after_cat=203308
+table_frames=998
+table_ms=47376.0
+table_avg_frame_ms=47.471

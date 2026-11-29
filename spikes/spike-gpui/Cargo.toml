@@ -1,0 +1,25 @@
+# Own workspace (see spike-egui/Cargo.toml). Same release profile in every spike.
+# GPUI has no usable crates.io release (0.2.2 of 2025-10 lacks AccessKit), so this pins a
+# revision of Zed's main. gpui_platform picks gpui_macos / gpui_windows / gpui_linux by target.
+# This revision needs Rust 1.100 (std::mem::DropGuard): see rust-toolchain.toml.
+[package]
+name = "spike-gpui"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+spike-common = { path = "../spike-common" }
+gpui = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", features = ["font-kit", "wayland", "x11"] }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+debug = false

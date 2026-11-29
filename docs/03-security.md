@@ -1,0 +1,144 @@
+# 03. Security
+
+> Status: draft 2026-11-29. Covers the vault, secrets in memory and logs, the AI sanitizer and host keys. Enterprise authentication is in `docs/04-enterprise-client.md` §3.
+
+## 1. Threat model in one paragraph
+
+The laptop is the user's. The attacker is another process running as the same user after the vault is locked, a thief with the disk, a device whose output is hostile (escape sequences, prompts), a model provider that must not see credentials, and a network peer impersonating a device or a controller. We do not defend an unlocked vault against same-user code; we do make sure nothing secret is at rest unencrypted, nothing secret is written to logs or clipboard history, and no command runs on a device unless the user pressed Enter.
+
+## 2. The vault
+
+### 2.1 Primitives
+
+Same baseline as the controller (spec 04 §1): Argon2id, XChaCha20-Poly1305, HKDF-SHA256, 32-byte keys, OS CSPRNG. Crates: `argon2` 0.6, `chacha20poly1305` 0.11, `hkdf`, `sha2`, `zeroize`, `secrecy`.
+
+### 2.2 Key hierarchy
+
+```
+master password ──Argon2id(m=128 MiB, t=3, p=1, salt 16 B)──▶ KEK_pw
+"remember on this device" ─▶ random 32 B device key in the OS keychain ─▶ KEK_dev
+                                             │
+vault data key VDK (random 32 B) ◀── unwrapped by KEK_pw or KEK_dev (XChaCha, AAD "vdk-wrap/v1")
+                                             │
+per-record key = HKDF-SHA256(VDK, info = kind || record_id)  ─▶ XChaCha20-Poly1305 per value
+```
+
+- `KEK_pw` is derived from the master password with stored parameters. Parameters are stored with the envelope so they can be raised later; unlock re-wraps when they differ (spec 04 §1 does the same for password hashes).
+- `VDK` never leaves the process and is zeroized on lock. Changing the master password re-wraps the VDK only; records are not rewritten. Rotating the VDK (settings → "Re-encrypt vault") rewrites every record in one transaction.
+- `KEK_dev` exists only when the user turns on **Remember on this device**. It is 32 random bytes stored in the OS keychain through the `keyring-core` store crates (macOS Keychain, Windows Credential Manager, Linux Secret Service). The keychain holds a key, never the password, so a same-user read of the keychain item yields nothing useful without the vault file, and the vault file yields nothing without the keychain. Biometric gating of that item is v2 (needs platform code).
+- Per-record keys bind the ciphertext to its record: AAD is `kind || record_id || revision`. Moving a blob to another row fails authentication.
+
+### 2.3 Envelope
+
+Stored in `store.db`, table `vault_records(id, kind, revision, envelope BLOB)` and one row of `vault_meta`:
+
+```
+vault_meta.envelope (CBOR, versioned):
+  { v: 1, kdf: {alg: "argon2id", m_kib, t, p, salt}, wraps: [ {by: "password", nonce, ct}, {by: "device", keychain_id, nonce, ct} ], check: {nonce, ct} }
+vault_records.envelope (binary):
+  u8 version=1 | u8 alg=1 (xchacha20poly1305) | [u8;24] nonce | ciphertext || tag
+```
+
+`check` is the constant `netstacks-native vault v1` encrypted under the VDK; a wrong password fails there before any record is touched. Record kinds: `credential-profile`, `session-override`, `ssh-key` (imported private keys, OpenSSH format, passphrase stripped on import or kept encrypted as the user chooses), `api-key`, `mapped-key`, `controller-profile-secret` (nothing today; reserved for a remembered controller password if the owner ever wants it; default is never).
+
+### 2.4 Lifecycle
+
+- **Create:** 12 characters minimum (same as the controller), checked against the embedded common-password list the controller uses (same SecLists derivation), no composition rules.
+- **Unlock:** password, or the device key when remembered. Five failures start a 60 s cooldown; the cooldown doubles up to 15 minutes. Argon2 runs on the blocking pool; the UI shows progress.
+- **Lock:** on idle (default 15 min, configurable), on OS sleep where the toolkit reports it, on explicit lock, and on sign-out of the last controller profile when the user chose that. Lock zeroizes the VDK and every cached `Secret`.
+- **Wipe:** typed confirmation, deletes `vault_meta` and all records and the keychain item.
+- **Linux without a Secret Service:** "Remember on this device" is unavailable and says why; everything else works.
+
+### 2.5 Backups and seeds
+
+Two exports, as today: a full backup (`VACUUM INTO`, envelopes stay encrypted, the keychain key is not included, so a restore needs the master password) and a shareable seed (every `vault_records` row and `vault_meta` removed, host keys kept, settings kept). Import stages the file and swaps it at next start after a timestamped backup.
+
+### 2.6 Migration from the old vault
+
+The old format (verified from `netstacks-credential-vault` 0.1.0): no file, blobs in `netstacks.db`; each blob is `salt[32] || nonce[12] || AES-256-GCM(ciphertext || tag[16])`, key = Argon2id(default params: m=19456 KiB, t=2, p=1, 32-byte output) over the raw password bytes with that blob's salt; no AAD; one global salt in practice; `vault_config.verification_data` decrypts to `COCKPIT_VAULT_OK`. Secret tables: `credentials(session_id, encrypted_data)` and `profile_credentials(profile_id, encrypted_data)` holding JSON `{password, key_passphrase, snmp_communities}`, `api_keys(key_type, encrypted_data)` raw strings, `mapped_keys.command_encrypted`, `cert_auth_state.private_key_encrypted`.
+
+The importer (first run, or Settings → Import from NetStacks Terminal) reads the old database read-only from its known locations (Linux `~/.local/share/netstacks/`, macOS `~/Library/Application Support/netstacks/`, Windows `%LOCALAPPDATA%\netstacks\`), asks for the old master password, verifies against `vault_config`, decrypts each blob with `aes-gcm` 0.11 and `argon2` 0.6 (the old parameters are stated explicitly, not defaults), and writes the records into the new vault under the new key hierarchy. Sessions, folders, profiles, jump hosts, tunnels, highlight rules, snippets, custom terminal themes and settings are copied from the old tables. The old database is left untouched; the user deletes it. Key files referenced by path are imported into `ssh-key` records when the file exists, else the path reference is kept. `~/.ssh/known_hosts` entries the old app wrote (`host:port key` lines) can be imported into the host-key store; the file is never written.
+
+## 3. Secrets in memory and logs
+
+- Every secret is a `Secret<T>` (`secrecy`) with `Zeroize`. `Debug` and `Display` print `[REDACTED]`. Serialization of a `Secret` is a compile error except through the vault's encryptor.
+- Secrets never cross to the UI thread except user input travelling runtime-ward. Password fields hold `Secret<String>` and clear on close.
+- The sanitizer's credentials-only mode scrubs clipboard history and session logs before storage, as the old app did for clips. Recording files are written as asciicast with the same scrub applied to the input stream (passwords typed at prompts are never recorded: the terminal's echo-off state suppresses input recording).
+- Logging: `tracing` to a rotating file, `info` by default. Spans carry ids, never values: session id, endpoint, correlation id. A `tracing` layer rejects any field whose name matches `password|secret|token|key|passphrase|cookie|authorization` at compile time through a typed `LogField` newtype rather than a runtime filter. Controller tokens and cookies live only inside the HTTP client's memory.
+- No telemetry.
+- Canary test (same idea as spec 04 §11): unique markers injected into a password, a key passphrase, an API key and device output must not appear in logs, clips, recordings, the vault file in plaintext, or the on-disk SQLite pages (checked by scanning the files after a run).
+
+## 4. The AI assistant and its sanitizer
+
+### 4.1 Boundary
+
+The assistant **proposes**. Its output is text and, when it suggests a command, a typed `Proposal { command, read_only: bool, rationale }` rendered as a chip in the popover. Choosing a chip places the command in the terminal's input line; nothing is sent until the user presses Enter in the terminal. There is no tool-use path that executes anything: no shell, no file writes, no email, no subagents, no scheduled runs. The old app's "never execute destructive commands" rule was a prompt sentence; here it is the absence of an execution path.
+
+### 4.2 What the model sees
+
+Context is assembled by `nsn-ai::context` from: the last N visible lines of the focused terminal (user-set, default 200), the device's CLI flavour, the engineer profile and knowledge pack, and the conversation. Every string passes through the sanitizer before it leaves the process, including the user's own message and any structured field. The popover shows the sanitizer status: rules on, counts of redactions in the last request, and a **Preview what the assistant sees** action that shows the exact sanitized payload.
+
+### 4.3 Rules
+
+Mandatory, always on, order preserved from the old implementation (all case-insensitive; `${1}[REDACTED]` keeps the prefix):
+
+1. `(enable\s+(?:secret|password)\s+(?:\d\s+)?)\S+` (extended: the type digit is optional, which the old rule missed)
+2. `(password\s+[07]\s+)\S+`
+3. `(username\s+\S+\s+(?:secret|password)\s+(?:\d\s+)?)\S+` (new)
+4. `(snmp-server\s+community\s+)\S+`
+5. `((?:auth|priv)\s+(?:md5|sha|sha-?\d*|des|aes|aes128|aes192|aes256)\s+)\S+`
+6. `((?:tacacs|radius)(?:-server)?\s+.*?key\s+(?:\d\s+)?)\S+`
+7. `(key-string\s+(?:\d\s+)?)\S+` (new: IOS key chains)
+8. `((?:ip\s+ospf|isis|neighbor\s+\S+)\s+(?:authentication-key|message-digest-key\s+\d+\s+md5|password)\s+(?:\d\s+)?)\S+` (new: routing protocol keys)
+9. Juniper `(secret\s+")(\$9\$[^"]+)`, `(encrypted-password\s+")([^"]+)`, `(authentication-key\s+")([^"]+)` (new)
+10. Arista `(secret\s+(?:sha512|0|5|7)\s+)\S+`
+11. Palo Alto `<password>…</password>`, `<key>…</key>`
+12. PEM private key and certificate blocks → `[PRIVATE-KEY-REDACTED]`, `[CERTIFICATE-REDACTED]`
+13. `((?:api[_-]?key|api[_-]?token|bearer|access[_-]?token|auth[_-]?token)\s*[=:]\s*)['"]?[A-Za-z0-9_\-/.]{20,}['"]?`
+14. `AKIA[0-9A-Z]{16}` → `[AWS-KEY-REDACTED]`; `(aws_secret_access_key\s*[=:]\s*)\S+`
+15. `((?:password|passwd|pass|pwd)\s*[=:]\s*)\S+`; `((?:secret|shared[_-]?key|pre[_-]?shared[_-]?key)\s*[=:]\s*)\S+`
+16. **Known-secret match (new):** every secret the vault has resolved for the open sessions (passwords, communities, passphrases) is matched byte-for-byte and replaced, the way the controller's SSH adapter refuses opened secrets in requests (D-069). This catches a password echoed by a misconfigured device regardless of pattern.
+
+Optional, off by default, per user: IPv4 and IPv6 addresses, MAC addresses, hostnames (including prompt hostnames and the open sessions' names), usernames, custom patterns. The **allowlist** applies only to optional rules; the old behaviour, where an allowlist entry could defeat a mandatory rule, is removed.
+
+A rule that fails to compile is a unit-test failure, not a runtime log line. The rule set is a versioned table in `nsn-ai`, and the popover shows its version.
+
+### 4.4 Read-only classification
+
+A proposed command is labelled read-only when its first token is one of `show`, `display`, `get`, `list`, `ping`, `traceroute`, `trace`, `monitor` and none of the deny patterns match (configuration modes, `write`, `copy`, `reload`, `clear`, `no`, `delete`, `set`, `commit`, `rollback`, pipes to shells, redirections, newlines). Anything else is labelled **changes device state**, with an orange chip. The label is advice; Enter is still the user's.
+
+## 5. Host keys
+
+### 5.1 Store
+
+Table `host_keys(endpoint_host, endpoint_port, key_type, public_key, fingerprint_sha256, first_seen, last_seen, source)`. Several keys per endpoint, as OpenSSH allows and as the controller keeps up to 64 per endpoint. `source` is `first-use`, `pinned`, `imported`, or `controller`. Lookups are by `(host, port)` with the host as typed, lower-cased; an IP literal and a name are different endpoints. The user's `~/.ssh/known_hosts` is never written; import is one-way and keeps the hashed entries out (they cannot be matched without the salt per host, and the old app never wrote hashed lines).
+
+### 5.2 Decision
+
+`HostKeyStore::decide(endpoint, presented)` returns `Known` when the key type and bytes match a stored record, `Prompt(Unknown)` when the endpoint has no key of that type, and `Prompt(Changed{old, new})` when it has a different key of the same type. The handshake blocks on the answer for up to 120 s. Per-session **trust first use** is not a setting; every unknown key prompts (the controller's `trustHostKeysOnFirstUse` org setting is the controller's business for its own connections).
+
+### 5.3 The modal
+
+- Title **Unknown host key** or **Host key changed**. Body: endpoint, key type, SHA256 fingerprint and randomart. Buttons: **Cancel** (focused) and **Trust and connect**. No default button: Enter activates only the focused button, so an Enter typed into the terminal a moment too late cancels. Escape cancels. Focus is trapped; the window behind is inert and dimmed.
+- **Host key changed** is red, shows old and new fingerprints side by side, and its trust button is enabled only after the user types the first four characters of the new fingerprint. There is no "always accept" and no bypass flag anywhere in the code.
+- Jump chains prompt per hop, in order, each in its own modal.
+
+### 5.4 Enterprise
+
+For brokered sessions the controller verifies host keys against its org store (spec 02 §5); the client shows the controller's decision and, when the controller reports `host-key.unknown`, offers **Pin on controller** through `POST /api/v1/host-keys` only to users with `discovery.write`. The client's own store is used for personal sessions only.
+
+## 6. Controller trust
+
+A controller profile stores the URL and, when the certificate is not chain-valid, the user's explicit pin of its SHA-256 fingerprint after a modal that shows subject, SANs, validity and fingerprint. A changed pinned certificate refuses to connect with a red error and a **Review certificate** action; there is no "continue anyway". `http://` is refused, not upgraded silently. Details of session and token handling are in `docs/04` §3.
+
+## 7. Device output as input
+
+The terminal model is the only interpreter of device bytes. OSC 52 (clipboard write) is off unless the session enables it. OSC 8 links open only on an explicit modifier-click and show the URL first. Title changes (OSC 0/2) are shown in the tab but never used as a file name. Paste of two or more lines opens the paste-hygiene modal. Bracketed paste is on where the device supports it. The Guard predicate inspects only the line about to be sent, never executes anything itself.
+
+## 8. Verification list
+
+- Vault: wrong password fails at `check`; AAD mismatch fails; nonce uniqueness over 10⁶ writes; lock zeroizes (heap scan in a debug harness); device-key path requires both the keychain item and the file; importer round-trips a fixture old database with every secret table populated.
+- Logs and clips: canary test in §3.
+- Sanitizer: a corpus of device configurations per family (IOS, IOS XR, Junos, EOS, PAN-OS) with every secret form marked; zero misses on the corpus is a merge gate; known-secret match proven with an echoed password.
+- Host keys: Enter on a freshly opened modal cancels; changed key cannot be trusted without the typed prefix; `known_hosts` file hash is unchanged after a full import and a session.
+- Assistant: no code path from a model response to the connection input other than the user's Enter (an architecture test asserts the `Assistant` trait has no access to `TerminalHandle::input`).

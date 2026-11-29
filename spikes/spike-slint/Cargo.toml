@@ -1,0 +1,24 @@
+# Own workspace (see spike-egui/Cargo.toml). Same release profile in every spike.
+[package]
+name = "spike-slint"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+spike-common = { path = "../spike-common" }
+slint = "=1.19.1"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+debug = false

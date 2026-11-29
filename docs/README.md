@@ -1,0 +1,14 @@
+# Design documents
+
+| Document | What it decides |
+|---|---|
+| [00 Feature inventory](00-feature-inventory.md) | Every feature of netstacks-terminal 0.3.7 mapped to keep, change or drop, standalone and enterprise |
+| [01 Architecture](01-architecture.md) | Crates, the `Backend` trait, data flow, threading, errors, state, process model, packaging and updates |
+| [02 Toolkit decision](02-toolkit-decision.md) | GPUI, with measured spikes against egui and Slint, the criteria each fails without platform code, and the M0 VoiceOver gate |
+| [03 Security](03-security.md) | Vault scheme and migration, secrets in memory and logs, the AI sanitizer, host keys, controller trust |
+| [04 Enterprise client](04-enterprise-client.md) | API usage per feature against `/api/v1`, the T-02 authentication design, brokered sessions, the controller gaps |
+| [05 Plan](05-plan.md) | Milestones M0 to M6, budgets, the v2 list of everything deferred by the no-platform-code rule |
+| [06 UI](06-ui.md) | Shared tokens (light and dark), the three platform skins, modal and popover patterns |
+| [07 ADR and decision proposals](07-adr-proposals.md) | ADR-0015 draft and the decision, work-item, risk and open-question rows for the controller's register |
+
+Spikes and their measurements live in `../spikes/` (`README.md` there explains how to run them on a laptop).

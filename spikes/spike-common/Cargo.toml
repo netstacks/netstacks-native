@@ -1,0 +1,12 @@
+[package]
+name = "spike-common"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Shared terminal model, data generators and probes for the toolkit spikes"
+
+[dependencies]
+alacritty_terminal = { version = "0.26", default-features = false }
+
+[workspace]

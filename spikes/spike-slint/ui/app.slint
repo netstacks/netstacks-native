@@ -1,0 +1,252 @@
+import { Button, ListView } from "std-widgets.slint";
+
+export struct Run { col: int, text: string, fg: color, bg: color, bold: bool }
+export struct TermLine { runs: [Run] }
+export struct RowData { id: string, hostname: string, address: string, site: string, platform: string, state: string }
+
+component Tab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback activated();
+    width: 110px;
+    background: active ? #1f5fbf : #1b2430;
+    border-radius: 4px;
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: active;
+    accessible-action-default => { activated(); }
+    Text { text: label; color: white; font-size: 13px; }
+    TouchArea { clicked => { activated(); } }
+}
+
+component Cell inherits Text {
+    in property <length> w;
+    min-width: w; max-width: w;
+    color: #e6edf3; font-size: 13px; vertical-alignment: center; overflow: elide;
+}
+
+export component AppWindow inherits Window {
+    title: "NetStacks spike: slint";
+    width: 1200px;
+    height: 800px;
+    background: #0d1117;
+
+    in-out property <int> current-tab: 0;
+    in property <[TermLine]> lines;
+    in property <[RowData]> rows;
+    in property <string> status;
+    in property <int> cursor-col: -1;
+    in property <int> cursor-line: -1;
+    in-out property <bool> modal-open: false;
+    in-out property <int> selected-row: 0;
+    in-out property <length> table-y: 0;
+    out property <length> cell-w: probe.preferred-width / 40;
+    out property <length> cell-h: probe.preferred-height;
+    // Layout geometry derived from the window size (top bar 44, status 24, table header 28).
+    out property <length> grid-w: root.width;
+    out property <length> grid-h: root.height - 44px - 24px;
+    out property <length> table-h: root.height - 44px - 28px - 24px;
+
+    callback scrolled(int);
+    callback terminal-key();
+    callback host-key-result(bool);
+
+    function close-modal(trusted: bool) {
+        root.modal-open = false;
+        root.host-key-result(trusted);
+        root-fs.focus();
+    }
+    function select(i: int) {
+        root.selected-row = max(0, min(9999, i));
+        if (root.selected-row * 28px < -root.table-y) {
+            root.table-y = -root.selected-row * 28px;
+        } else if ((root.selected-row + 1) * 28px > -root.table-y + root.table-h) {
+            root.table-y = -((root.selected-row + 1) * 28px - root.table-h);
+        }
+    }
+
+    // Hidden probe: one "M" in the grid font gives the cell size.
+    probe := Text { text: "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM"; font-family: "DejaVu Sans Mono"; font-size: 13px; opacity: 0; x: -100px; }
+
+    root-fs := FocusScope {
+        key-pressed(event) => {
+            if (root.modal-open) { return reject; }
+            if (event.modifiers.control && event.text == "1") { root.current-tab = 0; return accept; }
+            if (event.modifiers.control && event.text == "2") { root.current-tab = 1; return accept; }
+            if (root.current-tab == 1) {
+                if (event.text == Key.UpArrow) { root.select(root.selected-row - 1); return accept; }
+                if (event.text == Key.DownArrow) { root.select(root.selected-row + 1); return accept; }
+            } else {
+                root.terminal-key();
+            }
+            return accept;
+        }
+
+        VerticalLayout {
+            // Top bar
+            Rectangle {
+                height: 44px;
+                background: #131a22;
+                accessible-role: tab-list;
+                accessible-label: "Views";
+                HorizontalLayout {
+                    padding: 6px; spacing: 6px;
+                    Tab { label: "Terminal"; active: root.current-tab == 0; activated => { root.current-tab = 0; } }
+                    Tab { label: "Table"; active: root.current-tab == 1; activated => { root.current-tab = 1; } }
+                    Rectangle { }
+                    Button {
+                        text: "Unknown host key…";
+                        clicked => { root.modal-open = true; }
+                    }
+                }
+            }
+
+            // Content
+            Rectangle {
+                if root.current-tab == 0 : Rectangle {
+                    accessible-role: tab-panel;
+                    accessible-label: "Terminal";
+                    VerticalLayout {
+                        grid-area := Rectangle {
+                            clip: true;
+                            background: #0d1117;
+                            VerticalLayout {
+                                alignment: start;
+                                for line in root.lines : Rectangle {
+                                    height: root.cell-h;
+                                    for run in line.runs : Rectangle {
+                                        x: run.col * root.cell-w;
+                                        width: run.text.character-count * root.cell-w;
+                                        height: root.cell-h;
+                                        background: run.bg;
+                                        Text {
+                                            text: run.text;
+                                            color: run.fg;
+                                            font-family: "DejaVu Sans Mono";
+                                            font-size: 13px;
+                                            font-weight: run.bold ? 700 : 400;
+                                        }
+                                    }
+                                }
+                            }
+                            if root.cursor-col >= 0 : Rectangle {
+                                x: root.cursor-col * root.cell-w;
+                                y: root.cursor-line * root.cell-h;
+                                width: root.cell-w;
+                                height: root.cell-h;
+                                background: #e6edf3;
+                                opacity: 0.8;
+                            }
+                            TouchArea {
+                                scroll-event(e) => {
+                                    if (e.delta-y > 0) { root.scrolled(3); } else if (e.delta-y < 0) { root.scrolled(-3); }
+                                    return accept;
+                                }
+                            }
+                        }
+                        Rectangle {
+                            height: 24px;
+                            background: #131a22;
+                            Text {
+                                x: 8px;
+                                text: root.status;
+                                color: #e6edf3; font-size: 13px;
+                                accessible-role: text;
+                            }
+                        }
+                    }
+                }
+                if root.current-tab == 1 : Rectangle {
+                    accessible-role: tab-panel;
+                    accessible-label: "Table";
+                    VerticalLayout {
+                        Rectangle {
+                            height: 28px;
+                            background: #1b2430;
+                            HorizontalLayout {
+                                padding-left: 8px; alignment: start;
+                                for h[i] in ["ID", "Hostname", "Address", "Site", "Platform", "State"] : Cell { text: h; font-weight: 700; w: [70px, 220px, 180px, 120px, 200px, 140px][i]; }
+                            }
+                        }
+                        tbl := ListView {
+                            content-y <=> root.table-y;
+                            accessible-role: table;
+                            accessible-label: "Devices, 10000 rows";
+                            for row[i] in root.rows : Rectangle {
+                                height: 28px;
+                                background: i == root.selected-row ? #1f5fbf : (mod(i, 2) == 0 ? #0d1117 : #111820);
+                                accessible-role: list-item;
+                                accessible-label: row.hostname + ", " + row.address + ", " + row.site + ", " + row.platform + ", " + row.state;
+                                accessible-item-index: i;
+                                accessible-item-count: 10000;
+                                accessible-item-selectable: true;
+                                accessible-item-selected: i == root.selected-row;
+                                accessible-action-default => { root.selected-row = i; }
+                                HorizontalLayout {
+                                    padding-left: 8px; alignment: start;
+                                    Cell { text: row.id; w: 70px; }
+                                    Cell { text: row.hostname; w: 220px; }
+                                    Cell { text: row.address; w: 180px; }
+                                    Cell { text: row.site; w: 120px; }
+                                    Cell { text: row.platform; w: 200px; }
+                                    Cell { text: row.state; w: 140px; }
+                                }
+                                TouchArea { clicked => { root.selected-row = i; } }
+                            }
+                        }
+                        Rectangle {
+                            height: 24px;
+                            background: #131a22;
+                            Text { x: 8px; text: root.status; color: #e6edf3; font-size: 13px; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal: full-window dimming overlay that swallows pointer events.
+    if root.modal-open : Rectangle {
+        background: #000000b0;
+        TouchArea { }
+        modal-fs := FocusScope {
+            init => { cancel-btn.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.close-modal(false); return accept; }
+                if (event.text == Key.Tab) {
+                    if (cancel-btn.has-focus) { trust-btn.focus(); } else { cancel-btn.focus(); }
+                    return accept;
+                }
+                if (event.text == Key.Backtab) {
+                    if (trust-btn.has-focus) { cancel-btn.focus(); } else { trust-btn.focus(); }
+                    return accept;
+                }
+                return reject;
+            }
+            Rectangle {
+                width: 480px; height: 220px;
+                background: #1b2430;
+                border-radius: 8px;
+                border-width: 1px; border-color: #5b6675;
+                accessible-role: groupbox; // Slint has no "dialog" role
+                accessible-label: "Unknown host key";
+                accessible-description: "core-rtr-01.example.net:22 ssh-ed25519 SHA256:u9k0z7fQyNq2lJp6Yw1dQ4bVxH0eRgT3sKm8nZaPcLw. This host has not been seen before.";
+                VerticalLayout {
+                    padding: 20px; spacing: 8px;
+                    Text { text: "Unknown host key"; color: white; font-size: 18px; font-weight: 700; }
+                    Text { text: "Host: core-rtr-01.example.net:22"; color: #e6edf3; font-size: 13px; }
+                    Text { text: "Key type: ssh-ed25519"; color: #e6edf3; font-size: 13px; }
+                    Text { text: "Fingerprint: SHA256:u9k0z7fQyNq2lJp6Yw1dQ4bVxH0eRgT3sKm8nZaPcLw"; color: #e6edf3; font-size: 13px; wrap: word-wrap; }
+                    Text { text: "This host has not been seen before."; color: #e8b33c; font-size: 13px; }
+                    Rectangle { }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        cancel-btn := Button { text: "Cancel"; clicked => { root.close-modal(false); } }
+                        trust-btn := Button { text: "Trust and connect"; clicked => { root.close-modal(true); } }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,214 @@
+# 01. Architecture
+
+> Status: draft 2026-11-29. Decisions here are made with the evidence in `docs/02-toolkit-decision.md` (toolkit) and the crate research summarised in §6. Where a call had a sensible default it was made and the reason recorded.
+
+## 1. Shape
+
+One native binary, one process. The UI runs on the toolkit's main thread. Everything else (SSH, Telnet, serial, SFTP, SQLite, the vault, HTTP and WebSocket clients, the AI providers) runs on a tokio runtime inside the same process and talks to the UI through channels. There is no sidecar, no IPC socket, no loopback server and no webview.
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│ main thread: toolkit event loop, nsn-ui (widgets, skins, tokens) │
+│   owns: windows, tabs, popovers, modals, TerminalView, TableView │
+│   reads: per-session TerminalModel snapshots (short lock)        │
+└───────────────┬───────────────────────────────▲─────────────────┘
+                │ commands (mpsc)                │ events (broadcast) + repaint wake
+┌───────────────▼───────────────────────────────┴─────────────────┐
+│ tokio runtime (multi-thread) + blocking pool                     │
+│   AppCore: Vec<Arc<dyn Backend>>, vault, store, settings         │
+│   Local backend:   russh, telnet, serial, sftp, rusqlite, vault  │
+│   Controller backend(s): reqwest (rustls) + tokio-tungstenite    │
+│   per session: a task group (connection, terminal feed, recorder)│
+└──────────────────────────────────────────────────────────────────┘
+```
+
+Both modes are backends behind one trait (§3). The UI never knows which backend a tab belongs to; it asks the backend for its capabilities and shows only what is served.
+
+## 2. Crates
+
+Workspace `netstacks-native/` (Rust 1.95, edition 2024, `#![forbid(unsafe_code)]` in every crate, `publish = false`). The prefix `nsn-` (NetStacks native) keeps names short and distinct from the controller's `netstacks-*` crates, which this workspace also depends on.
+
+| Crate | Kind | Holds | Depends on (ours) |
+|---|---|---|---|
+| `netstacks-native` | bin | `main`, runtime start-up, window bootstrap, update check | everything |
+| `nsn-core` | lib | Domain types shared by UI and backends: `SavedSession`, `ConnectTarget`, `CredentialRef`, `HostKeyRecord`, `Capabilities`, `TermSize`, typed errors (§7), `Secret<T>` wrappers | — |
+| `nsn-backend` | lib | `trait Backend` and its sub-traits (§3), `BackendEvent`, `TerminalHandle`, `SftpHandle` | `nsn-core` |
+| `nsn-term` | lib | Terminal model on `alacritty_terminal`: feed, resize, selection, search, mouse-mode reporting, damage, highlight rules, OSC 52 policy | `nsn-core` |
+| `nsn-ssh` | lib | russh client: auth chain, host-key verification hook, jump chains, keepalive, forwards, agent client and forwarding, SFTP (`russh-sftp`) | `nsn-core` |
+| `nsn-telnet` | lib | Telnet negotiator (ECHO, SGA, TTYPE, NAWS, BINARY) on tokio streams | `nsn-core` |
+| `nsn-serial` | lib | Serial sessions on `serialport`, port enumeration, blocking I/O on dedicated threads | `nsn-core` |
+| `nsn-vault` | lib | Vault format, key hierarchy, keychain integration, old-format importer (`docs/03` §2) | `nsn-core` |
+| `nsn-store` | lib | SQLite (`rusqlite`, bundled) schema, versioned migrations, repositories for sessions, profiles, host keys, settings, clips, recordings | `nsn-core` |
+| `nsn-ai` | lib | Provider clients (Anthropic, OpenAI-compatible, Ollama), the sanitizer, the read-only classifier, conversation storage adapters | `nsn-core` |
+| `nsn-backend-local` | lib | `impl Backend` for standalone: composes store, vault, ssh, telnet, serial, term, ai | all of the above |
+| `nsn-backend-controller` | lib | `impl Backend` for enterprise: HTTPS client, WebSocket streams, profiles, token minting, capability mapping | `nsn-core`, `nsn-backend`, `netstacks-contracts` |
+| `nsn-ui` | lib | Widget set on GPUI (`docs/02`), theme tokens, the three skins, views (terminal, table, topology), modals and popovers, keymaps. The only crate that imports the toolkit | `nsn-core`, `nsn-backend`, `nsn-term` |
+| `nsn-update` | lib | Signed-manifest update check, download, verification, apply (§9) | `nsn-core` |
+
+External contract types come from the controller repository: `netstacks-contracts = { git = "https://github.com/netstacks/netstacks-enterprise", package = "netstacks-contracts", rev = "<pinned>" }`. That crate depends only on `serde` and is generated from `contracts/openapi.json`; the native client never hand-writes an API shape. The pin is bumped deliberately, with the controller's changelog, and `cargo xtask contracts` on their side plus our consumer contract tests (T-03) keep the two in step.
+
+Lints: `unsafe_code = "forbid"`, `dead_code = "deny"`, `unused = "deny"`, `clippy::all` and `clippy::pedantic` as warnings promoted to errors in CI, `missing_docs` on the library crates. No `todo!`, `unimplemented!` or `#[allow(dead_code)]` is merged.
+
+## 3. The Backend trait
+
+The trait is a facade of capability-gated sub-services. A backend returns the sub-services it serves; `None` means the feature is hidden in the UI for tabs of that backend. Nothing is stubbed.
+
+```rust
+// nsn-backend/src/lib.rs (sketch; async_trait for dyn-compatibility, no unsafe)
+#[async_trait]
+pub trait Backend: Send + Sync {
+    /// Stable identity shown on tabs and in the sidebar.
+    fn identity(&self) -> BackendIdentity;            // Local | Controller { profile_id, org, url }
+    /// What this backend serves right now (re-read on sign-in and on capability change).
+    fn capabilities(&self) -> Capabilities;
+
+    fn sessions(&self) -> &dyn SessionCatalog;        // saved sessions, folders, recents
+    fn credentials(&self) -> &dyn CredentialSource;   // profiles by reference; never secrets to the UI
+    fn host_keys(&self) -> &dyn HostKeyStore;         // list, pin, unpin, decision channel
+    fn terminals(&self) -> &dyn TerminalService;      // open interactive sessions
+    fn files(&self) -> Option<&dyn FileService>;      // SFTP; None when not served
+    fn topology(&self) -> Option<&dyn TopologyService>;
+    fn assistant(&self) -> Option<&dyn Assistant>;    // AI with sanitizer status
+    fn recordings(&self) -> Option<&dyn RecordingStore>;
+
+    /// Backend-wide events: capability changes, sign-out, expiry, reachability.
+    fn events(&self) -> broadcast::Receiver<BackendEvent>;
+}
+
+#[async_trait]
+pub trait TerminalService: Send + Sync {
+    async fn open(&self, target: ConnectTarget, size: TermSize) -> Result<TerminalHandle, ConnectError>;
+}
+
+/// The live end of one interactive session. Owned by the tab; dropping it closes the session.
+pub struct TerminalHandle {
+    pub id: SessionId,
+    pub input: mpsc::Sender<TermInput>,        // bytes, resize, signal
+    pub model: Arc<FairMutex<TerminalModel>>,  // fed by the session task, rendered by the UI
+    pub events: broadcast::Receiver<SessionEvent>, // Connected, Prompt(..), Guarded(..), Closed(reason)
+}
+```
+
+`Capabilities` is a typed set (`bitflags` over a closed enum): `Sftp`, `Tunnels`, `Serial`, `LocalShell`, `Recordings`, `Share`, `Bulk`, `Assistant`, `TopologyEdit`, `TopologyLive`, `HostKeyPin`, `CredentialReveal`. The Local backend derives its set from what is compiled and configured (serial needs a port, the assistant needs a provider key). The Controller backend derives its set from `GET /api/v1/capabilities` (gap G-00 in `docs/04`) intersected with the session's permissions. The UI composes toolbars and menus from the capability set of the focused tab's backend. Menu items of absent capabilities are not shown, not disabled.
+
+The Local backend is always present. In enterprise mode the user has both: personal sessions through Local and controller devices through one or more Controller backends. A tab is tagged with its backend identity; the sidebar groups by backend.
+
+### 3.1 What the UI may hold
+
+The UI holds references (`CredentialRef`, `SessionId`, `HostKeyFingerprint`), never secrets. `CredentialSource::resolve` is called by the session task inside the runtime; the resolved `Secret<String>` never crosses to the UI thread. The one exception is user input (a password typed into a prompt), which travels UI → runtime as `Secret<String>` and is zeroized after use.
+
+## 4. Data flow
+
+**Opening a session.** The UI sends `Command::Open(target)` to `AppCore`. The core picks the backend by the target's identity, calls `terminals().open()`, and the backend spawns a session task group:
+
+1. Connect (TCP, serial open, or WebSocket to the controller).
+2. For SSH: host-key check through `HostKeyStore::decide(endpoint, presented_key)`, which returns `Known`, or `Prompt(rx)` after publishing `SessionEvent::Prompt(HostKeyPrompt)`; the UI opens the modal and answers on the channel; the handshake waits up to 120 s then fails with `ConnectError::HostKeyUnanswered`.
+3. Authenticate (credential resolution inside the task).
+4. Request a PTY of the tab's size; start the feed loop: connection bytes → `TerminalModel::feed` under the `FairMutex`, then `wake_ui()` if the model reports damage. Input from the UI → connection. Resize → connection and model.
+5. Recorder and session log tasks subscribe to the same byte stream.
+
+**Rendering.** The UI's `TerminalView` takes the lock, reads `renderable_content()` (runs per visible line, cursor, selection), releases, draws. Lock hold time is bounded by the viewport size, not by output volume. A 100 MB `cat` is fed in chunks between frames; the model's damage tracking coalesces repaints to the frame rate.
+
+**Controller data.** `nsn-backend-controller` holds a per-profile `reqwest::Client` (rustls, in-memory cookie store, the pinned certificate), and maps each service call to an operation of `netstacks-contracts::operations`. Lists are cursor paged exactly as spec 02 §1 describes; the UI's table views pull pages on scroll.
+
+## 5. Threading
+
+| Thread or pool | Work | Rule |
+|---|---|---|
+| Main (toolkit) | Event loop, layout, paint, input, menus, IME, accessibility | Never blocks: no I/O, no crypto, no SQLite. Locks only the `FairMutex` on a terminal model, briefly. |
+| tokio workers (N = cores, max 8) | Connections, protocol state machines, WebSocket, HTTP, timers | No blocking calls. |
+| tokio blocking pool | SQLite statements, Argon2, file I/O, serial reads and writes, zip or tar for backups | Bounded by tokio's default limit. |
+| One dedicated thread per serial port | Blocking read loop on `serialport` | Exits when the session closes. |
+
+Session isolation: each session is a `JoinSet` of tasks. A panic inside a task is caught by tokio and surfaces as `JoinError::is_panic`; the session is marked `Closed(reason: InternalError)` with a correlation id in the log, and the rest of the app continues. Release builds therefore use `panic = "unwind"` (the spikes use `abort` only to measure the floor). The UI thread treats a panic in a view as fatal and lets the OS crash reporter see it; views are kept thin so that is rare.
+
+Wake-ups: the runtime wakes the UI through the toolkit's proxy (`request_repaint`-style handle) carried in `AppCore`. There is no polling.
+
+## 6. Component decisions
+
+### 6.1 Terminal emulation: `alacritty_terminal` 0.26
+
+Options considered (state verified 2026-11-29; details in the research notes):
+
+| Option | State | Verdict |
+|---|---|---|
+| `alacritty_terminal` 0.26.0 (2026-04-06), Apache-2.0, alacritty org, MSRV 1.85 | Published, active, 99 reverse dependencies including `iced_term`. `Term<T>` implements `vte::ansi::Handler`, so bytes from any source are fed through our own `vte::ansi::Processor`; the PTY module compiles in but is used only for the local shell tab. Scrollback, selection, regex search, vi mode, mouse modes, kitty keyboard, OSC 8 hyperlinks, OSC 52 policy, damage tracking. No sixel or kitty graphics. | **Chosen.** |
+| `wezterm-term` | Not on crates.io (404); git-only inside the wezterm workspace with `edition = 2018` crates and the whole `termwiz` tree. Sixel and iTerm2 images, semantic zones. | Rejected: unpublished dependency tree. |
+| `vte` 0.15 plus our own grid | Parser only; we would write grid, scrollback, selection, search, reflow. | Rejected: months of work with no gain over alacritty_terminal. |
+| `rio-vt` 0.5.32 (2026-11-15) | Embeddable core extracted from Rio, PTY optional. Dozens of 0.5.x releases since July 2026, single maintainer. | Kept in view; too much churn to build on in v1. |
+
+VT target: the alacritty test suite and vttest menus 1 (cursor), 2 (screen), 3 (character sets), 8 (mouse) and the colour tests pass as alacritty does; images are explicitly out of scope. `nsn-term` adds: highlight rules as an overlay on cell attributes, search UI state, the copy model (plain text and with attributes), paste hygiene, and the Guard predicate hook at the line boundary.
+
+### 6.2 SSH and SFTP: `russh` 0.65 + `russh-sftp` 4
+
+`russh` 0.65.4 (2026-11-21), Apache-2.0, warp-tech, MSRV 1.89: publickey, password, keyboard-interactive, certificates; `direct-tcpip` (jump hosts and local forwards), remote forwards, agent forwarding channels, keepalive, strict kex, `mlkem768x25519-sha256` hybrid post-quantum kex, chacha20-poly1305 and AES-GCM, ed25519, ECDSA and RSA-SHA2 host keys, legacy algorithms behind opt-in. It needs one crypto backend; we pick `ring` (smaller build than `aws-lc-rs`, no CMake). Neither is pure Rust; both are dependencies, so the `forbid(unsafe_code)` rule is met and the native-code review applies (D-010).
+
+`russh-sftp` 4.0.0 (2026-11-21), Apache-2.0: SFTP v3 with the OpenSSH extensions we need (`posix-rename`, `limits`, `fsync`, `expand-path`). Jump chains are `direct-tcpip` channels wrapped as `AsyncRead + AsyncWrite` and handed to the next `russh::client::connect_stream`. Host-key verification is the `check_server_key` handler, which calls our `HostKeyStore`. `ssh2` (libssh2 bindings) was rejected: C library plus OpenSSL, blocking API.
+
+Agent support: `russh`'s agent client over `SSH_AUTH_SOCK` (Unix) and Pageant (Windows) for signing, and agent-forwarding channels per session when enabled. known_hosts import uses the `ssh-key` crate's parser.
+
+### 6.3 Telnet: own negotiator
+
+Published crates are dormant (`telnet` 0.2.5 is a sync wrapper; `libtelnet-rs` 2021; `nectar` 2024). A tokio codec for IAC, WILL/WONT/DO/DONT and SB with ECHO, SGA, TTYPE, NAWS and BINARY is about 300 lines, fully testable with recorded device transcripts, and avoids a dormant dependency. `nsn-telnet` owns it.
+
+### 6.4 Serial: `serialport` 4.10
+
+`serialport` 4.10.1 (2026-09-08), MPL-2.0 (file-level copyleft: fine to link; recorded for the licence review), macOS, Windows and Linux. Blocking I/O, so one dedicated thread per open port. Linux enumeration uses `libudev` (the default feature) for port descriptions. `tokio-serial` is avoided; the thread model is simpler and the crate's maintainers are looking for help on Windows, so keeping our surface small matters.
+
+### 6.5 Storage: `rusqlite` 0.43, bundled
+
+Single-user, single-process, local: synchronous `rusqlite` on the blocking pool beats `sqlx`'s async machinery. `bundled` SQLite with WAL, `PRAGMA user_version` for migrations (the old app had none and crashed on index-before-migration ordering), foreign keys on, 0600 files. SQLCipher is not used; the vault encrypts secret columns itself (`docs/03`), so the stack stays pure Rust.
+
+### 6.6 HTTP and WebSocket: `reqwest` (rustls) + `tokio-tungstenite`
+
+`reqwest` with `rustls-tls`, `cookies` (in-memory store per profile), `json`, `stream`; a custom `ServerCertVerifier` that enforces the pinned fingerprint for profiles that trust a self-signed controller certificate. `tokio-tungstenite` with the same rustls config for the terminal stream, headers set on the handshake (T-02).
+
+### 6.7 Keychain: `keyring-core` 0.5 line + platform stores
+
+`keyring` 4.2 split the API into `keyring-core` plus store crates: `apple-native-keyring-store` (Keychain), `windows-native-keyring-store` (Credential Manager), `zbus-secret-service-keyring-store` (Secret Service over pure-Rust D-Bus). Each is a published crate; none needs code from us. Linux without a Secret Service daemon degrades to "no keychain" and the vault asks for the master password at start (`docs/03` §2.4).
+
+### 6.8 Crypto: RustCrypto
+
+`chacha20poly1305` 0.11 (XChaCha20-Poly1305), `argon2` 0.6, `hkdf`, `sha2`, `zeroize` 1.9, `secrecy` 0.10, `rand_core` with the OS RNG. Same primitives the controller specifies in spec 04 §1.
+
+## 7. Errors
+
+Every crate exposes a `thiserror` enum. Crossing to the UI, errors implement `nsn_core::UserFacing`:
+
+```rust
+pub trait UserFacing {
+    fn title(&self) -> &'static str;      // "Could not connect"
+    fn detail(&self) -> String;           // what happened, with the scope ("core-rtr-01:22")
+    fn acted(&self) -> Acted;             // Nothing | Partial | Done — did anything change?
+    fn next(&self) -> Option<NextAction>; // Retry, OpenSettings(Page), TrustHostKey, SignIn(profile)
+    fn code(&self) -> &'static str;       // stable, for logs and support: "ssh.auth.rejected"
+}
+```
+
+Rules, matching the controller's UX spec §15: say what happened, the scope, whether anything acted, and the next safe action; never a stack trace; never a device secret. Controller errors arrive as `netstacks_contracts::http::ApiError` and are mapped by `code` (`SESSION_EXPIRED` → `SignIn`, `PERMISSION_DENIED` → hide and explain, `REVISION_CONFLICT` → reload and ask again, `RATE_LIMITED` → wait `retryAfterSeconds`). An unknown code is shown with its `correlationId` and `code`, never as a 500.
+
+The old app's `Option<Option<T>>` field-clearing bug is designed out: updates are typed `Patch` structs with `Set(value) | Clear | Keep` per field.
+
+## 8. State
+
+**Application:** `VaultState::{NotCreated, Locked, Unlocked{since}}`. Locked hides every saved secret-bearing action and offers Unlock. The idle lock timer lives in the core.
+
+**Controller profile:** `ProfileState::{SignedOut, SigningIn, SignedIn{session: SessionInfo, client_token_expires}, Expired{at}, Unreachable{since, last_ok}}`. The sidebar shows the state on the profile's header; tabs of an expired profile keep their scrollback and offer Sign in; cached catalogue data is shown read-only with its "as of" time.
+
+**Tab:** `TabState::{Connecting{since}, Prompting(PromptKind), Connected, Reconnecting{attempt, at}, Closed{reason}}`. Prompts are host key, password or passphrase, keyboard-interactive, Guard hold, and "changed host key" (typed confirmation).
+
+**Persistence and locations.** One directory per OS: Linux `$XDG_DATA_HOME/netstacks-native/`, macOS `~/Library/Application Support/NetStacks Native/`, Windows `%LOCALAPPDATA%\NetStacks Native\`. Inside: `store.db` (SQLite: catalogue, settings, host keys, clips, recordings index, vault envelopes), `recordings/`, `logs/`, `profiles/<id>/cert.pem` (pinned controller certificates). Window layout is in `store.db` too. The old app's two directories are read once by the importer.
+
+## 9. Process model without IPC: updates and packaging
+
+**Runtime.** `main` builds the tokio runtime, opens the store, loads settings, then hands control to the toolkit's event loop on the main thread. Background tasks are tokio tasks; there is no second process ever. The single-instance behaviour (open a URL or file in the running app) uses a toolkit facility when it exists and is otherwise deferred to v2 (it needs a platform IPC primitive, which the v1 rules exclude).
+
+**Packaging.** `cargo-packager` 0.11 (CrabNebula; macOS `.app` and DMG, Windows NSIS and WiX MSI, Linux `.deb` and AppImage) produces the bundles; signing happens in CI with the vendor tools, outside our crates: `codesign` and `notarytool` with a Developer ID (macOS), `signtool` or Azure Trusted Signing (Windows), GPG-signed apt repository (Linux `.deb`). An RPM and a Flatpak are v2 (cargo-packager does not emit them; Flatpak's sandbox needs portal work).
+
+**Auto-update** (`nsn-update`). A signed manifest (`ed25519`, verified with `ed25519-dalek`; the old minisign key is retired) at a fixed HTTPS URL lists version, per-platform artefact URL, SHA-256 and size. Check 3 s after start and daily; show a banner, never interrupt a session. Download to the data directory, verify hash and signature, then: macOS swap the `.app` bundle beside the running one and relaunch; Windows run the signed installer in passive mode and relaunch; Linux `.deb` installs are notified only (the package manager updates), AppImage replaces its own file. No updater process stays behind. `self_update` was considered and rejected (GitHub-release oriented, no installer awareness); `velopack` requires a .NET packaging tool.
+
+**Crash reporting.** None in v1 beyond the OS reporter and our rotating log with correlation ids; the log never contains secrets (`docs/03` §3).
+
+## 10. Testing
+
+Unit tests per crate. `nsn-term` against recorded device transcripts and vttest captures. `nsn-telnet` against negotiation transcripts. `nsn-ssh` against the controller's `netstacks-ssh-sim` where its licence allows, else an in-process russh server fixture. `nsn-backend-controller` consumer contract tests against `contracts/openapi.json` examples (T-03) run in both repositories' CI. UI: the toolkit's test harness for keyboard paths (modal focus, Enter never trusts), plus accessibility assertions on the accessibility tree where the toolkit exposes one. The screen-reader checks in `docs/02` §4 are repeated per release on real hardware.
