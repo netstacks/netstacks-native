@@ -13,6 +13,13 @@ use crate::repository::{
 };
 use crate::schema;
 
+macro_rules! private_file_permissions {
+    ($path:expr) => {
+        #[cfg(unix)]
+        set_private_file_permissions($path)?;
+    };
+}
+
 /// An open, migrated application database.
 ///
 /// File-backed connections always enable WAL and foreign-key enforcement. The
@@ -38,9 +45,9 @@ impl Store {
         let mut connection = Connection::open(path)?;
         configure_file_connection(&connection)?;
         let result = schema::migrate(&mut connection);
-        set_private_file_permissions(path)?;
-        set_private_file_permissions(&sidecar(path, "-wal"))?;
-        set_private_file_permissions(&sidecar(path, "-shm"))?;
+        private_file_permissions!(path);
+        private_file_permissions!(&sidecar(path, "-wal"));
+        private_file_permissions!(&sidecar(path, "-shm"));
         result?;
         Ok(Self {
             connection,
@@ -188,7 +195,8 @@ fn prepare_database_file(path: &Path) -> Result<()> {
     #[cfg(unix)]
     options.mode(0o600);
     options.open(path).map_err(|error| io(path, error))?;
-    set_private_file_permissions(path)
+    private_file_permissions!(path);
+    Ok(())
 }
 
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
@@ -197,18 +205,14 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(value)
 }
 
+#[cfg(unix)]
 fn set_private_file_permissions(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io(path, error)),
-        }
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io(path, error)),
     }
-    #[cfg(not(unix))]
-    let _ = path;
     Ok(())
 }
 
