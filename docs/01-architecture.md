@@ -26,7 +26,7 @@ Both modes are backends behind one trait (§3). The UI never knows which backend
 
 ## 2. Crates
 
-Workspace `netstacks-native/` (Rust 1.95, edition 2024, `#![forbid(unsafe_code)]` in every crate, `publish = false`). The prefix `nsn-` (NetStacks native) keeps names short and distinct from the controller's `netstacks-*` crates, which this workspace also depends on.
+Workspace `netstacks-native/` (Rust 1.100.1, edition 2024, `#![forbid(unsafe_code)]` in every crate, `publish = false`). The prefix `nsn-` (NetStacks native) keeps names short and distinct from the controller's `netstacks-*` crates, which this workspace also depends on.
 
 | Crate | Kind | Holds | Depends on (ours) |
 |---|---|---|---|
