@@ -118,7 +118,7 @@ GPUI's graph includes platform bindings (objc2 and core-foundation on macOS, win
 
 ## 9. Gate and follow-ups
 
-1. **VoiceOver on macOS, by M4:** run `spike-gpui` (later the real client) with VoiceOver per `spikes/README.md` §4. Pass: it reads the dialog and both buttons and follows Tab into the table. Fail at M4: switch to egui per D-NAT-02's fallback and record the macOS menu bar and materials as v2 items. The owner chose not to block M0 on this (2026-11-29). The spike has been confirmed to build and run on macOS (owner screenshot, `spikes/results`).
+1. **VoiceOver on macOS, by M4:** run `spike-gpui` (later the real client) with VoiceOver per `spikes/README.md` §4. Pass: it reads the dialog and both buttons and follows Tab into the table. Fail at M4: switch to egui per D-NAT-02's fallback and record the macOS menu bar and materials as v2 items. The owner chose not to block M0 on this (2026-11-29). All three spikes build and run on macOS (owner, 2026-11-29; gpui screenshot in `spikes/results`).
 2. Take `measure-desktop.sh` numbers on the Mac and the Linux laptop and append them to §3: the GPUI table frame time on a real GPU is the number that must come in under 4 ms.
 3. Re-run `orca-test.sh` on each pinned-revision bump of GPUI.
 4. Windows: build the spike with MSVC when a Windows machine is available; measure and run Narrator.
