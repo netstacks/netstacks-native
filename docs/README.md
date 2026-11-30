@@ -1,5 +1,6 @@
 | [08 M0 packet](08-m0-packet.md) | The M0 foundation tasks T1 to T8 and their reviews (complete) |
-| [09 M1 packet](09-m1-packet.md) | The M1 Connect tasks, their order, dependency decisions and stop line (current) |
+| [09 M1 packet](09-m1-packet.md) | The M1 Connect tasks, their order, dependency decisions and stop line (complete) |
+| [10 M1.5 packet](10-m1_5-packet.md) | First-class terminal UI from the old app's interaction inventory (`docs/00` §16), and the settings framework (current) |
 # Design documents
 
 | Document | What it decides |
