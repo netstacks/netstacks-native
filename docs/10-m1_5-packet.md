@@ -103,7 +103,12 @@ The old app has about 250 settings across 25 tabs (`docs/00` §16.15); 46 belong
 
 - **One declaration per setting** (a registry in `nsn-core` or `nsn-ui`). Each declares its key, type (bool, int range, enum, string, font family, colour, chord, path), default, validation, section and group, label and help, search keywords, and whether it is per profile or global. Storage, live application, the window and search all read from it. A test checks that every key has exactly one declaration and that every declared setting is shown.
 - **Storage.** The `settings` table through the backend, off the UI thread. Changes apply live through a settings-changed event, and an invalid stored value falls back to the default with a log line.
-- **Window.** A separate native window built from the shared components, opened with `⌘,` or Ctrl+,. It has a section list per skin (`docs/06` §4 and `docs/00` §11), a **search field across all settings** that shows matching rows with their section, per-setting reset to default, and Reset section.
+- **Window.** A separate native window built from the shared components, opened with `⌘,` or Ctrl+,. It follows each platform's own settings conventions (owner, 2026-11-30: "do not reinvent anything"):
+  - **macOS**, like Xcode's settings: a toolbar of icon tabs, one per section; the window resizes to each page; each page is a centred form, with labels right-aligned and controls left-aligned in one column, and groups separated by spacing and dividers.
+  - **Windows**, like Windows 11 Settings: a navigation list with icons on the left, then a page title and stacked setting cards. Each card has a title and description on the left and the control on the right.
+  - **GNOME**, like a GNOME preferences window: a section sidebar or switcher, and boxed groups of rows. Each row has a title and subtitle on the left and the control on the right.
+  - **Built only from the shared components:** Form, Button, Icon, switch, Picker, TextField and the list rows. A skin varies only the Form's row layout (right-aligned labels, card or boxed row), as a variant of the shared Form. There are no settings-only widgets, menus or buttons.
+  - A search field across all settings shows matching rows with their section. Each setting has reset to default, and each section has Reset section.
 - **Sections built in M1.5,** using the §16.15 rows marked for them:
   - General: theme (system, light, dark) and restore windows at start.
   - Terminal: font family, size and weight; default scrollback; cursor style and blink; bell; copy-on-select; middle-click paste; right-click behaviour.
