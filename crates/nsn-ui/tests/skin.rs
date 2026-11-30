@@ -1,16 +1,19 @@
 //! Integration tests for native window chrome and the local-shell shell.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
-#[cfg(unix)]
-use std::time::Duration;
+use std::io;
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     Context, Entity, FocusHandle, Focusable, KeyUpEvent, Keystroke, Render, Role, TestAppContext,
     VisualTestContext, Window, WindowBackgroundAppearance, WindowDecorations, div, point,
     prelude::*, px,
 };
-use nsn_term::Shell;
-use nsn_ui::shell::ShellView;
+use nsn_term::TerminalModel;
+use nsn_ui::shell::{ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
 use nsn_ui::skin::{
     ActionSet, ChromeAction, Sidebar, SidebarRow, SidebarSection, TabConnectionState, TabData,
     TabStrip, TabStripEvent, install_chrome, menu_tree, shortcut, window_options,
@@ -25,20 +28,34 @@ fn theme(skin: Skin) -> Theme {
     tokens(skin, Theme::dark())
 }
 
-#[cfg(not(windows))]
-fn test_shell() -> Shell {
-    Shell::new(
-        "/bin/sh".to_owned(),
-        vec!["-c".to_owned(), "exit 0".to_owned()],
-    )
+/// One tab opened through `FakeSource`, driven entirely by the test.
+struct FakeTab {
+    model: Arc<Mutex<TerminalModel>>,
+    events: TabEventSender,
+    commands: Receiver<TabCommand>,
 }
 
-#[cfg(windows)]
-fn test_shell() -> Shell {
-    Shell::new(
-        "cmd.exe".to_owned(),
-        vec!["/C".to_owned(), "exit 0".to_owned()],
-    )
+/// A tab source with no threads, PTYs or sockets. The test feeds output and
+/// reads writes on the GPUI foreground, so the scheduler stays deterministic.
+#[derive(Default)]
+struct FakeSource {
+    tabs: RefCell<Vec<FakeTab>>,
+}
+
+impl TabSource for FakeSource {
+    fn open(
+        &self,
+        request: TabRequest,
+        events: TabEventSender,
+    ) -> io::Result<mpsc::Sender<TabCommand>> {
+        let (input, commands) = mpsc::channel();
+        self.tabs.borrow_mut().push(FakeTab {
+            model: request.model,
+            events,
+            commands,
+        });
+        Ok(input)
+    }
 }
 
 #[test]
@@ -368,7 +385,8 @@ fn shell_hamburger_and_f10_open_the_gnome_menu(cx: &mut TestAppContext) {
             Skin::Gnome,
             theme(Skin::Gnome),
             actions,
-            Some(test_shell()),
+            Rc::new(FakeSource::default()),
+            None,
             window,
             cx,
         )
@@ -396,7 +414,8 @@ fn windows_alt_opens_the_command_overflow(cx: &mut TestAppContext) {
             Skin::Windows11,
             theme(Skin::Windows11),
             actions,
-            Some(test_shell()),
+            Rc::new(FakeSource::default()),
+            None,
             window,
             cx,
         )
@@ -431,7 +450,8 @@ fn shell_window(cx: &mut TestAppContext) -> (Entity<ShellView>, &mut VisualTestC
             Skin::Gnome,
             theme(Skin::Gnome),
             ActionSet::local_shell(Skin::Gnome, false),
-            Some(test_shell()),
+            Rc::new(FakeSource::default()),
+            None,
             window,
             cx,
         )
@@ -467,7 +487,7 @@ fn window_open_and_new_tab_focus_the_active_terminal(cx: &mut TestAppContext) {
     assert_terminal_focused(&first, cx);
 
     shell.update_in(cx, |shell, window, cx| {
-        shell.new_local_tab(Some(test_shell()), window, cx);
+        shell.new_local_tab(None, window, cx);
     });
     flush(cx);
     let second = active_terminal(&shell, cx);
@@ -480,7 +500,7 @@ fn every_tab_selection_path_and_active_close_focus_the_surviving_terminal(cx: &m
     let (shell, cx) = shell_window(cx);
     let first = active_terminal(&shell, cx);
     shell.update_in(cx, |shell, window, cx| {
-        shell.new_local_tab(Some(test_shell()), window, cx);
+        shell.new_local_tab(None, window, cx);
     });
     let second = active_terminal(&shell, cx);
 
@@ -548,7 +568,8 @@ impl ModalFocusFixture {
                 Skin::Gnome,
                 theme(Skin::Gnome),
                 ActionSet::local_shell(Skin::Gnome, false),
-                Some(test_shell()),
+                Rc::new(FakeSource::default()),
+                None,
                 window,
                 shell_cx,
             )
@@ -613,7 +634,7 @@ fn tab_changes_do_not_steal_focus_from_an_open_modal(cx: &mut TestAppContext) {
     cx.update(|window, _app| assert!(field.is_focused(window)));
 
     shell.update_in(cx, |shell, window, cx| {
-        shell.new_local_tab(Some(test_shell()), window, cx);
+        shell.new_local_tab(None, window, cx);
         shell.perform(ChromeAction::NextTab, window, cx);
         shell.perform(ChromeAction::CloseTab, window, cx);
     });
@@ -621,7 +642,6 @@ fn tab_changes_do_not_steal_focus_from_an_open_modal(cx: &mut TestAppContext) {
     cx.update(|window, _app| assert!(field.is_focused(window)));
 }
 
-#[cfg(unix)]
 fn terminal_text(
     terminal: &gpui::Entity<nsn_ui::views::TerminalView>,
     cx: &mut VisualTestContext,
@@ -634,36 +654,44 @@ fn terminal_text(
         .plain_text()
 }
 
-#[cfg(unix)]
 #[gpui::test]
-fn local_shell_output_reaches_the_model_without_blocking_ui(cx: &mut TestAppContext) {
-    let actions = ActionSet::local_shell(Skin::Gnome, false);
-    let program = Shell::new(
-        "/bin/sh".to_owned(),
-        vec!["-c".to_owned(), "printf 't8-ok\\n'".to_owned()],
-    );
-    let (shell, cx) = cx.add_window_view(|window, cx| {
+fn tab_source_output_reaches_the_model_and_writes_reach_the_source(cx: &mut TestAppContext) {
+    let source = Rc::new(FakeSource::default());
+    let shell_source = source.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
         ShellView::new(
             Skin::Gnome,
             theme(Skin::Gnome),
-            actions,
-            Some(program),
+            ActionSet::local_shell(Skin::Gnome, false),
+            shell_source,
+            None,
             window,
             cx,
         )
     });
     let terminal = shell.read_with(cx, |shell, cx| {
-        shell.active_terminal(cx).expect("initial local-shell tab")
+        shell.active_terminal(cx).expect("initial tab")
     });
-    let mut output = String::new();
-    for _ in 0..400 {
-        cx.run_until_parked();
-        cx.cx.update(|_app| {});
-        output = terminal_text(&terminal, cx);
-        if output.contains("t8-ok") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    {
+        let tabs = source.tabs.borrow();
+        let tab = tabs.first().expect("the shell opened one tab");
+        tab.model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .feed(b"t8-ok\r\n");
+        assert!(tab.events.send(TabEvent::Running));
+        assert!(tab.events.send(TabEvent::Output));
     }
+    flush(cx);
+    let output = terminal_text(&terminal, cx);
     assert!(output.contains("t8-ok"), "terminal output was {output:?}");
+
+    cx.simulate_input("a");
+    flush(cx);
+    let tabs = source.tabs.borrow();
+    let wrote = tabs[0]
+        .commands
+        .try_iter()
+        .any(|command| matches!(command, TabCommand::Write(bytes) if bytes == b"a"));
+    assert!(wrote, "typed input reaches the source");
 }

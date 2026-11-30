@@ -9,7 +9,9 @@ pub mod views;
 pub mod widgets;
 
 use gpui::{App, AppContext, Bounds, WindowBounds, px, size};
-use shell::ShellView;
+use std::rc::Rc;
+
+use shell::{LocalShellSource, ShellView};
 use skin::{ActionSet, install_chrome, window_options};
 use tokens::{Skin, Theme, tokens};
 
@@ -33,7 +35,17 @@ pub fn run() {
             cx,
         )));
         if let Err(error) = cx.open_window(options, |window, cx| {
-            cx.new(|cx| ShellView::new(skin, theme, actions, None, window, cx))
+            cx.new(|cx| {
+                ShellView::new(
+                    skin,
+                    theme,
+                    actions,
+                    Rc::new(LocalShellSource),
+                    None,
+                    window,
+                    cx,
+                )
+            })
         }) {
             eprintln!("failed to open the NetStacks window: {error}");
             std::process::exit(1);

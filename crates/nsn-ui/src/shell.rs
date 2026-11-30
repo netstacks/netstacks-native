@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -38,40 +38,117 @@ pub enum ShellEvent {
     WindowCloseRequested,
 }
 
+/// How long the worker keeps reading an exited child's PTY after the last data.
+const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(100);
+
 struct LocalTab {
     id: u64,
     terminal: Entity<TerminalView>,
-    input: mpsc::Sender<LocalShellCommand>,
+    input: mpsc::Sender<TabCommand>,
     _subscription: Subscription,
 }
 
-enum LocalShellCommand {
+/// A request from the shell to a tab's I/O source.
+#[derive(Debug)]
+pub enum TabCommand {
+    /// Bytes the user typed or pasted, to send to the remote side.
     Write(Vec<u8>),
+    /// The terminal grid changed size.
     Resize(WindowSize),
 }
 
-enum LocalShellEvent {
+/// A report from a tab's I/O source, delivered on the GPUI foreground.
+#[derive(Debug)]
+pub enum TabEvent {
+    /// The session is up.
     Running,
+    /// The terminal model changed and needs a redraw.
     Output,
+    /// The session could not start or broke.
     Failed(String),
+    /// The session ended.
     Closed(String),
+    /// The remote side set a title.
     Title(String),
+    /// The remote side reset the title.
     ResetTitle,
+    /// The remote side stored text on the clipboard.
     Clipboard(String),
 }
 
-struct LocalShellEventQueue {
-    receiver: Receiver<LocalShellEvent>,
+/// Everything a source needs to open one tab's I/O.
+pub struct TabRequest {
+    /// The shell's id for this tab.
+    pub id: u64,
+    /// A program to run, for sources that run one.
+    pub program: Option<Shell>,
+    /// The terminal model the source feeds with remote output.
+    pub model: Arc<Mutex<TerminalModel>>,
+    /// The id of the window that owns the tab.
+    pub window_id: u64,
+    /// The initial terminal grid size.
+    pub size: WindowSize,
+}
+
+/// Opens the I/O behind a tab. The local shell is one source; a
+/// `TerminalService` session is the other it is shaped for.
+pub trait TabSource {
+    /// Start the session. Events go to `events`; the returned sender takes
+    /// commands from the shell.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session's I/O cannot be started.
+    fn open(
+        &self,
+        request: TabRequest,
+        events: TabEventSender,
+    ) -> io::Result<mpsc::Sender<TabCommand>>;
+}
+
+/// The production source: a real local shell on a dedicated worker thread.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LocalShellSource;
+
+impl TabSource for LocalShellSource {
+    fn open(
+        &self,
+        request: TabRequest,
+        events: TabEventSender,
+    ) -> io::Result<mpsc::Sender<TabCommand>> {
+        let (input, commands) = mpsc::channel();
+        let options = LocalShell::options(request.program);
+        thread::Builder::new()
+            .name(format!("nsn-local-shell-{}", request.id))
+            .spawn(move || {
+                run_local_shell(
+                    &options,
+                    request.size,
+                    request.window_id,
+                    &request.model,
+                    &commands,
+                    &events,
+                );
+            })?;
+        Ok(input)
+    }
+}
+
+struct TabEventQueue {
+    receiver: Receiver<TabEvent>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
-struct LocalShellEventSender {
-    sender: mpsc::Sender<LocalShellEvent>,
+/// Sends events from a tab's I/O source to the shell.
+pub struct TabEventSender {
+    sender: mpsc::Sender<TabEvent>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
-impl LocalShellEventSender {
-    fn send(&self, event: LocalShellEvent) -> bool {
+impl TabEventSender {
+    /// Queue an event and wake the shell. Returns false once the shell has
+    /// dropped the tab.
+    pub fn send(&self, event: TabEvent) -> bool {
         if self.sender.send(event).is_err() {
             return false;
         }
@@ -87,10 +164,10 @@ impl LocalShellEventSender {
     }
 }
 
-struct NextLocalShellEvent(Rc<LocalShellEventQueue>);
+struct NextTabEvent(Rc<TabEventQueue>);
 
-impl Future for NextLocalShellEvent {
-    type Output = Result<LocalShellEvent, mpsc::RecvError>;
+impl Future for NextTabEvent {
+    type Output = Result<TabEvent, mpsc::RecvError>;
 
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
         let queue = &self.0;
@@ -113,14 +190,14 @@ impl Future for NextLocalShellEvent {
     }
 }
 
-fn local_shell_event_channel() -> (LocalShellEventSender, Rc<LocalShellEventQueue>) {
+fn tab_event_channel() -> (TabEventSender, Rc<TabEventQueue>) {
     let (sender, receiver) = mpsc::channel();
     let waker = Arc::new(Mutex::new(None));
-    let queue = Rc::new(LocalShellEventQueue {
+    let queue = Rc::new(TabEventQueue {
         receiver,
         waker: waker.clone(),
     });
-    (LocalShellEventSender { sender, waker }, queue)
+    (TabEventSender { sender, waker }, queue)
 }
 
 /// One GPUI window with skin chrome and a focused local terminal.
@@ -128,6 +205,7 @@ pub struct ShellView {
     skin: Skin,
     theme: Theme,
     actions: ActionSet,
+    source: Rc<dyn TabSource>,
     tabs: Vec<LocalTab>,
     next_tab_id: u64,
     tab_strip: Entity<TabStrip>,
@@ -147,6 +225,7 @@ impl ShellView {
         skin: Skin,
         theme: Theme,
         actions: ActionSet,
+        source: Rc<dyn TabSource>,
         initial_shell: Option<Shell>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -171,6 +250,7 @@ impl ShellView {
             skin,
             theme,
             actions,
+            source,
             tabs: Vec::new(),
             next_tab_id: 1,
             tab_strip,
@@ -201,30 +281,25 @@ impl ShellView {
         let subscription = cx.subscribe(&terminal, move |this, terminal, event, cx| {
             this.on_terminal_event(id, &terminal, event, cx);
         });
-        let (input, commands) = mpsc::channel();
-        let (events, event_queue) = local_shell_event_channel();
+        let (events, event_queue) = tab_event_channel();
         let title = format!("Local shell {id}");
-        let options = LocalShell::options(program);
         let initial_size = WindowSize {
             num_lines: 24,
             num_cols: 80,
             cell_width: 8,
             cell_height: 16,
         };
-        let window_id = window.window_handle().window_id().as_u64();
-        let spawn = thread::Builder::new()
-            .name(format!("nsn-local-shell-{id}"))
-            .spawn(move || {
-                run_local_shell(
-                    &options,
-                    initial_size,
-                    window_id,
-                    &model,
-                    &commands,
-                    &events,
-                );
-            });
-        let spawned = spawn.is_ok();
+        let request = TabRequest {
+            id,
+            program,
+            model,
+            window_id: window.window_handle().window_id().as_u64(),
+            size: initial_size,
+        };
+        let (input, failure) = match self.source.open(request, events) {
+            Ok(input) => (input, None),
+            Err(error) => (mpsc::channel().0, Some(error)),
+        };
         self.tabs.push(LocalTab {
             id,
             terminal: terminal.clone(),
@@ -234,19 +309,17 @@ impl ShellView {
         self.tab_strip.update(cx, |strip, cx| {
             strip.add(TabData::new(id, title, TabConnectionState::Connecting), cx);
         });
-        if spawned {
-            Self::spawn_event_bridge(id, event_queue, window, cx);
-        } else {
+        if let Some(error) = failure {
             self.tab_strip.update(cx, |strip, cx| {
                 strip.set_state(
                     id,
                     TabConnectionState::Failed,
-                    Some(SharedString::new_static(
-                        "Could not start the shell I/O thread",
-                    )),
+                    Some(SharedString::from(error.to_string())),
                     cx,
                 );
             });
+        } else {
+            Self::spawn_event_bridge(id, event_queue, window, cx);
         }
         id
     }
@@ -361,16 +434,16 @@ impl ShellView {
 
     fn spawn_event_bridge(
         id: u64,
-        queue: Rc<LocalShellEventQueue>,
+        queue: Rc<TabEventQueue>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let event = NextLocalShellEvent(queue.clone()).await;
+                let event = NextTabEvent(queue.clone()).await;
                 if let Ok(event) = event {
                     if this
-                        .update(cx, |shell, cx| shell.on_local_shell_event(id, event, cx))
+                        .update(cx, |shell, cx| shell.on_tab_event(id, event, cx))
                         .is_err()
                     {
                         break;
@@ -405,39 +478,39 @@ impl ShellView {
         .detach();
     }
 
-    fn on_local_shell_event(&mut self, id: u64, event: LocalShellEvent, cx: &mut Context<Self>) {
+    fn on_tab_event(&mut self, id: u64, event: TabEvent, cx: &mut Context<Self>) {
         match event {
-            LocalShellEvent::Running => {
+            TabEvent::Running => {
                 self.set_connection_state(id, TabConnectionState::Connected, None, cx);
             }
-            LocalShellEvent::Output => {
+            TabEvent::Output => {
                 if let Some(terminal) = self.terminal(id) {
                     terminal.update(cx, TerminalView::notify_damage);
                 }
             }
-            LocalShellEvent::Failed(detail) => self.set_connection_state(
+            TabEvent::Failed(detail) => self.set_connection_state(
                 id,
                 TabConnectionState::Failed,
                 Some(SharedString::from(detail)),
                 cx,
             ),
-            LocalShellEvent::Closed(detail) => self.set_connection_state(
+            TabEvent::Closed(detail) => self.set_connection_state(
                 id,
                 TabConnectionState::Closed,
                 Some(SharedString::from(detail)),
                 cx,
             ),
-            LocalShellEvent::Title(title) => {
+            TabEvent::Title(title) => {
                 self.tab_strip.update(cx, |strip, cx| {
                     strip.set_title(id, SharedString::from(title), cx);
                 });
             }
-            LocalShellEvent::ResetTitle => {
+            TabEvent::ResetTitle => {
                 self.tab_strip.update(cx, |strip, cx| {
                     strip.set_title(id, SharedString::from(format!("Local shell {id}")), cx);
                 });
             }
-            LocalShellEvent::Clipboard(text) => {
+            TabEvent::Clipboard(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         }
@@ -505,13 +578,13 @@ impl ShellView {
             return;
         };
         let command = match event {
-            TerminalViewEvent::Input(bytes) => Some(LocalShellCommand::Write(bytes.clone())),
+            TerminalViewEvent::Input(bytes) => Some(TabCommand::Write(bytes.clone())),
             TerminalViewEvent::Resized {
                 columns,
                 lines,
                 cell_width,
                 cell_height,
-            } => Some(LocalShellCommand::Resize(WindowSize {
+            } => Some(TabCommand::Resize(WindowSize {
                 num_lines: u16::try_from(*lines).unwrap_or(u16::MAX),
                 num_cols: u16::try_from(*columns).unwrap_or(u16::MAX),
                 cell_width: *cell_width,
@@ -559,9 +632,7 @@ impl ShellView {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .encode_paste(text);
-        let _ = tab
-            .input
-            .send(LocalShellCommand::Write(encoded.into_bytes()));
+        let _ = tab.input.send(TabCommand::Write(encoded.into_bytes()));
     }
 
     fn action_button(
@@ -1044,17 +1115,17 @@ fn run_local_shell(
     initial_size: WindowSize,
     window_id: u64,
     model: &Arc<Mutex<TerminalModel>>,
-    commands: &Receiver<LocalShellCommand>,
-    events: &LocalShellEventSender,
+    commands: &Receiver<TabCommand>,
+    events: &TabEventSender,
 ) {
     let mut shell = match LocalShell::spawn(options, initial_size, window_id) {
         Ok(shell) => shell,
         Err(error) => {
-            let _ = events.send(LocalShellEvent::Failed(error.to_string()));
+            let _ = events.send(TabEvent::Failed(error.to_string()));
             return;
         }
     };
-    if !events.send(LocalShellEvent::Running) {
+    if !events.send(TabEvent::Running) {
         return;
     }
     let mut size = initial_size;
@@ -1080,7 +1151,7 @@ fn run_local_shell(
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
-                    let _ = events.send(LocalShellEvent::Failed(error.to_string()));
+                    let _ = events.send(TabEvent::Failed(error.to_string()));
                     return;
                 }
             }
@@ -1088,24 +1159,14 @@ fn run_local_shell(
         match shell.read(&mut buffer) {
             Ok(0) => {}
             Ok(count) => {
-                let replies = {
-                    let mut model = model
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    model.feed(&buffer[..count]);
-                    model.drain_events()
-                };
-                if !forward_terminal_events(replies, model, size, events, &mut pending) {
-                    return;
-                }
-                if !events.send(LocalShellEvent::Output) {
+                if !deliver_output(&buffer[..count], model, size, events, &mut pending) {
                     return;
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
-                let _ = events.send(LocalShellEvent::Failed(error.to_string()));
+                let _ = events.send(TabEvent::Failed(error.to_string()));
                 return;
             }
         }
@@ -1113,7 +1174,8 @@ fn run_local_shell(
             let detail = match event {
                 ChildEvent::Exited(status) => format!("Process exited: {status:?}"),
             };
-            let _ = events.send(LocalShellEvent::Closed(detail));
+            drain_after_exit(&mut shell, &mut buffer, model, size, events, &mut pending);
+            let _ = events.send(TabEvent::Closed(detail));
             return;
         }
         if pending.is_empty() {
@@ -1128,15 +1190,68 @@ fn run_local_shell(
     }
 }
 
+/// Feed one chunk of shell output to the model and tell the shell to redraw.
+/// Returns false once the tab is gone or the terminal asked to end the session.
+fn deliver_output(
+    bytes: &[u8],
+    model: &Arc<Mutex<TerminalModel>>,
+    size: WindowSize,
+    events: &TabEventSender,
+    pending: &mut VecDeque<Vec<u8>>,
+) -> bool {
+    let replies = {
+        let mut model = model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        model.feed(bytes);
+        model.drain_events()
+    };
+    forward_terminal_events(replies, model, size, events, pending) && events.send(TabEvent::Output)
+}
+
+/// After the child exits, read what is still buffered in the PTY so a
+/// short-lived program's last output is not lost. Stops at end of file, at a
+/// read error, or once reads have returned no data for `EXIT_DRAIN_GRACE`.
+fn drain_after_exit(
+    shell: &mut LocalShell,
+    buffer: &mut [u8],
+    model: &Arc<Mutex<TerminalModel>>,
+    size: WindowSize,
+    events: &TabEventSender,
+    pending: &mut VecDeque<Vec<u8>>,
+) {
+    let mut deadline = Instant::now() + EXIT_DRAIN_GRACE;
+    while Instant::now() < deadline {
+        match shell.read(buffer) {
+            Ok(0) => thread::sleep(Duration::from_millis(2)),
+            Ok(count) => {
+                if !deliver_output(&buffer[..count], model, size, events, pending) {
+                    return;
+                }
+                deadline = Instant::now() + EXIT_DRAIN_GRACE;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 fn apply_shell_command(
-    command: LocalShellCommand,
+    command: TabCommand,
     pending: &mut VecDeque<Vec<u8>>,
     shell: &mut LocalShell,
     size: &mut WindowSize,
 ) {
     match command {
-        LocalShellCommand::Write(bytes) => pending.push_back(bytes),
-        LocalShellCommand::Resize(new_size) => {
+        TabCommand::Write(bytes) => pending.push_back(bytes),
+        TabCommand::Resize(new_size) => {
             *size = new_size;
             shell.resize(new_size);
         }
@@ -1147,7 +1262,7 @@ fn forward_terminal_events(
     terminal_events: Vec<TerminalEvent>,
     model: &Arc<Mutex<TerminalModel>>,
     size: WindowSize,
-    events: &LocalShellEventSender,
+    events: &TabEventSender,
     pending: &mut VecDeque<Vec<u8>>,
 ) -> bool {
     for event in terminal_events {
@@ -1166,12 +1281,12 @@ fn forward_terminal_events(
                 }
             }
             TerminalEvent::Title(title) => {
-                if !events.send(LocalShellEvent::Title(title)) {
+                if !events.send(TabEvent::Title(title)) {
                     return false;
                 }
             }
             TerminalEvent::ResetTitle => {
-                if !events.send(LocalShellEvent::ResetTitle) {
+                if !events.send(TabEvent::ResetTitle) {
                     return false;
                 }
             }
@@ -1181,20 +1296,16 @@ fn forward_terminal_events(
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .osc52_policy()
                     == Osc52Policy::OnlyCopy;
-                if permitted && !events.send(LocalShellEvent::Clipboard(text)) {
+                if permitted && !events.send(TabEvent::Clipboard(text)) {
                     return false;
                 }
             }
             TerminalEvent::ChildExit(status) => {
-                let _ = events.send(LocalShellEvent::Closed(format!(
-                    "Process exited: {status:?}"
-                )));
+                let _ = events.send(TabEvent::Closed(format!("Process exited: {status:?}")));
                 return false;
             }
             TerminalEvent::Exit => {
-                let _ = events.send(LocalShellEvent::Closed(
-                    "Terminal requested exit".to_owned(),
-                ));
+                let _ = events.send(TabEvent::Closed("Terminal requested exit".to_owned()));
                 return false;
             }
             TerminalEvent::ClipboardStore(_, _)
@@ -1206,4 +1317,80 @@ fn forward_terminal_events(
         }
     }
     true
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn request(program: Shell) -> TabRequest {
+        TabRequest {
+            id: 1,
+            program: Some(program),
+            model: Arc::new(Mutex::new(TerminalModel::new(80, 24, 100))),
+            window_id: 1,
+            size: WindowSize {
+                num_lines: 24,
+                num_cols: 80,
+                cell_width: 8,
+                cell_height: 16,
+            },
+        }
+    }
+
+    fn model_text(model: &Arc<Mutex<TerminalModel>>) -> String {
+        model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot()
+            .plain_text()
+    }
+
+    fn wait_for(queue: &TabEventQueue, model: &Arc<Mutex<TerminalModel>>, needle: &str) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            let _ = queue.receiver.recv_timeout(Duration::from_millis(20));
+            let text = model_text(model);
+            if text.contains(needle) {
+                return text;
+            }
+        }
+        model_text(model)
+    }
+
+    #[test]
+    fn local_shell_worker_delivers_output_without_gpui() {
+        let program = Shell::new(
+            "/bin/sh".to_owned(),
+            vec!["-c".to_owned(), "echo ci-ok".to_owned()],
+        );
+        let request = request(program);
+        let model = request.model.clone();
+        let (events, queue) = tab_event_channel();
+        let _input = LocalShellSource
+            .open(request, events)
+            .expect("worker thread");
+        let text = wait_for(&queue, &model, "ci-ok");
+        assert!(text.contains("ci-ok"), "terminal output was {text:?}");
+    }
+
+    #[test]
+    fn local_shell_worker_writes_reach_the_shell() {
+        let program = Shell::new(
+            "/bin/sh".to_owned(),
+            vec!["-c".to_owned(), "read line; echo got-$line".to_owned()],
+        );
+        let request = request(program);
+        let model = request.model.clone();
+        let (events, queue) = tab_event_channel();
+        let input = LocalShellSource
+            .open(request, events)
+            .expect("worker thread");
+        input
+            .send(TabCommand::Write(b"ping\n".to_vec()))
+            .expect("worker accepts commands");
+        let text = wait_for(&queue, &model, "got-ping");
+        assert!(text.contains("got-ping"), "terminal output was {text:?}");
+        drop(input);
+    }
 }
