@@ -41,7 +41,7 @@ publish = false
 license = "Apache-2.0"
 
 [workspace.dependencies]
-apple-native-keyring-store = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 argon2 = "0.6"
 async-trait = "0.1"
 bitflags = "2"

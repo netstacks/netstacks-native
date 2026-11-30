@@ -11,7 +11,7 @@ use nsn_store::{RequiredPatch, Store, VaultMetaPatch, VaultRecordPatch};
 use crate::crypto::{KdfParams, Key};
 use crate::envelope::Meta;
 use crate::error::{VaultError, WeakPassword};
-use crate::keychain::{Keychain, KeychainError, OsKeychain};
+use crate::keychain::{Keychain, KeychainError};
 use crate::vault::{open_record, seal_record};
 use crate::{DeviceKeyAvailability, RecordKind, SharedStore, Vault};
 
@@ -936,7 +936,7 @@ fn every_error_has_a_distinct_code() {
 #[tokio::test]
 async fn real_keychain_without_a_secret_service_reports_unavailable() {
     let store: SharedStore = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
-    let vault = Vault::with_kdf_params(store, Arc::new(OsKeychain::new()), SMALL);
+    let vault = Vault::with_kdf_params(store, Arc::new(crate::keychain::OsKeychain::new()), SMALL);
     vault.create(&password(PASSWORD)).await.unwrap();
     let started = std::time::Instant::now();
     let availability = vault.device_key_availability().await;

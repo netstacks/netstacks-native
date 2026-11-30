@@ -8,8 +8,7 @@ use std::time::Duration;
 use nsn_backend::{HOST_KEY_PROMPT_TIMEOUT, HostKeyAnswer, SecretPromptKind, SessionCloseReason};
 use nsn_core::{ConnectError, HostKeyEndpoint, Secret, TermSize, UserFacing};
 use nsn_ssh::{
-    AgentLocation, AuthMethod, ConnectConfig, Keepalive, PtyRequest, ShellEvent, ShellSession,
-    SshError, connect,
+    AuthMethod, ConnectConfig, Keepalive, PtyRequest, ShellEvent, ShellSession, SshError, connect,
 };
 use russh::keys::ssh_key::LineEnding;
 use tokio::time::{Instant, timeout};
@@ -278,8 +277,8 @@ mod agent {
             self.dir.join("agent.sock")
         }
 
-        fn location(&self) -> AgentLocation {
-            AgentLocation::Path(self.socket())
+        fn location(&self) -> nsn_ssh::AgentLocation {
+            nsn_ssh::AgentLocation::Path(self.socket())
         }
 
         async fn add(&self, key: &russh::keys::PrivateKey) {
@@ -340,7 +339,8 @@ mod agent {
             ..Spec::new()
         })
         .await;
-        let missing = AgentLocation::Path(std::env::temp_dir().join("nsn-ssh-no-such-agent.sock"));
+        let missing =
+            nsn_ssh::AgentLocation::Path(std::env::temp_dir().join("nsn-ssh-no-such-agent.sock"));
         let result = connect_shell(
             config(server.addr, vec![AuthMethod::Agent(missing)]),
             ScriptedSecrets::new(),
