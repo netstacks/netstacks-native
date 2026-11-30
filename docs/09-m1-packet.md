@@ -236,6 +236,8 @@ The owner's second run (`docs/design/macos-after-t8b.png`) showed the structure 
 - **Sidebar empty state.** On every skin the sidebar shows even with an empty catalogue, with a short empty state and working New session and Quick connect buttons. `docs/06` §10 is updated, since this replaces "hide when empty".
 - **Interaction states.** Hover, pressed, focus-visible and disabled for every Button and row, with a pointer cursor on clickables, all in the shared components.
 - **Focus check.** Typing works right after launch and after window activation without a click. Confirm the hollow-cursor-when-unfocused rule matches the window's real key state.
+- **Opaque window** (`docs/design/macos-ssh-after-t8b.png`). The macOS window still requested the blurred background, so the desktop showed through the gutters around the floating sidebar. In v1 every skin's window background is opaque `bg.app`, and every gutter is painted. Blur returns only with a later glass pass.
+- **Sidebar rows.** Every row has the same leading slot: a state dot with glyph for sessions, and an icon for credentials and library rows. Text aligns across sections.
 - **Checking.** Use the skin gallery on all three skins, plus the owner's Mac.
 
 ## M1-T9. Exit evidence
