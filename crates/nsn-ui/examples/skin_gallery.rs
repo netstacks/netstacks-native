@@ -1,0 +1,459 @@
+//! Renders the shell in one skin with fake tabs, a fake catalogue and an
+//! optional open dialog or popover, for visual checks on any host.
+//!
+//! ```text
+//! cargo run -p nsn-ui --example skin_gallery -- <macos|windows|gnome> [scene] [--size WxH]
+//! ```
+//!
+//! Scenes: `none` (the default), `hostkey` (a changed host key), `hostkey-new`,
+//! `session-form`, `folder-form`, `profile-form`, `quick-connect`, `password`,
+//! `delete`, `popover` (Session details), `host-key-popover`, `menu`.
+//! Everything comes from fakes: no network, no PTY, no files.
+
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use gpui::{App, AppContext, Bounds, WindowBounds, px, size};
+use nsn_backend::{
+    DeviceKeyAvailability, HostKeyPrompt, HostKeyPromptKind, SecretPrompt, SecretPromptKind,
+    SessionCatalogSnapshot, SessionPrompt, VaultFailure, VaultState,
+};
+use nsn_core::{
+    CredentialKind, CredentialProfile, Folder, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
+    HostKeySource, Osc52Policy, PresentedHostKey, SavedSession, Secret, SessionProtocol,
+};
+use nsn_ui::inbox::EventSender;
+use nsn_ui::sessions_source::{
+    CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceReply,
+};
+use nsn_ui::shell::{
+    ShellView, TabCommand, TabEvent, TabEventSender, TabPrompt, TabRequest, TabSource,
+};
+use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, window_options};
+use nsn_ui::tokens::{Skin, Theme, tokens};
+use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
+use russh::keys::ssh_key::{HashAlg, PublicKey};
+use tokio::sync::{mpsc as tokio_mpsc, oneshot};
+
+const NEW_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIsfoHGGvNfLgsWJdbSVF3pKaaCrtkfFbfYGq7u6Ruei";
+const OLD_KEY: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBP1fcG9iiVxSKU9vOJ3ul3V9mIjCMA8dLfqVzzQGTTrBep7mVIoWK6xMxQgKjYACmTtx8P1gcXT3VMsWsnfaEh8=";
+
+const OUTPUT: &str = "\x1b[32mRP/0/RP0/CPU0:core-rtr-01#\x1b[0m show bgp ipv4 unicast summary\r\n\
+\x1b[90mSun Nov 29 16:02:11.418 UTC\x1b[0m\r\n\
+BGP router identifier 192.0.2.11, local AS number 64512\r\n\
+BGP generic scan interval 60 secs\r\n\
+BGP table state: \x1b[32mActive\x1b[0m\r\n\
+Table ID: 0xe0000000   RD version: 418822\r\n\
+BGP main routing table version 418822\r\n\
+\r\n\
+Process       RcvTblVer   bRIB/RIB   LabelVer  ImportVer  SendTblVer  StandbyVer\r\n\
+Speaker          418822     418822     418822     418822      418822      418822\r\n\
+\r\n\
+Neighbor        Spk    AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down  St/PfxRcd\r\n\
+192.0.2.12        0 64512  884120  871003   418822    0    0     6w2d      \x1b[34m412906\x1b[0m\r\n\
+192.0.2.21        0 64512  201877  640112   418822    0    0     6w2d       \x1b[34m18240\x1b[0m\r\n\
+192.0.2.22        0 64512  201902  640120   418822    0    0     3d04h      \x1b[34m18240\x1b[0m\r\n\
+198.51.100.1      0 64496 1204418   90211   418822    0    0     2w5d      \x1b[34m931175\x1b[0m\r\n\
+198.51.100.9      0 64497       0       0        0    0    0 00:04:12 \x1b[31mIdle\x1b[0m\r\n\
+203.0.113.5       0 64499  610233   90188   418822    0    0     1w0d      \x1b[34m204811\x1b[0m\r\n\
+\r\n\
+\x1b[32mRP/0/RP0/CPU0:core-rtr-01#\x1b[0m ";
+
+const TITLES: [&str; 4] = [
+    "core-rtr-01",
+    "core-rtr-02",
+    "pe-avl-01 \u{b7} a long title that needs an ellipsis",
+    "xrd-lab-1",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scene {
+    None,
+    HostKeyChanged,
+    HostKeyNew,
+    SessionForm,
+    FolderForm,
+    ProfileForm,
+    QuickConnect,
+    Password,
+    Delete,
+    Details,
+    HostKeyPopover,
+    Menu,
+}
+
+struct Options {
+    skin: Skin,
+    scene: Scene,
+    size: (f32, f32),
+}
+
+fn options() -> Options {
+    let mut skin = Skin::MacOs;
+    let mut scene = Scene::None;
+    let mut size = (1440., 900.);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "macos" => skin = Skin::MacOs,
+            "windows" => skin = Skin::Windows11,
+            "gnome" => skin = Skin::Gnome,
+            "none" => scene = Scene::None,
+            "hostkey" => scene = Scene::HostKeyChanged,
+            "hostkey-new" => scene = Scene::HostKeyNew,
+            "session-form" => scene = Scene::SessionForm,
+            "folder-form" => scene = Scene::FolderForm,
+            "profile-form" => scene = Scene::ProfileForm,
+            "quick-connect" => scene = Scene::QuickConnect,
+            "password" => scene = Scene::Password,
+            "delete" => scene = Scene::Delete,
+            "popover" => scene = Scene::Details,
+            "host-key-popover" => scene = Scene::HostKeyPopover,
+            "menu" => scene = Scene::Menu,
+            "--size" => {
+                let value = args.next().unwrap_or_default();
+                let (width, height) = value.split_once('x').unwrap_or(("1440", "900"));
+                size = (
+                    width.parse().unwrap_or(1440.),
+                    height.parse().unwrap_or(900.),
+                );
+            }
+            other => {
+                eprintln!("unknown argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    Options { skin, scene, size }
+}
+
+fn key(text: &str) -> PublicKey {
+    PublicKey::from_openssh(text).expect("a valid public key")
+}
+
+fn presented(text: &str) -> PresentedHostKey {
+    let key = key(text);
+    PresentedHostKey {
+        key_type: key.algorithm().to_string(),
+        public_key: key.to_bytes().expect("key bytes"),
+        fingerprint: HostKeyFingerprint::new(key.fingerprint(HashAlg::Sha256).to_string()),
+    }
+}
+
+fn host_key_prompt(changed: bool) -> SessionPrompt {
+    let endpoint = HostKeyEndpoint::new("core-rtr-01.example.net", 22);
+    let (respond, _answers) = tokio_mpsc::channel(1);
+    let kind = if changed {
+        let old = presented(OLD_KEY);
+        HostKeyPromptKind::Changed {
+            previous: HostKeyRecord {
+                endpoint_host: endpoint.host().to_owned(),
+                endpoint_port: i64::from(endpoint.port()),
+                key_type: old.key_type,
+                public_key: old.public_key,
+                fingerprint_sha256: old.fingerprint,
+                first_seen: 0,
+                last_seen: 0,
+                source: HostKeySource::FirstUse,
+            },
+        }
+    } else {
+        HostKeyPromptKind::Unknown
+    };
+    SessionPrompt::HostKey(HostKeyPrompt {
+        endpoint,
+        presented: presented(NEW_KEY),
+        kind,
+        respond,
+    })
+}
+
+/// Tabs that show canned router output; the first can ask a question.
+struct FakeTabs {
+    scene: Scene,
+    opened: Cell<usize>,
+    sessions: RefCell<Vec<TabEventSender>>,
+}
+
+impl TabSource for FakeTabs {
+    fn open(
+        &self,
+        request: TabRequest,
+        events: TabEventSender,
+    ) -> io::Result<mpsc::Sender<TabCommand>> {
+        let index = self.opened.get();
+        self.opened.set(index + 1);
+        request.model.lock().feed(OUTPUT.as_bytes());
+        events.send(TabEvent::Running);
+        events.send(TabEvent::Title(TITLES[index % TITLES.len()].to_owned()));
+        events.send(TabEvent::Output);
+        if index == 0 {
+            let prompt = match self.scene {
+                Scene::HostKeyChanged => Some(host_key_prompt(true)),
+                Scene::HostKeyNew => Some(host_key_prompt(false)),
+                Scene::Password => {
+                    let (respond, _answers) = tokio_mpsc::channel::<Secret<String>>(1);
+                    Some(SessionPrompt::Secret(SecretPrompt {
+                        kind: SecretPromptKind::Password,
+                        message: "Password for admin@core-rtr-01.example.net".to_owned(),
+                        echo: false,
+                        respond,
+                    }))
+                }
+                _ => None,
+            };
+            if let Some(prompt) = prompt {
+                events.send(TabEvent::Prompt(TabPrompt(prompt)));
+            }
+        }
+        self.sessions.borrow_mut().push(events);
+        Ok(mpsc::channel().0)
+    }
+}
+
+fn reply<T: Send + 'static>(value: T) -> oneshot::Receiver<T> {
+    let (sender, receiver) = oneshot::channel();
+    let _ = sender.send(value);
+    receiver
+}
+
+/// An unlocked vault that accepts anything.
+struct FakeVault;
+
+impl VaultSource for FakeVault {
+    fn info(&self) -> VaultReply<VaultInfo> {
+        reply(Ok(VaultInfo {
+            state: VaultState {
+                exists: true,
+                unlocked: true,
+                device_key_enabled: false,
+            },
+            device_key: DeviceKeyAvailability::Available,
+        }))
+    }
+
+    fn create(
+        &self,
+        _password: Secret<String>,
+        _remember: bool,
+    ) -> VaultReply<Option<VaultFailure>> {
+        reply(Ok(None))
+    }
+
+    fn unlock(
+        &self,
+        _password: Secret<String>,
+        _remember: bool,
+    ) -> VaultReply<Option<VaultFailure>> {
+        reply(Ok(None))
+    }
+
+    fn lock(&self) -> VaultReply<()> {
+        reply(Ok(()))
+    }
+
+    fn watch(&self, _changes: EventSender<()>) {}
+}
+
+fn folder(id: &str, name: &str, parent: Option<&str>) -> Folder {
+    Folder {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        parent_id: parent.map(str::to_owned),
+        position: 0,
+        created_at: 0,
+        updated_at: 0,
+    }
+}
+
+fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession {
+    SavedSession {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        folder_id: folder.map(str::to_owned),
+        position: 0,
+        protocol: SessionProtocol::Ssh,
+        host: Some(host.to_owned()),
+        port: Some(22),
+        credential_profile_id: Some("p1".to_owned()),
+        credential_override_id: None,
+        jump_host_id: None,
+        cli_flavour: None,
+        terminal_theme_id: None,
+        font_family: None,
+        font_size: None,
+        scrollback_lines: 10_000,
+        auto_reconnect: false,
+        console_host: None,
+        console_port: None,
+        console_wake_delay_ms: None,
+        serial_device: None,
+        serial_baud_rate: None,
+        serial_parity: None,
+        serial_flow_control: None,
+        legacy_algorithms: false,
+        keepalive_seconds: Some(30),
+        auto_commands: None,
+        osc52_policy: Osc52Policy::Disabled,
+        log_to_file: false,
+        record: false,
+        agent_forwarding: false,
+        created_at: 0,
+        updated_at: 0,
+    }
+}
+
+/// A catalogue of folders and sessions that never changes.
+struct FakeCatalog;
+
+impl SessionsSource for FakeCatalog {
+    fn load(&self) -> SourceReply<CatalogData> {
+        reply(Ok(CatalogData {
+            snapshot: SessionCatalogSnapshot {
+                folders: vec![
+                    folder("core", "Core", None),
+                    folder("edge", "Edge", None),
+                    folder("lab", "Lab", None),
+                ],
+                sessions: vec![
+                    saved("s1", "core-rtr-01", Some("core"), "core-rtr-01.example.net"),
+                    saved("s2", "core-rtr-02", Some("core"), "core-rtr-02.example.net"),
+                    saved("s3", "core-rr-01", Some("core"), "core-rr-01.example.net"),
+                    saved("s4", "pe-avl-01", Some("edge"), "pe-avl-01.example.net"),
+                    saved("s5", "pe-avl-02", Some("edge"), "pe-avl-02.example.net"),
+                    saved("s6", "pe-clt-01", Some("edge"), "pe-clt-01.example.net"),
+                    saved("s7", "xrd-lab-1", Some("lab"), "xrd-lab-1.example.net"),
+                    saved("s8", "xrd-lab-2", Some("lab"), "xrd-lab-2.example.net"),
+                ],
+                recents: Vec::new(),
+            },
+            profiles: vec![CredentialProfile {
+                id: "p1".to_owned(),
+                name: "NOC admin".to_owned(),
+                kind: CredentialKind::Key,
+                username: Some("admin".to_owned()),
+                vault_record_id: None,
+                snmp_version: None,
+                snmp_community_record_id: None,
+                auto_commands: None,
+                jump_host_id: None,
+                created_at: 0,
+                updated_at: 0,
+            }],
+        }))
+    }
+
+    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn delete_session(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn save_folder(&self, _id: Option<&str>, _draft: FolderDraft) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn delete_folder(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn save_profile(&self, _draft: ProfileDraft) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn delete_profile(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+}
+
+/// What the scene does once the window is up.
+fn act(
+    scene: Scene,
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    let select = |shell: &ShellView, row: &str, cx: &mut gpui::Context<ShellView>| {
+        if let Some(sidebar) = shell.sidebar() {
+            sidebar.update(cx, |sidebar, cx| sidebar.select(row, cx));
+        }
+    };
+    match scene {
+        Scene::SessionForm => {
+            select(shell, "session:s1", cx);
+            shell.perform(ChromeAction::EditSelection, window, cx);
+        }
+        Scene::FolderForm => shell.perform(ChromeAction::NewFolder, window, cx),
+        Scene::ProfileForm => shell.perform(ChromeAction::NewProfile, window, cx),
+        Scene::QuickConnect => shell.perform(ChromeAction::QuickConnect, window, cx),
+        Scene::Delete => {
+            select(shell, "session:s1", cx);
+            shell.perform(ChromeAction::DeleteSelection, window, cx);
+        }
+        Scene::Details => shell.perform(ChromeAction::ShowSessionDetails, window, cx),
+        Scene::HostKeyPopover => shell.perform(ChromeAction::ShowHostKey, window, cx),
+        Scene::Menu => shell.perform(ChromeAction::OpenMenu, window, cx),
+        Scene::None | Scene::HostKeyChanged | Scene::HostKeyNew | Scene::Password => {}
+    }
+}
+
+fn main() {
+    let Options {
+        skin,
+        scene,
+        size: (width, height),
+    } = options();
+    gpui_platform::application().run(move |cx: &mut App| {
+        let theme = tokens(skin, Theme::dark());
+        let actions = ActionSet::local_shell(skin, false)
+            .with_windows()
+            .with_vault()
+            .with_sessions();
+        install_chrome(cx, skin, &actions).expect("chrome installs");
+        let mut options = window_options(skin);
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(width), px(height)),
+            cx,
+        )));
+        let window = cx
+            .open_window(options, |window, cx| {
+                cx.new(|cx| {
+                    let mut shell = ShellView::new(
+                        skin,
+                        theme,
+                        actions,
+                        Rc::new(FakeTabs {
+                            scene,
+                            opened: Cell::new(0),
+                            sessions: RefCell::default(),
+                        }),
+                        None,
+                        window,
+                        cx,
+                    );
+                    shell.set_vault_source(Rc::new(FakeVault), window, cx);
+                    shell.set_sessions_source(Rc::new(FakeCatalog), window, cx);
+                    for _ in 1..TITLES.len() {
+                        shell.perform(ChromeAction::NewTab, window, cx);
+                    }
+                    shell
+                })
+            })
+            .expect("the gallery window opens");
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
+                .await;
+            let _ = window.update(cx, |shell, window, cx| act(scene, shell, window, cx));
+        })
+        .detach();
+        cx.activate(true);
+    });
+}

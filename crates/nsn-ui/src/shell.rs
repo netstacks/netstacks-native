@@ -13,9 +13,9 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, MouseDownEvent, Render, Role, SharedString, Subscription,
-    WeakEntity, Window, WindowButton, WindowButtonLayout, WindowControlArea, WindowHandle, div,
-    prelude::*, px, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role, SharedString, Size,
+    Subscription, WeakEntity, Window, WindowButton, WindowButtonLayout, WindowControlArea,
+    WindowHandle, div, point, prelude::*, px, size,
 };
 use nsn_backend::{
     ClipCopy, ClipOrigin, HostKeyPromptKind, SessionPrompt, SessionStats, VaultFailure,
@@ -47,8 +47,9 @@ use crate::views::{
     ClipHistoryView, FindBar, FindBarEvent, TerminalView, TerminalViewEvent, resolve_font_family,
 };
 use crate::widgets::{
-    InfoPopover, InfoSpec, Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind,
-    gpui_color, gpui_shadow,
+    Button, ButtonVariant, Checkbox, Code, Form, InfoPopover, InfoSpec, Modal, ModalEvent,
+    ModalSize, Popover, PopoverItem, PopoverKind, Surface, TextRole, Tone, surface, text,
+    title_block,
 };
 use nsn_core::HostKeyRecord;
 
@@ -347,6 +348,15 @@ pub struct ShellView {
     tab_strip: Entity<TabStrip>,
     sessions: Option<SessionsUi>,
     sidebar_visible: bool,
+    /// The user opened the sidebar while the window is narrower than the breakpoint.
+    sidebar_opened_narrow: bool,
+    /// The window's size at the last render, for the responsive layout.
+    viewport: Size<Pixels>,
+    /// Where the macOS traffic lights were last put.
+    traffic_lights: Option<Point<Pixels>>,
+    /// The header or command-row actions that did not fit at the last render
+    /// and are reached through the "…" menu instead.
+    overflowed: Vec<ChromeAction>,
     menu_popover: Entity<Popover>,
     /// The Split menu of the chrome: the layouts and Close Pane that work now.
     split_menu: Entity<Popover>,
@@ -442,6 +452,10 @@ impl ShellView {
             tab_strip,
             sessions: None,
             sidebar_visible: true,
+            sidebar_opened_narrow: false,
+            viewport: gpui::DEFAULT_WINDOW_SIZE,
+            traffic_lights: None,
+            overflowed: Vec::new(),
             menu_popover,
             split_menu,
             details,
@@ -475,8 +489,14 @@ impl ShellView {
     pub fn set_clip_source(&mut self, source: Rc<dyn ClipSource>, cx: &mut Context<Self>) {
         let theme = self.theme;
         let shell = cx.weak_entity();
-        self.clip_history =
-            Some(cx.new(|history_cx| ClipHistoryView::new(theme, source, shell, history_cx)));
+        let variant = match self.skin {
+            Skin::MacOs => ButtonVariant::Capsule,
+            Skin::Windows11 => ButtonVariant::Quiet,
+            Skin::Gnome => ButtonVariant::Secondary,
+        };
+        self.clip_history = Some(
+            cx.new(|history_cx| ClipHistoryView::new(theme, variant, source, shell, history_cx)),
+        );
         cx.notify();
     }
 
@@ -757,8 +777,12 @@ impl ShellView {
                 }
             }
             ChromeAction::ToggleSidebar => {
-                self.sidebar_visible = !self.sidebar_visible;
-                if !self.sidebar_visible
+                if self.is_narrow() {
+                    self.sidebar_opened_narrow = !self.sidebar_opened_narrow;
+                } else {
+                    self.sidebar_visible = !self.sidebar_visible;
+                }
+                if !self.sidebar_shown(cx)
                     && self
                         .sidebar()
                         .is_some_and(|sidebar| sidebar.read(cx).owns_focus(window, cx))
@@ -1593,10 +1617,22 @@ impl ShellView {
             .is_some_and(|sessions| sessions.sidebar.read(cx).has_rows())
     }
 
+    /// The header or command-row actions that did not fit the window at the
+    /// last render; the "…" menu holds them (`docs/06` §8).
+    #[must_use]
+    pub fn overflowed_actions(&self) -> &[ChromeAction] {
+        &self.overflowed
+    }
+
     /// Whether the sidebar is drawn: it has rows and has not been collapsed.
     #[must_use]
     pub fn sidebar_shown(&self, cx: &App) -> bool {
-        self.sidebar_visible && self.sidebar_has_rows(cx)
+        let wanted = if self.is_narrow() {
+            self.sidebar_opened_narrow
+        } else {
+            self.sidebar_visible
+        };
+        wanted && self.sidebar_has_rows(cx)
     }
 
     /// The catalogue as last loaded.
@@ -2238,107 +2274,70 @@ impl ShellView {
             .map(|tab| tab.find.clone())
     }
 
+    /// One chrome action as a shared [`Button`].
     fn action_button(
         &self,
         action: ChromeAction,
         icon: &'static str,
-        show_label: bool,
-        on_chrome: bool,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let colors = self.theme.colors;
-        let background = if on_chrome {
-            colors.bg.chrome
+        let id = SharedString::from(format!("chrome-action-{}", action.label()));
+        let button = if look.label {
+            Button::icon_label(id, icon, action.label(), self.theme)
         } else {
-            colors.bg.panel
-        };
-        let foreground = if on_chrome {
-            colors.fg.on_chrome
-        } else {
-            colors.fg.text
+            Button::icon(id, icon, action.label(), self.theme)
         };
         let focus = self.action_focus.get(&action).cloned();
-        let mut button = div()
-            .id(format!("chrome-action-{}", action.label()))
-            .role(Role::Button)
-            .aria_label(action.label())
-            .when_some(shortcut(action, self.skin), |button, chord| {
-                button.aria_keyshortcuts(chord.display)
-            })
-            .when_some(focus, |button, focus| button.track_focus(&focus))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(f32::from(self.theme.spacing.space_1)))
-            .min_w(px(f32::from(self.theme.spacing.space_6)))
-            .h(px(f32::from(self.theme.spacing.space_6)))
-            .px(px(f32::from(self.theme.spacing.space_2)))
-            .rounded(px(f32::from(self.theme.radius.control)))
-            .border(px(f32::from(self.theme.focus.width)))
-            .border_color(gpui_color(background))
-            .focus(|style| style.border_color(gpui_color(self.theme.focus.color)))
-            .bg(gpui_color(background))
-            .text_color(gpui_color(foreground))
-            .cursor_pointer()
+        let mut button = button
+            .variant(look.variant)
+            .on_chrome(look.on_chrome)
+            .shortcut(shortcut(action, self.skin).map(|chord| chord.display))
             .on_click(cx.listener(move |this, _event, window, cx| {
                 this.perform(action, window, cx);
-            }))
-            .child(icon);
-        if show_label {
-            button = button.child(action.label());
+            }));
+        if let Some(height) = look.height {
+            button = button.height(px(f32::from(height)));
+        }
+        if let Some(focus) = &focus {
+            button = button.focus(focus);
         }
         button.into_any_element()
     }
 
-    /// A command-row button for a saved-session action, when the window has the catalogue.
-    fn session_button(
-        &self,
-        action: ChromeAction,
-        icon: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        self.actions
-            .contains(action)
-            .then(|| self.action_button(action, icon, true, false, cx))
-    }
-
+    /// A caption button of the Windows title bar, for the system's own
+    /// minimize, maximize and close behaviour.
     fn windows_control(
         &self,
         action: ChromeAction,
         area: WindowControlArea,
         icon: &'static str,
     ) -> AnyElement {
-        let colors = self.theme.colors;
-        div()
-            .id(format!("windows-caption-{}", action.label()))
-            .role(Role::Button)
-            .aria_label(action.label())
-            .window_control_area(area)
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(f32::from(
-                self.theme.spacing.space_6 + self.theme.spacing.space_3,
-            )))
-            .h_full()
-            .text_color(gpui_color(colors.fg.on_chrome))
-            .child(icon)
-            .into_any_element()
+        Button::icon(
+            SharedString::from(format!("windows-caption-{}", action.label())),
+            icon,
+            action.label(),
+            self.theme,
+        )
+        .variant(ButtonVariant::Quiet)
+        .on_chrome(true)
+        .height(px(f32::from(self.theme.size.header)))
+        .hook(move |element| element.window_control_area(area))
+        .into_any_element()
     }
 
-    fn gnome_control(
-        &self,
-        button: WindowButton,
-        on_chrome: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn gnome_control(&self, button: WindowButton, cx: &mut Context<Self>) -> AnyElement {
         let (action, icon) = match button {
-            WindowButton::Minimize => (ChromeAction::Minimize, "−"),
-            WindowButton::Maximize => (ChromeAction::Maximize, "□"),
-            WindowButton::Close => (ChromeAction::CloseWindow, "✕"),
+            WindowButton::Minimize => (ChromeAction::Minimize, "\u{2212}"),
+            WindowButton::Maximize => (ChromeAction::Maximize, "\u{25a1}"),
+            WindowButton::Close => (ChromeAction::CloseWindow, "\u{2715}"),
         };
-        self.action_button(action, icon, false, on_chrome, cx)
+        self.action_button(
+            action,
+            icon,
+            Look::icon(ButtonVariant::Capsule).height(self.theme.spacing.space_4 + 8),
+            cx,
+        )
     }
 
     /// The status line's text: what the active tab is doing, after any note about
@@ -2399,19 +2398,14 @@ impl ShellView {
             return None;
         }
         let offered = self.banner_actions(cx);
-        let colors = self.theme.colors;
         let message = tab
             .detail
             .clone()
             .unwrap_or_else(|| SharedString::new_static(tab.state.label()));
-        let tone = if tab.state == TabConnectionState::Failed {
-            colors.danger
-        } else {
-            colors.fg.text
-        };
         let spacing = self.theme.spacing;
+        let look = Look::labelled(ButtonVariant::Secondary);
         Some(
-            div()
+            surface(Surface::Banner, self.theme)
                 .id("tab-banner")
                 .role(Role::Group)
                 .aria_label("Session ended")
@@ -2420,27 +2414,25 @@ impl ShellView {
                 .items_center()
                 .gap(px(f32::from(spacing.space_2)))
                 .flex_none()
-                .px(px(f32::from(spacing.space_2)))
+                .px(px(f32::from(spacing.space_3)))
                 .py(px(f32::from(spacing.space_1)))
-                .border_t_1()
-                .border_color(gpui_color(colors.border.normal))
-                .bg(gpui_color(colors.bg.panel_tint))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(gpui_color(tone))
-                        .child(format!("{} {message}", tab.state.glyph())),
-                )
+                .child(div().flex_1().min_w_0().child(text(
+                    if tab.state == TabConnectionState::Failed {
+                        TextRole::Danger
+                    } else {
+                        TextRole::Body
+                    },
+                    self.theme,
+                    format!("{} {message}", tab.state.glyph()),
+                )))
                 .when(offered.contains(&ChromeAction::Reconnect), |banner| {
-                    banner.child(self.action_button(ChromeAction::Reconnect, "↻", true, false, cx))
+                    banner.child(self.action_button(ChromeAction::Reconnect, "\u{21bb}", look, cx))
                 })
                 .when(offered.contains(&ChromeAction::UnlockVault), |banner| {
                     banner.child(self.action_button(
                         ChromeAction::UnlockVault,
-                        "🔓",
-                        true,
-                        false,
+                        "\u{1f513}",
+                        look,
                         cx,
                     ))
                 })
@@ -2448,25 +2440,65 @@ impl ShellView {
         )
     }
 
-    fn status_line(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = self.theme.colors;
+    /// The status line of Windows and GNOME: a bar along the bottom.
+    fn status_bar(&self, cx: &App) -> AnyElement {
         let status = self.status_text(cx);
-        div()
+        let size = self
+            .active_terminal(cx)
+            .map(|terminal| terminal.read(cx).grid_size());
+        surface(Surface::Bar { top: true }, self.theme)
             .id("status-line")
             .role(Role::Status)
             .aria_label(status.clone())
             .flex()
             .flex_row()
             .items_center()
-            .h(px(f32::from(self.theme.spacing.space_5)))
+            .gap(px(f32::from(self.theme.spacing.space_4)))
+            .h(px(f32::from(self.theme.size.button.saturating_sub(4))))
             .flex_none()
-            .px(px(f32::from(self.theme.spacing.space_2)))
-            .border_t_1()
-            .border_color(gpui_color(colors.border.normal))
-            .bg(gpui_color(colors.bg.panel))
-            .text_color(gpui_color(colors.fg.muted))
-            .text_size(px(f32::from(self.theme.typography.caption)))
-            .child(status)
+            .px(px(f32::from(self.theme.spacing.space_3)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text(TextRole::Caption, self.theme, status)),
+            )
+            .children(size.map(|size| {
+                text(
+                    TextRole::Caption,
+                    self.theme,
+                    format!("{} \u{d7} {}", size.columns, size.lines),
+                )
+            }))
+            .into_any_element()
+    }
+
+    /// The macOS status line: a capsule at the bottom right.
+    fn status_capsule(&self, cx: &App) -> AnyElement {
+        let status = self.status_text(cx);
+        let size = self
+            .active_terminal(cx)
+            .map(|terminal| terminal.read(cx).grid_size());
+        surface(Surface::Capsule, self.theme)
+            .id("status-line")
+            .role(Role::Status)
+            .aria_label(status.clone())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(f32::from(self.theme.spacing.space_3)))
+            .h(px(f32::from(self.theme.size.button)))
+            .max_w_full()
+            .min_w_0()
+            .px(px(f32::from(self.theme.spacing.space_3)))
+            .children(size.map(|size| {
+                text(
+                    TextRole::Caption,
+                    self.theme,
+                    format!("{} \u{d7} {}", size.columns, size.lines),
+                )
+            }))
+            .child(text(TextRole::Caption, self.theme, status))
             .into_any_element()
     }
 
@@ -2521,20 +2553,19 @@ impl ShellView {
         else {
             return gpui::Empty.into_any_element();
         };
-        // The terminal draws its own focus ring; the frame only separates panes.
-        let frame = self.theme.colors.border.normal;
-        div()
-            .id(("pane", tab.id))
+        let cell = if multi {
+            surface(Surface::PaneFrame, self.theme)
+        } else {
+            div()
+        };
+        cell.id(("pane", tab.id))
             .when(multi, |cell| {
-                cell.role(Role::Group)
-                    .aria_label(format!(
-                        "Pane {} of {}, {}",
-                        slot + 1,
-                        group.panes.len(),
-                        tab.state.label()
-                    ))
-                    .border_1()
-                    .border_color(gpui_color(frame))
+                cell.role(Role::Group).aria_label(format!(
+                    "Pane {} of {}, {}",
+                    slot + 1,
+                    group.panes.len(),
+                    tab.state.label()
+                ))
             })
             .flex()
             .flex_col()
@@ -2577,88 +2608,371 @@ impl ShellView {
             .any(|action| self.shown_actions.contains(*action))
     }
 
-    fn sidebar_content(&self, floating: bool) -> AnyElement {
-        self.sidebar().as_ref().map_or_else(
-            || gpui::Empty.into_any_element(),
-            |sidebar| {
-                let colors = self.theme.colors;
-                let mut panel = div()
-                    .flex_none()
-                    .w(px(f32::from(self.theme.spacing.space_6 * 8)))
-                    .rounded(px(f32::from(self.theme.radius.panel)))
-                    .border_1()
-                    .border_color(gpui_color(colors.border.normal))
-                    .bg(gpui_color(colors.bg.panel_tint))
-                    .shadow(vec![gpui_shadow(self.theme.elevation.popover)])
-                    .child(sidebar.clone());
-                if floating {
-                    panel = panel.absolute().left(px(8.)).top(px(8.)).bottom(px(8.));
-                } else {
-                    panel = panel.h_full();
-                }
-                panel.into_any_element()
-            },
+    /// The title and subtitle of the active tab, for the macOS header and the
+    /// Windows command row.
+    fn active_heading(&self, cx: &App) -> (SharedString, SharedString) {
+        let title = self.tab_strip.read(cx).active_tab().map_or_else(
+            || SharedString::new_static("NetStacks"),
+            |tab| tab.title.clone(),
+        );
+        let kind = self
+            .active_pane_id(cx)
+            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
+            .map(|tab| match &tab.target {
+                ConnectTarget::LocalShell { .. } => "Local shell",
+                ConnectTarget::Saved { id, .. } => match self.session(id) {
+                    Some(session) if session.protocol == nsn_core::SessionProtocol::Local => {
+                        "Local shell"
+                    }
+                    _ => "SSH",
+                },
+                ConnectTarget::Ssh { .. } => "SSH",
+                ConnectTarget::Telnet { .. } => "Telnet",
+                ConnectTarget::Serial { .. } => "Serial",
+                ConnectTarget::Console { .. } => "Console",
+            });
+        let status = self.status_text(cx);
+        let subtitle = match kind {
+            Some(kind) => SharedString::from(format!("{kind} \u{b7} {status}")),
+            None => status,
+        };
+        (title, subtitle)
+    }
+
+    /// The vault and mode card at the bottom of the sidebar, when the window keeps a vault.
+    fn status_card(&self) -> Option<AnyElement> {
+        let info = self.vault_info()?;
+        let state = if !info.state.exists {
+            "No vault yet"
+        } else if info.state.unlocked {
+            "Vault unlocked"
+        } else {
+            "Vault locked"
+        };
+        Some(
+            surface(Surface::Card, self.theme)
+                .id("sidebar-status")
+                .role(Role::Status)
+                .aria_label(format!("{state}. Standalone, no controller"))
+                .flex()
+                .flex_col()
+                .flex_none()
+                .px(px(f32::from(self.theme.spacing.space_3)))
+                .py(px(f32::from(self.theme.spacing.space_2)))
+                .child(text(TextRole::Strong, self.theme, state))
+                .child(text(
+                    TextRole::Caption,
+                    self.theme,
+                    "Standalone, no controller",
+                ))
+                .into_any_element(),
         )
     }
 
-    fn render_macos(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// Below the breakpoint the window is narrow: the sidebar collapses by
+    /// itself and actions overflow sooner (`docs/06` §8).
+    fn is_narrow(&self) -> bool {
+        self.viewport.width < px(f32::from(self.theme.layout.sidebar_breakpoint))
+    }
+
+    /// Put the macOS traffic lights in the sidebar's header, or at the left of
+    /// the content header while the sidebar is hidden (`docs/06` §4.1).
+    fn place_traffic_lights(&mut self, sidebar_shown: bool, window: &Window) {
+        let spacing = self.theme.spacing;
+        let wanted = if sidebar_shown {
+            // The sidebar's inset and padding, then its 52 px header's middle.
+            point(
+                px(f32::from(spacing.space_2 * 3 + 2)),
+                px(f32::from(spacing.space_2 + self.theme.size.header / 2 - 7)),
+            )
+        } else {
+            point(
+                px(f32::from(spacing.space_4)),
+                px(f32::from(
+                    spacing.space_3 + self.theme.size.button / 2 + 5 - 7,
+                )),
+            )
+        };
+        if self.traffic_lights != Some(wanted) {
+            self.traffic_lights = Some(wanted);
+            #[cfg(target_os = "macos")]
+            window.set_traffic_light_position(wanted);
+            // Only macOS has traffic lights to move.
+            #[cfg(not(target_os = "macos"))]
+            let _ = window;
+        }
+    }
+
+    /// Which of `actions` fit in `available` pixels next to `reserved` pixels
+    /// of controls that always stay; the rest go to the "…" menu.
+    fn fitting(
+        &self,
+        actions: &[(ChromeAction, &'static str)],
+        look: Look,
+        available: f32,
+    ) -> (Vec<(ChromeAction, &'static str)>, bool) {
+        let theme = self.theme;
+        let gap = f32::from(theme.spacing.space_2);
+        let width = |action: ChromeAction| {
+            if look.label {
+                // An icon, a label at about half an em a character, and the padding.
+                let characters =
+                    f32::from(u16::try_from(action.label().chars().count()).unwrap_or(u16::MAX));
+                f32::from(theme.typography.body) * (0.5 * characters + 1.2)
+                    + f32::from(theme.spacing.space_3 * 2)
+                    + gap
+            } else {
+                f32::from(look.height.unwrap_or(theme.size.icon_button)) + gap
+            }
+        };
+        let total = actions
+            .iter()
+            .map(|(action, _)| width(*action))
+            .sum::<f32>();
+        if total <= available {
+            return (actions.to_vec(), false);
+        }
+        let more = f32::from(theme.size.icon_button) + gap;
+        let mut used = more;
+        let shown = actions
+            .iter()
+            .take_while(|(action, _)| {
+                used += width(*action);
+                used <= available
+            })
+            .copied()
+            .collect();
+        (shown, true)
+    }
+
+    fn sidebar_tree(&self) -> Option<AnyElement> {
+        self.sidebar()
+            .map(|sidebar| div().flex_1().min_h_0().child(sidebar).into_any_element())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_macos(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let spacing = theme.spacing;
         let sidebar_shown = self.sidebar_shown(cx);
-        let capsule = div()
-            .absolute()
-            .top(px(8.))
-            .left_0()
-            .right_0()
+        self.place_traffic_lights(sidebar_shown, window);
+        let inset = f32::from(spacing.space_2);
+        let content_left = if sidebar_shown {
+            inset * 2. + f32::from(theme.size.sidebar)
+        } else {
+            0.
+        };
+        // While the sidebar is hidden the traffic lights sit in the header's
+        // left end; the header's content starts after them.
+        let header_left = if sidebar_shown {
+            f32::from(spacing.space_4)
+        } else {
+            f32::from(spacing.space_4 + spacing.space_6 * 2 + spacing.space_4)
+        };
+        let (title, subtitle) = self.active_heading(cx);
+        let anchors = self.clip_history.iter().count() + self.pane_controls().len();
+        let circle = Look::icon(ButtonVariant::Capsule);
+        let title_width = f32::from(theme.size.tab_max - spacing.space_6);
+        let available = f32::from(self.viewport.width)
+            - content_left
+            - header_left
+            - f32::from(spacing.space_4)
+            - title_width
+            - f32::from(theme.size.tab_min + spacing.space_4)
+            - f32::from(
+                u16::try_from(anchors).unwrap_or(0) * (theme.size.icon_button + spacing.space_2),
+            );
+        let wanted = [
+            (ChromeAction::NewTab, "+"),
+            (ChromeAction::Find, "\u{2315}"),
+        ];
+        let (actions, overflowed) = self.fitting(&wanted, circle, available);
+        self.overflowed = dropped(&wanted, &actions);
+        let background = self
+            .active_terminal(cx)
+            .map(|terminal| terminal.read(cx).background());
+        let show_sidebar = (!sidebar_shown && self.sidebar_has_rows(cx)).then(|| {
+            Button::icon("show-sidebar", "\u{25e7}", "Show sidebar", theme)
+                .variant(ButtonVariant::Quiet)
+                .height(px(f32::from(theme.size.button)))
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.perform(ChromeAction::ToggleSidebar, window, cx);
+                }))
+        });
+        let header = div()
+            .id("macos-header")
             .flex()
             .flex_row()
-            .justify_center()
+            .flex_none()
+            .items_center()
+            .gap(px(f32::from(spacing.space_3)))
+            .mt(px(f32::from(spacing.space_3)))
+            .h(px(f32::from(theme.size.capsule + 4)))
+            .pl(px(header_left))
+            .pr(px(f32::from(spacing.space_4)))
+            .children(show_sidebar)
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(f32::from(self.theme.spacing.space_1)))
-                    .child(self.tab_strip.clone())
-                    .child(self.action_button(ChromeAction::NewTab, "+", false, false, cx))
-                    .children(self.clip_history.clone()),
-            );
-        let controls = div()
-            .absolute()
-            .top(px(8.))
-            .right(px(12.))
+                    .flex_none()
+                    .max_w(px(title_width))
+                    .min_w_0()
+                    .child(title_block(theme, title, Some(subtitle))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(f32::from(theme.size.tab_min + spacing.space_4)))
+                    .h(px(f32::from(theme.size.capsule)))
+                    .child(self.tab_strip.clone()),
+            )
+            .children(
+                actions
+                    .iter()
+                    .map(|(action, icon)| self.action_button(*action, icon, circle, cx))
+                    .collect::<Vec<_>>(),
+            )
+            .children(self.clip_history.clone())
+            .children(self.pane_controls())
+            .when(overflowed, |header| header.child(self.menu_popover.clone()));
+        let footer = div()
             .flex()
             .flex_row()
-            .items_center()
-            .gap(px(f32::from(self.theme.spacing.space_1)))
-            .children(self.pane_controls());
+            .flex_none()
+            .justify_end()
+            .min_w_0()
+            .px(px(f32::from(spacing.space_4)))
+            .pb(px(f32::from(spacing.space_3)))
+            .child(self.status_capsule(cx));
+        let banner = self.tab_banner(cx);
+        let content = surface(
+            background.map_or(Surface::Content, Surface::Terminal),
+            theme,
+        )
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .left(px(content_left))
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(self.terminal_content(cx))
+        .children(banner)
+        .child(footer);
+        let sidebar = sidebar_shown.then(|| {
+            surface(Surface::FloatingSidebar, theme)
+                .absolute()
+                .left(px(inset))
+                .top(px(inset))
+                .bottom(px(inset))
+                .w(px(f32::from(theme.size.sidebar)))
+                .flex()
+                .flex_col()
+                .px(px(f32::from(spacing.space_2 + 2)))
+                .pb(px(f32::from(spacing.space_2 + 2)))
+                .child(
+                    // The traffic lights are drawn by the system in this header's left end.
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_none()
+                        .items_center()
+                        .justify_end()
+                        .h(px(f32::from(theme.size.header)))
+                        .px(px(f32::from(spacing.space_2)))
+                        .child(
+                            Button::icon("hide-sidebar", "\u{25e7}", "Hide sidebar", theme)
+                                .variant(ButtonVariant::Quiet)
+                                .height(px(f32::from(theme.size.button)))
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.perform(ChromeAction::ToggleSidebar, window, cx);
+                                })),
+                        ),
+                )
+                .children(self.sidebar_tree())
+                .children(self.status_card())
+        });
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            .child(self.terminal_content(cx))
-            .child(capsule)
-            .child(controls)
-            .when(sidebar_shown, |root| root.child(self.sidebar_content(true)))
+            .child(content)
+            .children(sidebar)
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_windows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let spacing = theme.spacing;
         let sidebar_shown = self.sidebar_shown(cx);
-        let titlebar = div()
+        let titlebar = surface(Surface::Chrome, theme)
             .id("windows-titlebar")
             .window_control_area(WindowControlArea::Drag)
             .flex()
             .flex_row()
             .items_center()
-            .h(px(f32::from(
-                self.theme.spacing.space_6 + self.theme.spacing.space_2,
-            )))
+            .h(px(f32::from(theme.size.header)))
             .flex_none()
-            .bg(gpui_color(self.theme.colors.bg.chrome))
-            .child(div().flex_1().min_w_0().child(self.tab_strip.clone()))
-            .child(self.action_button(ChromeAction::NewTab, "+", false, true, cx))
-            .child(self.windows_control(ChromeAction::Minimize, WindowControlArea::Min, "−"))
-            .child(self.windows_control(ChromeAction::Maximize, WindowControlArea::Max, "□"))
-            .child(self.windows_control(ChromeAction::CloseWindow, WindowControlArea::Close, "✕"));
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(f32::from(spacing.space_3)))
+                    .child(text(TextRole::Caption, theme, "NetStacks")),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.tab_strip.clone()),
+            )
+            .child(self.action_button(
+                ChromeAction::NewTab,
+                "+",
+                Look::icon(ButtonVariant::Quiet).on_chrome(),
+                cx,
+            ))
+            .child(div().flex_none().w(px(f32::from(spacing.space_6))))
+            .child(self.windows_control(ChromeAction::Minimize, WindowControlArea::Min, "\u{2212}"))
+            .child(self.windows_control(ChromeAction::Maximize, WindowControlArea::Max, "\u{25a1}"))
+            .child(self.windows_control(
+                ChromeAction::CloseWindow,
+                WindowControlArea::Close,
+                "\u{2715}",
+            ));
+        let (title, subtitle) = self.active_heading(cx);
+        let content_width = f32::from(self.viewport.width)
+            - if sidebar_shown {
+                f32::from(theme.size.sidebar)
+            } else {
+                0.
+            };
+        let mut commands = vec![
+            (ChromeAction::NewTab, "+"),
+            (ChromeAction::QuickConnect, "\u{bb}"),
+            (ChromeAction::NewSession, "\u{271a}"),
+            (ChromeAction::Copy, "\u{29c9}"),
+            (ChromeAction::Paste, "\u{25a3}"),
+            (ChromeAction::Find, "\u{2315}"),
+            (ChromeAction::FullScreen, "\u{26f6}"),
+        ];
+        commands.retain(|(action, _)| self.actions.contains(*action));
+        let anchors = self.clip_history.iter().count() + self.pane_controls().len();
+        // The title, the popover anchors (an icon and a short label) and the "…" menu.
+        let reserved = f32::from(theme.size.tab_max - spacing.space_6)
+            + f32::from(u16::try_from(anchors).unwrap_or(0) * theme.size.tab_min)
+            + f32::from(theme.size.icon_button);
+        let available = content_width - reserved - f32::from(spacing.space_4 * 2);
+        let labelled = Look::labelled(ButtonVariant::Quiet);
+        let (shown, _) = self.fitting(&commands, labelled, available);
+        let (shown, look) = if shown.len() == commands.len() {
+            (shown, labelled)
+        } else {
+            let icons = Look::icon(ButtonVariant::Quiet);
+            (self.fitting(&commands, icons, available).0, icons)
+        };
+        self.overflowed = dropped(&commands, &shown);
         let command_row = div()
             .id("windows-command-row")
             .role(Role::Toolbar)
@@ -2666,31 +2980,51 @@ impl ShellView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(f32::from(self.theme.spacing.space_1)))
-            .h(px(f32::from(
-                self.theme.spacing.space_6 + self.theme.spacing.space_2,
-            )))
+            .gap(px(f32::from(spacing.space_1)))
+            .h(px(f32::from(theme.size.header + spacing.space_3)))
             .flex_none()
-            .px(px(f32::from(self.theme.spacing.space_2)))
-            .bg(gpui_color(self.theme.colors.bg.panel))
-            .child(self.action_button(ChromeAction::NewTab, "+", true, false, cx))
-            .children(self.session_button(ChromeAction::QuickConnect, "»", cx))
-            .children(self.session_button(ChromeAction::NewSession, "✚", cx))
-            .child(self.action_button(ChromeAction::Copy, "⧉", true, false, cx))
-            .child(self.action_button(ChromeAction::Paste, "▣", true, false, cx))
+            .px(px(f32::from(spacing.space_4)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(f32::from(theme.size.tab_min)))
+                    .child(title_block(theme, title, Some(subtitle))),
+            )
+            .children(
+                shown
+                    .iter()
+                    .map(|(action, icon)| self.action_button(*action, icon, look, cx))
+                    .collect::<Vec<_>>(),
+            )
             .children(self.clip_history.clone())
-            .child(self.action_button(ChromeAction::Find, "⌕", true, false, cx))
             .children(self.pane_controls())
-            .child(self.action_button(ChromeAction::FullScreen, "⛶", true, false, cx))
+            // The "…" menu holds the whole menu tree, so an action that does not
+            // fit in the row is always there.
             .child(self.menu_popover.clone());
-        let content = div()
+        let banner = self.tab_banner(cx);
+        let content = surface(Surface::ContentCard, theme)
             .flex_1()
             .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
+            .overflow_hidden()
             .child(command_row)
-            .child(self.terminal_content(cx));
+            .child(self.terminal_content(cx))
+            .children(banner)
+            .child(self.status_bar(cx));
+        let navigation = sidebar_shown.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(px(f32::from(theme.size.sidebar)))
+                .h_full()
+                .p(px(f32::from(spacing.space_2)))
+                .gap(px(f32::from(spacing.space_2)))
+                .children(self.sidebar_tree())
+                .children(self.status_card())
+        });
         div()
             .flex_1()
             .min_h_0()
@@ -2703,91 +3037,141 @@ impl ShellView {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .when(sidebar_shown, |root| {
-                        root.child(self.sidebar_content(false))
-                    })
+                    .children(navigation)
                     .child(content),
             )
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_gnome(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // The GNOME header keeps all its controls; the hamburger holds the menus.
+        self.overflowed.clear();
+        let theme = self.theme;
+        let spacing = theme.spacing;
         let sidebar_shown = self.sidebar_shown(cx);
-        let dark = self.theme.colors.bg.app == Theme::dark().colors.bg.app;
-        let on_chrome = dark;
-        let header_bg = if dark {
-            self.theme.colors.bg.chrome
-        } else {
-            self.theme.colors.bg.panel
-        };
         let controls = cx.button_layout().unwrap_or(WindowButtonLayout {
             left: [None; 3],
             right: [None, None, Some(WindowButton::Close)],
         });
         let supported = window.window_controls();
+        let shown_control = |button: &WindowButton| match button {
+            WindowButton::Minimize => supported.minimize,
+            WindowButton::Maximize => supported.maximize,
+            WindowButton::Close => true,
+        };
         let left_controls = controls
             .left
             .into_iter()
             .flatten()
-            .filter(|button| match button {
-                WindowButton::Minimize => supported.minimize,
-                WindowButton::Maximize => supported.maximize,
-                WindowButton::Close => true,
-            });
+            .filter(shown_control)
+            .collect::<Vec<_>>();
         let right_controls = controls
             .right
             .into_iter()
             .flatten()
-            .filter(|button| match button {
-                WindowButton::Minimize => supported.minimize,
-                WindowButton::Maximize => supported.maximize,
-                WindowButton::Close => true,
-            });
-        let header = div()
-            .id("gnome-header")
-            .on_mouse_down(
+            .filter(shown_control)
+            .collect::<Vec<_>>();
+        let move_window = |header: gpui::Stateful<gpui::Div>| {
+            header.on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_this, event: &MouseDownEvent, window, cx| {
+                |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
                     cx.stop_propagation();
                     if event.click_count == 2 {
                         window.zoom_window();
                     } else {
                         window.start_window_move();
                     }
-                }),
+                },
             )
+        };
+        let (title, _) = self.active_heading(cx);
+        let header = move_window(surface(Surface::HeaderBar, theme).id("gnome-header"))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(f32::from(self.theme.spacing.space_1)))
-            .h(px(46.))
+            .gap(px(f32::from(spacing.space_1)))
+            .h(px(f32::from(theme.size.header)))
             .flex_none()
-            .px(px(f32::from(self.theme.spacing.space_1)))
-            .bg(gpui_color(header_bg))
-            .children(left_controls.map(|button| self.gnome_control(button, on_chrome, cx)))
-            .child(self.action_button(ChromeAction::NewTab, "+", true, on_chrome, cx))
-            .child(div().flex_1().min_w_0().child(self.tab_strip.clone()))
+            .px(px(f32::from(spacing.space_1)))
+            .children(
+                left_controls
+                    .into_iter()
+                    .map(|button| self.gnome_control(button, cx))
+                    .collect::<Vec<_>>(),
+            )
+            .child(self.action_button(
+                ChromeAction::NewTab,
+                "+",
+                Look::labelled(ButtonVariant::Secondary),
+                cx,
+            ))
+            // No view switcher until a second view exists; the title of the
+            // active tab sits in the middle as GNOME header bars do.
+            .child(div().flex_1().min_w_0().flex().justify_center().child(text(
+                TextRole::Strong,
+                theme,
+                title,
+            )))
             .children(self.clip_history.clone())
             .children(self.pane_controls())
             .child(self.menu_popover.clone())
-            .children(right_controls.map(|button| self.gnome_control(button, on_chrome, cx)));
-        div()
+            .children(
+                right_controls
+                    .into_iter()
+                    .map(|button| self.gnome_control(button, cx))
+                    .collect::<Vec<_>>(),
+            );
+        let tab_bar = surface(Surface::Bar { top: false }, theme)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(f32::from(theme.size.header - spacing.space_1)))
+            .px(px(f32::from(spacing.space_1)))
+            .child(self.tab_strip.clone());
+        let banner = self.tab_banner(cx);
+        let content = surface(Surface::Content, theme)
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
             .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .when(sidebar_shown, |root| {
-                        root.child(self.sidebar_content(false))
-                    })
-                    .child(self.terminal_content(cx)),
-            )
+            .child(tab_bar)
+            .child(self.terminal_content(cx))
+            .children(banner)
+            .child(self.status_bar(cx));
+        let sidebar = sidebar_shown.then(|| {
+            surface(Surface::DockedSidebar, theme)
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(px(f32::from(theme.size.sidebar)))
+                .h_full()
+                .child(
+                    move_window(div().id("gnome-sidebar-header"))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .h(px(f32::from(theme.size.header)))
+                        .child(text(TextRole::Strong, theme, "NetStacks")),
+                )
+                .children(self.sidebar_tree())
+                .children(self.status_card().map(|card| {
+                    div()
+                        .flex_none()
+                        .p(px(f32::from(spacing.space_1)))
+                        .child(card)
+                }))
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .children(sidebar)
+            .child(content)
             .into_any_element()
     }
 }
@@ -2801,25 +3185,40 @@ impl Focusable for ShellView {
 }
 
 impl Render for ShellView {
+    #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.viewport = window.viewport_size();
+        if !self.is_narrow() {
+            // Opening the sidebar in a narrow window lasts until the window is wide again.
+            self.sidebar_opened_narrow = false;
+        }
         let body = match self.skin {
-            Skin::MacOs => self.render_macos(cx),
+            Skin::MacOs => self.render_macos(window, cx),
             Skin::Windows11 => self.render_windows(cx),
             Skin::Gnome => self.render_gnome(window, cx),
         };
         let font = self.resolved_ui_font.clone();
-        let mut root = div()
-            .id("netstacks-shell")
-            .role(Role::Application)
-            .aria_label("NetStacks")
-            .track_focus(&self.root_focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.menu_popover.read(cx).is_open() {
-                    this.menu_popover.update(cx, |popover, cx| {
-                        popover.close(window, cx);
-                    });
-                }
-            }));
+        // macOS shows its window material around the floating sidebar; every
+        // other surface is opaque (docs/06 §9).
+        let mut root = surface(
+            if self.skin == Skin::MacOs {
+                Surface::Material
+            } else {
+                Surface::Window
+            },
+            self.theme,
+        )
+        .id("netstacks-shell")
+        .role(Role::Application)
+        .aria_label("NetStacks")
+        .track_focus(&self.root_focus)
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" && this.menu_popover.read(cx).is_open() {
+                this.menu_popover.update(cx, |popover, cx| {
+                    popover.close(window, cx);
+                });
+            }
+        }));
         macro_rules! register {
             ($gpui_action:ident, $chrome_action:expr) => {
                 root = root.on_action(cx.listener(
@@ -2877,7 +3276,6 @@ impl Render for ShellView {
         register!(ShowSessionDetails, ChromeAction::ShowSessionDetails);
         register!(ShowHostKey, ChromeAction::ShowHostKey);
         register!(EditSession, ChromeAction::EditSession);
-        let banner = self.tab_banner(cx);
         let page = self
             .open_modal(cx)
             .read(cx)
@@ -2886,15 +3284,11 @@ impl Render for ShellView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(body)
-            .children(banner)
-            .child(self.status_line(cx));
+            .child(body);
         root.relative()
             .flex()
             .flex_col()
             .size_full()
-            .bg(gpui_color(self.theme.colors.bg.app))
-            .text_color(gpui_color(self.theme.colors.fg.text))
             .text_size(px(f32::from(self.theme.typography.body)))
             .font_family(font)
             .child(page)
@@ -2933,7 +3327,15 @@ fn build_menu_popover(
             popover_cx,
         )
         .with_kind(PopoverKind::Menu)
-        .with_anchor_text("☰")
+        .with_anchor_icon(match skin {
+            // The overflow of the macOS header and of the Windows command row.
+            Skin::MacOs | Skin::Windows11 => "\u{2026}",
+            Skin::Gnome => "\u{2630}",
+        })
+        .with_anchor_variant(match skin {
+            Skin::MacOs => ButtonVariant::Capsule,
+            Skin::Windows11 | Skin::Gnome => ButtonVariant::Quiet,
+        })
         .with_items(items)
     })
 }
@@ -2947,20 +3349,15 @@ const SPLIT_MENU: [ChromeAction; 5] = [
     ChromeAction::ClosePane,
 ];
 
-/// What the Session details anchor shows, by skin (`docs/06` §4).
-const fn skin_details_text(skin: Skin) -> &'static str {
+/// How a chrome popover's anchor looks in `skin` (`docs/06` §4): its visible
+/// text, if any, beside the glyph, and its button variant. macOS shows glyph
+/// capsules, Windows a glyph and the name on a quiet command-row button, and
+/// GNOME a quiet glyph.
+const fn chrome_anchor(skin: Skin, text: &'static str) -> (Option<&'static str>, ButtonVariant) {
     match skin {
-        Skin::MacOs => "Details",
-        Skin::Windows11 => "Session details",
-        Skin::Gnome => "ⓘ",
-    }
-}
-
-/// What the Host key anchor shows, by skin (`docs/06` §4).
-const fn skin_host_key_text(skin: Skin) -> &'static str {
-    match skin {
-        Skin::MacOs | Skin::Windows11 => "Host key",
-        Skin::Gnome => "⚷",
+        Skin::MacOs => (None, ButtonVariant::Capsule),
+        Skin::Windows11 => (Some(text), ButtonVariant::Quiet),
+        Skin::Gnome => (None, ButtonVariant::Quiet),
     }
 }
 
@@ -2978,11 +3375,14 @@ fn build_info_popovers(
             let _ = shell.update(cx, |shell, cx| shell.perform(action, window, cx));
         }
     };
+    let (details_text, details_variant) = chrome_anchor(skin, "Session details");
     let details = InfoPopover::new(
         InfoSpec {
             id: "session-details",
             anchor_label: "Session details",
-            anchor_text: skin_details_text(skin),
+            anchor_text: details_text,
+            anchor_icon: Some("ⓘ"),
+            anchor_variant: details_variant,
             kind: PopoverKind::Details,
             panel_size: size(
                 px(f32::from(theme.spacing.space_4 * 22)),
@@ -2993,11 +3393,14 @@ fn build_info_popovers(
         request(ChromeAction::ShowSessionDetails),
         cx,
     );
+    let (host_key_text, host_key_variant) = chrome_anchor(skin, "Host key");
     let host_key = InfoPopover::new(
         InfoSpec {
             id: "host-key-popover",
             anchor_label: "Host key",
-            anchor_text: skin_host_key_text(skin),
+            anchor_text: host_key_text,
+            anchor_icon: Some("⚷"),
+            anchor_variant: host_key_variant,
             kind: PopoverKind::List,
             panel_size: size(
                 px(f32::from(theme.spacing.space_4 * 26)),
@@ -3016,8 +3419,9 @@ fn build_split_menu(skin: Skin, theme: Theme, cx: &mut Context<ShellView>) -> En
         .unwrap_or(1)
         .saturating_mul(theme.spacing.space_5)
         .saturating_add(theme.spacing.space_4);
+    let (text, variant) = chrome_anchor(skin, "Split");
     cx.new(|popover_cx| {
-        Popover::new(
+        let popover = Popover::new(
             "split-menu",
             "Split",
             "Split panes",
@@ -3029,10 +3433,12 @@ fn build_split_menu(skin: Skin, theme: Theme, cx: &mut Context<ShellView>) -> En
             popover_cx,
         )
         .with_kind(PopoverKind::Menu)
-        .with_anchor_text(match skin {
-            Skin::MacOs | Skin::Windows11 => "Split",
-            Skin::Gnome => "▥",
-        })
+        .with_anchor_icon("\u{25eb}")
+        .with_anchor_variant(variant);
+        match text {
+            Some(text) => popover.with_anchor_text(text),
+            None => popover,
+        }
     })
 }
 
@@ -3070,11 +3476,6 @@ fn build_paste_modal(
 ) -> Entity<Modal> {
     let trim_focus = cx.focus_handle().tab_stop(true);
     let strip_focus = cx.focus_handle().tab_stop(true);
-    let mono = resolve_font_family(
-        theme.typography.font_mono,
-        "monospace",
-        cx.text_system().as_ref(),
-    );
     let body_review = review.clone();
     let body_trim = trim_focus.clone();
     let body_strip = strip_focus.clone();
@@ -3084,9 +3485,7 @@ fn build_paste_modal(
             "Paste review",
             "Cancel",
             "Paste",
-            move |_window, _cx| {
-                paste_review_body(&body_review, &body_trim, &body_strip, &mono, theme)
-            },
+            move |_window, _cx| paste_review_body(&body_review, &body_trim, &body_strip),
             theme,
             modal_cx,
         )
@@ -3102,13 +3501,10 @@ fn paste_review_body(
     review: &Rc<RefCell<Option<PasteReview>>>,
     trim_focus: &FocusHandle,
     strip_focus: &FocusHandle,
-    mono: &SharedString,
-    theme: Theme,
-) -> AnyElement {
+) -> Form {
     let Some(current) = review.borrow().clone() else {
-        return gpui::Empty.into_any_element();
+        return Form::new();
     };
-    let colors = theme.colors;
     let lines = current.line_count();
     let summary = if lines == 1 {
         "1 line".to_owned()
@@ -3121,74 +3517,32 @@ fn paste_review_body(
                   focus: &FocusHandle,
                   flip: fn(&mut PasteHygiene)| {
         let review = review.clone();
-        let focus_color = gpui_color(theme.focus.color);
-        div()
-            .id(id)
-            .role(Role::CheckBox)
-            .aria_label(label)
-            .aria_toggled(gpui::accesskit::Toggled::from(on))
-            .track_focus(focus)
-            .flex()
-            .flex_row()
-            .gap(px(f32::from(theme.spacing.space_2)))
-            .px(px(f32::from(theme.spacing.space_2)))
-            .py(px(f32::from(theme.spacing.space_1)))
-            .rounded(px(f32::from(theme.radius.control)))
-            .border(px(f32::from(theme.focus.width)))
-            .border_color(gpui_color(colors.bg.panel))
-            .focus(move |style| style.border_color(focus_color))
-            .cursor_pointer()
-            .on_click(move |_event, window, _cx| {
-                if let Some(current) = review.borrow_mut().as_mut() {
-                    flip(&mut current.hygiene);
-                }
-                window.refresh();
-            })
-            .child(if on { "☑" } else { "☐" })
-            .child(label)
+        Checkbox::new(id, label, on, focus, move |_window, _cx| {
+            if let Some(current) = review.borrow_mut().as_mut() {
+                flip(&mut current.hygiene);
+            }
+        })
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(f32::from(theme.spacing.space_2)))
-        .child(
-            div()
-                .id("paste-review-lines")
-                .role(Role::Status)
-                .aria_label(summary.clone())
-                .text_color(gpui_color(colors.fg.muted))
-                .child(summary),
-        )
-        .child(toggle(
+    Form::new()
+        .status("paste-review-lines", Tone::Muted, summary)
+        .checkbox(toggle(
             "paste-trim",
             "Trim trailing spaces on each line",
             current.hygiene.trim,
             trim_focus,
             |hygiene| hygiene.trim = !hygiene.trim,
         ))
-        .child(toggle(
+        .checkbox(toggle(
             "paste-strip-newline",
             "Remove the final line break",
             current.hygiene.strip_trailing_newline,
             strip_focus,
             |hygiene| hygiene.strip_trailing_newline = !hygiene.strip_trailing_newline,
         ))
-        .child(
-            div()
-                .id("paste-review-text")
-                .role(Role::Document)
-                .aria_label("Text to paste")
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .p(px(f32::from(theme.spacing.space_2)))
-                .rounded(px(f32::from(theme.radius.control)))
-                .border_1()
-                .border_color(gpui_color(colors.border.control))
-                .bg(gpui_color(colors.bg.panel_tint))
-                .font_family(mono.clone())
-                .child(current.cleaned()),
+        .code(
+            None::<SharedString>,
+            Code::new("paste-review-text", "Text to paste", current.cleaned()).max_height(320.),
         )
-        .into_any_element()
 }
 
 fn menu_items(groups: Vec<MenuGroup>, shell: &WeakEntity<ShellView>, cx: &App) -> Vec<PopoverItem> {
@@ -3213,4 +3567,59 @@ fn menu_items(groups: Vec<MenuGroup>, shell: &WeakEntity<ShellView>, cx: &App) -
         }
     }
     items
+}
+
+/// How a chrome action's button looks in one place of one skin.
+#[derive(Clone, Copy)]
+struct Look {
+    label: bool,
+    variant: ButtonVariant,
+    on_chrome: bool,
+    height: Option<u16>,
+}
+
+impl Look {
+    /// An icon-only button.
+    const fn icon(variant: ButtonVariant) -> Self {
+        Self {
+            label: false,
+            variant,
+            on_chrome: false,
+            height: None,
+        }
+    }
+
+    /// An icon and a label.
+    const fn labelled(variant: ButtonVariant) -> Self {
+        Self {
+            label: true,
+            variant,
+            on_chrome: false,
+            height: None,
+        }
+    }
+
+    /// On a `bg.chrome` surface.
+    const fn on_chrome(mut self) -> Self {
+        self.on_chrome = true;
+        self
+    }
+
+    /// At another height.
+    const fn height(mut self, height: u16) -> Self {
+        self.height = Some(height);
+        self
+    }
+}
+
+/// The actions of `wanted` that are not in `shown`.
+fn dropped(
+    wanted: &[(ChromeAction, &'static str)],
+    shown: &[(ChromeAction, &'static str)],
+) -> Vec<ChromeAction> {
+    wanted
+        .iter()
+        .map(|(action, _)| *action)
+        .filter(|action| !shown.iter().any(|(kept, _)| kept == action))
+        .collect()
 }

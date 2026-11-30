@@ -1,14 +1,17 @@
 //! Data-driven tab list with state glyphs, closing, and overflow.
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Render, Role,
-    SharedString, Window, div, prelude::*, px, size,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Pixels, Render,
+    Role, SharedString, Window, canvas, div, prelude::*, px, size,
 };
 
 use crate::tokens::{Skin, Theme};
-use crate::widgets::{Popover, PopoverItem, PopoverKind, gpui_color, gpui_shadow};
+use crate::widgets::{
+    Button, ButtonVariant, Popover, PopoverItem, PopoverKind, Tooltip, gpui_color, gpui_focus_ring,
+};
 
-const VISIBLE_TAB_LIMIT: usize = 6;
+/// How many tabs show before the strip has measured its width.
+const UNMEASURED_CAPACITY: usize = 6;
 
 /// Connection state shown by a tab and the focused status line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,6 +137,7 @@ pub struct TabStrip {
     active: Option<u64>,
     focus: FocusHandle,
     overflow: Entity<Popover>,
+    capacity: usize,
 }
 
 impl TabStrip {
@@ -158,6 +162,7 @@ impl TabStrip {
             active: None,
             focus: cx.focus_handle().tab_stop(true),
             overflow,
+            capacity: UNMEASURED_CAPACITY,
         }
     }
 
@@ -165,6 +170,13 @@ impl TabStrip {
     #[must_use]
     pub fn tabs(&self) -> &[TabData] {
         &self.tabs
+    }
+
+    /// How many tabs did not fit in the strip at the last render and are in
+    /// its overflow menu.
+    #[must_use]
+    pub fn overflow_count(&self) -> usize {
+        self.tabs.len().saturating_sub(self.visible_ids().len())
     }
 
     /// The active tab identifier.
@@ -349,7 +361,7 @@ impl TabStrip {
         let mut visible = self
             .tabs
             .iter()
-            .take(VISIBLE_TAB_LIMIT)
+            .take(self.capacity)
             .map(|tab| tab.id)
             .collect::<Vec<_>>();
         if let Some(active) = self.active
@@ -388,6 +400,8 @@ impl TabStrip {
                 popover_cx,
             )
             .with_kind(PopoverKind::Menu)
+            .with_anchor_text(format!("+{count}"))
+            .with_anchor_variant(ButtonVariant::Quiet)
             .with_items(hidden.into_iter().map(|tab| {
                 PopoverItem::new(tab.title.clone(), popover_cx, {
                     let this = this.clone();
@@ -425,22 +439,11 @@ impl TabStrip {
     }
 
     fn tab_element(&self, tab: &TabData, cx: &mut Context<Self>) -> AnyElement {
-        let colors = self.theme.colors;
+        let theme = self.theme;
+        let colors = theme.colors;
         let selected = self.active == Some(tab.id);
         let id = tab.id;
         let focus = self.focus.clone();
-        let foreground = if selected && self.skin == Skin::MacOs {
-            colors.fg.on_selected
-        } else {
-            colors.fg.text
-        };
-        let background = if selected && self.skin == Skin::MacOs {
-            colors.bg.selected
-        } else if selected {
-            colors.bg.selected_subtle
-        } else {
-            colors.bg.panel
-        };
         let state_color = match tab.state {
             TabConnectionState::Connected => colors.success,
             TabConnectionState::Failed => colors.danger,
@@ -448,59 +451,96 @@ impl TabStrip {
             TabConnectionState::Connecting => colors.fg.muted,
         };
         let close_label = format!("Close {}", tab.title);
+        let title = tab.title.clone();
+        let tooltip = tab.title.clone();
+        let height = match self.skin {
+            Skin::MacOs => theme.size.capsule.saturating_sub(8),
+            Skin::Windows11 => theme.size.header.saturating_sub(8),
+            Skin::Gnome => theme.size.header.saturating_sub(10),
+        };
+        let background = match (self.skin, selected) {
+            (_, false) => None,
+            (Skin::Windows11, true) => Some(colors.bg.panel),
+            (Skin::MacOs | Skin::Gnome, true) => Some(colors.bg.selected_subtle),
+        };
+        let radius = match self.skin {
+            Skin::MacOs => theme.radius.capsule,
+            Skin::Windows11 | Skin::Gnome => theme.radius.control,
+        };
         div()
             .id(("terminal-tab", id))
             .role(Role::Tab)
             .aria_label(format!("{}, {}", tab.title, tab.state.label()))
             .aria_selected(selected)
             .when(selected, StatefulInteractiveElement::aria_active_descendant)
+            .tooltip(move |_window, cx| Tooltip::view(tooltip.clone(), theme, cx))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(f32::from(self.theme.spacing.space_1)))
-            .h_full()
-            .min_w_0()
-            .px(px(f32::from(self.theme.spacing.space_2)))
-            .rounded(px(f32::from(self.theme.radius.control)))
-            .bg(gpui_color(background))
-            .text_color(gpui_color(foreground))
+            .gap(px(f32::from(theme.spacing.space_1)))
+            .h(px(f32::from(height)))
+            .min_w(px(f32::from(theme.size.tab_min)))
+            .max_w(px(f32::from(theme.size.tab_max)))
+            .when(self.skin == Skin::Gnome, gpui::Styled::flex_1)
+            .pl(px(f32::from(theme.spacing.space_3)))
+            .pr(px(f32::from(theme.spacing.space_1)))
+            .map(|tab| match self.skin {
+                Skin::Windows11 => tab.rounded_t(px(f32::from(radius))),
+                Skin::MacOs | Skin::Gnome => tab.rounded(px(f32::from(radius))),
+            })
+            .when_some(background, |tab, background| tab.bg(gpui_color(background)))
+            .text_color(gpui_color(if selected {
+                colors.fg.text
+            } else {
+                colors.fg.muted
+            }))
+            .when(selected, |tab| tab.font_weight(gpui::FontWeight::MEDIUM))
+            .when(selected && self.skin != Skin::Windows11, |tab| {
+                tab.border_1()
+                    .border_color(gpui_color(colors.border.normal))
+            })
+            .hover(move |style| style.text_color(gpui_color(colors.fg.text)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _event, window, cx| {
                 window.focus(&focus, cx);
                 this.select(id, cx);
             }))
-            .child(tab.icon.clone())
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(px(f32::from(self.theme.spacing.space_6 * 6)))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(tab.title.clone()),
-            )
             .child(
                 div()
                     .id(("tab-state", id))
                     .role(Role::Image)
                     .aria_label(tab.state.label())
+                    .flex_none()
                     .text_color(gpui_color(state_color))
                     .child(tab.state.glyph()),
             )
+            .child(div().flex_1().min_w_0().truncate().child(title))
             .child(
-                div()
-                    .id(("close-tab", id))
-                    .role(Role::Button)
-                    .aria_label(close_label)
-                    .cursor_pointer()
-                    .rounded(px(f32::from(self.theme.radius.control)))
-                    .px(px(f32::from(self.theme.spacing.space_1)))
+                Button::icon(("close-tab", id), "\u{2715}", close_label, theme)
+                    .variant(ButtonVariant::Quiet)
+                    .height(px(f32::from(height.saturating_sub(8).max(16))))
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         cx.stop_propagation();
                         this.close(id, cx);
-                    }))
-                    .child("✕"),
+                    })),
             )
             .into_any_element()
+    }
+
+    /// How many tabs fit in `width` before the rest overflow into the menu.
+    fn capacity_for(&self, width: Pixels) -> usize {
+        let theme = self.theme;
+        let per_tab = f32::from(theme.size.tab_min + theme.spacing.space_1);
+        let reserve = f32::from(theme.size.icon_button + theme.spacing.space_2);
+        let usable = f32::from(width) - reserve;
+        // A partial tab does not fit.
+        let mut fits = 0;
+        let mut used = per_tab;
+        while used <= usable {
+            fits += 1;
+            used += per_tab;
+        }
+        fits.max(1)
     }
 }
 
@@ -508,10 +548,56 @@ impl EventEmitter<TabStripEvent> for TabStrip {}
 
 impl Render for TabStrip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = self.theme.colors;
+        let theme = self.theme;
+        let colors = theme.colors;
         let visible = self.visible_ids();
         let overflow_count = self.tabs.len().saturating_sub(visible.len());
-        let mut root = div()
+        let this = cx.weak_entity();
+        let capacity = self.capacity;
+        // Measure the space the skin gives the strip; when a different number
+        // of tabs fits, render again with the new split.
+        let measure = canvas(
+            move |bounds, _window, cx| {
+                let _ = this.update(cx, |strip, cx| {
+                    let fits = strip.capacity_for(bounds.size.width);
+                    if fits != capacity {
+                        strip.capacity = fits;
+                        strip.rebuild_overflow(cx);
+                        cx.notify();
+                    }
+                });
+            },
+            |_bounds, (), _window, _cx| {},
+        )
+        .absolute()
+        .size_full();
+        let list = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .min_w_0()
+            .gap(px(f32::from(theme.spacing.space_1)))
+            .when(self.skin == Skin::MacOs, |list| {
+                list.h(px(f32::from(theme.size.capsule)))
+                    .px(px(f32::from(theme.spacing.space_1)))
+                    .rounded(px(f32::from(theme.radius.capsule)))
+                    .border_1()
+                    .border_color(gpui_color(colors.border.normal))
+                    .bg(gpui_color(colors.bg.panel))
+            })
+            .when(self.skin == Skin::Windows11, |list| {
+                list.h_full().items_end()
+            })
+            .when(self.skin == Skin::Gnome, gpui::Styled::w_full)
+            .children(
+                self.tabs
+                    .iter()
+                    .filter(|tab| visible.contains(&tab.id))
+                    .map(|tab| self.tab_element(tab, cx))
+                    .collect::<Vec<_>>(),
+            )
+            .when(overflow_count > 0, |list| list.child(self.overflow.clone()));
+        div()
             .id("tab-strip")
             .role(Role::TabList)
             .aria_label("Terminal tabs")
@@ -519,30 +605,17 @@ impl Render for TabStrip {
             .on_key_down(cx.listener(|this, event, _window, cx| {
                 this.on_key_down(event, cx);
             }))
+            .relative()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(f32::from(self.theme.spacing.space_1)))
-            .h(px(f32::from(self.theme.spacing.space_6)))
-            .max_w_full()
-            .p(px(f32::from(self.theme.spacing.space_1)))
-            .border(px(f32::from(self.theme.focus.width)))
-            .border_color(gpui_color(colors.bg.panel))
-            .focus(|style| style.border_color(gpui_color(self.theme.focus.color)))
-            .bg(gpui_color(colors.bg.panel))
-            .text_color(gpui_color(colors.fg.text))
-            .text_size(px(f32::from(self.theme.typography.body)));
-        if self.skin == Skin::MacOs {
-            root = root
-                .rounded(px(f32::from(self.theme.radius.capsule)))
-                .shadow(vec![gpui_shadow(self.theme.elevation.popover)]);
-        }
-        root.children(
-            self.tabs
-                .iter()
-                .filter(|tab| visible.contains(&tab.id))
-                .map(|tab| self.tab_element(tab, cx)),
-        )
-        .when(overflow_count > 0, |root| root.child(self.overflow.clone()))
+            .size_full()
+            .min_w_0()
+            .when(self.skin == Skin::MacOs, gpui::Styled::justify_center)
+            .rounded(px(f32::from(theme.radius.control)))
+            .focus(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .text_size(px(f32::from(theme.typography.body)))
+            .child(measure)
+            .child(list)
     }
 }

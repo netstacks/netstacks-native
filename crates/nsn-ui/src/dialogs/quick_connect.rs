@@ -4,23 +4,27 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Subscription,
-    Window, div, prelude::*, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Subscription, Window,
 };
 use nsn_core::{BackendIdentity, ConnectTarget, CredentialProfile, CredentialRef};
 
+use super::DialogEvent;
 use super::form::{
-    EndpointError, FormState, SharedForm, auth_options, error_line, field, hint, parse_endpoint,
-    parse_user,
+    EndpointError, FormState, SharedForm, auth_options, field, parse_endpoint, parse_user,
 };
-use super::{DialogEvent, captioned};
 use crate::tokens::Theme;
 use crate::widgets::{
-    Modal, ModalEvent, ModalSize, Picker, PickerEvent, TextField, TextFieldEvent,
+    Field, Form, Modal, ModalEvent, ModalSize, Picker, PickerEvent, TextField, TextFieldEvent,
 };
 
 /// The default-authentication choice: no profile.
 const ASK: &str = "Ask for a password";
+
+/// The label of the host field, which a refusal names.
+const HOST: &str = "Host";
+/// The label of the port field, which a refusal names.
+const PORT: &str = "Port";
 
 /// A modal that opens an SSH tab for a host typed by the user.
 ///
@@ -76,7 +80,6 @@ impl QuickConnectDialog {
             user: user.clone(),
             auth: auth.clone(),
             profiles: profiles.to_vec(),
-            theme,
         };
         let modal = cx.new(|modal_cx| {
             Modal::form(
@@ -185,13 +188,13 @@ impl QuickConnectDialog {
         let (host, port) = match parse_endpoint(&host, &port) {
             Ok(endpoint) => endpoint,
             Err(error) => {
-                let (bad, other) = match error {
-                    EndpointError::Host(_) => (self.host.clone(), self.port.clone()),
-                    EndpointError::Port(_) => (self.port.clone(), self.host.clone()),
+                let (bad, label, other) = match error {
+                    EndpointError::Host(_) => (self.host.clone(), HOST, self.port.clone()),
+                    EndpointError::Port(_) => (self.port.clone(), PORT, self.host.clone()),
                 };
                 bad.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
                 other.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
-                self.fail(error.text(), &bad, window, cx);
+                self.fail(error.text(), label, &bad, window, cx);
                 return;
             }
         };
@@ -224,11 +227,12 @@ impl QuickConnectDialog {
     fn fail(
         &mut self,
         text: &str,
+        label: &'static str,
         focus: &Entity<TextField>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.form.borrow_mut().error = Some(text.to_owned());
+        self.form.borrow_mut().refuse_field(label, text);
         let handle = focus.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         self.redraw(cx);
@@ -237,7 +241,7 @@ impl QuickConnectDialog {
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.modal
             .update(cx, |modal, modal_cx| modal.set_dirty(true, modal_cx));
-        let cleared = self.form.borrow_mut().error.take().is_some();
+        let cleared = self.form.borrow_mut().clear_error();
         if cleared {
             for text in [&self.host, &self.port] {
                 text.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
@@ -269,13 +273,10 @@ struct Body {
     user: Entity<TextField>,
     auth: Entity<Picker>,
     profiles: Vec<CredentialProfile>,
-    theme: Theme,
 }
 
 impl Body {
-    fn render(&self, cx: &gpui::App) -> gpui::AnyElement {
-        let theme = self.theme;
-        let gap = px(f32::from(theme.spacing.space_3));
+    fn render(&self, cx: &gpui::App) -> Form {
         let selected = self.auth.read(cx).selected().to_owned();
         let profile_user = self
             .profiles
@@ -291,32 +292,12 @@ impl Body {
             "The profile supplies the credential.".to_owned()
         };
         let form = self.form.borrow();
-        div()
-            .flex()
-            .flex_col()
-            .gap(gap)
-            .pb(gap)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(gap)
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(captioned(theme, "Host", self.host.clone())),
-                    )
-                    .child(
-                        div()
-                            .w(px(f32::from(theme.spacing.space_6 * 3)))
-                            .child(captioned(theme, "Port", self.port.clone())),
-                    ),
-            )
-            .child(captioned(theme, "User (optional)", self.user.clone()))
-            .child(captioned(theme, "Authentication", self.auth.clone()))
-            .child(hint(theme, explanation))
-            .children(error_line(theme, &form))
-            .into_any_element()
+        Form::new()
+            .error(form.form_error())
+            .field(Field::new(HOST, self.host.clone()).error(form.field_error(HOST)))
+            .field(Field::new(PORT, self.port.clone()).error(form.field_error(PORT)))
+            .field(Field::new("User (optional)", self.user.clone()))
+            .field(Field::new("Authentication", self.auth.clone()).help(explanation))
     }
 }
 

@@ -54,7 +54,9 @@ fn windows11_applies_exact_value_overrides() {
         skinned.radius,
         RadiusTokens {
             control: 4,
+            button: 4,
             panel: 8,
+            popover: 8,
             dialog: 8,
             capsule: 999,
         }
@@ -102,7 +104,9 @@ fn gnome_applies_exact_value_overrides() {
         skinned.radius,
         RadiusTokens {
             control: 8,
+            button: 8,
             panel: 12,
+            popover: 12,
             dialog: 16,
             capsule: 999,
         }
@@ -360,6 +364,8 @@ fn expected_snapshot(skin: &str, mode: &str) -> &'static str {
     }
 }
 
+// One line per token, in the snapshot order.
+#[allow(clippy::too_many_lines)]
 fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     macro_rules! line {
         ($output:expr, $($argument:tt)*) => {
@@ -418,7 +424,9 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     let radius = theme.radius;
     line!(output, "[radius]");
     line!(output, "radius.control={}", radius.control);
+    line!(output, "radius.button={}", radius.button);
     line!(output, "radius.panel={}", radius.panel);
+    line!(output, "radius.popover={}", radius.popover);
     line!(output, "radius.dialog={}", radius.dialog);
     line!(output, "radius.capsule={}", radius.capsule);
     line!(output, "");
@@ -443,6 +451,44 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     line!(output, "focus.color={}", theme.focus.color);
     line!(output, "focus.width={}", theme.focus.width);
     line!(output, "focus.offset={}", theme.focus.offset);
+    line!(output, "");
+
+    let size = theme.size;
+    line!(output, "[size]");
+    line!(output, "size.control={}", size.control);
+    line!(output, "size.button={}", size.button);
+    line!(output, "size.dialog_button={}", size.dialog_button);
+    line!(output, "size.icon_button={}", size.icon_button);
+    line!(output, "size.capsule={}", size.capsule);
+    line!(output, "size.header={}", size.header);
+    line!(output, "size.sidebar={}", size.sidebar);
+    line!(output, "size.sidebar_row={}", size.sidebar_row);
+    line!(output, "size.tab_min={}", size.tab_min);
+    line!(output, "size.tab_max={}", size.tab_max);
+    line!(output, "size.label_column={}", size.label_column);
+    line!(output, "");
+
+    let layout = theme.layout;
+    line!(output, "[layout]");
+    line!(output, "layout.terminal_pad_x={}", layout.terminal_pad_x);
+    line!(output, "layout.terminal_pad_y={}", layout.terminal_pad_y);
+    line!(
+        output,
+        "layout.window_min_width={}",
+        layout.window_min_width
+    );
+    line!(
+        output,
+        "layout.window_min_height={}",
+        layout.window_min_height
+    );
+    line!(
+        output,
+        "layout.sidebar_breakpoint={}",
+        layout.sidebar_breakpoint
+    );
+    line!(output, "layout.overlay_margin={}", layout.overlay_margin);
+    line!(output, "layout.dialog_centered={}", layout.dialog_centered);
     output
 }
 

@@ -222,6 +222,8 @@ Then, on top of the shared system:
   - Every primary workflow works at 200% zoom. Tests cover narrow and wide windows and the 200% case, as far as `#[gpui::test]` allows. Screenshots show narrow, default and 200%.
 - **Checking.** `crates/nsn-ui/examples/skin_gallery.rs` renders the shell in each skin (macOS, Windows, GNOME) with fake tabs, a sidebar and a popover. It is screenshotted on Linux under Xvfb for every skin. The owner confirms the macOS result on a Mac.
 
+**As built:** `docs/06` §6, §7 and §10 describe the shared `Button`, `Form`, `Modal`, `Popover`, `surface` and `Tooltip` widgets and the source-scan test (`crates/nsn-ui/tests/components.rs`); §3 lists the size and layout tokens added; §8 the responsive rules; §10 each skin as built and where it differs from its concept; `docs/02` §7 the GPUI APIs used and the limits found. `crates/nsn-ui/examples/skin_gallery.rs` renders any skin with fake data and an optional dialog or popover (`cargo run -p nsn-ui --example skin_gallery -- macos hostkey --size 640x420`). The owner's check of the macOS skin on a Mac is still owed.
+
 ## M1-T9. Exit evidence
 
 - **vttest:** install `vttest` with apt. Run menus 1 (cursor), 2 (screen), 3 (character sets), 8 (mouse) and the colour tests in a local-shell tab under Xvfb. Capture each screen, compare against alacritty's behaviour, and record the results in `docs/01` §6.1.

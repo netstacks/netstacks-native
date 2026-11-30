@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::tokens::{Skin, Theme};
-use crate::widgets::gpui_color;
+use crate::widgets::{gpui_color, gpui_focus_ring};
 
 /// One section of related sidebar rows.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -373,16 +373,18 @@ impl Sidebar {
         }
     }
 
-    fn row_element(&self, row: &VisibleRow, cx: &mut Context<Self>) -> AnyElement {
+    fn row_element(&self, row: &VisibleRow, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let colors = self.theme.colors;
         let selected = row.selected;
         let id = row.id.to_string();
         let focus = self.focus.clone();
-        let focus_color = gpui_color(self.theme.focus.color);
-        let row_height = match self.skin {
-            Skin::MacOs => self.theme.spacing.space_6,
-            Skin::Windows11 => 36,
-            Skin::Gnome => 44,
+        let ring = gpui_focus_ring(self.theme);
+        let row_height = self.theme.size.sidebar_row;
+        // macOS fills the selected row with the accent; Windows and GNOME use
+        // the subtle fill, and Windows adds its pill marker (docs/06 §4).
+        let (selected_fill, selected_text) = match self.skin {
+            Skin::MacOs => (colors.bg.selected, colors.fg.on_selected),
+            Skin::Windows11 | Skin::Gnome => (colors.bg.selected_subtle, colors.fg.text),
         };
         let depth = u16::try_from(row.level.saturating_sub(1)).unwrap_or(0);
         let indentation = self
@@ -409,16 +411,20 @@ impl Sidebar {
             .pl(px(f32::from(indentation)))
             .pr(px(f32::from(self.theme.spacing.space_2)))
             .rounded(px(f32::from(self.theme.radius.control)))
-            .border(px(f32::from(self.theme.focus.width)))
-            .border_color(gpui_color(colors.bg.panel))
-            .focus(move |style| style.border_color(focus_color))
             .cursor_pointer()
-            .bg(gpui_color(if selected {
-                colors.bg.selected_subtle
+            .when(selected && focused, |row| row.shadow(vec![ring]))
+            .when(selected, |row| {
+                row.bg(gpui_color(selected_fill))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+            })
+            .when(!selected, |row| {
+                row.hover(move |style| style.bg(gpui_color(colors.bg.selected_subtle)))
+            })
+            .text_color(gpui_color(if selected {
+                selected_text
             } else {
-                colors.bg.panel
+                colors.fg.text
             }))
-            .text_color(gpui_color(colors.fg.text))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&focus, cx);
                 if event.click_count() >= 2 {
@@ -437,11 +443,7 @@ impl Sidebar {
                     .h(px(16.))
                     .flex_none()
                     .rounded(px(f32::from(self.theme.radius.capsule)))
-                    .bg(gpui_color(if selected {
-                        colors.bg.selected
-                    } else {
-                        colors.bg.panel
-                    })),
+                    .when(selected, |pill| pill.bg(gpui_color(colors.bg.selected))),
             );
         }
         element
@@ -463,7 +465,8 @@ impl Sidebar {
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.focus.is_focused(window);
         if !self.has_rows() {
             return Empty.into_any_element();
         }
@@ -478,7 +481,7 @@ impl Render for Sidebar {
                 let count = count_visible(&section.rows);
                 let rows = visible[row_index..row_index + count]
                     .iter()
-                    .map(|row| self.row_element(row, cx))
+                    .map(|row| self.row_element(row, focused, cx))
                     .collect::<Vec<_>>();
                 row_index += count;
                 div()
@@ -518,7 +521,6 @@ impl Render for Sidebar {
             .overflow_y_scroll()
             .p(px(f32::from(self.theme.spacing.space_2)))
             .gap(px(f32::from(self.theme.spacing.space_2)))
-            .bg(gpui_color(colors.bg.panel))
             .text_color(gpui_color(colors.fg.text))
             .text_size(px(f32::from(self.theme.typography.body)))
             .children(sections)

@@ -1,14 +1,15 @@
 //! The terminal find bar: query, case and regex toggles, navigation and count.
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Render, Role,
-    SharedString, Subscription, Window, accesskit::Toggled, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Render, Role, SharedString,
+    Subscription, Window, prelude::*,
 };
 use nsn_term::SearchOptions;
 
 use super::TerminalView;
 use crate::tokens::Theme;
-use crate::widgets::{TextField, TextFieldEvent, focus_deferred, gpui_color};
+use crate::widgets::bar::status_text;
+use crate::widgets::{Bar, Button, ButtonVariant, TextField, TextFieldEvent, focus_deferred};
 
 /// Events emitted by a [`FindBar`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -240,48 +241,17 @@ impl FindBar {
         }
     }
 
+    /// An icon button of the bar.
     fn control(
         &self,
         id: &'static str,
         label: &'static str,
         glyph: &'static str,
         focus: &FocusHandle,
-        toggled: Option<bool>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let colors = self.theme.colors;
-        let focus_color = gpui_color(self.theme.focus.color);
-        let on = toggled == Some(true);
-        let mut control = div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .track_focus(focus)
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_w(px(f32::from(self.theme.spacing.space_6)))
-            .h(px(f32::from(self.theme.spacing.space_6)))
-            .px(px(f32::from(self.theme.spacing.space_1)))
-            .rounded(px(f32::from(self.theme.radius.control)))
-            .border(px(f32::from(self.theme.focus.width)))
-            .border_color(gpui_color(colors.bg.panel))
-            .focus(move |style| style.border_color(focus_color))
-            .bg(gpui_color(if on {
-                colors.bg.selected
-            } else {
-                colors.bg.panel
-            }))
-            .text_color(gpui_color(if on {
-                colors.fg.on_selected
-            } else {
-                colors.fg.text
-            }))
-            .cursor_pointer()
-            .child(glyph);
-        if let Some(state) = toggled {
-            control = control.aria_toggled(Toggled::from(state));
-        }
-        control
+    ) -> Button {
+        Button::icon(id, glyph, label, self.theme)
+            .variant(ButtonVariant::Quiet)
+            .focus(focus)
     }
 }
 
@@ -298,71 +268,31 @@ impl Render for FindBar {
         if !self.open {
             return gpui::Empty.into_any_element();
         }
-        let colors = self.theme.colors;
         let label = SharedString::from(self.refreshed_state(cx).label());
-        let count: AnyElement = div()
-            .id("find-count")
-            .role(Role::Status)
-            .aria_label(label.clone())
-            .min_w(px(f32::from(self.theme.spacing.space_6) * 3.))
-            .text_size(px(f32::from(self.theme.typography.caption)))
-            .text_color(gpui_color(colors.fg.muted))
-            .child(label)
-            .into_any_element();
-        div()
-            .id("find-bar")
-            .role(Role::Search)
-            .aria_label("Find in terminal")
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .gap(px(f32::from(self.theme.spacing.space_1)))
-            .px(px(f32::from(self.theme.spacing.space_2)))
-            .py(px(f32::from(self.theme.spacing.space_1)))
-            .border_b_1()
-            .border_color(gpui_color(colors.border.normal))
-            .bg(gpui_color(colors.bg.panel))
-            .text_color(gpui_color(colors.fg.text))
-            .child(div().w(px(240.)).child(self.field.clone()))
+        Bar::new("find-bar", Role::Search, "Find in terminal", self.theme)
+            .field(self.field.clone())
             .child(
-                self.control(
-                    "find-case",
-                    "Match case",
-                    "Aa",
-                    &self.case_focus,
-                    Some(self.options.case_sensitive),
-                )
-                .on_click(cx.listener(|this, _event, _window, cx| this.toggle_case(cx))),
+                self.control("find-case", "Match case", "Aa", &self.case_focus)
+                    .toggled(self.options.case_sensitive)
+                    .on_click(cx.listener(|this, _event, _window, cx| this.toggle_case(cx))),
             )
             .child(
-                self.control(
-                    "find-regex",
-                    "Regular expression",
-                    ".*",
-                    &self.regex_focus,
-                    Some(self.options.regex),
-                )
-                .on_click(cx.listener(|this, _event, _window, cx| this.toggle_regex(cx))),
+                self.control("find-regex", "Regular expression", ".*", &self.regex_focus)
+                    .toggled(self.options.regex)
+                    .on_click(cx.listener(|this, _event, _window, cx| this.toggle_regex(cx))),
             )
             .child(
-                self.control(
-                    "find-previous",
-                    "Previous match",
-                    "↑",
-                    &self.previous_focus,
-                    None,
-                )
-                .on_click(cx.listener(|this, _event, _window, cx| this.step(false, cx))),
+                self.control("find-previous", "Previous match", "↑", &self.previous_focus)
+                    .on_click(cx.listener(|this, _event, _window, cx| this.step(false, cx))),
             )
             .child(
-                self.control("find-next", "Next match", "↓", &self.next_focus, None)
+                self.control("find-next", "Next match", "↓", &self.next_focus)
                     .on_click(cx.listener(|this, _event, _window, cx| this.step(true, cx))),
             )
-            .child(count)
-            .child(div().flex_1())
+            .child(status_text("find-count", label, self.theme))
+            .spacer()
             .child(
-                self.control("find-close", "Close find bar", "✕", &self.close_focus, None)
+                self.control("find-close", "Close find bar", "✕", &self.close_focus)
                     .on_click(cx.listener(|this, _event, _window, cx| this.close(cx))),
             )
             .into_any_element()

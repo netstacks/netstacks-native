@@ -4,18 +4,21 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Subscription,
-    Window, div, prelude::*, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Subscription, Window,
 };
 use nsn_core::Folder;
 
-use super::form::{FormState, Saving, SharedForm, await_save, error_line, field, folder_options};
-use super::{DialogEvent, captioned};
+use super::DialogEvent;
+use super::form::{FormState, Saving, SharedForm, await_save, field, folder_options};
 use crate::sessions_source::{CatalogData, FolderDraft, SessionsSource};
 use crate::tokens::Theme;
 use crate::widgets::{
-    Modal, ModalEvent, ModalSize, Picker, PickerEvent, TextField, TextFieldEvent,
+    Field, Form, Modal, ModalEvent, ModalSize, Picker, PickerEvent, TextField, TextFieldEvent,
 };
+
+/// The label of the name field, which a refusal names.
+const NAME: &str = "Name";
 
 /// The modal that creates a folder or edits one: its name and its parent.
 ///
@@ -80,16 +83,11 @@ impl FolderDialog {
                 "Cancel",
                 "Save",
                 move |_window, _cx| {
-                    let gap = px(f32::from(theme.spacing.space_3));
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(gap)
-                        .pb(gap)
-                        .child(captioned(theme, "Name", body_name.clone()))
-                        .child(captioned(theme, "Parent folder", body_parent.clone()))
-                        .children(error_line(theme, &body_form.borrow()))
-                        .into_any_element()
+                    let form = body_form.borrow();
+                    Form::new()
+                        .error(form.form_error())
+                        .field(Field::new(NAME, body_name.clone()).error(form.field_error(NAME)))
+                        .field(Field::new("Parent folder", body_parent.clone()))
                 },
                 theme,
                 modal_cx,
@@ -174,7 +172,9 @@ impl FolderDialog {
         if name.is_empty() {
             self.name
                 .update(cx, |field, field_cx| field.set_invalid(true, field_cx));
-            self.form.borrow_mut().error = Some("Give the folder a name.".to_owned());
+            self.form
+                .borrow_mut()
+                .refuse_field(NAME, "Give the folder a name.");
             self.redraw(cx);
             return;
         }
@@ -191,7 +191,7 @@ impl FolderDialog {
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.modal
             .update(cx, |modal, modal_cx| modal.set_dirty(true, modal_cx));
-        if self.form.borrow_mut().error.take().is_some() {
+        if self.form.borrow_mut().clear_error() {
             self.name
                 .update(cx, |field, field_cx| field.set_invalid(false, field_cx));
         }

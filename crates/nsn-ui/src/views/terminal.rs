@@ -21,7 +21,7 @@ use nsn_term::{
     UnderlineStyle as TerminalUnderlineStyle,
 };
 
-use crate::tokens::{Color, Theme};
+use crate::tokens::Theme;
 use crate::views::resolve_font_family;
 
 #[derive(Clone, Copy, Debug)]
@@ -193,6 +193,12 @@ impl TerminalView {
             geometry.pending_size = geometry.fitted_size;
         }
         cx.notify();
+    }
+
+    /// The terminal theme's background, for the surface around the terminal.
+    #[must_use]
+    pub fn background(&self) -> Hsla {
+        gpui_terminal_color(self.lock_model().theme().background)
     }
 
     /// Current terminal grid dimensions.
@@ -453,8 +459,6 @@ impl Render for TerminalView {
             (model.snapshot(), model.theme().clone())
         };
         let accessibility = TerminalAccessibility::from_snapshot(&snapshot);
-        let focus_color = gpui_token_color(self.theme.focus.color);
-        let unfocused_color = gpui_token_color(self.theme.colors.bg.app);
         let font_family = self.resolved_font_family.clone();
         let focused = self.focus.is_focused(window);
         let font_size = px(f32::from(self.theme.typography.body));
@@ -478,9 +482,12 @@ impl Render for TerminalView {
             .relative()
             .size_full()
             .overflow_hidden()
-            .border(px(f32::from(self.theme.focus.width)))
-            .border_color(unfocused_color)
-            .focus(move |style| style.border_color(focus_color))
+            // The padding is painted in the terminal's own background, so the grid
+            // seems to float in it. Focus shows as the filled cursor, not a ring
+            // (docs/06 §4).
+            .bg(gpui_terminal_color(terminal_theme.background))
+            .px(px(f32::from(self.theme.layout.terminal_pad_x)))
+            .py(px(f32::from(self.theme.layout.terminal_pad_y)))
             .child(TerminalElement {
                 snapshot,
                 theme: terminal_theme,
@@ -744,16 +751,6 @@ fn grid_coordinate(value: f32) -> usize {
     } else {
         0
     }
-}
-
-fn gpui_token_color(color: Color) -> Hsla {
-    gpui::rgba(
-        (u32::from(color.red) << 24)
-            | (u32::from(color.green) << 16)
-            | (u32::from(color.blue) << 8)
-            | u32::from(color.alpha),
-    )
-    .into()
 }
 
 fn gpui_terminal_color(color: nsn_term::Rgb) -> Hsla {

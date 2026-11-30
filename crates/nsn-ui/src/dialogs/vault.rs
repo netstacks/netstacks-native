@@ -5,17 +5,19 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Role,
-    Subscription, Window, div, prelude::*, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Subscription, Window,
 };
 use nsn_backend::{DeviceKeyAvailability, VaultFailure, VaultFailureKind};
 use nsn_core::Secret;
 use nsn_core::UserFacing;
 
-use super::{DialogEvent, captioned};
+use super::DialogEvent;
 use crate::tokens::Theme;
 use crate::vault_source::{VaultInfo, VaultSource};
-use crate::widgets::{Modal, ModalEvent, ModalSize, TextField, TextFieldEvent, gpui_color};
+use crate::widgets::{
+    Checkbox, Field, Form, Modal, ModalEvent, ModalSize, TextField, TextFieldEvent, Tone,
+};
 
 /// Which vault modal to show.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,14 +28,48 @@ pub enum VaultDialogKind {
     Unlock,
 }
 
+impl VaultDialogKind {
+    /// The label of the master-password field.
+    const fn password_label(self) -> &'static str {
+        match self {
+            Self::Create => "New master password",
+            Self::Unlock => "Master password",
+        }
+    }
+}
+
+/// The label of the repeat field of the create modal.
+const REPEAT: &str = "Repeat the master password";
+
 /// What the body shows besides the fields.
-struct Form {
+struct State {
     kind: VaultDialogKind,
     availability: DeviceKeyAvailability,
     remember: bool,
     busy: bool,
     error: Option<String>,
+    /// The label of the field the error is about; none for the whole form.
+    error_field: Option<&'static str>,
     cooldown: Option<u64>,
+}
+
+impl State {
+    /// Show `text` under the field labelled `field`, or for the whole form.
+    fn refuse(&mut self, field: Option<&'static str>, text: String) {
+        self.error = Some(text);
+        self.error_field = field;
+    }
+
+    /// Drop the error.
+    fn clear_error(&mut self) {
+        self.error = None;
+        self.error_field = None;
+    }
+
+    /// The error shown under the field labelled `field`, or (with none) for the whole form.
+    fn error_for(&self, field: Option<&str>) -> Option<String> {
+        self.error.clone().filter(|_| self.error_field == field)
+    }
 }
 
 /// The modal that creates or unlocks the vault.
@@ -48,7 +84,7 @@ pub struct VaultDialog {
     modal: Entity<Modal>,
     password: Entity<TextField>,
     confirm: Option<Entity<TextField>>,
-    form: Rc<RefCell<Form>>,
+    form: Rc<RefCell<State>>,
     source: Rc<dyn VaultSource>,
     outcome: Option<DialogEvent>,
     _subscriptions: Vec<Subscription>,
@@ -65,32 +101,17 @@ impl VaultDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let creating = kind == VaultDialogKind::Create;
-        let form = Rc::new(RefCell::new(Form {
+        let form = Rc::new(RefCell::new(State {
             kind,
             availability: info.device_key.clone(),
             remember: !creating && info.state.device_key_enabled,
             busy: false,
             error: None,
+            error_field: None,
             cooldown: None,
         }));
-        let password = master_field(
-            "vault-password",
-            if creating {
-                "New master password"
-            } else {
-                "Master password"
-            },
-            theme,
-            cx,
-        );
-        let confirm = creating.then(|| {
-            master_field(
-                "vault-password-confirm",
-                "Repeat the master password",
-                theme,
-                cx,
-            )
-        });
+        let password = master_field("vault-password", kind.password_label(), theme, cx);
+        let confirm = creating.then(|| master_field("vault-password-confirm", REPEAT, theme, cx));
         let remember_focus = cx.focus_handle().tab_stop(true);
         let offers_remember = info.device_key == DeviceKeyAvailability::Available;
         let body_form = Rc::clone(&form);
@@ -113,7 +134,6 @@ impl VaultDialog {
                         &body_password,
                         body_confirm.as_ref(),
                         &body_remember,
-                        theme,
                     )
                 },
                 theme,
@@ -244,7 +264,7 @@ impl VaultDialog {
         let cleared = {
             let mut form = self.form.borrow_mut();
             if form.cooldown.is_none() && form.error.is_some() {
-                form.error = None;
+                form.clear_error();
                 true
             } else {
                 false
@@ -283,7 +303,9 @@ impl VaultDialog {
         if let Some(confirm) = &self.confirm
             && confirm.read(cx).text() != password
         {
-            self.form.borrow_mut().error = Some("The two passwords do not match.".to_owned());
+            self.form
+                .borrow_mut()
+                .refuse(Some(REPEAT), "The two passwords do not match.".to_owned());
             confirm.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
             self.redraw(cx);
             return;
@@ -291,7 +313,7 @@ impl VaultDialog {
         let remember = {
             let mut form = self.form.borrow_mut();
             form.busy = true;
-            form.error = None;
+            form.clear_error();
             form.remember && form.availability == DeviceKeyAvailability::Available
         };
         self.modal
@@ -365,17 +387,18 @@ impl VaultDialog {
                 self.start_cooldown(retry_after_secs.max(1), window, cx);
             }
             VaultFailureKind::PasswordWrong => {
-                self.form.borrow_mut().error = Some(failure.detail());
+                self.form.borrow_mut().refuse(None, failure.detail());
                 self.clear_fields(cx);
                 let focus = self.password.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
             }
             VaultFailureKind::PasswordWeak(_) => {
-                self.form.borrow_mut().error = Some(failure.detail());
+                let label = self.kind.password_label();
+                self.form.borrow_mut().refuse(Some(label), failure.detail());
                 self.password
                     .update(cx, |field, field_cx| field.set_invalid(true, field_cx));
             }
-            _ => self.form.borrow_mut().error = Some(failure.detail()),
+            _ => self.form.borrow_mut().refuse(None, failure.detail()),
         }
         self.redraw(cx);
     }
@@ -433,119 +456,66 @@ fn master_field(
 }
 
 fn vault_body(
-    form: &Rc<RefCell<Form>>,
+    state: &Rc<RefCell<State>>,
     password: &Entity<TextField>,
     confirm: Option<&Entity<TextField>>,
     remember_focus: &FocusHandle,
-    theme: Theme,
-) -> AnyElement {
-    let colors = theme.colors;
-    let gap = px(f32::from(theme.spacing.space_3));
-    let current = form.borrow();
+) -> Form {
+    let current = state.borrow();
     let creating = current.kind == VaultDialogKind::Create;
-    let mut body = div().flex().flex_col().gap(gap).pb(gap).child(if creating {
+    let password_label = current.kind.password_label();
+    // A refusal goes first, where it is seen; a cooldown takes its place.
+    let mut body = match current.cooldown {
+        Some(seconds) => Form::new().status(
+            "vault-cooldown",
+            Tone::Danger,
+            format!("Too many wrong passwords. Try again in {seconds} s."),
+        ),
+        None => Form::new().error(current.error_for(None)),
+    }
+    .text(if creating {
         "Choose a master password of at least 12 characters. It protects every saved password \
          and key passphrase, and it cannot be recovered if you forget it."
     } else {
         "Enter the master password to use saved passwords and key passphrases."
-    });
-    body = body.child(captioned(
-        theme,
-        if creating {
-            "New master password"
-        } else {
-            "Master password"
-        },
-        password.clone(),
-    ));
+    })
+    .field(
+        Field::new(password_label, password.clone()).error(current.error_for(Some(password_label))),
+    );
     if let Some(confirm) = confirm {
-        body = body.child(captioned(
-            theme,
-            "Repeat the master password",
-            confirm.clone(),
-        ));
+        body =
+            body.field(Field::new(REPEAT, confirm.clone()).error(current.error_for(Some(REPEAT))));
     }
-    match &current.availability {
+    body = match &current.availability {
         DeviceKeyAvailability::Available => {
-            body = body.child(remember_row(form, current.remember, remember_focus, theme));
+            let shared = Rc::clone(state);
+            body.checkbox(Checkbox::new(
+                "vault-remember",
+                "Remember on this device",
+                current.remember,
+                remember_focus,
+                move |_window, _cx| {
+                    let mut state = shared.borrow_mut();
+                    state.remember = !state.remember;
+                },
+            ))
         }
-        DeviceKeyAvailability::Unavailable { reason } => {
-            body = body.child(
-                div()
-                    .id("vault-remember-unavailable")
-                    .role(Role::Status)
-                    .text_color(gpui_color(colors.fg.muted))
-                    .child(format!("Remember on this device is unavailable: {reason}")),
-            );
-        }
-    }
+        DeviceKeyAvailability::Unavailable { reason } => body.status(
+            "vault-remember-unavailable",
+            Tone::Muted,
+            format!("Remember on this device is unavailable: {reason}"),
+        ),
+    };
     if current.busy {
-        body = body.child(
-            div()
-                .id("vault-progress")
-                .role(Role::Status)
-                .aria_label("Working")
-                .text_color(gpui_color(colors.fg.muted))
-                .child(if creating {
-                    "Creating the vault… deriving the key takes a few seconds."
-                } else {
-                    "Unlocking… deriving the key takes a few seconds."
-                }),
+        body = body.status(
+            "vault-progress",
+            Tone::Muted,
+            if creating {
+                "Creating the vault… deriving the key takes a few seconds."
+            } else {
+                "Unlocking… deriving the key takes a few seconds."
+            },
         );
     }
-    if let Some(seconds) = current.cooldown {
-        body = body.child(
-            div()
-                .id("vault-cooldown")
-                .role(Role::Status)
-                .text_color(gpui_color(colors.danger))
-                .child(format!(
-                    "Too many wrong passwords. Try again in {seconds} s."
-                )),
-        );
-    } else if let Some(error) = &current.error {
-        body = body.child(
-            div()
-                .id("vault-error")
-                .role(Role::Alert)
-                .text_color(gpui_color(colors.danger))
-                .child(error.clone()),
-        );
-    }
-    body.into_any_element()
-}
-
-/// The **Remember on this device** checkbox, a toggle on the form's state.
-fn remember_row(
-    form: &Rc<RefCell<Form>>,
-    on: bool,
-    focus: &FocusHandle,
-    theme: Theme,
-) -> AnyElement {
-    let shared = Rc::clone(form);
-    let focus_color = gpui_color(theme.focus.color);
-    div()
-        .id("vault-remember")
-        .role(Role::CheckBox)
-        .aria_label("Remember on this device")
-        .aria_toggled(gpui::accesskit::Toggled::from(on))
-        .track_focus(focus)
-        .flex()
-        .flex_row()
-        .gap(px(f32::from(theme.spacing.space_2)))
-        .px(px(f32::from(theme.spacing.space_2)))
-        .py(px(f32::from(theme.spacing.space_1)))
-        .rounded(px(f32::from(theme.radius.control)))
-        .border(px(f32::from(theme.focus.width)))
-        .border_color(gpui_color(theme.colors.bg.panel))
-        .focus(move |style| style.border_color(focus_color))
-        .cursor_pointer()
-        .on_click(move |_event, window, _cx| {
-            let mut form = shared.borrow_mut();
-            form.remember = !form.remember;
-            window.refresh();
-        })
-        .child(if on { "☑" } else { "☐" })
-        .child("Remember on this device")
-        .into_any_element()
+    body
 }

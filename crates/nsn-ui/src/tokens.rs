@@ -160,12 +160,63 @@ pub struct SpacingTokens {
 pub struct RadiusTokens {
     /// Controls and rounded list rows.
     pub control: u16,
-    /// Floating panels and popovers.
+    /// Text buttons: capsules on macOS, rounded rectangles elsewhere.
+    pub button: u16,
+    /// Floating panels: the macOS sidebar, the Windows content card, status cards.
     pub panel: u16,
+    /// Popovers.
+    pub popover: u16,
     /// Dialogs.
     pub dialog: u16,
     /// Capsules and the Windows pill marker.
     pub capsule: u16,
+}
+
+/// Fixed sizes of controls and chrome, in logical pixels (`docs/06` §3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SizeTokens {
+    /// Height of a text field, a picker and a form row.
+    pub control: u16,
+    /// Height of a text button.
+    pub button: u16,
+    /// Height of a modal's action buttons.
+    pub dialog_button: u16,
+    /// Side of an icon-only button.
+    pub icon_button: u16,
+    /// Height of a capsule: the tab capsule, the header button groups.
+    pub capsule: u16,
+    /// Height of the chrome's top row: the macOS sidebar header, the Windows
+    /// title bar, the GNOME header bar.
+    pub header: u16,
+    /// Width of the sidebar.
+    pub sidebar: u16,
+    /// Height of a sidebar row.
+    pub sidebar_row: u16,
+    /// Narrowest a tab shrinks to before tabs overflow into a menu.
+    pub tab_min: u16,
+    /// Widest a tab grows; a longer title ends in an ellipsis.
+    pub tab_max: u16,
+    /// Width of the label column of a form's label and field grid.
+    pub label_column: u16,
+}
+
+/// Window-level layout: insets, the minimum window and the breakpoints.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LayoutTokens {
+    /// Space between the terminal grid and the left and right edges of its pane.
+    pub terminal_pad_x: u16,
+    /// Space between the terminal grid and the top and bottom edges of its pane.
+    pub terminal_pad_y: u16,
+    /// The window's minimum width.
+    pub window_min_width: u16,
+    /// The window's minimum height.
+    pub window_min_height: u16,
+    /// Below this window width the sidebar collapses by itself.
+    pub sidebar_breakpoint: u16,
+    /// Space a modal or popover keeps from the window's edges.
+    pub overlay_margin: u16,
+    /// Dialogs centre their title and give their buttons equal widths (GNOME).
+    pub dialog_centered: bool,
 }
 
 /// A single drop shadow.
@@ -227,6 +278,10 @@ pub struct Theme {
     pub motion: MotionTokens,
     /// Focus-ring tokens.
     pub focus: FocusTokens,
+    /// Control and chrome sizes.
+    pub size: SizeTokens,
+    /// Window insets, the minimum window and breakpoints.
+    pub layout: LayoutTokens,
 }
 
 impl Theme {
@@ -322,9 +377,11 @@ impl Theme {
                 space_6: 32,
             },
             radius: RadiusTokens {
-                control: 6,
-                panel: 10,
-                dialog: 10,
+                control: 8,
+                button: 999,
+                panel: 20,
+                popover: 24,
+                dialog: 14,
                 capsule: 999,
             },
             elevation: ElevationTokens {
@@ -339,6 +396,28 @@ impl Theme {
                 color: focus_color,
                 width: 2,
                 offset: 2,
+            },
+            size: SizeTokens {
+                control: 28,
+                button: 30,
+                dialog_button: 30,
+                icon_button: 36,
+                capsule: 36,
+                header: 52,
+                sidebar: 256,
+                sidebar_row: 30,
+                tab_min: 96,
+                tab_max: 200,
+                label_column: 132,
+            },
+            layout: LayoutTokens {
+                terminal_pad_x: 24,
+                terminal_pad_y: 20,
+                window_min_width: 640,
+                window_min_height: 420,
+                sidebar_breakpoint: 900,
+                overlay_margin: 16,
+                dialog_centered: false,
             },
         }
     }
@@ -393,6 +472,8 @@ impl Skin {
 
 /// Applies one skin's exact value overrides to a light or dark base theme.
 #[must_use]
+// One table of overrides per skin reads best as one function.
+#[allow(clippy::too_many_lines)]
 pub fn tokens(skin: Skin, theme: Theme) -> Theme {
     let reduced_motion = theme.motion.fast.is_zero() && theme.motion.normal.is_zero();
     let themed = match skin {
@@ -416,7 +497,9 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
             },
             radius: RadiusTokens {
                 control: 4,
+                button: 4,
                 panel: 8,
+                popover: 8,
                 dialog: 8,
                 capsule: 999,
             },
@@ -427,6 +510,24 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
             motion: MotionTokens {
                 fast: Duration::from_millis(100),
                 normal: Duration::from_millis(170),
+            },
+            size: SizeTokens {
+                control: 32,
+                button: 30,
+                dialog_button: 32,
+                icon_button: 32,
+                capsule: 32,
+                header: 40,
+                sidebar: 220,
+                sidebar_row: 36,
+                tab_min: 96,
+                tab_max: 220,
+                label_column: 140,
+            },
+            layout: LayoutTokens {
+                terminal_pad_x: 16,
+                terminal_pad_y: 12,
+                ..theme.layout
             },
             ..theme
         },
@@ -449,7 +550,9 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
             },
             radius: RadiusTokens {
                 control: 8,
+                button: 8,
                 panel: 12,
+                popover: 12,
                 dialog: 16,
                 capsule: 999,
             },
@@ -460,6 +563,25 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
             motion: MotionTokens {
                 fast: Duration::from_millis(150),
                 normal: Duration::from_millis(250),
+            },
+            size: SizeTokens {
+                control: 34,
+                button: 34,
+                dialog_button: 44,
+                icon_button: 34,
+                capsule: 34,
+                header: 48,
+                sidebar: 280,
+                sidebar_row: 38,
+                tab_min: 96,
+                tab_max: 240,
+                label_column: 144,
+            },
+            layout: LayoutTokens {
+                terminal_pad_x: 18,
+                terminal_pad_y: 14,
+                dialog_centered: true,
+                ..theme.layout
             },
             ..theme
         },

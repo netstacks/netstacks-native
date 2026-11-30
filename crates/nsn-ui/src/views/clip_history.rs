@@ -12,15 +12,14 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    WeakEntity, Window, div, px, size,
+    AppContext, Context, Entity, IntoElement, Render, SharedString, WeakEntity, Window, px, size,
 };
 use nsn_backend::{ClipCopy, ClipEntry, ClipOrigin};
 
 use crate::clip_source::{ClipReply, ClipSource};
 use crate::shell::ShellView;
 use crate::tokens::Theme;
-use crate::widgets::{Popover, PopoverItem, PopoverKind, gpui_color};
+use crate::widgets::{ButtonVariant, Form, Popover, PopoverItem, PopoverKind, Tone};
 
 /// Longest label before an entry is cut with an ellipsis.
 const PREVIEW_CHARS: usize = 80;
@@ -39,9 +38,11 @@ pub struct ClipHistoryView {
 }
 
 impl ClipHistoryView {
-    /// A closed popover over `source`, inserting into `shell`.
+    /// A closed popover over `source`, inserting into `shell`. Its anchor is a
+    /// button of `anchor_variant`, as the skin's chrome wants it.
     pub fn new(
         theme: Theme,
+        anchor_variant: ButtonVariant,
         source: Rc<dyn ClipSource>,
         shell: WeakEntity<ShellView>,
         cx: &mut Context<Self>,
@@ -62,23 +63,15 @@ impl ClipHistoryView {
             )
             .with_kind(PopoverKind::List)
             .with_anchor_text("History")
+            .with_anchor_variant(anchor_variant)
             .with_body(move |_window, _cx| {
-                let colors = theme.colors;
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(px(f32::from(theme.spacing.space_1)))
-                    .px(px(f32::from(theme.spacing.space_3)))
-                    .py(px(f32::from(theme.spacing.space_2)))
-                    .text_size(px(f32::from(theme.typography.caption)))
-                    .text_color(gpui_color(colors.fg.muted))
-                    .child(HINT)
-                    .children({
-                        let notice = body_notice.borrow().clone();
-                        (!notice.is_empty()).then_some(notice)
-                    })
-                    .into_any_element()
+                let notice = body_notice.borrow().clone();
+                let form = Form::new().help(HINT);
+                if notice.is_empty() {
+                    form
+                } else {
+                    form.status("clipboard-history-notice", Tone::Muted, notice)
+                }
             })
         });
         Self {

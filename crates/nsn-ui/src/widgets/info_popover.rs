@@ -10,9 +10,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Context, Entity, FocusHandle, Role, SharedString, Size, div, prelude::*, px};
+use gpui::{AppContext, Context, Entity, FocusHandle, SharedString, Size};
 
-use super::{Popover, PopoverKind, gpui_color};
+use super::{ButtonVariant, Form, Popover, PopoverKind, Tone};
 use crate::tokens::Theme;
 
 /// One fact: a label and its value.
@@ -51,13 +51,17 @@ pub struct InfoContent {
 pub struct InfoSpec {
     /// A stable element id.
     pub id: &'static str,
-    /// The anchor's accessible name, also the panel's.
+    /// The anchor's accessible name, also the panel's title.
     pub anchor_label: &'static str,
-    /// What the anchor shows.
-    pub anchor_text: &'static str,
+    /// The anchor's visible text, when it shows text.
+    pub anchor_text: Option<&'static str>,
+    /// The anchor's glyph: alone, or before the text.
+    pub anchor_icon: Option<&'static str>,
+    /// The anchor button's variant.
+    pub anchor_variant: ButtonVariant,
     /// The popover's keyboard behaviour.
     pub kind: PopoverKind,
-    /// The panel's size in logical pixels.
+    /// The panel's largest size in logical pixels.
     pub panel_size: Size<gpui::Pixels>,
 }
 
@@ -80,7 +84,7 @@ impl InfoPopover {
         let content = Rc::new(RefCell::new(InfoContent::default()));
         let body = Rc::clone(&content);
         let popover = cx.new(|popover_cx| {
-            Popover::new(
+            let mut popover = Popover::new(
                 spec.id,
                 spec.anchor_label,
                 spec.anchor_label,
@@ -89,9 +93,16 @@ impl InfoPopover {
                 popover_cx,
             )
             .with_kind(spec.kind)
-            .with_anchor_text(spec.anchor_text)
+            .with_anchor_variant(spec.anchor_variant)
             .with_open_request(request)
-            .with_body(move |_window, _cx| render_body(&body.borrow(), theme))
+            .with_body(move |_window, _cx| body_form(&body.borrow()));
+            if let Some(text) = spec.anchor_text {
+                popover = popover.with_anchor_text(text);
+            }
+            if let Some(icon) = spec.anchor_icon {
+                popover = popover.with_anchor_icon(icon);
+            }
+            popover
         });
         let anchor_focus = popover.read(cx).anchor_focus_handle();
         Self {
@@ -125,59 +136,13 @@ impl InfoPopover {
     }
 }
 
-fn render_body(content: &InfoContent, theme: Theme) -> gpui::AnyElement {
-    let colors = theme.colors;
-    let gap = px(f32::from(theme.spacing.space_1));
-    let caption = px(f32::from(theme.typography.caption));
-    div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .gap(gap)
-        .px(px(f32::from(theme.spacing.space_3)))
-        .py(px(f32::from(theme.spacing.space_2)))
-        .children(content.heading.clone().map(|heading| {
-            div()
-                .id("info-heading")
-                .role(Role::Heading)
-                .aria_level(2)
-                .aria_label(heading.clone())
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(heading)
-        }))
-        .children(content.rows.iter().enumerate().map(|(index, row)| {
-            div()
-                .id(("info-row", index))
-                .role(Role::Group)
-                .aria_label(SharedString::from(format!("{}: {}", row.label, row.value)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(f32::from(theme.spacing.space_4)))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(caption)
-                        .text_color(gpui_color(colors.fg.muted))
-                        .child(row.label.clone()),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(gpui_color(colors.fg.text))
-                        .child(row.value.clone()),
-                )
-        }))
-        .children(content.notice.clone().map(|notice| {
-            div()
-                .id("info-notice")
-                .role(Role::Status)
-                .aria_label(notice.clone())
-                .text_size(caption)
-                .text_color(gpui_color(colors.fg.muted))
-                .child(notice)
-        }))
-        .into_any_element()
+fn body_form(content: &InfoContent) -> Form {
+    let rows = content.rows.iter().fold(Form::new(), |form, row| {
+        form.value(row.label.clone(), row.value.clone())
+    });
+    let form = Form::new().section(content.heading.clone(), rows);
+    match &content.notice {
+        Some(notice) => form.status("info-notice", Tone::Muted, notice.clone()),
+        None => form,
+    }
 }

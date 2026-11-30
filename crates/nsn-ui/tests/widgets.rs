@@ -4,11 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyUpEvent, Keystroke, Role, TestAppContext,
+    App, Context, Entity, FocusHandle, KeyUpEvent, Keystroke, Role, TestAppContext,
     VisualTestContext, Window, div, point, prelude::*, px, size,
 };
 use nsn_ui::tokens::{Skin, Theme, tokens};
-use nsn_ui::widgets::{Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind};
+use nsn_ui::widgets::{Form, Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind};
 
 fn theme() -> Theme {
     tokens(Skin::Gnome, Theme::dark())
@@ -49,7 +49,7 @@ fn modal_body(
     fields: Vec<FocusHandle>,
     body_action: Option<FocusHandle>,
     clicks: Rc<Cell<usize>>,
-) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
+) -> impl Fn(&mut Window, &mut App) -> Form + 'static {
     move |_, _| {
         let mut children = fields
             .iter()
@@ -81,12 +81,7 @@ fn modal_body(
                     .into_any_element(),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .children(children)
-            .into_any_element()
+        Form::new().custom(div().flex().flex_col().gap(px(4.)).children(children))
     }
 }
 
@@ -273,7 +268,7 @@ fn modal_initial_focus_uses_first_field_or_dismiss(cx: &mut TestAppContext) {
                 "empty-modal",
                 "Empty dialog",
                 "Close",
-                |_, _| div().into_any_element(),
+                |_, _| Form::new(),
                 theme(),
                 modal_cx,
             )
@@ -713,14 +708,15 @@ impl PopoverFixture {
                     popover = popover.with_initial_focus(field.clone());
                 }
                 popover = popover.with_body(move |_, _| {
-                    div()
-                        .id("popover-field")
-                        .role(Role::TextInput)
-                        .aria_label("Popover field")
-                        .track_focus(&field)
-                        .w_full()
-                        .h(px(30.))
-                        .into_any_element()
+                    Form::new().custom(
+                        div()
+                            .id("popover-field")
+                            .role(Role::TextInput)
+                            .aria_label("Popover field")
+                            .track_focus(&field)
+                            .w_full()
+                            .h(px(30.)),
+                    )
                 });
             }
             popover
@@ -1030,4 +1026,192 @@ fn a_details_popover_steps_through_its_items_with_tab_and_ignores_the_arrows(
         "Shift+Tab wraps backwards"
     );
     assert!(popover.read_with(cx, |popover, _| popover.is_open()));
+}
+
+/// Drag from `from` by `by`, with two moves: GPUI starts a drag on the first
+/// move past its threshold and reports drag moves after that.
+fn drag(
+    from: gpui::Point<gpui::Pixels>,
+    by: gpui::Point<gpui::Pixels>,
+    cx: &mut VisualTestContext,
+) {
+    let button = gpui::MouseButton::Left;
+    let none = gpui::Modifiers::none();
+    cx.simulate_mouse_down(from, button, none);
+    cx.simulate_mouse_move(from + point(px(4.), px(4.)), Some(button), none);
+    cx.simulate_mouse_move(from + by, Some(button), none);
+    cx.simulate_mouse_up(from + by, button, none);
+    flush(cx);
+}
+
+fn header_point(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    // The title row at the top of the panel is its drag handle.
+    bounds.origin + point(px(48.), px(14.))
+}
+
+#[gpui::test]
+fn a_modal_moves_by_its_header_stays_in_the_window_and_reopens_centred(cx: &mut TestAppContext) {
+    let (fixture, cx) = modal_fixture(ModalFixtureKind::Dialog { fields: 1 }, cx);
+    let modal = open_modal(&fixture, cx);
+    let centred = modal.read_with(cx, |modal, _| modal.panel_bounds());
+    assert_eq!(modal.read_with(cx, |modal, _| modal.position()), None);
+
+    drag(header_point(centred), point(px(-120.), px(60.)), cx);
+    let moved = modal
+        .read_with(cx, |modal, _| modal.position())
+        .expect("dragged");
+    assert!(
+        (moved.x - (centred.origin.x - px(120.))).abs() < px(1.),
+        "{moved:?} {centred:?}"
+    );
+    assert!(
+        (moved.y - (centred.origin.y + px(60.))).abs() < px(1.),
+        "{moved:?}"
+    );
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.panel_bounds()).origin,
+        moved
+    );
+
+    // Far past the window's corner, it stops at the margin.
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let from = header_point(modal.read_with(cx, |modal, _| modal.panel_bounds()));
+    drag(from, point(px(5000.), px(5000.)), cx);
+    let clamped = modal.read_with(cx, |modal, _| modal.panel_bounds());
+    let margin = px(f32::from(theme().layout.overlay_margin));
+    assert!(
+        clamped.right() <= viewport.width - margin + px(0.5),
+        "{clamped:?}"
+    );
+    assert!(
+        clamped.bottom() <= viewport.height - margin + px(0.5),
+        "{clamped:?}"
+    );
+    assert!(modal.read_with(cx, |modal, _| modal.is_open()));
+
+    modal.update_in(cx, Modal::dismiss);
+    flush(cx);
+    let modal = open_modal(&fixture, cx);
+    assert_eq!(modal.read_with(cx, |modal, _| modal.position()), None);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.panel_bounds()),
+        centred
+    );
+}
+
+#[gpui::test]
+fn a_dragged_modal_keeps_its_focus_rules(cx: &mut TestAppContext) {
+    let (fixture, cx) = modal_fixture(
+        ModalFixtureKind::Alert {
+            fields: 0,
+            required: None,
+        },
+        cx,
+    );
+    let modal = open_modal(&fixture, cx);
+    let initial = modal.read_with(cx, |modal, _| modal.initial_focus_handle());
+    let bounds = modal.read_with(cx, |modal, _| modal.panel_bounds());
+    drag(header_point(bounds), point(px(40.), px(40.)), cx);
+    assert_focused(cx, &initial);
+    cx.simulate_keystrokes("escape");
+    flush(cx);
+    assert!(!modal.read_with(cx, |modal, _| modal.is_open()));
+}
+
+#[gpui::test]
+fn a_tall_modal_scrolls_its_body_and_keeps_its_actions_in_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, cx) = modal_fixture(ModalFixtureKind::Dialog { fields: 40 }, cx);
+    let layout = theme().layout;
+    let smallest = size(
+        px(f32::from(layout.window_min_width)),
+        px(f32::from(layout.window_min_height)),
+    );
+    cx.simulate_resize(smallest);
+    flush(cx);
+    let modal = open_modal(&fixture, cx);
+    let fit = modal.read_with(cx, |modal, _| modal.layout());
+    let margin = px(f32::from(layout.overlay_margin));
+    assert!(fit.panel.top() >= margin - px(0.5), "{fit:?}");
+    assert!(
+        fit.panel.bottom() <= smallest.height - margin + px(0.5),
+        "{fit:?}"
+    );
+    assert!(
+        fit.panel.right() <= smallest.width - margin + px(0.5),
+        "{fit:?}"
+    );
+    assert!(fit.actions.size.height > px(0.), "{fit:?}");
+    assert!(
+        fit.actions.bottom() <= fit.panel.bottom() + px(0.5),
+        "{fit:?}"
+    );
+    assert!(fit.body_scroll_range > px(0.), "the body scrolls: {fit:?}");
+
+    // Wider and taller again, the same dialog reflows to its content.
+    cx.simulate_resize(size(px(1400.), px(2400.)));
+    flush(cx);
+    let roomy = modal.read_with(cx, |modal, _| modal.layout());
+    assert_eq!(roomy.body_scroll_range, px(0.), "{roomy:?}");
+    assert!(roomy.panel.size.height > fit.panel.size.height);
+}
+
+#[gpui::test]
+fn a_dragged_popover_is_detached_survives_an_outside_click_and_reattaches(cx: &mut TestAppContext) {
+    let (fixture, cx) = popover_fixture(PopoverKind::Details, 0, false, false, cx);
+    let popover = fixture.read_with(cx, |fixture, _| fixture.first.clone());
+    open_popover(&popover, cx);
+    assert!(!popover.read_with(cx, |popover, _| popover.is_detached()));
+    let attached = popover.read_with(cx, |popover, _| popover.panel_bounds());
+
+    drag(header_point(attached), point(px(200.), px(150.)), cx);
+    assert!(popover.read_with(cx, |popover, _| popover.is_detached()));
+    let moved = popover.read_with(cx, |popover, _| popover.panel_bounds());
+    assert!(
+        (moved.origin.x - (attached.origin.x + px(200.))).abs() < px(1.),
+        "{moved:?} {attached:?}"
+    );
+    assert!(
+        (moved.origin.y - (attached.origin.y + px(150.))).abs() < px(1.),
+        "{moved:?} {attached:?}"
+    );
+
+    cx.simulate_click(point(px(420.), px(320.)), gpui::Modifiers::none());
+    flush(cx);
+    assert!(popover.read_with(cx, |popover, _| popover.is_open()));
+
+    popover.update_in(cx, Popover::close);
+    flush(cx);
+    open_popover(&popover, cx);
+    assert!(!popover.read_with(cx, |popover, _| popover.is_detached()));
+    assert_eq!(
+        popover.read_with(cx, |popover, _| popover.panel_bounds()),
+        attached
+    );
+}
+
+#[gpui::test]
+fn escape_closes_a_detached_popover(cx: &mut TestAppContext) {
+    let (fixture, cx) = popover_fixture(PopoverKind::List, 3, false, false, cx);
+    let popover = fixture.read_with(cx, |fixture, _| fixture.first.clone());
+    open_popover(&popover, cx);
+    let bounds = popover.read_with(cx, |popover, _| popover.panel_bounds());
+    drag(header_point(bounds), point(px(60.), px(80.)), cx);
+    assert!(popover.read_with(cx, |popover, _| popover.is_detached()));
+    let anchor = popover.read_with(cx, |popover, _| popover.anchor_focus_handle());
+    cx.simulate_keystrokes("escape");
+    flush(cx);
+    assert!(!popover.read_with(cx, |popover, _| popover.is_open()));
+    assert_focused(cx, &anchor);
+}
+
+#[gpui::test]
+fn a_menu_is_a_dropdown_that_does_not_move(cx: &mut TestAppContext) {
+    let (fixture, cx) = popover_fixture(PopoverKind::Menu, 3, false, false, cx);
+    let popover = fixture.read_with(cx, |fixture, _| fixture.first.clone());
+    open_popover(&popover, cx);
+    let bounds = popover.read_with(cx, |popover, _| popover.panel_bounds());
+    drag(header_point(bounds), point(px(60.), px(80.)), cx);
+    assert!(!popover.read_with(cx, |popover, _| popover.is_detached()));
 }

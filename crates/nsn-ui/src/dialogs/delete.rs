@@ -4,15 +4,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Subscription, Window, div,
-    prelude::*, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Subscription,
+    Window,
 };
 
 use super::DialogEvent;
-use super::form::{FormState, Saving, SharedForm, await_save, error_line};
+use super::form::{FormState, Saving, SharedForm, await_save};
 use crate::sessions_source::SessionsSource;
 use crate::tokens::Theme;
-use crate::widgets::{Modal, ModalEvent, ModalSize};
+use crate::widgets::{Form, Modal, ModalEvent, ModalSize};
 
 /// What a delete confirmation is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,15 +104,9 @@ impl DeleteDialog {
                 "Cancel",
                 "Delete",
                 move |_window, _cx| {
-                    let gap = px(f32::from(theme.spacing.space_3));
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(gap)
-                        .pb(gap)
-                        .child(consequence)
-                        .children(error_line(theme, &body_form.borrow()))
-                        .into_any_element()
+                    Form::new()
+                        .text(consequence)
+                        .error(body_form.borrow().form_error())
                 },
                 theme,
                 modal_cx,

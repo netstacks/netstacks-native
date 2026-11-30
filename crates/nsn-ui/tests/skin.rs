@@ -22,7 +22,7 @@ use nsn_ui::skin::{
 };
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::views::TerminalView;
-use nsn_ui::widgets::Modal;
+use nsn_ui::widgets::{Form, Modal};
 
 const SKINS: [Skin; 3] = [Skin::MacOs, Skin::Windows11, Skin::Gnome];
 
@@ -69,8 +69,18 @@ fn window_options_match_all_three_skins_on_every_host() {
     assert!(mac_titlebar.appears_transparent);
     assert_eq!(
         mac_titlebar.traffic_light_position,
-        Some(point(px(12.), px(12.)))
+        Some(point(px(26.), px(27.)))
     );
+    for options in [
+        &mac,
+        &window_options(Skin::Windows11),
+        &window_options(Skin::Gnome),
+    ] {
+        assert_eq!(
+            options.window_min_size,
+            Some(gpui::size(px(640.), px(420.)))
+        );
+    }
     assert_eq!(
         mac_titlebar.title.as_ref().map(AsRef::as_ref),
         Some("NetStacks")
@@ -581,14 +591,15 @@ impl ModalFocusFixture {
                 "Focus guard",
                 "Close",
                 move |_, _| {
-                    div()
-                        .id("focus-guard-field")
-                        .role(Role::TextInput)
-                        .aria_label("Modal field")
-                        .track_focus(&body_field)
-                        .w(px(160.))
-                        .h(px(30.))
-                        .into_any_element()
+                    Form::new().custom(
+                        div()
+                            .id("focus-guard-field")
+                            .role(Role::TextInput)
+                            .aria_label("Modal field")
+                            .track_focus(&body_field)
+                            .w(px(160.))
+                            .h(px(30.)),
+                    )
                 },
                 theme(Skin::Gnome),
                 modal_cx,

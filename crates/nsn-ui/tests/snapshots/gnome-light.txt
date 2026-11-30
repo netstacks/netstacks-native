@@ -40,7 +40,9 @@ space.6=48
 
 [radius]
 radius.control=8
+radius.button=8
 radius.panel=12
+radius.popover=12
 radius.dialog=16
 radius.capsule=999
 
@@ -64,3 +66,25 @@ motion.normal_ms=250
 focus.color=#4776ad
 focus.width=2
 focus.offset=2
+
+[size]
+size.control=34
+size.button=34
+size.dialog_button=44
+size.icon_button=34
+size.capsule=34
+size.header=48
+size.sidebar=280
+size.sidebar_row=38
+size.tab_min=96
+size.tab_max=240
+size.label_column=144
+
+[layout]
+layout.terminal_pad_x=18
+layout.terminal_pad_y=14
+layout.window_min_width=640
+layout.window_min_height=420
+layout.sidebar_breakpoint=900
+layout.overlay_margin=16
+layout.dialog_centered=true

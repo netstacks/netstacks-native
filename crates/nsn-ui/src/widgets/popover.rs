@@ -1,6 +1,12 @@
 //! Anchored non-modal popovers with per-window coordination.
+//!
+//! One component for every popover (`docs/06` §7, §10): the anchor is a
+//! [`Button`], the panel has the standard header (title, drag handle, close)
+//! unless it is a dropdown (a menu or a picker list), the body is a declared
+//! [`Form`](super::Form) above the list, menu or action items, and anchoring,
+//! clamping, detach-on-drag and the keyboard rules are built in.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -8,14 +14,18 @@ use std::panic::Location;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Element, ElementId, FocusHandle, GlobalElementId,
-    InspectorElementId, KeyDownEvent, LayoutId, Pixels, Point, Render, Role, ScrollHandle,
-    SharedString, Size, WeakEntity, Window, WindowId, anchored, deferred, div, point, prelude::*,
-    px,
+    Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Element, ElementId, FocusHandle,
+    FontWeight, GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId, MouseButton, Pixels,
+    Point, Render, Role, ScrollHandle, SharedString, Size, WeakEntity, Window, WindowId, anchored,
+    deferred, div, point, prelude::*, px,
 };
 
 use crate::tokens::Theme;
-use crate::widgets::{ContentFactory, focus_deferred, gpui_color, gpui_shadow};
+use crate::widgets::button::action_row;
+use crate::widgets::{
+    Button, ButtonVariant, DragGhost, Form, FormFactory, clamp_origin, focus_deferred, gpui_color,
+    gpui_shadow,
+};
 
 type SelectionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -26,9 +36,11 @@ pub enum PopoverKind {
     List,
     /// List navigation plus Tab-closes-menu behaviour.
     Menu,
-    /// Field- or action-oriented content without list-key handling.
+    /// Facts above a row of actions; Tab and Shift+Tab step through the actions.
     #[default]
     Details,
+    /// Fields: Tab follows the fields, no list keys.
+    Form,
 }
 
 /// One focusable item rendered by a list- or menu-like popover.
@@ -38,6 +50,7 @@ pub struct PopoverItem {
     accelerator: Option<SharedString>,
     detail: Option<SharedString>,
     actions: Vec<ItemAction>,
+    primary: bool,
     focus: FocusHandle,
     on_select: SelectionCallback,
 }
@@ -64,6 +77,7 @@ impl PopoverItem {
             accelerator: None,
             detail: None,
             actions: Vec::new(),
+            primary: false,
             focus: cx.focus_handle().tab_stop(true),
             on_select: Rc::new(on_select),
         }
@@ -101,6 +115,13 @@ impl PopoverItem {
         self
     }
 
+    /// Make this the primary action of a details popover: it is drawn in `brand`.
+    #[must_use]
+    pub const fn with_primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
     /// Show an accelerator and expose it to assistive technology.
     #[must_use]
     pub fn with_accelerator(mut self, accelerator: impl Into<SharedString>) -> Self {
@@ -116,7 +137,7 @@ impl PopoverItem {
 /// they assert this projection rather than reading a platform tree.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PopoverAccessibility {
-    /// [`Role::ListBox`], [`Role::Menu`], or [`Role::Dialog`].
+    /// [`Role::ListBox`], [`Role::Menu`], or [`Role::Dialog`] for details and forms.
     pub role: Role,
     /// Accessible panel name.
     pub label: SharedString,
@@ -171,29 +192,38 @@ pub(crate) fn dismiss_active_popover(window: &mut Window, cx: &mut App) -> bool 
 /// The panel opens below the anchor, or beside it when the supplied panel size
 /// does not fit below. A process-wide coordinator keyed by GPUI `WindowId`
 /// ensures that opening one popover closes the previous popover in that window.
+/// Dragging the header detaches the panel: it stays where it was put, survives
+/// outside clicks and closes with Escape or its close button.
 pub struct Popover {
     id: ElementId,
     this: WeakEntity<Self>,
     anchor_label: SharedString,
     anchor_text: Option<SharedString>,
+    anchor_icon: Option<SharedString>,
+    anchor_variant: ButtonVariant,
     panel_label: SharedString,
     kind: PopoverKind,
+    dropdown: bool,
     theme: Theme,
     panel_size: Size<Pixels>,
-    body: Option<ContentFactory>,
+    body: Option<FormFactory>,
     items: Vec<PopoverItem>,
     initial_focus: Option<FocusHandle>,
     open_request: Option<SelectionCallback>,
     anchor_focus: FocusHandle,
+    close_focus: FocusHandle,
     anchor_bounds: ScrollHandle,
+    panel_bounds: ScrollHandle,
     panel_scroll: ScrollHandle,
     panel_node_id: Rc<Cell<Option<gpui::accesskit::NodeId>>>,
     focus_generation: Rc<Cell<u64>>,
+    position: Option<Point<Pixels>>,
+    drag_grab: Rc<RefCell<Point<Pixels>>>,
     open: bool,
 }
 
 impl Popover {
-    /// Create a closed popover with a fixed logical-pixel panel size.
+    /// Create a closed popover whose panel is at most `panel_size` logical pixels.
     pub fn new(
         id: impl Into<ElementId>,
         anchor_label: impl Into<SharedString>,
@@ -207,8 +237,11 @@ impl Popover {
             this: cx.weak_entity(),
             anchor_label: anchor_label.into(),
             anchor_text: None,
+            anchor_icon: None,
+            anchor_variant: ButtonVariant::Secondary,
             panel_label: panel_label.into(),
             kind: PopoverKind::default(),
+            dropdown: false,
             theme,
             panel_size,
             body: None,
@@ -216,27 +249,56 @@ impl Popover {
             initial_focus: None,
             open_request: None,
             anchor_focus: cx.focus_handle().tab_stop(true),
+            close_focus: cx.focus_handle().tab_stop(false),
             anchor_bounds: ScrollHandle::new(),
+            panel_bounds: ScrollHandle::new(),
             panel_scroll: ScrollHandle::new(),
             panel_node_id: Rc::new(Cell::new(None)),
             focus_generation: Rc::new(Cell::new(0)),
+            position: None,
+            drag_grab: Rc::new(RefCell::new(Point::default())),
             open: false,
         }
     }
 
-    /// Select list, menu, or field-oriented keyboard behaviour.
+    /// Select list, menu, details or form keyboard behaviour. A menu is a dropdown.
     #[must_use]
     pub fn with_kind(mut self, kind: PopoverKind) -> Self {
         self.kind = kind;
+        if kind == PopoverKind::Menu {
+            self.dropdown = true;
+        }
+        self
+    }
+
+    /// Make the popover a dropdown attached to its control (a picker list):
+    /// no header, and it cannot be dragged away.
+    #[must_use]
+    pub const fn with_dropdown(mut self) -> Self {
+        self.dropdown = true;
         self
     }
 
     /// Use different visible anchor text while retaining the accessible name.
-    ///
-    /// This is intended for labelled icon-only controls such as a hamburger.
     #[must_use]
     pub fn with_anchor_text(mut self, text: impl Into<SharedString>) -> Self {
         self.anchor_text = Some(text.into());
+        self
+    }
+
+    /// Show a glyph on the anchor: alone (the accessible name becomes the
+    /// tooltip) or, with [`Popover::with_anchor_text`], before the text.
+    #[must_use]
+    pub fn with_anchor_icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.anchor_icon = Some(icon.into());
+        self
+    }
+
+    /// Choose the anchor button's variant (a capsule in the macOS header, a
+    /// field for a picker).
+    #[must_use]
+    pub const fn with_anchor_variant(mut self, variant: ButtonVariant) -> Self {
+        self.anchor_variant = variant;
         self
     }
 
@@ -246,12 +308,9 @@ impl Popover {
         cx.notify();
     }
 
-    /// Set field or arbitrary content rendered above the optional items.
+    /// Set the declared body shown above the optional items.
     #[must_use]
-    pub fn with_body(
-        mut self,
-        body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
-    ) -> Self {
+    pub fn with_body(mut self, body: impl Fn(&mut Window, &mut App) -> Form + 'static) -> Self {
         self.body = Some(Rc::new(body));
         self
     }
@@ -325,6 +384,8 @@ impl Popover {
         }
 
         self.open = true;
+        // A popover reopens attached to its anchor, wherever it was dragged.
+        self.position = None;
         cx.default_global::<PopoverCoordinator>()
             .open
             .insert(window_id, self.this.clone());
@@ -362,6 +423,24 @@ impl Popover {
         self.open
     }
 
+    /// Whether the user dragged the open panel away from its anchor.
+    #[must_use]
+    pub const fn is_detached(&self) -> bool {
+        self.position.is_some()
+    }
+
+    /// Where a detached panel's top-left corner is, in window coordinates.
+    #[must_use]
+    pub const fn position(&self) -> Option<Point<Pixels>> {
+        self.position
+    }
+
+    /// The open panel's bounds in the window, as of the last frame.
+    #[must_use]
+    pub fn panel_bounds(&self) -> Bounds<Pixels> {
+        self.panel_bounds.bounds()
+    }
+
     /// Return the anchor's focus handle.
     #[must_use]
     pub fn anchor_focus_handle(&self) -> FocusHandle {
@@ -383,7 +462,7 @@ impl Popover {
             role: match self.kind {
                 PopoverKind::List => Role::ListBox,
                 PopoverKind::Menu => Role::Menu,
-                PopoverKind::Details => Role::Dialog,
+                PopoverKind::Details | PopoverKind::Form => Role::Dialog,
             },
             label: self.panel_label.clone(),
             expanded: self.open,
@@ -399,6 +478,7 @@ impl Popover {
         self.focus_generation
             .set(self.focus_generation.get().wrapping_add(1));
         self.open = false;
+        self.position = None;
         let window_id = window.window_handle().window_id();
         if cx.has_global::<PopoverCoordinator>() {
             let coordinator = cx.global_mut::<PopoverCoordinator>();
@@ -446,7 +526,7 @@ impl Popover {
                 self.cycle_item_focus(event.keystroke.modifiers.shift, window, cx);
             }
             "up" | "down" | "home" | "end"
-                if self.kind != PopoverKind::Details
+                if matches!(self.kind, PopoverKind::List | PopoverKind::Menu)
                     && !self.items.is_empty()
                     && (self.body.is_none() || self.focused_item(window).is_some()) =>
             {
@@ -470,6 +550,25 @@ impl Popover {
                 }
             }
         }
+    }
+
+    fn on_drag_move(
+        &mut self,
+        event: &DragMoveEvent<DragGhost>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.open || event.drag(cx).owner != self.this.entity_id() {
+            return;
+        }
+        let grab = *self.drag_grab.borrow();
+        self.position = Some(clamp_origin(
+            event.event.position - grab,
+            self.panel_bounds.bounds().size,
+            window.viewport_size(),
+            px(f32::from(self.theme.layout.overlay_margin)),
+        ));
+        cx.notify();
     }
 
     /// Tab and Shift+Tab step through the items of a details popover, wrapping
@@ -504,6 +603,26 @@ impl Popover {
         cx.notify();
     }
 
+    /// What selecting item `index` does: close, run its callback, and give
+    /// focus back to the anchor unless the callback moved it.
+    fn select_handler(&self, index: usize) -> impl Fn(&mut Window, &mut App) + 'static {
+        let this = self.this.clone();
+        let anchor = self.anchor_focus.clone();
+        let on_select = self.items[index].on_select.clone();
+        move |window, cx| {
+            let previous = window.focused(cx);
+            let _ = this.update(cx, |popover, cx| {
+                popover.close_without_focus(window, cx);
+            });
+            on_select(window, cx);
+            if window.focused(cx) == previous {
+                let _ = this.update(cx, |popover, cx| {
+                    popover.schedule_focus(&anchor, window, cx);
+                });
+            }
+        }
+    }
+
     fn item_element(&self, index: usize) -> AnyElement {
         let item = &self.items[index];
         let colors = self.theme.colors;
@@ -512,11 +631,9 @@ impl Popover {
         let role = match self.kind {
             PopoverKind::List => Role::ListBoxOption,
             PopoverKind::Menu => Role::MenuItem,
-            PopoverKind::Details => Role::Button,
+            PopoverKind::Details | PopoverKind::Form => Role::Button,
         };
-        let this = self.this.clone();
-        let anchor = self.anchor_focus.clone();
-        let on_select = item.on_select.clone();
+        let select = self.select_handler(index);
         let focus_color = gpui_color(self.theme.focus.color);
         let border_width = px(f32::from(self.theme.focus.width));
         let show_group = item.group.is_some()
@@ -534,36 +651,28 @@ impl Popover {
             .rounded(px(f32::from(self.theme.radius.control)))
             .border(border_width)
             .border_color(gpui_color(colors.bg.panel))
+            .hover(move |style| style.bg(gpui_color(colors.bg.selected_subtle)))
             .focus(move |style| {
                 style
                     .border_color(focus_color)
                     .bg(gpui_color(colors.bg.selected_subtle))
             })
             .text_color(gpui_color(colors.fg.text))
-            .px(px(f32::from(self.theme.spacing.space_3)))
-            .py(px(f32::from(self.theme.spacing.space_2)))
-            .on_click(move |_event, window, cx| {
-                let previous = window.focused(cx);
-                let _ = this.update(cx, |popover, cx| {
-                    popover.close_without_focus(window, cx);
-                });
-                on_select(window, cx);
-                if window.focused(cx) == previous {
-                    let _ = this.update(cx, |popover, cx| {
-                        popover.schedule_focus(&anchor, window, cx);
-                    });
-                }
-            })
+            .px(px(f32::from(self.theme.spacing.space_2)))
+            .py(px(f32::from(self.theme.spacing.space_1)))
+            .on_click(move |_event, window, cx| select(window, cx))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .min_w_0()
                     .gap(px(f32::from(self.theme.spacing.space_4)))
-                    .child(item.label.clone())
+                    .child(div().min_w_0().truncate().child(item.label.clone()))
                     .children(item.accelerator.as_ref().map(|accelerator| {
                         div()
+                            .flex_none()
                             .text_color(gpui_color(colors.fg.muted))
                             .text_size(px(f32::from(self.theme.typography.caption)))
                             .child(accelerator.clone())
@@ -584,176 +693,338 @@ impl Popover {
                     .role(Role::Heading)
                     .aria_level(2)
                     .aria_label(group.clone())
-                    .px(px(f32::from(self.theme.spacing.space_3)))
+                    .px(px(f32::from(self.theme.spacing.space_2)))
                     .pt(px(f32::from(self.theme.spacing.space_2)))
                     .pb(px(f32::from(self.theme.spacing.space_1)))
                     .text_color(gpui_color(colors.fg.muted))
                     .text_size(px(f32::from(self.theme.typography.caption)))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(group.clone()),
             );
         }
         wrapper.child(row).into_any_element()
     }
-}
 
-impl Popover {
     /// The muted second line of an item: its detail and its action buttons.
     fn detail_row(&self, index: usize) -> AnyElement {
         let item = &self.items[index];
-        let colors = self.theme.colors;
-        let caption = px(f32::from(self.theme.typography.caption));
+        let theme = self.theme;
+        let small = px(f32::from(theme.size.button.saturating_sub(8)));
         let buttons = item.actions.iter().enumerate().map(|(position, action)| {
             let run = action.run.clone();
-            div()
-                .id((self.id.clone(), format!("action-{index}-{position}")))
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!(
-                    "{}: {}",
-                    action.label, item.label
-                )))
-                .cursor_pointer()
-                .rounded(px(f32::from(self.theme.radius.control)))
-                .px(px(f32::from(self.theme.spacing.space_2)))
-                .text_color(gpui_color(colors.fg.muted))
-                .hover(move |style| style.text_color(gpui_color(colors.fg.text)))
-                .on_click(move |_event, window, cx| {
-                    // The row's own click would select the item.
-                    cx.stop_propagation();
-                    run(window, cx);
-                })
-                .child(action.label.clone())
+            Button::labelled(
+                (self.id.clone(), format!("action-{index}-{position}")),
+                action.label.clone(),
+                format!("{}: {}", action.label, item.label),
+                theme,
+            )
+            .variant(ButtonVariant::Quiet)
+            .height(small)
+            .on_click(move |_event, window, cx| {
+                // The row's own click would select the item.
+                cx.stop_propagation();
+                run(window, cx);
+            })
         });
         div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(f32::from(self.theme.spacing.space_4)))
-            .text_size(caption)
-            .text_color(gpui_color(colors.fg.muted))
-            .child(item.detail.clone().unwrap_or_default())
+            .min_w_0()
+            .gap(px(f32::from(theme.spacing.space_2)))
+            .text_size(px(f32::from(theme.typography.caption)))
+            .text_color(gpui_color(theme.colors.fg.muted))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(item.detail.clone().unwrap_or_default()),
+            )
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(f32::from(self.theme.spacing.space_1)))
+                    .flex_none()
+                    .gap(px(f32::from(theme.spacing.space_1)))
                     .children(buttons),
             )
             .into_any_element()
     }
+
+    /// The actions of a details popover, as a row of buttons under the body.
+    fn action_buttons(&self) -> Vec<AnyElement> {
+        (0..self.items.len())
+            .map(|index| {
+                let item = &self.items[index];
+                let select = self.select_handler(index);
+                Button::new(
+                    (self.id.clone(), index.to_string()),
+                    item.label.clone(),
+                    self.theme,
+                )
+                .variant(if item.primary {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .focus(&item.focus)
+                .on_click(move |_event, window, cx| select(window, cx))
+                .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The standard header: the title, which is also the drag handle, and a
+    /// close button.
+    fn header(&self) -> AnyElement {
+        let theme = self.theme;
+        let grab = Rc::clone(&self.drag_grab);
+        let panel = self.panel_bounds.clone();
+        let owner = self.this.entity_id();
+        let this = self.this.clone();
+        div()
+            .id((self.id.clone(), "drag-handle"))
+            .role(Role::Group)
+            .aria_label(SharedString::from(format!("Move {}", self.panel_label)))
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap(px(f32::from(theme.spacing.space_2)))
+            .pl(px(f32::from(theme.spacing.space_4)))
+            .pr(px(f32::from(theme.spacing.space_2)))
+            .pt(px(f32::from(theme.spacing.space_2)))
+            .cursor_move()
+            .on_mouse_down(MouseButton::Left, move |event, window, _cx| {
+                // Pressing the handle neither moves the keyboard nor lets the
+                // panel jump: the panel keeps its offset from the pointer.
+                window.prevent_default();
+                *grab.borrow_mut() = event.position - panel.bounds().origin;
+            })
+            .on_drag(DragGhost { owner }, move |_ghost, _offset, _window, cx| {
+                cx.new(|_| DragGhost { owner })
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.panel_label.clone()),
+            )
+            .child(
+                Button::icon(
+                    (self.id.clone(), "close"),
+                    "\u{2715}",
+                    format!("Close {}", self.panel_label),
+                    theme,
+                )
+                .variant(ButtonVariant::Quiet)
+                .height(px(f32::from(theme.size.button.saturating_sub(4))))
+                .focus(&self.close_focus)
+                .on_click(move |_event, window, cx| {
+                    let _ = this.update(cx, |popover, cx| popover.close(window, cx));
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn anchor(&self, cx: &mut Context<Self>) -> Button {
+        let open = self.open;
+        let panel_node_id = self.panel_node_id.clone();
+        let id = (self.id.clone(), "anchor");
+        let button = match (&self.anchor_icon, &self.anchor_text) {
+            (Some(icon), None) => {
+                Button::icon(id, icon.clone(), self.anchor_label.clone(), self.theme)
+            }
+            (Some(icon), Some(text)) => {
+                Button::labelled(id, text.clone(), self.anchor_label.clone(), self.theme)
+                    .leading_icon(icon.clone())
+            }
+            (None, Some(text)) => {
+                Button::labelled(id, text.clone(), self.anchor_label.clone(), self.theme)
+            }
+            (None, None) => Button::new(id, self.anchor_label.clone(), self.theme),
+        };
+        let anchor_bounds = self.anchor_bounds.clone();
+        let keys = cx.listener(Popover::on_key_down);
+        let this = self.this.clone();
+        let request = self.open_request.clone();
+        button
+            .variant(self.anchor_variant)
+            .focus(&self.anchor_focus)
+            .selected(open && self.anchor_variant != ButtonVariant::Field)
+            .on_click(move |_event, window, cx| {
+                if let Some(request) = &request {
+                    request(window, cx);
+                } else {
+                    let _ = this.update(cx, |popover, cx| popover.toggle(window, cx));
+                }
+            })
+            .hook(move |element| {
+                element
+                    .aria_expanded(open)
+                    .a11y_synthetic_children(move |builder| {
+                        write_anchor_controls(builder.parent_node(), &panel_node_id, open);
+                    })
+                    .track_scroll(&anchor_bounds)
+                    .capture_key_down(keys)
+            })
+    }
 }
 
 impl Render for Popover {
+    // The panel is one declared tree: anchor, header, body, items and placement.
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = self.theme.colors;
-        let open = self.open;
-        let panel_node_id = self.panel_node_id.clone();
-        let focus_color = gpui_color(self.theme.focus.color);
-        let border_width = px(f32::from(self.theme.focus.width));
-        let anchor = div()
-            .id((self.id.clone(), "anchor"))
-            .role(Role::Button)
-            .aria_label(self.anchor_label.clone())
-            .aria_expanded(open)
-            .a11y_synthetic_children(move |builder| {
-                write_anchor_controls(builder.parent_node(), &panel_node_id, open);
+        let theme = self.theme;
+        let colors = theme.colors;
+        let mut root = div()
+            .relative()
+            .flex_none()
+            .when(self.anchor_variant == ButtonVariant::Field, |root| {
+                root.w_full().min_w_0()
             })
-            .track_focus(&self.anchor_focus)
-            .track_scroll(&self.anchor_bounds)
-            .capture_key_down(cx.listener(Popover::on_key_down))
-            .cursor_pointer()
-            .rounded(px(f32::from(self.theme.radius.control)))
-            .border(border_width)
-            .border_color(gpui_color(colors.border.control))
-            .focus(move |style| style.border_color(focus_color))
-            .bg(gpui_color(colors.bg.panel))
-            .text_color(gpui_color(colors.fg.text))
-            .px(px(f32::from(self.theme.spacing.space_3)))
-            .py(px(f32::from(self.theme.spacing.space_2)))
-            .on_click({
-                let this = self.this.clone();
-                let request = self.open_request.clone();
-                move |_event, window, cx| {
-                    if let Some(request) = &request {
-                        request(window, cx);
-                    } else {
-                        let _ = this.update(cx, |popover, cx| popover.toggle(window, cx));
-                    }
-                }
-            })
-            .child(
-                self.anchor_text
-                    .as_ref()
-                    .unwrap_or(&self.anchor_label)
-                    .clone(),
-            );
-
-        let mut root = div().relative().child(anchor);
-        if self.open {
-            let margin = px(f32::from(self.theme.spacing.space_2));
-            let gap = px(f32::from(self.theme.spacing.space_1));
-            let panel_size = fitted_panel_size(self.panel_size, window.viewport_size(), margin);
-            let placement = placement(
-                self.anchor_bounds.bounds(),
-                panel_size,
-                window.viewport_size(),
-                margin + gap,
-            );
-            let body = self.body.as_ref().map(|body| body(window, cx));
-            let items = (0..self.items.len())
+            .child(self.anchor(cx));
+        if !self.open {
+            return root;
+        }
+        let margin = px(f32::from(theme.layout.overlay_margin));
+        let gap = px(f32::from(theme.spacing.space_1));
+        let viewport = window.viewport_size();
+        let panel_size = fitted_panel_size(self.panel_size, viewport, margin);
+        // A dropdown keeps its list height and scrolls; any other popover grows
+        // to its content, up to the room below its anchor or, detached, the window.
+        let max_height = if self.dropdown {
+            panel_size.height
+        } else if self.position.is_some() {
+            (viewport.height - margin * 2.).max(px(0.))
+        } else {
+            let below = viewport.height - self.anchor_bounds.bounds().bottom() - margin - gap;
+            below
+                .max(panel_size.height)
+                .min((viewport.height - margin * 2.).max(px(0.)))
+        };
+        let placement = placement(
+            self.anchor_bounds.bounds(),
+            panel_size,
+            viewport,
+            margin + gap,
+        );
+        let body = self
+            .body
+            .as_ref()
+            .map(|body| body(window, cx))
+            .filter(|form| !form.is_empty())
+            .map(|form| {
+                div()
+                    .flex_none()
+                    .px(px(f32::from(theme.spacing.space_2)))
+                    .pb(px(f32::from(theme.spacing.space_2)))
+                    .child(form.render(theme, window))
+            });
+        let actions_as_buttons = self.kind == PopoverKind::Details;
+        let items = if actions_as_buttons {
+            Vec::new()
+        } else {
+            (0..self.items.len())
                 .map(|index| self.item_element(index))
-                .collect::<Vec<_>>();
-            let accessibility = self.accessibility();
-            let this = self.this.clone();
-            let anchor_bounds = self.anchor_bounds.clone();
-            let content = div()
-                .id((self.id.clone(), "input"))
-                .occlude()
-                .capture_key_down(cx.listener(Popover::on_key_down))
-                .on_mouse_down_out(move |event, window, cx| {
+                .collect::<Vec<_>>()
+        };
+        let actions = if actions_as_buttons && !self.items.is_empty() {
+            Some(
+                div()
+                    .flex_none()
+                    .px(px(f32::from(theme.spacing.space_4)))
+                    .pb(px(f32::from(theme.spacing.space_4)))
+                    .pt(px(f32::from(theme.spacing.space_2)))
+                    .child(action_row(theme, false, self.action_buttons())),
+            )
+        } else {
+            None
+        };
+        let accessibility = self.accessibility();
+        let this = self.this.clone();
+        let anchor_bounds = self.anchor_bounds.clone();
+        let detached = self.position.is_some();
+        let radius = if self.dropdown {
+            theme.radius.control.max(theme.radius.popover / 2)
+        } else {
+            theme.radius.popover
+        };
+        let content = div()
+            .id((self.id.clone(), "input"))
+            .occlude()
+            .track_scroll(&self.panel_bounds)
+            .capture_key_down(cx.listener(Popover::on_key_down))
+            .on_drag_move(cx.listener(Popover::on_drag_move))
+            .when(!detached, |content| {
+                content.on_mouse_down_out(move |event, window, cx| {
                     if !anchor_bounds.bounds().contains(&event.position) {
                         let _ = this.update(cx, |popover, cx| {
                             popover.close_without_focus(window, cx);
                         });
                     }
                 })
-                .flex()
-                .flex_col()
-                .w(panel_size.width)
-                .h(panel_size.height)
-                .overflow_y_scroll()
-                .track_scroll(&self.panel_scroll)
-                .rounded(px(f32::from(self.theme.radius.panel)))
-                .border_1()
-                .border_color(gpui_color(colors.border.normal))
-                .bg(gpui_color(colors.bg.panel))
-                .text_color(gpui_color(colors.fg.text))
-                .text_size(px(f32::from(self.theme.typography.body)))
-                .shadow(vec![gpui_shadow(self.theme.elevation.popover)])
-                .children(body)
-                .children(items);
+            })
+            .flex()
+            .flex_col()
+            .w(panel_size.width)
+            .max_h(max_height)
+            .overflow_hidden()
+            .rounded(px(f32::from(radius)))
+            .border_1()
+            .border_color(gpui_color(colors.border.normal))
+            .bg(gpui_color(colors.bg.panel))
+            .text_color(gpui_color(colors.fg.text))
+            .text_size(px(f32::from(theme.typography.body)))
+            .shadow(vec![gpui_shadow(theme.elevation.popover)])
+            .when(!self.dropdown, |content| content.child(self.header()))
+            .child(
+                // Only this part scrolls; the header and the action row stay put.
+                div()
+                    .id((self.id.clone(), "scroll"))
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.panel_scroll)
+                    .p(px(f32::from(theme.spacing.space_1)))
+                    .when(!self.dropdown, |scroll| {
+                        scroll.pt(px(f32::from(theme.spacing.space_2)))
+                    })
+                    .children(body)
+                    .children(items),
+            )
+            .children(actions);
+        let panel = PopoverPanelElement {
+            id: self.id.clone(),
+            role: accessibility.role,
+            label: accessibility.label,
+            node_id: self.panel_node_id.clone(),
+            content: content.into_any_element(),
+        };
 
-            // Above a modal (priority 2), so a picker inside a form is not covered by it.
-            root = root.child(
-                deferred(
-                    anchored()
-                        .attach(self.anchor_bounds.bounds(), placement.target_corner)
-                        .anchor(placement.panel_anchor)
-                        .offset(placement.offset)
-                        .snap_to_window_with_margin(margin)
-                        .child(PopoverPanelElement {
-                            id: self.id.clone(),
-                            role: accessibility.role,
-                            label: accessibility.label,
-                            node_id: self.panel_node_id.clone(),
-                            content: content.into_any_element(),
-                        }),
-                )
-                .with_priority(3),
-            );
-        }
+        // Above a modal (priority 2), so a picker inside a form is not covered by it.
+        let floating = match self.position {
+            Some(position) => anchored()
+                .position(clamp_origin(
+                    position,
+                    self.panel_bounds.bounds().size,
+                    viewport,
+                    margin,
+                ))
+                .snap_to_window_with_margin(margin)
+                .child(panel),
+            None => anchored()
+                .attach(self.anchor_bounds.bounds(), placement.target_corner)
+                .anchor(placement.panel_anchor)
+                .offset(placement.offset)
+                .snap_to_window_with_margin(margin)
+                .child(panel),
+        };
+        root = root.child(deferred(floating).with_priority(3));
         root
     }
 }

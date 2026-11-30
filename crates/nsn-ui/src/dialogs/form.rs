@@ -3,25 +3,57 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, Role, SharedString, div,
-    prelude::*, px,
-};
+use gpui::{App, AppContext, Context, ElementId, Entity, FocusHandle};
 use nsn_core::{CredentialKind, CredentialProfile, Folder};
 use nsn_term::TerminalTheme;
 
 use super::DialogEvent;
 use crate::sessions_source::{SourceFailure, SourceReply};
 use crate::tokens::Theme;
-use crate::widgets::{Modal, PickerOption, TextField, gpui_color};
+use crate::widgets::{Checkbox, Modal, PickerOption, TextField};
 
 /// What a form's body shows besides its fields.
 #[derive(Default)]
 pub(crate) struct FormState {
     /// The refusal or failure the body shows.
     pub(crate) error: Option<String>,
+    /// The label of the field the error is about, shown under that field; none
+    /// for a refusal of the whole form, shown first in the body.
+    pub(crate) error_field: Option<&'static str>,
     /// Whether the work behind the form is under way.
     pub(crate) busy: bool,
+}
+
+impl FormState {
+    /// Refuse the whole form with `text`.
+    pub(crate) fn refuse(&mut self, text: impl Into<String>) {
+        self.error = Some(text.into());
+        self.error_field = None;
+    }
+
+    /// Refuse the field labelled `label` with `text`.
+    pub(crate) fn refuse_field(&mut self, label: &'static str, text: impl Into<String>) {
+        self.error = Some(text.into());
+        self.error_field = Some(label);
+    }
+
+    /// Drop the error. Returns whether there was one.
+    pub(crate) fn clear_error(&mut self) -> bool {
+        self.error_field = None;
+        self.error.take().is_some()
+    }
+
+    /// The error of the whole form, when the error is not about one field.
+    pub(crate) fn form_error(&self) -> Option<String> {
+        self.error.clone().filter(|_| self.error_field.is_none())
+    }
+
+    /// The error shown under the field labelled `label`.
+    pub(crate) fn field_error(&self, label: &str) -> Option<String> {
+        self.error
+            .clone()
+            .filter(|_| self.error_field == Some(label))
+    }
 }
 
 pub(crate) type SharedForm = Rc<RefCell<FormState>>;
@@ -44,7 +76,7 @@ pub(crate) trait Saving: gpui::EventEmitter<DialogEvent> + Sized + 'static {
         _window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        self.form().borrow_mut().error = Some(failure.text);
+        self.form().borrow_mut().refuse(failure.text);
         self.redraw(cx);
     }
 }
@@ -60,7 +92,7 @@ pub(crate) fn await_save<D: Saving>(
     {
         let mut form = dialog.form().borrow_mut();
         form.busy = true;
-        form.error = None;
+        form.clear_error();
     }
     dialog
         .modal_entity()
@@ -104,28 +136,6 @@ pub(crate) fn field<T: 'static>(
     cx.new(|field_cx| TextField::new(id, label, placeholder, theme, field_cx))
 }
 
-/// The error line of a form body, or nothing.
-pub(crate) fn error_line(theme: Theme, form: &FormState) -> Option<AnyElement> {
-    let error = form.error.as_ref()?;
-    Some(
-        div()
-            .id("form-error")
-            .role(Role::Alert)
-            .text_color(gpui_color(theme.colors.danger))
-            .child(error.clone())
-            .into_any_element(),
-    )
-}
-
-/// A muted explanatory line.
-pub(crate) fn hint(theme: Theme, text: impl Into<SharedString>) -> AnyElement {
-    div()
-        .text_size(px(f32::from(theme.typography.caption)))
-        .text_color(gpui_color(theme.colors.fg.muted))
-        .child(text.into())
-        .into_any_element()
-}
-
 /// A checkbox row whose state the form reads when it submits.
 #[derive(Clone)]
 pub(crate) struct CheckRow {
@@ -157,33 +167,16 @@ impl CheckRow {
         self.on.set(!self.on.get());
     }
 
-    pub(crate) fn element(&self, theme: Theme) -> AnyElement {
+    /// The checkbox that shows and flips this row's state.
+    pub(crate) fn checkbox(&self) -> Checkbox {
         let state = Rc::clone(&self.on);
-        let on = state.get();
-        let focus_color = gpui_color(theme.focus.color);
-        div()
-            .id(self.id)
-            .role(Role::CheckBox)
-            .aria_label(self.label)
-            .aria_toggled(gpui::accesskit::Toggled::from(on))
-            .track_focus(&self.focus)
-            .flex()
-            .flex_row()
-            .gap(px(f32::from(theme.spacing.space_2)))
-            .px(px(f32::from(theme.spacing.space_2)))
-            .py(px(f32::from(theme.spacing.space_1)))
-            .rounded(px(f32::from(theme.radius.control)))
-            .border(px(f32::from(theme.focus.width)))
-            .border_color(gpui_color(theme.colors.bg.panel))
-            .focus(move |style| style.border_color(focus_color))
-            .cursor_pointer()
-            .on_click(move |_event, window, _cx| {
-                state.set(!state.get());
-                window.refresh();
-            })
-            .child(if on { "\u{2611}" } else { "\u{2610}" })
-            .child(self.label)
-            .into_any_element()
+        Checkbox::new(
+            self.id,
+            self.label,
+            state.get(),
+            &self.focus,
+            move |_window, _cx| state.set(!state.get()),
+        )
     }
 }
 

@@ -8,20 +8,20 @@
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Subscription,
-    Window, div, prelude::*, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Subscription, Window,
 };
 use nsn_core::{CredentialProfile, SavedSession};
 
+use super::DialogEvent;
 use super::form::{
-    CheckRow, EndpointError, FormState, Saving, SharedForm, auth_options, await_save, error_line,
-    field, folder_options, hint, parse_endpoint, parse_keepalive, theme_options,
+    CheckRow, EndpointError, FormState, Saving, SharedForm, auth_options, await_save, field,
+    folder_options, parse_endpoint, parse_keepalive, theme_options,
 };
-use super::{DialogEvent, captioned};
 use crate::sessions_source::{CatalogData, SessionDraft, SessionsSource};
 use crate::tokens::Theme;
 use crate::widgets::{
-    Modal, ModalEvent, ModalSize, Picker, PickerEvent, TextField, TextFieldEvent,
+    Field, Form, Modal, ModalEvent, ModalSize, Picker, PickerEvent, TextField, TextFieldEvent,
 };
 
 /// The choice for a session that names no profile.
@@ -172,7 +172,6 @@ impl SessionDialog {
             keepalive: fields.keepalive.clone(),
             theme_picker: fields.theme_picker.clone(),
             profiles: catalog.profiles.clone(),
-            theme,
         };
         let title = if edit.is_some() {
             "Edit session"
@@ -344,7 +343,7 @@ impl SessionDialog {
         let draft = match self.draft(cx) {
             Ok(draft) => draft,
             Err((target, text)) => {
-                self.refuse(&text, &target, window, cx);
+                self.refuse(&text, target, window, cx);
                 return;
             }
         };
@@ -385,7 +384,7 @@ impl SessionDialog {
         })
     }
 
-    fn refuse(&mut self, text: &str, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+    fn refuse(&mut self, text: &str, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let entity = match target {
             Target::Name => &self.name,
             Target::Host => &self.host,
@@ -395,14 +394,14 @@ impl SessionDialog {
         entity.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
         let handle = entity.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
-        self.form.borrow_mut().error = Some(text.to_owned());
+        self.form.borrow_mut().refuse_field(target.label(), text);
         self.redraw(cx);
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.modal
             .update(cx, |modal, modal_cx| modal.set_dirty(true, modal_cx));
-        if self.form.borrow_mut().error.take().is_some() {
+        if self.form.borrow_mut().clear_error() {
             for text in [&self.name, &self.host, &self.port, &self.keepalive] {
                 text.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
             }
@@ -440,11 +439,24 @@ impl Saving for SessionDialog {
 }
 
 /// The field a refusal is about.
+#[derive(Clone, Copy)]
 enum Target {
     Name,
     Host,
     Port,
     Keepalive,
+}
+
+impl Target {
+    /// The label of the field's row.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Host => "Host",
+            Self::Port => "Port",
+            Self::Keepalive => "Keepalive seconds",
+        }
+    }
 }
 
 struct Body {
@@ -458,13 +470,10 @@ struct Body {
     keepalive: Entity<TextField>,
     theme_picker: Entity<Picker>,
     profiles: Vec<CredentialProfile>,
-    theme: Theme,
 }
 
 impl Body {
-    fn render(&self, cx: &gpui::App) -> gpui::AnyElement {
-        let theme = self.theme;
-        let gap = px(f32::from(theme.spacing.space_3));
+    fn render(&self, cx: &gpui::App) -> Form {
         let selected = self.auth.read(cx).selected().to_owned();
         let user_note = match self.profiles.iter().find(|profile| profile.id == selected) {
             Some(profile) => match &profile.username {
@@ -474,50 +483,20 @@ impl Body {
             None => "Signs in with your login name.".to_owned(),
         };
         let form = self.form.borrow();
-        let half = || div().flex_1().min_w_0();
-        let row = || div().flex().flex_row().gap(gap);
+        let text = |target: Target, entity: &Entity<TextField>| {
+            Field::new(target.label(), entity.clone()).error(form.field_error(target.label()))
+        };
         // The body scrolls in a short window, so a refusal goes first, where it is seen.
-        div()
-            .flex()
-            .flex_col()
-            .gap(gap)
-            .pb(gap)
-            .children(error_line(theme, &form))
-            .child(
-                row()
-                    .child(half().child(captioned(theme, "Name", self.name.clone())))
-                    .child(half().child(captioned(theme, "Folder", self.folder.clone()))),
-            )
-            .child(
-                row()
-                    .child(half().child(captioned(theme, "Host", self.host.clone())))
-                    .child(
-                        div()
-                            .w(px(f32::from(theme.spacing.space_6 * 3)))
-                            .child(captioned(theme, "Port", self.port.clone())),
-                    ),
-            )
-            .child(captioned(theme, "Authentication", self.auth.clone()))
-            .child(hint(theme, user_note))
-            .child(
-                row()
-                    .child(half().child(captioned(
-                        theme,
-                        "Terminal theme",
-                        self.theme_picker.clone(),
-                    )))
-                    .child(
-                        div()
-                            .w(px(f32::from(theme.spacing.space_6 * 5)))
-                            .child(captioned(
-                                theme,
-                                "Keepalive seconds",
-                                self.keepalive.clone(),
-                            )),
-                    ),
-            )
-            .child(self.legacy.element(theme))
-            .into_any_element()
+        Form::new()
+            .error(form.form_error())
+            .field(text(Target::Name, &self.name))
+            .field(Field::new("Folder", self.folder.clone()))
+            .field(text(Target::Host, &self.host))
+            .field(text(Target::Port, &self.port))
+            .field(Field::new("Authentication", self.auth.clone()).help(user_note))
+            .field(Field::new("Terminal theme", self.theme_picker.clone()))
+            .field(text(Target::Keepalive, &self.keepalive))
+            .checkbox(self.legacy.checkbox())
     }
 }
 

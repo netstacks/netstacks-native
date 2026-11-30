@@ -10,19 +10,25 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Subscription,
-    Window, div, prelude::*, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Subscription, Window,
 };
 use nsn_backend::SecretChange;
 use nsn_core::{CredentialKind, CredentialProfile, Secret};
 
-use super::form::{FormState, Saving, SharedForm, await_save, error_line, field, hint};
-use super::{DialogEvent, VaultDialogKind, captioned};
+use super::form::{FormState, Saving, SharedForm, await_save, field};
+use super::{DialogEvent, VaultDialogKind};
 use crate::sessions_source::{FailureKind, ProfileDraft, SessionsSource, SourceFailure};
 use crate::tokens::Theme;
 use crate::widgets::{
-    Modal, ModalEvent, ModalSize, Picker, PickerEvent, PickerOption, TextField, TextFieldEvent,
+    Field, Form, Modal, ModalEvent, ModalSize, Picker, PickerEvent, PickerOption, TextField,
+    TextFieldEvent,
 };
+
+/// The label of the name field, which a refusal names.
+const NAME: &str = "Name";
+/// The label of the key file field, which a refusal names.
+const KEY_FILE: &str = "Private key file";
 
 /// The modal that creates a credential profile or edits one.
 pub struct ProfileDialog {
@@ -179,7 +185,6 @@ impl ProfileDialog {
             password: fields.password.clone(),
             key_file: fields.key_file.clone(),
             holds_secret,
-            theme,
         };
         let modal = cx.new(|modal_cx| {
             let mut modal = Modal::form(
@@ -327,7 +332,8 @@ impl ProfileDialog {
         }
         let name = self.name.read(cx).text().trim().to_owned();
         if name.is_empty() {
-            self.refuse("Give the profile a name.", &self.name.clone(), window, cx);
+            let field = self.name.clone();
+            self.refuse("Give the profile a name.", NAME, &field, window, cx);
             return;
         }
         let kind = self.current_kind(cx);
@@ -354,7 +360,13 @@ impl ProfileDialog {
                     SecretChange::Keep
                 } else {
                     let field = self.key_file.clone();
-                    self.refuse("Choose the private key file to import.", &field, window, cx);
+                    self.refuse(
+                        "Choose the private key file to import.",
+                        KEY_FILE,
+                        &field,
+                        window,
+                        cx,
+                    );
                     return;
                 }
             }
@@ -381,6 +393,7 @@ impl ProfileDialog {
     fn refuse(
         &mut self,
         text: &str,
+        label: &'static str,
         field: &Entity<TextField>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -388,14 +401,14 @@ impl ProfileDialog {
         field.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
         let handle = field.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
-        self.form.borrow_mut().error = Some(text.to_owned());
+        self.form.borrow_mut().refuse_field(label, text);
         self.redraw(cx);
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.modal
             .update(cx, |modal, modal_cx| modal.set_dirty(true, modal_cx));
-        if self.form.borrow_mut().error.take().is_some() {
+        if self.form.borrow_mut().clear_error() {
             for text in [&self.name, &self.key_file] {
                 text.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
             }
@@ -454,16 +467,18 @@ impl Saving for ProfileDialog {
     fn refused(&mut self, failure: SourceFailure, _window: &mut Window, cx: &mut Context<Self>) {
         match failure.kind {
             FailureKind::VaultLocked => {
-                self.form.borrow_mut().error =
-                    Some("The vault is locked. Unlock it to save this secret.".to_owned());
+                self.form
+                    .borrow_mut()
+                    .refuse("The vault is locked. Unlock it to save this secret.");
                 cx.emit(DialogEvent::NeedsVault(VaultDialogKind::Unlock));
             }
             FailureKind::VaultMissing => {
-                self.form.borrow_mut().error =
-                    Some("There is no vault yet. Create one to save this secret.".to_owned());
+                self.form
+                    .borrow_mut()
+                    .refuse("There is no vault yet. Create one to save this secret.");
                 cx.emit(DialogEvent::NeedsVault(VaultDialogKind::Create));
             }
-            FailureKind::Other => self.form.borrow_mut().error = Some(failure.text),
+            FailureKind::Other => self.form.borrow_mut().refuse(failure.text),
         }
         self.redraw(cx);
     }
@@ -477,51 +492,33 @@ struct Body {
     password: Entity<TextField>,
     key_file: Entity<TextField>,
     holds_secret: bool,
-    theme: Theme,
 }
 
 impl Body {
-    fn render(&self, cx: &gpui::App) -> gpui::AnyElement {
-        let theme = self.theme;
-        let gap = px(f32::from(theme.spacing.space_3));
+    fn render(&self, cx: &gpui::App) -> Form {
         let form = self.form.borrow();
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(gap)
-            .pb(gap)
-            .child(captioned(theme, "Name", self.name.clone()))
-            .child(captioned(theme, "Authentication", self.kind.clone()))
-            .child(captioned(theme, "User (optional)", self.username.clone()));
+        let body = Form::new()
+            .error(form.form_error())
+            .field(Field::new(NAME, self.name.clone()).error(form.field_error(NAME)))
+            .field(Field::new("Authentication", self.kind.clone()))
+            .field(Field::new("User (optional)", self.username.clone()));
         match self.kind.read(cx).selected() {
-            "password" => {
-                body = body
-                    .child(captioned(theme, "Password", self.password.clone()))
-                    .child(hint(
-                        theme,
-                        if self.holds_secret {
-                            "The password is stored in the vault. Type a new one to replace it."
-                        } else {
-                            "The password is stored in the vault. Leave it empty to be asked at each connect."
-                        },
-                    ));
-            }
-            "key" => {
-                body = body
-                    .child(captioned(theme, "Private key file", self.key_file.clone()))
-                    .child(hint(
-                        theme,
+            "password" => body.field(Field::new("Password", self.password.clone()).help(
+                if self.holds_secret {
+                    "The password is stored in the vault. Type a new one to replace it."
+                } else {
+                    "The password is stored in the vault. Leave it empty to be asked at each connect."
+                },
+            )),
+            "key" => body.field(
+                Field::new(KEY_FILE, self.key_file.clone())
+                    .help(
                         "The key is read from this file once and stored in the vault. A key with a passphrase asks for it at connect.",
-                    ));
-            }
-            _ => {
-                body = body.child(hint(
-                    theme,
-                    "The SSH agent holds the key. Nothing is stored.",
-                ));
-            }
+                    )
+                    .error(form.field_error(KEY_FILE)),
+            ),
+            _ => body.help("The SSH agent holds the key. Nothing is stored."),
         }
-        body.children(error_line(theme, &form)).into_any_element()
     }
 }
 

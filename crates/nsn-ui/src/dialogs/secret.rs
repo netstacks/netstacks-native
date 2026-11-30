@@ -1,8 +1,8 @@
 //! The password, passphrase and keyboard-interactive prompt (`docs/03` §3).
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Subscription,
-    Window, div, prelude::*, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Subscription, Window,
 };
 use nsn_backend::{SecretPrompt, SecretPromptKind};
 use nsn_core::Secret;
@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use super::DialogEvent;
 use crate::tokens::Theme;
-use crate::widgets::{Modal, ModalEvent, ModalSize, TextField, TextFieldEvent};
+use crate::widgets::{Field, Form, Modal, ModalEvent, ModalSize, TextField, TextFieldEvent};
 
 /// A modal with one field for one secret the device or the key asked for.
 ///
@@ -40,10 +40,10 @@ impl SecretDialog {
             TextField::new("secret-prompt-field", message.clone(), "", theme, field_cx)
                 .with_masked(masked)
         });
-        let title = match prompt.kind {
-            SecretPromptKind::Password => "Password",
-            SecretPromptKind::Passphrase => "Key passphrase",
-            SecretPromptKind::KeyboardInteractive => "Authentication",
+        let (title, label) = match prompt.kind {
+            SecretPromptKind::Password => ("Password", "Password"),
+            SecretPromptKind::Passphrase => ("Key passphrase", "Passphrase"),
+            SecretPromptKind::KeyboardInteractive => ("Authentication", "Answer"),
         };
         let body_field = field.clone();
         let body_message = prompt.message.clone();
@@ -54,14 +54,11 @@ impl SecretDialog {
                 "Cancel",
                 "Continue",
                 move |_window, _cx| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(f32::from(theme.spacing.space_2)))
-                        .pb(px(f32::from(theme.spacing.space_3)))
-                        .child(body_message.clone())
-                        .child(body_field.clone())
-                        .into_any_element()
+                    // The device's prompt can be long, so it is a paragraph and
+                    // the field row has a short label.
+                    Form::new()
+                        .text(body_message.clone())
+                        .field(Field::new(label, body_field.clone()))
                 },
                 theme,
                 modal_cx,

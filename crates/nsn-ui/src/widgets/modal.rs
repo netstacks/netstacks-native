@@ -3,14 +3,20 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use std::cell::RefCell;
+
 use gpui::{
-    AnyElement, App, Context, ElementId, Empty, EventEmitter, FocusHandle, KeyDownEvent, Role,
-    ScrollHandle, SharedString, WeakEntity, WeakFocusHandle, Window, deferred, div, prelude::*, px,
-    relative,
+    AnyElement, App, Context, DragMoveEvent, ElementId, Empty, EventEmitter, FocusHandle,
+    FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString,
+    WeakEntity, WeakFocusHandle, Window, deferred, div, prelude::*, px,
 };
 
 use crate::tokens::Theme;
-use crate::widgets::{ContentFactory, focus_deferred, gpui_color, gpui_shadow};
+use crate::widgets::button::action_row;
+use crate::widgets::{
+    Button, ButtonVariant, DragGhost, Form, FormFactory, clamp_origin, focus_deferred, gpui_color,
+    gpui_shadow,
+};
 
 /// Widths supported by the shared modal container.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -45,6 +51,17 @@ pub enum ModalEvent {
     Confirmed,
     /// The owner closed a form modal with [`Modal::close`] after its work finished.
     Closed,
+}
+
+/// The geometry of an open modal in its last frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModalLayout {
+    /// The panel's bounds in the window.
+    pub panel: gpui::Bounds<Pixels>,
+    /// The action row's bounds in the window.
+    pub actions: gpui::Bounds<Pixels>,
+    /// How far the body can scroll: zero when it fits.
+    pub body_scroll_range: Pixels,
 }
 
 /// Accessibility state projected onto the modal and its inert page wrapper.
@@ -101,8 +118,12 @@ pub struct Modal {
     confirmation_input: String,
     theme: Theme,
     size: ModalSize,
-    body: ContentFactory,
+    body: FormFactory,
     body_scroll: ScrollHandle,
+    panel_bounds: ScrollHandle,
+    actions_bounds: ScrollHandle,
+    position: Option<Point<Pixels>>,
+    drag_grab: Rc<RefCell<Point<Pixels>>>,
     root_focus: FocusHandle,
     dismiss_focus: FocusHandle,
     confirm_focus: FocusHandle,
@@ -141,7 +162,7 @@ impl Modal {
         id: impl Into<ElementId>,
         title: impl Into<SharedString>,
         dismiss_label: impl Into<SharedString>,
-        body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        body: impl Fn(&mut Window, &mut App) -> Form + 'static,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -169,7 +190,7 @@ impl Modal {
         title: impl Into<SharedString>,
         dismiss_label: impl Into<SharedString>,
         confirm_label: impl Into<SharedString>,
-        body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        body: impl Fn(&mut Window, &mut App) -> Form + 'static,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -197,7 +218,7 @@ impl Modal {
         title: impl Into<SharedString>,
         dismiss_label: impl Into<SharedString>,
         confirm_label: impl Into<SharedString>,
-        body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        body: impl Fn(&mut Window, &mut App) -> Form + 'static,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -218,7 +239,7 @@ impl Modal {
     fn construct(
         id: ElementId,
         definition: ModalDefinition,
-        body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        body: impl Fn(&mut Window, &mut App) -> Form + 'static,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -240,8 +261,12 @@ impl Modal {
             confirmation_input: String::new(),
             theme,
             size: ModalSize::default(),
-            body: std::rc::Rc::new(body),
+            body: Rc::new(body),
             body_scroll: ScrollHandle::new(),
+            panel_bounds: ScrollHandle::new(),
+            actions_bounds: ScrollHandle::new(),
+            position: None,
+            drag_grab: Rc::new(RefCell::new(Point::default())),
             root_focus: cx.focus_handle().tab_stop(false),
             dismiss_focus: cx.focus_handle().tab_stop(true),
             confirm_focus: cx.focus_handle().tab_stop(true),
@@ -353,6 +378,8 @@ impl Modal {
         self.opener = Some(opener.downgrade());
         crate::widgets::popover::close_active_popover(window, cx);
         self.open = true;
+        // A modal reopens where it was designed to be, not where it was dragged.
+        self.position = None;
         self.discard_pending = false;
         let initial = self.initial_focus_handle();
         self.schedule_focus(&initial, window, cx);
@@ -692,12 +719,6 @@ impl Modal {
         label: SharedString,
         activatable: bool,
     ) -> AnyElement {
-        let colors = self.theme.colors;
-        let focus_color = gpui_color(self.theme.focus.color);
-        let border_width = px(f32::from(self.theme.focus.width));
-        let radius = px(f32::from(self.theme.radius.control));
-        let horizontal_padding = px(f32::from(self.theme.spacing.space_3));
-        let vertical_padding = px(f32::from(self.theme.spacing.space_2));
         let handle = match action {
             ButtonAction::Dismiss => &self.dismiss_focus,
             ButtonAction::Confirm => &self.confirm_focus,
@@ -706,31 +727,15 @@ impl Modal {
         }
         .clone();
         handle.clone().tab_stop(activatable);
-
-        let border = if action == ButtonAction::Discard
-            || (action == ButtonAction::Confirm
-                && (self.kind == ModalKind::Alert || self.flags.danger))
-        {
-            colors.danger
-        } else {
-            colors.border.control
-        };
-        let background = if activatable && matches!(action, ButtonAction::Confirm) {
-            colors.bg.selected
-        } else {
-            colors.bg.selected_subtle
-        };
-        let foreground = if !activatable {
-            colors.fg.muted
-        } else if matches!(action, ButtonAction::Confirm) {
-            colors.fg.on_selected
-        } else {
-            colors.fg.text
+        let variant = match action {
+            ButtonAction::Discard => ButtonVariant::Danger,
+            ButtonAction::Confirm if self.flags.danger => ButtonVariant::Danger,
+            ButtonAction::Confirm => ButtonVariant::Primary,
+            ButtonAction::Dismiss | ButtonAction::KeepEditing => ButtonVariant::Secondary,
         };
         let this = self.this.clone();
-
-        div()
-            .id((
+        Button::new(
+            (
                 self.id.clone(),
                 match action {
                     ButtonAction::Dismiss => "dismiss",
@@ -738,34 +743,24 @@ impl Modal {
                     ButtonAction::KeepEditing => "keep-editing",
                     ButtonAction::Discard => "discard",
                 },
-            ))
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .track_focus(&handle)
-            .a11y_synthetic_children(move |builder| {
-                if !activatable {
-                    builder.parent_node().set_disabled();
-                }
-            })
-            .cursor_pointer()
-            .rounded(radius)
-            .border(border_width)
-            .border_color(gpui_color(border))
-            .focus(move |style| style.border_color(focus_color))
-            .bg(gpui_color(background))
-            .text_color(gpui_color(foreground))
-            .px(horizontal_padding)
-            .py(vertical_padding)
-            .on_click(move |_event, window, cx| {
-                let _ = this.update(cx, |modal, cx| match action {
-                    ButtonAction::Dismiss => modal.dismiss(window, cx),
-                    ButtonAction::Confirm => modal.confirm(window, cx),
-                    ButtonAction::KeepEditing => modal.keep_editing(window, cx),
-                    ButtonAction::Discard => modal.discard(window, cx),
-                });
-            })
-            .child(label)
-            .into_any_element()
+            ),
+            label,
+            self.theme,
+        )
+        .variant(variant)
+        .focus(&handle)
+        .enabled(activatable)
+        .height(px(f32::from(self.theme.size.dialog_button)))
+        .fill_width(self.theme.layout.dialog_centered)
+        .on_click(move |_event, window, cx| {
+            let _ = this.update(cx, |modal, cx| match action {
+                ButtonAction::Dismiss => modal.dismiss(window, cx),
+                ButtonAction::Confirm => modal.confirm(window, cx),
+                ButtonAction::KeepEditing => modal.keep_editing(window, cx),
+                ButtonAction::Discard => modal.discard(window, cx),
+            });
+        })
+        .into_any_element()
     }
 
     fn current_actions(&self) -> Vec<AnyElement> {
@@ -805,6 +800,111 @@ impl Modal {
             )]
         }
     }
+
+    /// Where the user dragged the dialog, as its top-left corner in the
+    /// window, or `None` while it sits at its default, centred place.
+    #[must_use]
+    pub const fn position(&self) -> Option<Point<Pixels>> {
+        self.position
+    }
+
+    /// The dialog panel's bounds in the window, as of the last frame.
+    #[must_use]
+    pub fn panel_bounds(&self) -> gpui::Bounds<Pixels> {
+        self.panel_bounds.bounds()
+    }
+
+    /// Where the panel, its action row and its body ended up in the last
+    /// frame, to check that a dialog fits its window.
+    #[must_use]
+    pub fn layout(&self) -> ModalLayout {
+        ModalLayout {
+            panel: self.panel_bounds.bounds(),
+            actions: self.actions_bounds.bounds(),
+            body_scroll_range: self.body_scroll.max_offset().y,
+        }
+    }
+
+    fn on_drag_move(
+        &mut self,
+        event: &DragMoveEvent<DragGhost>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.drag(cx).owner != self.this.entity_id() {
+            return;
+        }
+        let grab = *self.drag_grab.borrow();
+        let wanted = event.event.position - grab;
+        self.position = Some(clamp_origin(
+            wanted,
+            self.panel_bounds.bounds().size,
+            window.viewport_size(),
+            px(f32::from(self.theme.layout.overlay_margin)),
+        ));
+        cx.notify();
+    }
+
+    fn header(&self) -> AnyElement {
+        let theme = self.theme;
+        let colors = theme.colors;
+        let accessibility_label = if self.discard_pending {
+            SharedString::new_static("Discard changes?")
+        } else {
+            self.title.clone()
+        };
+        let grab = Rc::clone(&self.drag_grab);
+        let panel = self.panel_bounds.clone();
+        let owner = self.this.entity_id();
+        let centered = theme.layout.dialog_centered;
+        div()
+            .id((self.id.clone(), "drag-handle"))
+            .role(Role::Group)
+            .aria_label(SharedString::from(format!("Move {accessibility_label}")))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(f32::from(theme.spacing.space_1)))
+            .px(px(f32::from(theme.spacing.space_4)))
+            .pt(px(f32::from(theme.spacing.space_4)))
+            .pb(px(f32::from(theme.spacing.space_3)))
+            .when(centered, |header| header.items_center().text_center())
+            .cursor_move()
+            .on_mouse_down(MouseButton::Left, move |event, window, _cx| {
+                // Pressing the handle neither moves the keyboard nor lets the
+                // panel jump: the panel keeps its offset from the pointer.
+                window.prevent_default();
+                *grab.borrow_mut() = event.position - panel.bounds().origin;
+            })
+            .on_drag(DragGhost { owner }, move |_ghost, _offset, _window, cx| {
+                cx.new(|_| DragGhost { owner })
+            })
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(self.flags.danger, |title| {
+                        title.text_color(gpui_color(colors.danger))
+                    })
+                    .font_weight(FontWeight(f32::from(theme.typography.title_weight)))
+                    .text_size(px(f32::from(theme.typography.title)))
+                    .child(accessibility_label),
+            )
+            .when_some(
+                self.description.clone().filter(|_| !self.discard_pending),
+                |header, description| {
+                    header.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_color(gpui_color(colors.fg.muted))
+                            .text_size(px(f32::from(theme.typography.caption)))
+                            .child(description),
+                    )
+                },
+            )
+            .into_any_element()
+    }
 }
 
 impl EventEmitter<ModalEvent> for Modal {}
@@ -816,80 +916,82 @@ impl Render for Modal {
         }
 
         let accessibility = self.accessibility();
-        let colors = self.theme.colors;
+        let theme = self.theme;
+        let colors = theme.colors;
         let busy = self.is_busy();
-        let spacing = self.theme.spacing;
+        let spacing = theme.spacing;
+        let margin = px(f32::from(theme.layout.overlay_margin));
+        let viewport = window.viewport_size();
         let body = if self.discard_pending {
-            div()
-                .text_color(gpui_color(colors.fg.text))
-                .child("Discard the typed changes?")
-                .into_any_element()
+            Form::new().text("Discard the typed changes?")
         } else {
             (self.body)(window, cx)
-        };
-        let title = accessibility.label.clone();
+        }
+        .render(theme, window);
         let actions = self.current_actions();
+        // A window resize reflows the dialog: a dragged one is pulled back in.
+        if let Some(position) = self.position {
+            self.position = Some(clamp_origin(
+                position,
+                self.panel_bounds.bounds().size,
+                viewport,
+                margin,
+            ));
+        }
 
         let mut panel = div()
             .id(self.id.clone())
             .role(accessibility.role)
             .aria_label(accessibility.label)
             .track_focus(&self.root_focus)
+            .track_scroll(&self.panel_bounds)
             .a11y_synthetic_children(move |builder| {
                 write_dialog_accessibility(builder.parent_node(), busy);
             })
             .capture_key_down(cx.listener(Modal::on_key_down))
+            .on_drag_move(cx.listener(Modal::on_drag_move))
             .flex()
             .flex_col()
             .w(self.size.width())
-            .max_w_full()
-            .max_h(relative(0.9))
+            .max_w((viewport.width - margin * 2.).max(px(0.)))
+            .max_h((viewport.height - margin * 2.).max(px(0.)))
             .overflow_hidden()
-            .rounded(px(f32::from(self.theme.radius.dialog)))
+            .rounded(px(f32::from(theme.radius.dialog)))
+            .border_1()
+            .border_color(gpui_color(if self.flags.danger {
+                colors.danger
+            } else {
+                colors.border.normal
+            }))
             .bg(gpui_color(colors.bg.panel))
             .text_color(gpui_color(colors.fg.text))
-            .text_size(px(f32::from(self.theme.typography.body)))
-            .shadow(vec![gpui_shadow(self.theme.elevation.modal)])
-            .when(self.flags.danger, |panel| {
-                panel
-                    .border(px(f32::from(self.theme.focus.width)))
-                    .border_color(gpui_color(colors.danger))
-            })
+            .text_size(px(f32::from(theme.typography.body)))
+            .shadow(vec![gpui_shadow(theme.elevation.modal)])
+            .child(self.header())
             .child(
-                div()
-                    .flex_none()
-                    .when(self.flags.danger, |title| {
-                        title.text_color(gpui_color(colors.danger))
-                    })
-                    .p(px(f32::from(spacing.space_4)))
-                    .font_weight(gpui::FontWeight(f32::from(
-                        self.theme.typography.title_weight,
-                    )))
-                    .text_size(px(f32::from(self.theme.typography.title)))
-                    .child(title),
-            )
-            .child(
+                // Only the body scrolls: the title and the actions stay in view.
                 div()
                     .id((self.id.clone(), "body"))
-                    .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.body_scroll)
                     .px(px(f32::from(spacing.space_4)))
+                    .py(px(f32::from(spacing.space_1)))
                     .child(body),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_row()
+                    .id((self.id.clone(), "actions"))
+                    .track_scroll(&self.actions_bounds)
                     .flex_none()
-                    .justify_end()
-                    .gap(px(f32::from(spacing.space_2)))
                     .p(px(f32::from(spacing.space_4)))
-                    .children(actions),
+                    .child(action_row(theme, theme.layout.dialog_centered, actions)),
             );
         if let Some(description) = &self.description {
             panel = panel.aria_description(description.clone());
+        }
+        if let Some(position) = self.position {
+            panel = panel.absolute().left(position.x).top(position.y);
         }
 
         deferred(
@@ -902,7 +1004,6 @@ impl Render for Modal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(f32::from(spacing.space_5)))
                 .child(panel),
         )
         .with_priority(2)

@@ -19,8 +19,6 @@ mod session;
 mod unpin;
 mod vault;
 
-use gpui::{AnyElement, Div, IntoElement, SharedString, div, prelude::*, px};
-
 pub use delete::{DeleteDialog, DeleteTarget};
 pub use folder::FolderDialog;
 pub use host_key::HostKeyDialog;
@@ -30,9 +28,6 @@ pub use secret::SecretDialog;
 pub use session::SessionDialog;
 pub use unpin::UnpinDialog;
 pub use vault::{VaultDialog, VaultDialogKind};
-
-use crate::tokens::Theme;
-use crate::widgets::gpui_color;
 
 /// How a dialog ended.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,37 +49,4 @@ pub enum DialogEvent {
     /// Saving needs the vault: the dialog stays open while the owner shows the
     /// vault modal, then calls the dialog's `resume`.
     NeedsVault(VaultDialogKind),
-}
-
-/// A muted caption above a value.
-pub(crate) fn captioned(theme: Theme, caption: &str, value: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(f32::from(theme.spacing.space_1)))
-        .child(
-            div()
-                .text_size(px(f32::from(theme.typography.caption)))
-                .text_color(gpui_color(theme.colors.fg.muted))
-                .child(SharedString::from(caption.to_owned())),
-        )
-        .child(value)
-}
-
-/// A bordered monospace block, for fingerprints and randomart.
-pub(crate) fn mono_block(
-    theme: Theme,
-    font: &SharedString,
-    border: crate::tokens::Color,
-    text: impl Into<SharedString>,
-) -> AnyElement {
-    div()
-        .p(px(f32::from(theme.spacing.space_2)))
-        .rounded(px(f32::from(theme.radius.control)))
-        .border_1()
-        .border_color(gpui_color(border))
-        .bg(gpui_color(theme.colors.bg.panel_tint))
-        .font_family(font.clone())
-        .child(text.into())
-        .into_any_element()
 }

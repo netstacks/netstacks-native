@@ -1,24 +1,35 @@
 //! Shared modal and popover widgets.
 
+pub mod bar;
+pub mod button;
+pub mod form;
 pub mod info_popover;
 pub mod modal;
 pub mod picker;
 pub mod popover;
+pub mod surface;
 pub mod text_field;
+pub mod tooltip;
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, BoxShadow, FocusHandle, Hsla, Window, px};
+use gpui::{
+    App, BoxShadow, Empty, EntityId, FocusHandle, Hsla, IntoElement, Pixels, Point, Render, Size,
+    Window, point, px,
+};
 
+pub use bar::Bar;
+pub use button::{Button, ButtonVariant};
+pub use form::{Checkbox, Code, Control, Field, Form, Tone};
 pub use info_popover::{InfoContent, InfoPopover, InfoRow, InfoSpec};
-pub use modal::{Modal, ModalAccessibility, ModalEvent, ModalSize};
+pub use modal::{Modal, ModalAccessibility, ModalEvent, ModalLayout, ModalSize};
 pub use picker::{Picker, PickerEvent, PickerOption};
 pub use popover::{Popover, PopoverAccessibility, PopoverItem, PopoverKind};
+pub use surface::{Surface, TextRole, surface, text, title_block};
 pub use text_field::{TextField, TextFieldEvent};
+pub use tooltip::Tooltip;
 
-use crate::tokens::{Color, Shadow};
-
-pub(crate) type ContentFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+use crate::tokens::{Color, Shadow, Theme};
 
 pub(crate) fn gpui_color(color: Color) -> Hsla {
     gpui::rgba(
@@ -61,4 +72,41 @@ pub(crate) fn focus_deferred(
             }
         });
     });
+}
+
+/// The focus ring: a ring of the focus colour just outside the control.
+pub(crate) fn gpui_focus_ring(theme: Theme) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), gpui_color(theme.focus.color))
+        .spread_radius(px(f32::from(theme.focus.width)))
+}
+
+/// Builds a dialog's or popover's body each frame.
+pub(crate) type FormFactory = Rc<dyn Fn(&mut Window, &mut App) -> Form>;
+
+/// The value carried while a modal or popover is dragged by its header. It
+/// renders nothing: the panel itself follows the pointer.
+#[derive(Clone, Copy)]
+pub(crate) struct DragGhost {
+    /// The entity being dragged, so only it moves.
+    pub(crate) owner: EntityId,
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Keep a panel of `size` whose top-left corner is wanted at `origin` inside
+/// a window of `viewport`, `margin` from every edge. A panel larger than the
+/// window keeps its top-left corner at the margin.
+pub(crate) fn clamp_origin(
+    origin: Point<Pixels>,
+    size: Size<Pixels>,
+    viewport: Size<Pixels>,
+    margin: Pixels,
+) -> Point<Pixels> {
+    let max_x = (viewport.width - size.width - margin).max(margin);
+    let max_y = (viewport.height - size.height - margin).max(margin);
+    point(origin.x.clamp(margin, max_x), origin.y.clamp(margin, max_y))
 }

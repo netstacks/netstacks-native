@@ -1,20 +1,24 @@
 //! The unknown and changed host-key modals (`docs/03` §5.3).
 
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Role,
-    SharedString, Subscription, Window, div, prelude::*, px, relative,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Subscription, Window,
 };
 use nsn_backend::{HostKeyAnswer, HostKeyPrompt, HostKeyPromptKind};
 use tokio::sync::mpsc;
 
+use super::DialogEvent;
 use super::randomart::randomart;
-use super::{DialogEvent, captioned, mono_block};
 use crate::tokens::Theme;
-use crate::views::resolve_font_family;
-use crate::widgets::{Modal, ModalEvent, ModalSize, TextField, TextFieldEvent, gpui_color};
+use crate::widgets::{
+    Code, Field, Form, Modal, ModalEvent, ModalSize, TextField, TextFieldEvent, Tone,
+};
 
 /// How many characters of the new fingerprint the user must type to trust a changed key.
 const CONFIRMATION_LENGTH: usize = 4;
+
+/// The caption and accessible name of an unknown key's fingerprint.
+const FINGERPRINT: &str = "SHA256 fingerprint";
 
 /// The first characters of `fingerprint` after its `SHA256:` label.
 ///
@@ -91,11 +95,6 @@ impl HostKeyDialog {
                 )
             })
         });
-        let mono = resolve_font_family(
-            theme.typography.font_mono,
-            "monospace",
-            cx.text_system().as_ref(),
-        );
         let body_typed = typed.clone();
         let title = if changed {
             "Host key changed"
@@ -108,7 +107,7 @@ impl HostKeyDialog {
                 title,
                 "Cancel",
                 "Trust and connect",
-                move |_window, _cx| host_key_body(&facts, body_typed.as_ref(), &mono, theme),
+                move |_window, _cx| host_key_body(&facts, body_typed.as_ref()),
                 theme,
                 modal_cx,
             )
@@ -207,112 +206,67 @@ impl Render for HostKeyDialog {
     }
 }
 
-fn host_key_body(
-    facts: &HostKeyFacts,
-    typed: Option<&Entity<TextField>>,
-    mono: &SharedString,
-    theme: Theme,
-) -> AnyElement {
-    let colors = theme.colors;
-    let gap = px(f32::from(theme.spacing.space_3));
-    let changed = facts.previous.is_some();
-    let border = if changed {
-        colors.danger
-    } else {
-        colors.border.control
-    };
+fn host_key_body(facts: &HostKeyFacts, typed: Option<&Entity<TextField>>) -> Form {
     let art = facts.art.as_ref().map(|art| {
-        div().flex_none().child(captioned(
-            theme,
-            "Randomart",
-            div()
-                .id("host-key-randomart")
-                .role(Role::Image)
-                .aria_label("Randomart picture of the key")
-                .line_height(relative(1.2))
-                .child(mono_block(theme, mono, colors.border.control, art.clone())),
-        ))
+        Code::new(
+            "host-key-randomart",
+            "Randomart picture of the key",
+            art.clone(),
+        )
+        .image()
     });
-    let mut body = div().flex().flex_col().gap(gap).pb(gap);
-    if let Some((previous_type, previous_fingerprint)) = &facts.previous {
-        body = body
-            .child(
-                div()
-                    .id("host-key-warning")
-                    .role(Role::Status)
-                    .text_color(gpui_color(colors.danger))
-                    .child(format!(
+    let mut body = match &facts.previous {
+        Some((previous_type, previous_fingerprint)) => {
+            let before = format!("Trusted before ({previous_type})");
+            let now = format!("Presented now ({})", facts.key_type);
+            Form::new()
+                .status(
+                    "host-key-warning",
+                    Tone::Danger,
+                    format!(
                         "The key of {} changed. Someone may be intercepting the connection.",
                         facts.endpoint
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(gap)
-                    .child(div().flex_1().min_w_0().child(captioned(
-                        theme,
-                        &format!("Trusted before ({previous_type})"),
-                        mono_block(
-                            theme,
-                            mono,
-                            colors.border.control,
-                            previous_fingerprint.clone(),
-                        ),
-                    )))
-                    .child(div().flex_1().min_w_0().child(captioned(
-                        theme,
-                        &format!("Presented now ({})", facts.key_type),
-                        mono_block(theme, mono, border, facts.fingerprint.clone()),
-                    ))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(gap)
-                    .children(art)
-                    .children(typed.map(|typed| {
-                        div().flex_1().min_w_0().child(captioned(
-                            theme,
-                            "To trust this key, type the first four characters of the new \
-                             fingerprint, after SHA256:",
-                            typed.clone(),
-                        ))
-                    })),
-            );
-    } else {
-        body = body
-            .child(format!(
+                    ),
+                )
+                .columns([
+                    Form::new().code(
+                        Some(before.clone()),
+                        Code::new("host-key-previous", before, previous_fingerprint.clone()),
+                    ),
+                    Form::new().code(
+                        Some(now.clone()),
+                        Code::new("host-key-presented", now, facts.fingerprint.clone())
+                            .tone(Tone::Danger),
+                    ),
+                ])
+        }
+        None => Form::new()
+            .text(format!(
                 "You have not connected to {} before. Compare this fingerprint with the \
                  one you expect before you trust it.",
                 facts.endpoint
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(gap)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(gap)
-                            .child(captioned(theme, "Device", facts.endpoint.clone()))
-                            .child(captioned(theme, "Key type", facts.key_type.clone()))
-                            .child(captioned(
-                                theme,
-                                "SHA256 fingerprint",
-                                mono_block(theme, mono, border, facts.fingerprint.clone()),
-                            )),
-                    )
-                    .children(art),
-            );
+            .value("Device", facts.endpoint.clone())
+            .value("Key type", facts.key_type.clone())
+            .code(
+                Some(FINGERPRINT),
+                Code::new(
+                    "host-key-fingerprint",
+                    FINGERPRINT,
+                    facts.fingerprint.clone(),
+                ),
+            ),
+    };
+    if let Some(art) = art {
+        body = body.code(Some("Randomart"), art);
     }
-    body.into_any_element()
+    if let Some(typed) = typed {
+        body = body.field(Field::new("Type to trust", typed.clone()).help(
+            "To trust this key, type the first four characters of the new fingerprint, \
+             after SHA256:",
+        ));
+    }
+    body
 }
 
 #[cfg(test)]

@@ -539,18 +539,24 @@ fn terminal_scroll_and_pointer_selection_are_event_driven(cx: &mut TestAppContex
     cx.simulate_keystrokes("shift-home");
     assert!(model.lock().display_offset() > 0);
 
+    // The grid starts inside the terminal's padding.
+    let layout = tokens(Skin::Gnome, Theme::dark()).layout;
+    let (left, top) = (
+        f32::from(layout.terminal_pad_x),
+        f32::from(layout.terminal_pad_y),
+    );
     cx.simulate_mouse_down(
-        gpui::point(gpui::px(4.), gpui::px(4.)),
+        gpui::point(gpui::px(left + 4.), gpui::px(top + 4.)),
         gpui::MouseButton::Left,
         gpui::Modifiers::none(),
     );
     cx.simulate_mouse_move(
-        gpui::point(gpui::px(40.), gpui::px(4.)),
+        gpui::point(gpui::px(left + 40.), gpui::px(top + 4.)),
         Some(gpui::MouseButton::Left),
         gpui::Modifiers::none(),
     );
     cx.simulate_mouse_up(
-        gpui::point(gpui::px(40.), gpui::px(4.)),
+        gpui::point(gpui::px(left + 40.), gpui::px(top + 4.)),
         gpui::MouseButton::Left,
         gpui::Modifiers::none(),
     );

@@ -4,16 +4,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Subscription, Window, div,
-    prelude::*, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Subscription,
+    Window,
 };
 use nsn_core::HostKeyRecord;
 
 use super::DialogEvent;
-use super::form::{FormState, Saving, SharedForm, await_save, error_line};
+use super::form::{FormState, Saving, SharedForm, await_save};
 use crate::host_key_source::HostKeySource;
 use crate::tokens::Theme;
-use crate::widgets::{Modal, ModalEvent, ModalSize};
+use crate::widgets::{Form, Modal, ModalEvent, ModalSize};
 
 /// The alert modal that confirms unpinning a trusted host key.
 ///
@@ -53,15 +53,9 @@ impl UnpinDialog {
                 "Cancel",
                 "Unpin",
                 move |_window, _cx| {
-                    let gap = px(f32::from(theme.spacing.space_3));
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(gap)
-                        .pb(gap)
-                        .child(consequence.clone())
-                        .children(error_line(theme, &body_form.borrow()))
-                        .into_any_element()
+                    Form::new()
+                        .text(consequence.clone())
+                        .error(body_form.borrow().form_error())
                 },
                 theme,
                 modal_cx,

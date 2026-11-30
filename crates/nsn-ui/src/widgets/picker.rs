@@ -5,7 +5,7 @@ use gpui::{
     Window, px, size,
 };
 
-use super::{Popover, PopoverItem, PopoverKind};
+use super::{ButtonVariant, Popover, PopoverItem, PopoverKind};
 use crate::tokens::Theme;
 
 /// One choice of a [`Picker`].
@@ -86,6 +86,8 @@ impl Picker {
                 popover_cx,
             )
             .with_kind(PopoverKind::List)
+            .with_dropdown()
+            .with_anchor_variant(ButtonVariant::Field)
             .with_items(items)
         });
         let mut picker = Self {
@@ -149,7 +151,7 @@ impl Picker {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let text = format!("{} \u{25be}", self.selected_label());
+        let text = format!("{}  \u{25be}", self.selected_label());
         self.popover.update(cx, |popover, popover_cx| {
             popover.set_anchor_text(text, popover_cx);
         });
