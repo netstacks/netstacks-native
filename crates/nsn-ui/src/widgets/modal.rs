@@ -311,6 +311,22 @@ impl Modal {
         self
     }
 
+    /// Replace the registered fields, for a form whose set of fields changes
+    /// while it is open (a field shown for one choice and hidden for another).
+    ///
+    /// Focus stays where it is; the next Tab follows the new order.
+    pub fn set_focusables(
+        &mut self,
+        handles: impl IntoIterator<Item = FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fields = handles
+            .into_iter()
+            .map(|handle| handle.tab_stop(true))
+            .collect();
+        cx.notify();
+    }
+
     /// Register a body button that may be activated with Enter while focused.
     ///
     /// Alert body actions never become a default or an alias for the built-in
@@ -547,6 +563,13 @@ impl Modal {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A popover opened from inside the form takes Escape and Tab first.
+        if matches!(event.keystroke.key.as_str(), "escape" | "tab")
+            && crate::widgets::popover::dismiss_active_popover(window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         match event.keystroke.key.as_str() {
             "escape" => {
                 cx.stop_propagation();

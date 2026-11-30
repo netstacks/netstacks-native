@@ -1008,3 +1008,315 @@ async fn the_user_comes_from_the_profile_first_then_the_target() {
         );
     }
 }
+
+/// A vault over the harness's store, unlocked, to look at records the backend wrote.
+async fn second_vault(h: &Harness) -> Vault {
+    let vault = Vault::with_kdf_params(
+        h.store.clone(),
+        Arc::new(NoKeychain),
+        KdfParams {
+            m_kib: 32,
+            t: 1,
+            p: 1,
+        },
+    );
+    vault
+        .unlock(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("unlock");
+    vault
+}
+
+fn draft(
+    id: &str,
+    kind: CredentialKind,
+    secret: nsn_backend::SecretChange,
+) -> nsn_backend::CredentialDraft {
+    nsn_backend::CredentialDraft {
+        id: id.to_owned(),
+        name: format!("Profile {id}"),
+        kind,
+        username: Some("admin".to_owned()),
+        secret,
+    }
+}
+
+#[tokio::test]
+async fn a_saved_password_goes_to_the_vault_and_the_row_holds_only_a_reference() {
+    use nsn_backend::SecretChange;
+
+    let h = harness();
+    h.vault()
+        .create(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("create vault");
+    let canary = "nsn-t6-password-canary";
+    let saved = h
+        .backend
+        .credentials()
+        .save_profile(draft(
+            "p1",
+            CredentialKind::Password,
+            SecretChange::Password(Secret::new(canary.to_owned())),
+        ))
+        .await
+        .expect("save");
+    assert_eq!(saved.name, "Profile p1");
+    assert_eq!(saved.username.as_deref(), Some("admin"));
+    let record = saved.vault_record_id.clone().expect("a vault reference");
+    assert!(!record.contains(canary));
+    let resolved = h
+        .backend
+        .credentials()
+        .resolve(&CredentialRef::from("p1"))
+        .await
+        .expect("resolve");
+    assert_eq!(resolved.expose_secret(), canary);
+    // Nothing of the secret is in the metadata table.
+    let dump = format!("{:?}", h.backend.credentials().list().await.expect("list"));
+    assert!(!dump.contains(canary));
+
+    // Keeping the secret while renaming leaves the record in place.
+    let mut renamed = draft("p1", CredentialKind::Password, SecretChange::Keep);
+    renamed.name = "Renamed".to_owned();
+    renamed.username = None;
+    let again = h
+        .backend
+        .credentials()
+        .save_profile(renamed)
+        .await
+        .expect("rename");
+    assert_eq!(again.name, "Renamed");
+    assert_eq!(again.username, None);
+    assert_eq!(again.vault_record_id.as_deref(), Some(record.as_str()));
+    assert_eq!(
+        h.backend
+            .credentials()
+            .resolve(&CredentialRef::from("p1"))
+            .await
+            .expect("resolve")
+            .expose_secret(),
+        canary
+    );
+}
+
+#[tokio::test]
+async fn saving_a_secret_needs_the_vault_and_a_refusal_changes_nothing() {
+    use nsn_backend::SecretChange;
+
+    let h = harness();
+    let secret = || SecretChange::Password(Secret::new("pw".to_owned()));
+    let missing = h
+        .backend
+        .credentials()
+        .save_profile(draft("p", CredentialKind::Password, secret()))
+        .await
+        .expect_err("no vault");
+    assert_eq!(
+        missing,
+        BackendError::NotFound {
+            resource: "vault".to_owned()
+        }
+    );
+    h.vault()
+        .create(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("create vault");
+    h.vault().lock().await;
+    let locked = h
+        .backend
+        .credentials()
+        .save_profile(draft("p", CredentialKind::Password, secret()))
+        .await
+        .expect_err("locked");
+    assert_eq!(locked, BackendError::VaultLocked);
+    assert_eq!(locked.next(), Some(nsn_core::NextAction::UnlockVault));
+    assert!(
+        h.backend
+            .credentials()
+            .list()
+            .await
+            .expect("list")
+            .is_empty(),
+        "a refused save leaves no profile"
+    );
+    // A password profile without a stored password needs no vault.
+    let asks = h
+        .backend
+        .credentials()
+        .save_profile(draft("ask", CredentialKind::Password, SecretChange::Clear))
+        .await
+        .expect("ask each time");
+    assert_eq!(asks.vault_record_id, None);
+}
+
+#[tokio::test]
+async fn key_files_are_imported_and_kind_changes_replace_the_record() {
+    use nsn_backend::SecretChange;
+
+    let h = harness();
+    h.vault()
+        .create(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("create vault");
+    let dir = std::env::temp_dir().join(format!("nsn-t6-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let key = dir.join("id_test");
+    std::fs::write(
+        &key,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .expect("key");
+    let junk = dir.join("junk");
+    std::fs::write(&junk, "hello").expect("junk");
+
+    for bad in [junk.clone(), dir.join("missing")] {
+        let error = h
+            .backend
+            .credentials()
+            .save_profile(draft("k", CredentialKind::Key, SecretChange::KeyFile(bad)))
+            .await
+            .expect_err("not a key");
+        assert_eq!(
+            error,
+            BackendError::InvalidInput {
+                field: "key file".to_owned()
+            }
+        );
+    }
+    let missing_key = h
+        .backend
+        .credentials()
+        .save_profile(draft("k", CredentialKind::Key, SecretChange::Clear))
+        .await
+        .expect_err("a key profile needs a key");
+    assert!(matches!(missing_key, BackendError::InvalidInput { .. }));
+
+    let saved = h
+        .backend
+        .credentials()
+        .save_profile(draft("k", CredentialKind::Key, SecretChange::KeyFile(key)))
+        .await
+        .expect("import");
+    assert_eq!(saved.kind, CredentialKind::Key);
+    let vault = second_vault(&h).await;
+    assert_eq!(vault.list(RecordKind::SshKey).await.expect("keys").len(), 1);
+
+    // Becoming an agent profile drops the imported key.
+    let agent = h
+        .backend
+        .credentials()
+        .save_profile(draft("k", CredentialKind::Agent, SecretChange::Keep))
+        .await
+        .expect("agent");
+    assert_eq!(agent.vault_record_id, None);
+    assert!(
+        vault
+            .list(RecordKind::SshKey)
+            .await
+            .expect("keys")
+            .is_empty(),
+        "the imported key is gone"
+    );
+    std::fs::remove_dir_all(&dir).expect("remove the key directory");
+}
+
+#[tokio::test]
+async fn deleting_a_profile_removes_its_record_and_unlinks_sessions() {
+    use nsn_backend::SecretChange;
+
+    let h = harness();
+    h.vault()
+        .create(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("create vault");
+    h.backend
+        .credentials()
+        .save_profile(draft(
+            "p",
+            CredentialKind::Password,
+            SecretChange::Password(Secret::new("pw".to_owned())),
+        ))
+        .await
+        .expect("save");
+    h.backend
+        .sessions()
+        .create_session(saved_session("s", SessionProtocol::Ssh, None, Some("p")))
+        .await
+        .expect("session");
+    let vault = second_vault(&h).await;
+    assert_eq!(
+        vault
+            .list(RecordKind::CredentialProfile)
+            .await
+            .expect("records")
+            .len(),
+        1
+    );
+    assert!(
+        h.backend
+            .credentials()
+            .delete_profile("p")
+            .await
+            .expect("delete")
+    );
+    assert!(
+        !h.backend
+            .credentials()
+            .delete_profile("p")
+            .await
+            .expect("again")
+    );
+    assert!(
+        vault
+            .list(RecordKind::CredentialProfile)
+            .await
+            .expect("records")
+            .is_empty(),
+        "the password record is gone"
+    );
+    let listed = h.backend.sessions().list().await.expect("list");
+    assert_eq!(listed.sessions[0].credential_profile_id, None);
+}
+
+#[tokio::test]
+async fn a_session_may_name_a_built_in_theme_and_no_other() {
+    let h = harness();
+    let mut themed = saved_session("t", SessionProtocol::Ssh, None, None);
+    themed.terminal_theme_id = Some("dracula".to_owned());
+    let created = h
+        .backend
+        .sessions()
+        .create_session(themed)
+        .await
+        .expect("built-in theme");
+    assert_eq!(created.terminal_theme_id.as_deref(), Some("dracula"));
+
+    let mut unknown = saved_session("u", SessionProtocol::Ssh, None, None);
+    unknown.terminal_theme_id = Some("no-such-theme".to_owned());
+    assert_eq!(
+        h.backend
+            .sessions()
+            .create_session(unknown)
+            .await
+            .expect_err("unknown theme"),
+        BackendError::InvalidInput {
+            field: "theme".to_owned()
+        }
+    );
+
+    let patched = h
+        .backend
+        .sessions()
+        .update_session(
+            "t",
+            SavedSessionPatch {
+                terminal_theme_id: Patch::Set("nord".to_owned()),
+                ..SavedSessionPatch::default()
+            },
+            20,
+        )
+        .await
+        .expect("patch theme");
+    assert_eq!(patched.terminal_theme_id.as_deref(), Some("nord"));
+}

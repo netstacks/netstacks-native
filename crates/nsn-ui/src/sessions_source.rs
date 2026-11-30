@@ -1,0 +1,372 @@
+//! Where the saved sessions live, as the UI sees it.
+//!
+//! The UI never waits on SQLite or the vault. Each call starts the work and
+//! returns a [`SourceReply`] that the caller awaits on the GPUI foreground.
+//! Secrets cross this layer in one direction only: what the user typed into a
+//! credential form travels to the runtime inside a [`SecretChange`], and no call
+//! returns one. Production uses [`BackendSessionsSource`]; tests use a fake that
+//! answers at once.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use nsn_backend::{AppCore, Backend, CredentialDraft, SecretChange, SessionCatalogSnapshot};
+use nsn_core::{
+    BackendError, BackendIdentity, CredentialKind, CredentialProfile, FolderPatch, NewFolder,
+    NewSavedSession, Osc52Policy, Patch, RequiredPatch, SavedSessionPatch, SessionProtocol,
+    UserFacing,
+};
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+
+/// Scrollback lines of a session created from the sidebar.
+const DEFAULT_SCROLLBACK: i64 = 10_000;
+
+/// Why a call failed, as far as a form reacts differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    /// A secret was to be saved and the vault is locked.
+    VaultLocked,
+    /// A secret was to be saved and no vault exists yet.
+    VaultMissing,
+    /// Anything else; the text says what happened.
+    Other,
+}
+
+/// A failed call: a kind to branch on and the text to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceFailure {
+    /// What a form branches on.
+    pub kind: FailureKind,
+    /// Safe text for the form or the status line.
+    pub text: String,
+}
+
+impl SourceFailure {
+    /// A failure that is only text.
+    #[must_use]
+    pub fn other(text: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Other,
+            text: text.into(),
+        }
+    }
+
+    fn from_backend(error: &BackendError) -> Self {
+        let kind = match error {
+            BackendError::VaultLocked => FailureKind::VaultLocked,
+            BackendError::NotFound { resource } if resource == "vault" => FailureKind::VaultMissing,
+            _ => FailureKind::Other,
+        };
+        Self {
+            kind,
+            text: format!("{}: {}", error.title(), error.detail()),
+        }
+    }
+}
+
+/// A pending answer. The failure is text a form can show.
+pub type SourceReply<T> = oneshot::Receiver<Result<T, SourceFailure>>;
+
+/// Everything the sidebar and the forms show about the catalogue.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CatalogData {
+    /// Saved sessions, folders and recents.
+    pub snapshot: SessionCatalogSnapshot,
+    /// Credential profiles, without secrets.
+    pub profiles: Vec<CredentialProfile>,
+}
+
+/// The values of the New or edit session form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionDraft {
+    /// Display name.
+    pub name: String,
+    /// Containing folder.
+    pub folder_id: Option<String>,
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// Credential profile, or none for the default authentication.
+    pub credential_profile_id: Option<String>,
+    /// Whether legacy SSH algorithms are enabled.
+    pub legacy_algorithms: bool,
+    /// Keepalive interval in seconds.
+    pub keepalive_seconds: Option<u32>,
+    /// Built-in terminal theme id.
+    pub terminal_theme_id: Option<String>,
+}
+
+/// The values of the folder form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderDraft {
+    /// Display name.
+    pub name: String,
+    /// Parent folder, or none for the top level.
+    pub parent_id: Option<String>,
+}
+
+/// The values of the credential profile form.
+#[derive(Debug)]
+pub struct ProfileDraft {
+    /// The profile being edited, or none to create one.
+    pub id: Option<String>,
+    /// Display name.
+    pub name: String,
+    /// Authentication material kind.
+    pub kind: CredentialKind,
+    /// Login name the profile fixes.
+    pub username: Option<String>,
+    /// What happens to the stored secret.
+    pub secret: SecretChange,
+}
+
+/// The catalogue operations the sidebar and its modals use.
+pub trait SessionsSource {
+    /// Read the sessions, folders, recents and credential profiles.
+    fn load(&self) -> SourceReply<CatalogData>;
+
+    /// Create a session (`id` is none) or replace the fields of one.
+    fn save_session(&self, id: Option<&str>, draft: SessionDraft) -> SourceReply<()>;
+
+    /// Delete a session.
+    fn delete_session(&self, id: &str) -> SourceReply<()>;
+
+    /// Create a folder (`id` is none) or rename and move one.
+    fn save_folder(&self, id: Option<&str>, draft: FolderDraft) -> SourceReply<()>;
+
+    /// Delete a folder; its sessions and subfolders move to the top level.
+    fn delete_folder(&self, id: &str) -> SourceReply<()>;
+
+    /// Create or replace a credential profile. A secret goes to the vault.
+    fn save_profile(&self, draft: ProfileDraft) -> SourceReply<()>;
+
+    /// Delete a credential profile and its vault record.
+    fn delete_profile(&self, id: &str) -> SourceReply<()>;
+}
+
+/// The catalogue of one backend, run on the application runtime.
+pub struct BackendSessionsSource {
+    backend: Arc<dyn Backend>,
+    runtime: Handle,
+}
+
+impl BackendSessionsSource {
+    /// The local backend's catalogue, or `None` when `core` has no local backend.
+    #[must_use]
+    pub fn local(core: &AppCore) -> Option<Self> {
+        Some(Self {
+            backend: core.backend(&BackendIdentity::Local)?,
+            runtime: core.runtime().clone(),
+        })
+    }
+
+    fn reply<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, BackendError>> + Send + 'static,
+    ) -> SourceReply<T> {
+        let (reply, receiver) = oneshot::channel();
+        self.runtime.spawn(async move {
+            let outcome = work
+                .await
+                .map_err(|error| SourceFailure::from_backend(&error));
+            // The form may have closed; nobody is waiting then.
+            let _ = reply.send(outcome);
+        });
+        receiver
+    }
+
+    fn backend(&self) -> Arc<dyn Backend> {
+        Arc::clone(&self.backend)
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// A fresh 128-bit identifier from the OS random source, as lower-case hex.
+fn new_id() -> Result<String, BackendError> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| BackendError::Unavailable {
+        service: "the random source".to_owned(),
+    })?;
+    Ok(bytes
+        .iter()
+        .fold(String::with_capacity(32), |mut text, byte| {
+            use std::fmt::Write as _;
+            // Writing to a String cannot fail.
+            let _ = write!(text, "{byte:02x}");
+            text
+        }))
+}
+
+fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSession {
+    let stamp = now();
+    NewSavedSession {
+        id,
+        name: draft.name.clone(),
+        folder_id: draft.folder_id.clone(),
+        position,
+        protocol: SessionProtocol::Ssh,
+        host: Some(draft.host.clone()),
+        port: Some(i64::from(draft.port)),
+        credential_profile_id: draft.credential_profile_id.clone(),
+        credential_override_id: None,
+        jump_host_id: None,
+        cli_flavour: None,
+        terminal_theme_id: draft.terminal_theme_id.clone(),
+        font_family: None,
+        font_size: None,
+        scrollback_lines: DEFAULT_SCROLLBACK,
+        auto_reconnect: false,
+        console_host: None,
+        console_port: None,
+        console_wake_delay_ms: None,
+        serial_device: None,
+        serial_baud_rate: None,
+        serial_parity: None,
+        serial_flow_control: None,
+        legacy_algorithms: draft.legacy_algorithms,
+        keepalive_seconds: draft.keepalive_seconds.map(i64::from),
+        auto_commands: None,
+        osc52_policy: Osc52Policy::Disabled,
+        log_to_file: false,
+        record: false,
+        agent_forwarding: false,
+        created_at: stamp,
+        updated_at: stamp,
+    }
+}
+
+fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
+    SavedSessionPatch {
+        name: RequiredPatch::Set(draft.name),
+        folder_id: draft.folder_id.map_or(Patch::Clear, Patch::Set),
+        host: Patch::Set(draft.host),
+        port: Patch::Set(i64::from(draft.port)),
+        credential_profile_id: draft.credential_profile_id.map_or(Patch::Clear, Patch::Set),
+        legacy_algorithms: RequiredPatch::Set(draft.legacy_algorithms),
+        keepalive_seconds: draft
+            .keepalive_seconds
+            .map_or(Patch::Clear, |seconds| Patch::Set(i64::from(seconds))),
+        terminal_theme_id: draft.terminal_theme_id.map_or(Patch::Clear, Patch::Set),
+        ..SavedSessionPatch::default()
+    }
+}
+
+impl SessionsSource for BackendSessionsSource {
+    fn load(&self) -> SourceReply<CatalogData> {
+        let backend = self.backend();
+        self.reply(async move {
+            let snapshot = backend.sessions().list().await?;
+            let profiles = backend.credentials().list().await?;
+            Ok(CatalogData { snapshot, profiles })
+        })
+    }
+
+    fn save_session(&self, id: Option<&str>, draft: SessionDraft) -> SourceReply<()> {
+        let backend = self.backend();
+        let id = id.map(str::to_owned);
+        self.reply(async move {
+            let catalog = backend.sessions();
+            if let Some(id) = id {
+                catalog
+                    .update_session(&id, session_patch(draft), now())
+                    .await?;
+            } else {
+                let snapshot = catalog.list().await?;
+                let position = snapshot
+                    .sessions
+                    .iter()
+                    .filter(|session| session.folder_id == draft.folder_id)
+                    .map(|session| session.position)
+                    .max()
+                    .map_or(0, |last| last.saturating_add(1));
+                catalog
+                    .create_session(create_session(new_id()?, &draft, position))
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_session(&self, id: &str) -> SourceReply<()> {
+        let (backend, id) = (self.backend(), id.to_owned());
+        self.reply(async move { backend.sessions().delete_session(&id).await.map(|_| ()) })
+    }
+
+    fn save_folder(&self, id: Option<&str>, draft: FolderDraft) -> SourceReply<()> {
+        let backend = self.backend();
+        let id = id.map(str::to_owned);
+        self.reply(async move {
+            let catalog = backend.sessions();
+            if let Some(id) = id {
+                let patch = FolderPatch {
+                    name: RequiredPatch::Set(draft.name),
+                    parent_id: draft.parent_id.map_or(Patch::Clear, Patch::Set),
+                    ..FolderPatch::default()
+                };
+                catalog.update_folder(&id, patch, now()).await?;
+            } else {
+                let snapshot = catalog.list().await?;
+                let position = snapshot
+                    .folders
+                    .iter()
+                    .filter(|folder| folder.parent_id == draft.parent_id)
+                    .map(|folder| folder.position)
+                    .max()
+                    .map_or(0, |last| last.saturating_add(1));
+                let stamp = now();
+                catalog
+                    .create_folder(NewFolder {
+                        id: new_id()?,
+                        name: draft.name,
+                        parent_id: draft.parent_id,
+                        position,
+                        created_at: stamp,
+                        updated_at: stamp,
+                    })
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_folder(&self, id: &str) -> SourceReply<()> {
+        let (backend, id) = (self.backend(), id.to_owned());
+        self.reply(async move { backend.sessions().delete_folder(&id).await.map(|_| ()) })
+    }
+
+    fn save_profile(&self, draft: ProfileDraft) -> SourceReply<()> {
+        let backend = self.backend();
+        self.reply(async move {
+            let id = match draft.id {
+                Some(id) => id,
+                None => new_id()?,
+            };
+            backend
+                .credentials()
+                .save_profile(CredentialDraft {
+                    id,
+                    name: draft.name,
+                    kind: draft.kind,
+                    username: draft.username,
+                    secret: draft.secret,
+                })
+                .await
+                .map(|_| ())
+        })
+    }
+
+    fn delete_profile(&self, id: &str) -> SourceReply<()> {
+        let (backend, id) = (self.backend(), id.to_owned());
+        self.reply(async move { backend.credentials().delete_profile(&id).await.map(|_| ()) })
+    }
+}

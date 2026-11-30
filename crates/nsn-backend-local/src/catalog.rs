@@ -2,10 +2,12 @@
 
 use async_trait::async_trait;
 use nsn_backend::{SessionCatalog, SessionCatalogSnapshot};
+use nsn_core::Patch;
 use nsn_core::{
     BackendError, Folder, FolderPatch, NewFolder, NewSavedSession, SavedSession, SavedSessionPatch,
 };
-use nsn_store::{NewSetting, SettingPatch, Store, StoreError};
+use nsn_store::{NewSetting, NewTerminalTheme, SettingPatch, Store, StoreError};
+use nsn_term::TerminalTheme;
 
 use crate::db::{Db, correlation_id, now};
 
@@ -75,6 +77,40 @@ fn write_recents(store: &Store, recents: &[String]) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The theme id a saved session is about to reference, when it is a known built-in.
+///
+/// A session's theme is a foreign key into `terminal_themes`, which starts
+/// empty: the built-in row is written the first time a session uses it.
+fn known_theme(id: Option<&str>) -> Result<Option<TerminalTheme>, BackendError> {
+    match id {
+        None => Ok(None),
+        Some(id) => {
+            TerminalTheme::builtin(id)
+                .map(Some)
+                .ok_or_else(|| BackendError::InvalidInput {
+                    field: "theme".to_owned(),
+                })
+        }
+    }
+}
+
+fn ensure_theme(store: &Store, theme: Option<&TerminalTheme>) -> Result<(), StoreError> {
+    let Some(theme) = theme else {
+        return Ok(());
+    };
+    if store.terminal_themes().get(&theme.id)?.is_none() {
+        store.terminal_themes().create(&NewTerminalTheme {
+            id: theme.id.clone(),
+            name: theme.name.clone(),
+            definition: format!("{{\"builtin\":\"{}\"}}", theme.id),
+            is_builtin: true,
+            created_at: now(),
+            updated_at: now(),
+        })?;
+    }
+    Ok(())
+}
+
 fn not_found(resource: &str) -> BackendError {
     BackendError::NotFound {
         resource: resource.to_owned(),
@@ -111,8 +147,10 @@ impl SessionCatalog for LocalCatalog {
 
     async fn create_session(&self, new: NewSavedSession) -> Result<SavedSession, BackendError> {
         let id = new.id.clone();
+        let theme = known_theme(new.terminal_theme_id.as_deref())?;
         self.db
             .run("creating a saved session", move |store| {
+                ensure_theme(store, theme.as_ref())?;
                 store.saved_sessions().create(&new)?;
                 store.saved_sessions().get(&id)
             })
@@ -127,8 +165,13 @@ impl SessionCatalog for LocalCatalog {
         updated_at: i64,
     ) -> Result<SavedSession, BackendError> {
         let id = id.to_owned();
+        let theme = match &patch.terminal_theme_id {
+            Patch::Set(theme) => known_theme(Some(theme))?,
+            Patch::Clear | Patch::Keep => None,
+        };
         self.db
             .run("updating a saved session", move |store| {
+                ensure_theme(store, theme.as_ref())?;
                 if store.saved_sessions().update(&id, patch, updated_at)? {
                     store.saved_sessions().get(&id)
                 } else {

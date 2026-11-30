@@ -91,6 +91,10 @@ pub trait CredentialSource: Send + Sync {
     async fn list(&self) -> Result<Vec<CredentialProfile>, BackendError>;
     // Runtime only: the returned Secret<String> never crosses to the UI thread.
     async fn resolve(&self, reference: &CredentialRef) -> Result<Secret<String>, BackendError>;
+    // M1-T6. The only secret that travels UI -> runtime: what the user typed (a
+    // password) or a key file's path, inside `SecretChange`. Nothing returns one.
+    async fn save_profile(&self, draft: CredentialDraft) -> Result<CredentialProfile, BackendError>;
+    async fn delete_profile(&self, id: &str) -> Result<bool, BackendError>;
 }
 
 #[async_trait]
@@ -218,6 +222,13 @@ M1-T4 decisions (`nsn-backend-local`, `nsn-backend`):
 - **Sessions.** Each SSH session is a tokio task supervised by a second task that reports a panic as `Closed(Internal { correlation_id })`. The local shell is one dedicated worker thread per tab (the PTY is polled, so it never blocks a runtime thread), with the panic caught in the thread. Both feed output into the handle's `FairMutex<TerminalModel>`, answer terminal queries, publish `Title` and `Clipboard` events, and then call `WakeHub::wake(session_id)`. The PTY's cell size is a fixed 8 by 16, because `TermSize` carries only the grid.
 - **Waking the UI.** `WakeHub` (in `nsn-backend`) maps a session id to one callback registered by the UI; registering calls it once so output fed before registration is not missed. `AppCore { backends, runtime: Handle, wake: Arc<WakeHub> }` is what `main` hands to the UI.
 
+M1-T6 decisions (`nsn-backend`, `nsn-backend-local`, `nsn-ui`):
+
+- **Credential profile writes.** `CredentialSource` gains `save_profile(CredentialDraft { id, name, kind, username, secret: SecretChange })` (create or replace by id) and `delete_profile(id)`. `SecretChange` is `Keep`, `Clear`, `Password(Secret<String>)` or `KeyFile(PathBuf)`; it has no useful `Debug`. A key is imported by **path**: the runtime reads the file, so key bytes never pass through the UI thread. The file must be UTF-8 text of at most 256 KiB containing `PRIVATE KEY`; whether it parses is only learned at connect. A password profile with no stored password is allowed (`Clear`): it asks at each connect. An agent profile stores nothing. Writing a secret needs the unlocked vault and is checked before anything changes: a locked vault is `BackendError::VaultLocked`, a missing one `NotFound { resource: "vault" }`, and either leaves the catalogue untouched. The vault record id is `<profile id>:<kind>`, so a kind change writes the new record before the old one is removed. `delete_profile` removes the row (sessions that used it fall back to the default authentication through the `ON DELETE SET NULL` key) and then its vault record.
+- **Built-in themes.** `saved_sessions.terminal_theme_id` is a foreign key into `terminal_themes`, which starts empty. `LocalCatalog` writes the built-in row (`definition` is `{"builtin":"<id>"}`, `is_builtin` true) the first time a session names it, and refuses an id that is not one of the twelve built-ins (`InvalidInput { field: "theme" }`). The shell applies a saved session's theme to its terminal model when the tab opens and again when the session attaches its own model.
+- **The UI's catalogue.** `nsn_ui::sessions_source::SessionsSource` is the UI-side face of `SessionCatalog` and `CredentialSource` (load, save and delete for sessions, folders and profiles, with plain drafts and no ids or timestamps). `BackendSessionsSource` runs each call on the runtime and replies over a oneshot, as `ClipSource` and `VaultSource` do; it generates 128-bit hex ids from the OS RNG (`getrandom`, already approved for the vault, now also a dependency of `nsn-ui`) and the timestamps. A failure carries a `FailureKind` (`VaultLocked`, `VaultMissing`, `Other`) so a form can start the Unlock or Create flow.
+- **No user on a saved session.** The store has no user column on `saved_sessions`; a saved session's login is its credential profile's user name, else the OS login (the order in "Targets" above). Quick connect has a user field because an ad-hoc `ConnectTarget::Ssh` carries one.
+
 ### 3.1 What the UI may hold
 
 The UI holds references (`CredentialRef`, `SessionId`, `HostKeyFingerprint`), never secrets. `CredentialSource::resolve` is called by the session task inside the runtime; the resolved `Secret<String>` never crosses to the UI thread. The one exception is user input (a password typed into a prompt), which travels UI → runtime as `Secret<String>` and is zeroized after use.
@@ -301,6 +312,10 @@ Decided in M1-T1: the 0.5 line has no matching store crates (the stores 0.2 to 0
 ### 6.8 Crypto: RustCrypto
 
 `chacha20poly1305` 0.11 (XChaCha20-Poly1305), `argon2` 0.6, `hkdf`, `sha2`, `zeroize` 1.9, `secrecy` 0.10, `getrandom` 0.4 for the OS RNG (`rand_core` 0.10 no longer ships an OS RNG itself; `getrandom` is its source). Same primitives the controller specifies in spec 04 §1. The vault envelope's CBOR (`docs/03` §2.3) is encoded with `ciborium` (Apache-2.0, pure Rust, serde-based), decided in `docs/09`, through `serde` with derive.
+
+### 6.8.1 Identifiers in the UI (M1-T6)
+
+`nsn-ui` depends on `getrandom` 0.4 for the identifiers of saved sessions, folders and credential profiles it creates (128 random bits, lower-case hex). It is the vault's OS-RNG crate (§6.8), so it adds nothing to the lockfile.
 
 ### 6.9 Logging and the credentials scrubber (M1-T7)
 

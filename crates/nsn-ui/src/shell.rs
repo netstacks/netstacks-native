@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
@@ -18,16 +19,22 @@ use gpui::{
 use nsn_backend::{ClipCopy, ClipOrigin, HostKeyPromptKind, SessionPrompt, VaultFailure};
 use nsn_core::{BackendIdentity, ConnectTarget, NextAction, UserFacing};
 use nsn_term::{
-    FairMutex, PasteHygiene, Shell, TerminalModel, WindowSize, paste_line_count, paste_needs_review,
+    FairMutex, PasteHygiene, Shell, TerminalModel, TerminalTheme, WindowSize, paste_line_count,
+    paste_needs_review,
 };
 
+use crate::catalog_tree::{RowRef, build_sections, folder_row};
 use crate::clip_source::ClipSource;
-use crate::dialogs::{DialogEvent, HostKeyDialog, SecretDialog, VaultDialog, VaultDialogKind};
+use crate::dialogs::{
+    DeleteDialog, DeleteTarget, DialogEvent, FolderDialog, HostKeyDialog, ProfileDialog,
+    QuickConnectDialog, SecretDialog, SessionDialog, VaultDialog, VaultDialogKind,
+};
 use crate::inbox::{EventQueue, EventSender, event_channel};
+use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::skin::actions;
 use crate::skin::{
-    ActionSet, ChromeAction, MenuGroup, Sidebar, TabConnectionState, TabData, TabStrip,
-    TabStripEvent, install_menus, menu_tree, shortcut,
+    ActionSet, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState, TabData,
+    TabStrip, TabStripEvent, install_menus, menu_tree, shortcut,
 };
 use crate::tokens::{Skin, Theme};
 use crate::vault_source::{VaultInfo, VaultSource};
@@ -51,6 +58,8 @@ struct LocalTab {
     generation: u64,
     target: ConnectTarget,
     program: Option<Shell>,
+    /// The colour theme of the saved session this tab opened, if it names one.
+    theme: Option<TerminalTheme>,
     default_title: String,
     failure: Option<TabFailure>,
     terminal: Entity<TerminalView>,
@@ -71,6 +80,11 @@ enum DialogKind {
     HostKey(Entity<HostKeyDialog>),
     Secret(Entity<SecretDialog>),
     Vault(Entity<VaultDialog>),
+    QuickConnect(Entity<QuickConnectDialog>),
+    Session(Entity<SessionDialog>),
+    Folder(Entity<FolderDialog>),
+    Profile(Entity<ProfileDialog>),
+    Delete(Entity<DeleteDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -78,12 +92,26 @@ struct ActiveDialog {
     /// The tab whose session asked, for prompts.
     tab: Option<u64>,
     kind: DialogKind,
+    /// Whether the sidebar had the keyboard when the modal opened, so it gets it back.
+    from_sidebar: bool,
     _subscription: Subscription,
 }
 
 struct VaultUi {
     source: Rc<dyn VaultSource>,
     info: Option<VaultInfo>,
+}
+
+/// The saved-session catalogue of the window and the sidebar that shows it.
+struct SessionsUi {
+    source: Rc<dyn SessionsSource>,
+    sidebar: Entity<Sidebar>,
+    data: CatalogData,
+    /// Ids of the folder rows that are open, kept across reloads.
+    expanded: BTreeSet<String>,
+    /// Every folder id the sidebar has shown, so only a new folder starts open.
+    seen_folders: BTreeSet<String>,
+    _subscription: Subscription,
 }
 
 const INITIAL_SIZE: WindowSize = WindowSize {
@@ -262,7 +290,7 @@ pub struct ShellView {
     tabs: Vec<LocalTab>,
     next_tab_id: u64,
     tab_strip: Entity<TabStrip>,
-    sidebar: Option<Entity<Sidebar>>,
+    sessions: Option<SessionsUi>,
     sidebar_visible: bool,
     menu_popover: Entity<Popover>,
     clip_history: Option<Entity<ClipHistoryView>>,
@@ -270,6 +298,8 @@ pub struct ShellView {
     paste_review: Rc<RefCell<Option<PasteReview>>>,
     prompts: VecDeque<PendingPrompt>,
     dialog: Option<ActiveDialog>,
+    /// A form that waits behind the vault modal it asked for.
+    parked: Option<ActiveDialog>,
     vault: Option<VaultUi>,
     note: Option<SharedString>,
     shown_actions: ActionSet,
@@ -323,7 +353,7 @@ impl ShellView {
             tabs: Vec::new(),
             next_tab_id: 1,
             tab_strip,
-            sidebar: None,
+            sessions: None,
             sidebar_visible: true,
             menu_popover,
             clip_history: None,
@@ -331,6 +361,7 @@ impl ShellView {
             paste_review,
             prompts: VecDeque::new(),
             dialog: None,
+            parked: None,
             vault: None,
             note: None,
             shown_actions: ActionSet::from_actions([]),
@@ -402,7 +433,11 @@ impl ShellView {
     ) -> u64 {
         let id = self.next_tab_id;
         self.next_tab_id = self.next_tab_id.saturating_add(1);
+        let theme = self.saved_theme(&target);
         let model = new_model();
+        if let Some(theme) = &theme {
+            model.lock().set_theme(theme.clone());
+        }
         let terminal =
             cx.new(|terminal_cx| TerminalView::from_shared(model.clone(), self.theme, terminal_cx));
         let subscription = cx.subscribe(&terminal, move |this, terminal, event, cx| {
@@ -421,6 +456,7 @@ impl ShellView {
             generation: 0,
             target,
             program,
+            theme,
             default_title: title.clone(),
             failure: None,
             terminal: terminal.clone(),
@@ -580,6 +616,13 @@ impl ShellView {
             }
             ChromeAction::ToggleSidebar => {
                 self.sidebar_visible = !self.sidebar_visible;
+                if !self.sidebar_visible
+                    && self
+                        .sidebar()
+                        .is_some_and(|sidebar| sidebar.read(cx).owns_focus(window, cx))
+                {
+                    self.focus_active_terminal_unchecked(window, cx);
+                }
                 cx.notify();
             }
             ChromeAction::FullScreen => window.toggle_fullscreen(),
@@ -603,6 +646,12 @@ impl ShellView {
                 self.open_vault_dialog(VaultDialogKind::Unlock, window, cx);
             }
             ChromeAction::LockVault => self.lock_vault(window, cx),
+            ChromeAction::QuickConnect => self.open_quick_connect(window, cx),
+            ChromeAction::NewSession => self.open_session_dialog(false, window, cx),
+            ChromeAction::NewFolder => self.open_folder_dialog(false, window, cx),
+            ChromeAction::NewProfile => self.open_profile_dialog(false, window, cx),
+            ChromeAction::EditSelection => self.edit_selection(window, cx),
+            ChromeAction::DeleteSelection => self.delete_selection(window, cx),
             ChromeAction::OpenMenu => {
                 self.menu_popover.update(cx, |popover, cx| {
                     popover.toggle(window, cx);
@@ -699,8 +748,24 @@ impl ShellView {
             }
             TabEvent::Attached(AttachedModel(model)) => {
                 state_changed = false;
+                if let Some(theme) = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .and_then(|tab| tab.theme.clone())
+                {
+                    model.lock().set_theme(theme);
+                }
                 if let Some(terminal) = self.terminal(id) {
                     terminal.update(cx, |terminal, cx| terminal.attach_model(model, cx));
+                }
+                // Opening a saved session made it the newest recent.
+                if self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.id == id && matches!(tab.target, ConnectTarget::Saved { .. }))
+                {
+                    self.reload_sessions(window, cx);
                 }
             }
             TabEvent::Output => {
@@ -781,6 +846,9 @@ impl ShellView {
             return;
         };
         let model = new_model();
+        if let Some(theme) = &tab.theme {
+            model.lock().set_theme(theme.clone());
+        }
         let title = SharedString::from(tab.default_title.clone());
         tab.terminal
             .update(cx, |terminal, cx| terminal.attach_model(model.clone(), cx));
@@ -819,7 +887,29 @@ impl ShellView {
             )
         });
         let vault = self.vault.as_ref().and_then(|vault| vault.info.as_ref());
+        let selected = self.selected_row(cx);
+        let editable = selected
+            .as_deref()
+            .and_then(RowRef::parse)
+            .is_some_and(|row| match row {
+                RowRef::Session(id) | RowRef::Recent(id) => self
+                    .session(id)
+                    .is_some_and(|session| session.protocol == nsn_core::SessionProtocol::Ssh),
+                RowRef::Folder(_) => true,
+                RowRef::Profile(id) => self
+                    .profile(id)
+                    .is_some_and(|profile| profile.kind != nsn_core::CredentialKind::Certificate),
+            });
+        let deletable = selected.as_deref().and_then(RowRef::parse).is_some();
+        let sidebar_rows = self.sidebar_has_rows(cx);
         self.actions.filtered(|action| match action {
+            ChromeAction::ToggleSidebar => sidebar_rows,
+            ChromeAction::QuickConnect
+            | ChromeAction::NewSession
+            | ChromeAction::NewFolder
+            | ChromeAction::NewProfile => self.sessions.is_some(),
+            ChromeAction::EditSelection => editable,
+            ChromeAction::DeleteSelection => deletable,
             ChromeAction::Reconnect => reconnectable,
             ChromeAction::CreateVault => vault.is_some_and(|info| !info.state.exists),
             ChromeAction::UnlockVault => {
@@ -931,6 +1021,7 @@ impl ShellView {
         self.dialog = Some(ActiveDialog {
             tab: Some(pending.tab),
             kind,
+            from_sidebar: false,
             _subscription: subscription,
         });
         cx.notify();
@@ -956,6 +1047,10 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let DialogEvent::NeedsVault(kind) = event {
+            self.park_for_vault(*kind, window, cx);
+            return;
+        }
         let Some(finished) = self.dialog.take() else {
             return;
         };
@@ -988,12 +1083,47 @@ impl ShellView {
                 self.refresh_vault(window, cx);
                 self.retry_after_unlock(window, cx);
             }
-            (DialogKind::Vault(_), DialogEvent::Cancelled) => {}
+            (DialogKind::QuickConnect(_), DialogEvent::Connect { target, title }) => {
+                self.open_target(target.clone(), title.clone(), window, cx);
+                self.focus_active_terminal_unchecked(window, cx);
+            }
+            (
+                DialogKind::Session(_)
+                | DialogKind::Folder(_)
+                | DialogKind::Profile(_)
+                | DialogKind::Delete(_),
+                DialogEvent::Answered { note },
+            ) => {
+                self.note = note.clone().map(SharedString::from);
+                self.reload_sessions(window, cx);
+            }
+            _ => {}
+        }
+        if matches!(finished.kind, DialogKind::Vault(_))
+            && let Some(parked) = self.parked.take()
+        {
+            // The form that asked for the vault comes back, and saves again when
+            // the vault is open now.
+            let opened = matches!(event, DialogEvent::Answered { .. });
+            if let DialogKind::Profile(profile) = &parked.kind {
+                profile.update(cx, |profile, profile_cx| {
+                    profile.resume(opened, window, profile_cx);
+                });
+            }
+            self.dialog = Some(parked);
         }
         self.refresh_actions(window, cx);
         self.pump_prompts(window, cx);
         if self.dialog.is_none() {
-            self.focus_active_terminal(window, cx);
+            // The modal that closed is gone, and so is the focus it restores; put
+            // the keyboard back where the user was.
+            match self.sidebar().filter(|_| finished.from_sidebar) {
+                Some(sidebar) => {
+                    let focus = sidebar.read(cx).focus_handle();
+                    window.focus(&focus, cx);
+                }
+                None => self.focus_active_terminal_unchecked(window, cx),
+            }
         }
         cx.notify();
     }
@@ -1011,7 +1141,7 @@ impl ShellView {
                 DialogKind::Secret(dialog) => {
                     dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
                 }
-                DialogKind::Vault(_) => {}
+                _ => {}
             }
         }
     }
@@ -1022,6 +1152,11 @@ impl ShellView {
             Some(DialogKind::HostKey(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Secret(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Vault(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::QuickConnect(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Session(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Folder(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Profile(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Delete(dialog)) => dialog.read(cx).modal(),
             None => self.paste_modal.clone(),
         }
     }
@@ -1032,6 +1167,11 @@ impl ShellView {
             Some(DialogKind::HostKey(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Secret(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Vault(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::QuickConnect(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Session(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Folder(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Profile(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Delete(dialog)) => dialog.clone().into_any_element(),
             None => gpui::Empty.into_any_element(),
         }
     }
@@ -1172,6 +1312,7 @@ impl ShellView {
         self.dialog = Some(ActiveDialog {
             tab: None,
             kind: DialogKind::Vault(dialog),
+            from_sidebar: false,
             _subscription: subscription,
         });
         cx.notify();
@@ -1207,6 +1348,487 @@ impl ShellView {
             .collect::<Vec<_>>();
         for id in waiting {
             self.reconnect(id, window, cx);
+        }
+    }
+
+    // ----- saved sessions -----------------------------------------------------
+
+    /// Give the window a catalogue of saved sessions. The sidebar shows it, and
+    /// Quick connect, New session, New folder and New credential profile appear
+    /// in the menus.
+    ///
+    /// Call it once, right after [`ShellView::new`], only when the backend keeps
+    /// a catalogue, and build the action set with [`ActionSet::with_sessions`].
+    /// The sidebar has no rows, and so is not drawn, until the catalogue holds
+    /// something (`docs/06` §10).
+    pub fn set_sessions_source(
+        &mut self,
+        source: Rc<dyn SessionsSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (skin, theme) = (self.skin, self.theme);
+        let sidebar = cx.new(|sidebar_cx| Sidebar::new(skin, Vec::new(), theme, sidebar_cx));
+        let subscription = cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _sidebar, event: &SidebarEvent, window, cx| {
+                this.on_sidebar_event(event, window, cx);
+            },
+        );
+        self.sessions = Some(SessionsUi {
+            source,
+            sidebar,
+            data: CatalogData::default(),
+            expanded: BTreeSet::new(),
+            seen_folders: BTreeSet::new(),
+            _subscription: subscription,
+        });
+        self.refresh_actions(window, cx);
+        self.reload_sessions(window, cx);
+    }
+
+    /// The sidebar tree, when the window has a catalogue.
+    #[must_use]
+    pub fn sidebar(&self) -> Option<Entity<Sidebar>> {
+        self.sessions
+            .as_ref()
+            .map(|sessions| sessions.sidebar.clone())
+    }
+
+    /// Whether the catalogue has anything to show.
+    fn sidebar_has_rows(&self, cx: &App) -> bool {
+        self.sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.sidebar.read(cx).has_rows())
+    }
+
+    /// Whether the sidebar is drawn: it has rows and has not been collapsed.
+    #[must_use]
+    pub fn sidebar_shown(&self, cx: &App) -> bool {
+        self.sidebar_visible && self.sidebar_has_rows(cx)
+    }
+
+    /// The catalogue as last loaded.
+    #[must_use]
+    pub fn catalog(&self) -> Option<&CatalogData> {
+        self.sessions.as_ref().map(|sessions| &sessions.data)
+    }
+
+    fn session(&self, id: &str) -> Option<&nsn_core::SavedSession> {
+        self.catalog()?
+            .snapshot
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+    }
+
+    fn profile(&self, id: &str) -> Option<&nsn_core::CredentialProfile> {
+        self.catalog()?
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id)
+    }
+
+    fn folder(&self, id: &str) -> Option<&nsn_core::Folder> {
+        self.catalog()?
+            .snapshot
+            .folders
+            .iter()
+            .find(|folder| folder.id == id)
+    }
+
+    /// The id of the selected sidebar row.
+    fn selected_row(&self, cx: &App) -> Option<String> {
+        self.sessions
+            .as_ref()?
+            .sidebar
+            .read(cx)
+            .selected()
+            .map(ToString::to_string)
+    }
+
+    /// The colour theme a saved session names.
+    fn saved_theme(&self, target: &ConnectTarget) -> Option<TerminalTheme> {
+        let ConnectTarget::Saved { id, .. } = target else {
+            return None;
+        };
+        self.session(id)?
+            .terminal_theme_id
+            .as_deref()
+            .and_then(TerminalTheme::builtin)
+    }
+
+    /// Read the catalogue again on the runtime and apply it when it arrives.
+    fn reload_sessions(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(sessions) = &self.sessions else {
+            return;
+        };
+        let reply = sessions.source.load();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = reply.await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.apply_catalog(outcome, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_catalog(
+        &mut self,
+        outcome: Result<
+            Result<CatalogData, crate::sessions_source::SourceFailure>,
+            tokio::sync::oneshot::error::RecvError,
+        >,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sessions) = &mut self.sessions else {
+            return;
+        };
+        match outcome {
+            Ok(Ok(data)) => {
+                // A folder seen for the first time starts open, so a new session is in view.
+                for folder in &data.snapshot.folders {
+                    if sessions.seen_folders.insert(folder.id.clone()) {
+                        sessions.expanded.insert(folder_row(&folder.id));
+                    }
+                }
+                let rows = build_sections(&data, &sessions.expanded);
+                sessions.data = data;
+                sessions.sidebar.update(cx, |sidebar, sidebar_cx| {
+                    sidebar.set_sections(rows, sidebar_cx);
+                });
+            }
+            Ok(Err(failure)) => self.note = Some(SharedString::from(failure.text)),
+            Err(_) => {
+                self.note = Some(SharedString::new_static("The catalogue did not answer"));
+            }
+        }
+        self.refresh_actions(window, cx);
+        cx.notify();
+    }
+
+    fn on_sidebar_event(
+        &mut self,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::Selected(_) => {
+                self.refresh_actions(window, cx);
+                cx.notify();
+            }
+            SidebarEvent::Expanded { id, expanded } => {
+                if let Some(sessions) = &mut self.sessions {
+                    if *expanded {
+                        sessions.expanded.insert(id.clone());
+                    } else {
+                        sessions.expanded.remove(id);
+                    }
+                }
+            }
+            SidebarEvent::Activated(id) => self.activate_row(id, window, cx),
+            SidebarEvent::DeleteRequested(_) => self.delete_selection(window, cx),
+        }
+    }
+
+    /// Enter or a double-click on a row that has no children.
+    fn activate_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match RowRef::parse(id) {
+            Some(RowRef::Session(session) | RowRef::Recent(session)) => {
+                let Some(name) = self.session(session).map(|found| found.name.clone()) else {
+                    return;
+                };
+                let target = ConnectTarget::Saved {
+                    backend: BackendIdentity::Local,
+                    id: session.to_owned(),
+                };
+                self.open_target(target, name, window, cx);
+                self.focus_active_terminal_unchecked(window, cx);
+            }
+            Some(RowRef::Profile(_)) => self.open_profile_dialog(true, window, cx),
+            Some(RowRef::Folder(_)) | None => {}
+        }
+    }
+
+    fn edit_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected_row(cx);
+        match selected.as_deref().and_then(RowRef::parse) {
+            Some(RowRef::Session(_) | RowRef::Recent(_)) => {
+                self.open_session_dialog(true, window, cx);
+            }
+            Some(RowRef::Folder(_)) => self.open_folder_dialog(true, window, cx),
+            Some(RowRef::Profile(_)) => self.open_profile_dialog(true, window, cx),
+            None => {}
+        }
+    }
+
+    fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_dialog(cx) {
+            return;
+        }
+        let selected = self.selected_row(cx);
+        let target = match selected.as_deref().and_then(RowRef::parse) {
+            Some(RowRef::Session(id) | RowRef::Recent(id)) => {
+                self.session(id).map(|session| DeleteTarget::Session {
+                    id: session.id.clone(),
+                    name: session.name.clone(),
+                })
+            }
+            Some(RowRef::Folder(id)) => self.folder(id).map(|folder| DeleteTarget::Folder {
+                id: folder.id.clone(),
+                name: folder.name.clone(),
+            }),
+            Some(RowRef::Profile(id)) => self.profile(id).map(|profile| DeleteTarget::Profile {
+                id: profile.id.clone(),
+                name: profile.name.clone(),
+            }),
+            None => None,
+        };
+        let (Some(target), Some(sessions)) = (target, &self.sessions) else {
+            return;
+        };
+        let (source, theme) = (Rc::clone(&sessions.source), self.theme);
+        let opener = self.dialog_opener(window, cx);
+        let dialog =
+            cx.new(|dialog_cx| DeleteDialog::new(target, source, theme, window, dialog_cx));
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(DialogKind::Delete(dialog), subscription, window, cx);
+    }
+
+    /// The control that gets focus back when a modal opened now closes.
+    fn dialog_opener(&self, window: &Window, cx: &App) -> FocusHandle {
+        if let Some(sidebar) = self.sidebar()
+            && sidebar.read(cx).owns_focus(window, cx)
+        {
+            return sidebar.read(cx).focus_handle();
+        }
+        self.tab_strip
+            .read(cx)
+            .active_id()
+            .map_or_else(|| self.root_focus.clone(), |id| self.opener_for(id, cx))
+    }
+
+    fn can_open_dialog(&self, cx: &App) -> bool {
+        self.dialog.is_none() && !self.paste_modal.read(cx).is_open() && self.sessions.is_some()
+    }
+
+    fn present(
+        &mut self,
+        kind: DialogKind,
+        subscription: Subscription,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from_sidebar = self
+            .sidebar()
+            .is_some_and(|sidebar| sidebar.read(cx).owns_focus(window, cx));
+        self.dialog = Some(ActiveDialog {
+            tab: None,
+            kind,
+            from_sidebar,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn open_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_dialog(cx) {
+            return;
+        }
+        let Some(profiles) = self.catalog().map(|data| data.profiles.clone()) else {
+            return;
+        };
+        let theme = self.theme;
+        let opener = self.dialog_opener(window, cx);
+        let dialog =
+            cx.new(|dialog_cx| QuickConnectDialog::new(&profiles, theme, window, dialog_cx));
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(DialogKind::QuickConnect(dialog), subscription, window, cx);
+    }
+
+    /// The folder a new session or folder starts in: the selected folder, or the
+    /// folder of the selected session.
+    fn context_folder(&self, cx: &App) -> Option<String> {
+        let selected = self.selected_row(cx);
+        match selected.as_deref().and_then(RowRef::parse)? {
+            RowRef::Folder(id) => Some(id.to_owned()),
+            RowRef::Session(id) | RowRef::Recent(id) => self.session(id)?.folder_id.clone(),
+            RowRef::Profile(_) => None,
+        }
+    }
+
+    fn open_session_dialog(&mut self, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_dialog(cx) {
+            return;
+        }
+        let selected = self.selected_row(cx);
+        let editing = if edit {
+            match selected.as_deref().and_then(RowRef::parse) {
+                Some(RowRef::Session(id) | RowRef::Recent(id)) => self.session(id).cloned(),
+                _ => return,
+            }
+        } else {
+            None
+        };
+        let folder = self.context_folder(cx);
+        let (Some(data), Some(sessions)) = (self.catalog().cloned(), &self.sessions) else {
+            return;
+        };
+        let (source, theme) = (Rc::clone(&sessions.source), self.theme);
+        let opener = self.dialog_opener(window, cx);
+        let dialog = cx.new(|dialog_cx| {
+            SessionDialog::new(
+                editing.as_ref(),
+                folder.as_deref(),
+                &data,
+                source,
+                theme,
+                window,
+                dialog_cx,
+            )
+        });
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(DialogKind::Session(dialog), subscription, window, cx);
+    }
+
+    fn open_folder_dialog(&mut self, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_dialog(cx) {
+            return;
+        }
+        let selected = self.selected_row(cx);
+        let editing = if edit {
+            match selected.as_deref().and_then(RowRef::parse) {
+                Some(RowRef::Folder(id)) => self.folder(id).cloned(),
+                _ => return,
+            }
+        } else {
+            None
+        };
+        let parent = self.context_folder(cx);
+        let (Some(data), Some(sessions)) = (self.catalog().cloned(), &self.sessions) else {
+            return;
+        };
+        let (source, theme) = (Rc::clone(&sessions.source), self.theme);
+        let opener = self.dialog_opener(window, cx);
+        let dialog = cx.new(|dialog_cx| {
+            FolderDialog::new(
+                editing.as_ref(),
+                parent.as_deref(),
+                &data,
+                source,
+                theme,
+                window,
+                dialog_cx,
+            )
+        });
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(DialogKind::Folder(dialog), subscription, window, cx);
+    }
+
+    fn open_profile_dialog(&mut self, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_open_dialog(cx) {
+            return;
+        }
+        let selected = self.selected_row(cx);
+        let editing = if edit {
+            match selected.as_deref().and_then(RowRef::parse) {
+                Some(RowRef::Profile(id)) => self.profile(id).cloned(),
+                _ => return,
+            }
+        } else {
+            None
+        };
+        let Some(sessions) = &self.sessions else {
+            return;
+        };
+        let (source, theme) = (Rc::clone(&sessions.source), self.theme);
+        let opener = self.dialog_opener(window, cx);
+        let dialog = cx.new(|dialog_cx| {
+            ProfileDialog::new(editing.as_ref(), source, theme, window, dialog_cx)
+        });
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(DialogKind::Profile(dialog), subscription, window, cx);
+    }
+
+    /// A form needs the vault: show the vault modal over it, and bring the form
+    /// back when that modal ends.
+    fn park_for_vault(
+        &mut self,
+        kind: VaultDialogKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.dialog.take() else {
+            return;
+        };
+        self.parked = Some(active);
+        self.open_vault_dialog(kind, window, cx);
+        if self.dialog.is_none() {
+            // The vault modal could not open; the form stays and shows its message.
+            self.dialog = self.parked.take();
+        }
+    }
+
+    /// The open Quick connect dialog, for tests and tools.
+    #[must_use]
+    pub fn quick_connect_dialog(&self) -> Option<Entity<QuickConnectDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::QuickConnect(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open New or Edit session dialog.
+    #[must_use]
+    pub fn session_dialog(&self) -> Option<Entity<SessionDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::Session(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open New or Edit folder dialog.
+    #[must_use]
+    pub fn folder_dialog(&self) -> Option<Entity<FolderDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::Folder(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open New or Edit credential profile dialog.
+    #[must_use]
+    pub fn profile_dialog(&self) -> Option<Entity<ProfileDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::Profile(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open Delete confirmation.
+    #[must_use]
+    pub fn delete_dialog(&self) -> Option<Entity<DeleteDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::Delete(dialog)) => Some(dialog.clone()),
+            _ => None,
         }
     }
 
@@ -1476,6 +2098,18 @@ impl ShellView {
         button.into_any_element()
     }
 
+    /// A command-row button for a saved-session action, when the window has the catalogue.
+    fn session_button(
+        &self,
+        action: ChromeAction,
+        icon: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.actions
+            .contains(action)
+            .then(|| self.action_button(action, icon, true, false, cx))
+    }
+
     fn windows_control(
         &self,
         action: ChromeAction,
@@ -1673,7 +2307,7 @@ impl ShellView {
     }
 
     fn sidebar_content(&self, floating: bool) -> AnyElement {
-        self.sidebar.as_ref().map_or_else(
+        self.sidebar().as_ref().map_or_else(
             || gpui::Empty.into_any_element(),
             |sidebar| {
                 let colors = self.theme.colors;
@@ -1697,6 +2331,7 @@ impl ShellView {
     }
 
     fn render_macos(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let sidebar_shown = self.sidebar_shown(cx);
         let capsule = div()
             .absolute()
             .top(px(8.))
@@ -1721,13 +2356,12 @@ impl ShellView {
             .min_h_0()
             .child(self.terminal_content(cx))
             .child(capsule)
-            .when(self.sidebar.is_some() && self.sidebar_visible, |root| {
-                root.child(self.sidebar_content(true))
-            })
+            .when(sidebar_shown, |root| root.child(self.sidebar_content(true)))
             .into_any_element()
     }
 
     fn render_windows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let sidebar_shown = self.sidebar_shown(cx);
         let titlebar = div()
             .id("windows-titlebar")
             .window_control_area(WindowControlArea::Drag)
@@ -1759,6 +2393,8 @@ impl ShellView {
             .px(px(f32::from(self.theme.spacing.space_2)))
             .bg(gpui_color(self.theme.colors.bg.panel))
             .child(self.action_button(ChromeAction::NewTab, "+", true, false, cx))
+            .children(self.session_button(ChromeAction::QuickConnect, "»", cx))
+            .children(self.session_button(ChromeAction::NewSession, "✚", cx))
             .child(self.action_button(ChromeAction::Copy, "⧉", true, false, cx))
             .child(self.action_button(ChromeAction::Paste, "▣", true, false, cx))
             .children(self.clip_history.clone())
@@ -1785,7 +2421,7 @@ impl ShellView {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .when(self.sidebar.is_some() && self.sidebar_visible, |root| {
+                    .when(sidebar_shown, |root| {
                         root.child(self.sidebar_content(false))
                     })
                     .child(content),
@@ -1794,6 +2430,7 @@ impl ShellView {
     }
 
     fn render_gnome(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let sidebar_shown = self.sidebar_shown(cx);
         let dark = self.theme.colors.bg.app == Theme::dark().colors.bg.app;
         let on_chrome = dark;
         let header_bg = if dark {
@@ -1863,7 +2500,7 @@ impl ShellView {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .when(self.sidebar.is_some() && self.sidebar_visible, |root| {
+                    .when(sidebar_shown, |root| {
                         root.child(self.sidebar_content(false))
                     })
                     .child(self.terminal_content(cx)),
@@ -1938,6 +2575,12 @@ impl Render for ShellView {
         register!(CreateVault, ChromeAction::CreateVault);
         register!(UnlockVault, ChromeAction::UnlockVault);
         register!(LockVault, ChromeAction::LockVault);
+        register!(QuickConnect, ChromeAction::QuickConnect);
+        register!(NewSession, ChromeAction::NewSession);
+        register!(NewFolder, ChromeAction::NewFolder);
+        register!(NewProfile, ChromeAction::NewProfile);
+        register!(EditSelection, ChromeAction::EditSelection);
+        register!(DeleteSelection, ChromeAction::DeleteSelection);
         let banner = self.tab_banner(cx);
         let page = self
             .open_modal(cx)

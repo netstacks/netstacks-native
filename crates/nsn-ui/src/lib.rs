@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 pub mod backend_source;
+mod catalog_tree;
 pub mod clip_source;
 pub mod dialogs;
 pub mod inbox;
+pub mod sessions_source;
 pub mod shell;
 pub mod skin;
 pub mod tokens;
@@ -19,6 +21,7 @@ use std::rc::Rc;
 use backend_source::BackendTabSource;
 use clip_source::{BackendClipSource, ClipSource};
 use nsn_backend::AppCore;
+use sessions_source::{BackendSessionsSource, SessionsSource};
 use shell::ShellView;
 use skin::{ActionSet, install_chrome, window_options};
 use tokens::{Skin, Theme, tokens};
@@ -39,6 +42,9 @@ pub fn run(core: &AppCore) {
     let clips = BackendClipSource::local(core).map(|clips| Rc::new(clips) as Rc<dyn ClipSource>);
     // The vault menus exist only when the backend keeps a vault.
     let vault = BackendVaultSource::local(core).map(|vault| Rc::new(vault) as Rc<dyn VaultSource>);
+    // The sidebar and the session menus exist only when there is a catalogue.
+    let sessions = BackendSessionsSource::local(core)
+        .map(|sessions| Rc::new(sessions) as Rc<dyn SessionsSource>);
     gpui_platform::application().run(move |cx: &mut App| {
         let skin = Skin::current();
         let theme = tokens(skin, Theme::dark());
@@ -48,6 +54,9 @@ pub fn run(core: &AppCore) {
         }
         if vault.is_some() {
             actions = actions.with_vault();
+        }
+        if sessions.is_some() {
+            actions = actions.with_sessions();
         }
         if let Err(error) = install_chrome(cx, skin, &actions) {
             eprintln!("failed to install NetStacks chrome: {error}");
@@ -68,6 +77,9 @@ pub fn run(core: &AppCore) {
                 }
                 if let Some(vault) = &vault {
                     shell.set_vault_source(vault.clone(), window, cx);
+                }
+                if let Some(sessions) = &sessions {
+                    shell.set_sessions_source(sessions.clone(), window, cx);
                 }
                 shell
             })

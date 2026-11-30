@@ -12,6 +12,7 @@ runtime-shaders = ["gpui_platform/runtime_shaders"]
 
 [dependencies]
 gpui.workspace = true
+getrandom.workspace = true
 gpui_platform.workspace = true
 nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }

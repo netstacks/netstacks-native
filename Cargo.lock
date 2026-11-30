@@ -3932,6 +3932,7 @@ dependencies = [
 name = "nsn-ui"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.4.3",
  "gpui",
  "gpui_platform",
  "nsn-backend",

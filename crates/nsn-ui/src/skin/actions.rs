@@ -67,6 +67,18 @@ actions!(
         UnlockVault,
         /// Lock the vault.
         LockVault,
+        /// Open the Quick connect modal.
+        QuickConnect,
+        /// Open the New session modal.
+        NewSession,
+        /// Open the New folder modal.
+        NewFolder,
+        /// Open the New credential profile modal.
+        NewProfile,
+        /// Edit the session, folder or profile selected in the sidebar.
+        EditSelection,
+        /// Delete the session, folder or profile selected in the sidebar.
+        DeleteSelection,
     ]
 );
 
@@ -115,6 +127,18 @@ pub enum ChromeAction {
     UnlockVault,
     /// Lock the local vault.
     LockVault,
+    /// Open the Quick connect modal.
+    QuickConnect,
+    /// Open the New session modal.
+    NewSession,
+    /// Open the New folder modal.
+    NewFolder,
+    /// Open the New credential profile modal.
+    NewProfile,
+    /// Edit the selected sidebar row.
+    EditSelection,
+    /// Delete the selected sidebar row, after a confirmation.
+    DeleteSelection,
 }
 
 impl ChromeAction {
@@ -143,6 +167,12 @@ impl ChromeAction {
             Self::CreateVault => "Create Vault…",
             Self::UnlockVault => "Unlock Vault…",
             Self::LockVault => "Lock Vault",
+            Self::QuickConnect => "Quick Connect…",
+            Self::NewSession => "New Session…",
+            Self::NewFolder => "New Folder…",
+            Self::NewProfile => "New Credential Profile…",
+            Self::EditSelection => "Edit…",
+            Self::DeleteSelection => "Delete…",
         }
     }
 
@@ -188,6 +218,12 @@ impl ChromeAction {
             Self::CreateVault => Some(Box::new(CreateVault)),
             Self::UnlockVault => Some(Box::new(UnlockVault)),
             Self::LockVault => Some(Box::new(LockVault)),
+            Self::QuickConnect => Some(Box::new(QuickConnect)),
+            Self::NewSession => Some(Box::new(NewSession)),
+            Self::NewFolder => Some(Box::new(NewFolder)),
+            Self::NewProfile => Some(Box::new(NewProfile)),
+            Self::EditSelection => Some(Box::new(EditSelection)),
+            Self::DeleteSelection => Some(Box::new(DeleteSelection)),
             Self::GoToTab(_) => None,
         }
     }
@@ -231,6 +267,26 @@ impl ActionSet {
     #[must_use]
     pub fn with_clipboard_history(mut self) -> Self {
         self.actions.insert(ChromeAction::ClipboardHistory);
+        self
+    }
+
+    /// Add the saved-session actions, for a backend that keeps a catalogue.
+    ///
+    /// Quick connect, New session, New folder and New credential profile work
+    /// whenever the catalogue does. Edit, Delete and Toggle Sidebar depend on
+    /// the sidebar's content and selection; the shell filters them as that
+    /// changes.
+    #[must_use]
+    pub fn with_sessions(mut self) -> Self {
+        self.actions.extend([
+            ChromeAction::QuickConnect,
+            ChromeAction::NewSession,
+            ChromeAction::NewFolder,
+            ChromeAction::NewProfile,
+            ChromeAction::EditSelection,
+            ChromeAction::DeleteSelection,
+            ChromeAction::ToggleSidebar,
+        ]);
         self
     }
 
@@ -372,6 +428,13 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::ToggleSidebar, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-b", "Ctrl+B"))
         }
+        (ChromeAction::QuickConnect, Skin::MacOs) => Some(chord("cmd-shift-k", "⌘⇧K")),
+        (ChromeAction::QuickConnect, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-k", "Ctrl+Shift+K"))
+        }
+        (ChromeAction::NewSession, Skin::MacOs) => Some(chord("cmd-n", "⌘N")),
+        (ChromeAction::NewSession, Skin::Windows11) => Some(chord("ctrl-n", "Ctrl+N")),
+        (ChromeAction::NewSession, Skin::Gnome) => Some(chord("ctrl-shift-n", "Ctrl+Shift+N")),
         (ChromeAction::FullScreen, Skin::MacOs) => Some(chord("ctrl-cmd-f", "⌃⌘F")),
         (ChromeAction::FullScreen, Skin::Windows11 | Skin::Gnome) => Some(chord("f11", "F11")),
         (ChromeAction::Minimize, Skin::MacOs) => Some(chord("cmd-m", "⌘M")),
@@ -426,8 +489,21 @@ pub fn menu_tree(actions: &ActionSet, skin: Skin) -> Vec<MenuGroup> {
             skin,
             &[
                 ChromeAction::NewTab,
+                ChromeAction::QuickConnect,
+                ChromeAction::NewSession,
                 ChromeAction::Reconnect,
                 ChromeAction::CloseTab,
+            ],
+        ),
+        menu_group(
+            "Sessions",
+            actions,
+            skin,
+            &[
+                ChromeAction::NewFolder,
+                ChromeAction::NewProfile,
+                ChromeAction::EditSelection,
+                ChromeAction::DeleteSelection,
             ],
         ),
         menu_group(

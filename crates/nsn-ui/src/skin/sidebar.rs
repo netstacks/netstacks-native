@@ -1,8 +1,8 @@
 //! Data-driven accessible sidebar tree.
 
 use gpui::{
-    AnyElement, Context, ElementId, Empty, EventEmitter, FocusHandle, KeyDownEvent, Render, Role,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, ElementId, Empty, EventEmitter, FocusHandle, KeyDownEvent,
+    Render, Role, SharedString, Window, div, prelude::*, px,
 };
 
 use crate::tokens::{Skin, Theme};
@@ -92,6 +92,10 @@ pub enum SidebarEvent {
         /// New disclosure state.
         expanded: bool,
     },
+    /// Enter or a double-click chose a row that has no descendants.
+    Activated(String),
+    /// Delete or Backspace was pressed on the selected row.
+    DeleteRequested(String),
 }
 
 /// Accessibility projection for one visible tree row.
@@ -265,6 +269,42 @@ impl Sidebar {
         self.toggle(id, cx);
     }
 
+    /// Enter or a double-click: a disclosure row opens or closes, any other row
+    /// is chosen with [`SidebarEvent::Activated`].
+    fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.select(id, cx);
+        if self.is_disclosure(id) {
+            self.toggle(id, cx);
+        } else if self.selected.as_ref().is_some_and(|row| row.as_str() == id) {
+            cx.emit(SidebarEvent::Activated(id.to_owned()));
+        }
+    }
+
+    fn is_disclosure(&self, id: &str) -> bool {
+        self.visible_rows()
+            .iter()
+            .any(|row| row.id.as_str() == id && row.expanded.is_some())
+    }
+
+    /// Choose the selected row as Enter does.
+    pub fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(selected) = self.selected.clone() {
+            self.open_row(selected.as_str(), cx);
+        }
+    }
+
+    /// The tree's focus handle.
+    #[must_use]
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// Whether keyboard focus is in the tree.
+    #[must_use]
+    pub fn owns_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
     fn move_selection(&mut self, key: &str, cx: &mut Context<Self>) {
         let rows = self.visible_rows();
         if rows.is_empty() {
@@ -311,10 +351,22 @@ impl Sidebar {
                     }
                 }
             }
-            "enter" | "space" => {
+            "enter" => {
+                if self.selected.is_some() {
+                    cx.stop_propagation();
+                    self.open_selected(cx);
+                }
+            }
+            "space" => {
                 if let Some(selected) = self.selected.clone() {
                     cx.stop_propagation();
                     self.activate(selected.as_str(), cx);
+                }
+            }
+            "delete" | "backspace" => {
+                if let Some(selected) = self.selected.clone() {
+                    cx.stop_propagation();
+                    cx.emit(SidebarEvent::DeleteRequested(selected.to_string()));
                 }
             }
             _ => {}
@@ -367,9 +419,16 @@ impl Sidebar {
                 colors.bg.panel
             }))
             .text_color(gpui_color(colors.fg.text))
-            .on_click(cx.listener(move |this, _event, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&focus, cx);
-                this.activate(&id, cx);
+                if event.click_count() >= 2 {
+                    // The first click of a double-click already opened or closed a folder.
+                    if !this.is_disclosure(&id) {
+                        this.open_row(&id, cx);
+                    }
+                } else {
+                    this.activate(&id, cx);
+                }
             }));
         if self.skin == Skin::Windows11 {
             element = element.child(

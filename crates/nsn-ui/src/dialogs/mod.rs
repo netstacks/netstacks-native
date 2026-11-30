@@ -1,19 +1,32 @@
-//! The modals of the connect flow: host keys, secret prompts and the vault.
+//! The modals of the connect flow and of the saved sessions: host keys, secret
+//! prompts, the vault, Quick connect, the session, folder and profile forms and
+//! the delete confirmation.
 //!
 //! Each dialog is a GPUI entity that owns its [`Modal`](crate::widgets::Modal),
 //! its fields and the channel that carries the answer runtime-ward. The shell
 //! only opens a dialog and reacts to its [`DialogEvent`]; the focus, Enter and
 //! inert-page rules are the modal's (`docs/06` §6).
 
+mod delete;
+mod folder;
+mod form;
 mod host_key;
+mod profile;
+mod quick_connect;
 pub mod randomart;
 mod secret;
+mod session;
 mod vault;
 
 use gpui::{AnyElement, Div, IntoElement, SharedString, div, prelude::*, px};
 
+pub use delete::{DeleteDialog, DeleteTarget};
+pub use folder::FolderDialog;
 pub use host_key::HostKeyDialog;
+pub use profile::ProfileDialog;
+pub use quick_connect::QuickConnectDialog;
 pub use secret::SecretDialog;
+pub use session::SessionDialog;
 pub use vault::{VaultDialog, VaultDialogKind};
 
 use crate::tokens::Theme;
@@ -29,6 +42,16 @@ pub enum DialogEvent {
     },
     /// The user closed the dialog without answering.
     Cancelled,
+    /// Quick connect finished: open a tab for this target.
+    Connect {
+        /// What to open.
+        target: nsn_core::ConnectTarget,
+        /// The tab's title until the device sets its own.
+        title: String,
+    },
+    /// Saving needs the vault: the dialog stays open while the owner shows the
+    /// vault modal, then calls the dialog's `resume`.
+    NeedsVault(VaultDialogKind),
 }
 
 /// A muted caption above a value.

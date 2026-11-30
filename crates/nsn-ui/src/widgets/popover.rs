@@ -146,6 +146,26 @@ pub(crate) fn close_active_popover(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Close the popover that is open in this window and give focus back to its
+/// anchor. Returns whether there was one.
+///
+/// A modal that holds a popover (a picker in a form) calls it for Escape and
+/// Tab, so those keys act on the popover before the modal sees them.
+pub(crate) fn dismiss_active_popover(window: &mut Window, cx: &mut App) -> bool {
+    let window_id = window.window_handle().window_id();
+    let active = cx
+        .try_global::<PopoverCoordinator>()
+        .and_then(|coordinator| coordinator.open.get(&window_id).cloned())
+        .and_then(|weak| weak.upgrade());
+    match active {
+        Some(active) => {
+            active.update(cx, |popover, cx| popover.close(window, cx));
+            true
+        }
+        None => false,
+    }
+}
+
 /// A non-modal popover and its accessible anchor button.
 ///
 /// The panel opens below the anchor, or beside it when the supplied panel size
@@ -216,6 +236,12 @@ impl Popover {
     pub fn with_anchor_text(mut self, text: impl Into<SharedString>) -> Self {
         self.anchor_text = Some(text.into());
         self
+    }
+
+    /// Change the visible anchor text of a popover that already exists.
+    pub fn set_anchor_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.anchor_text = Some(text.into());
+        cx.notify();
     }
 
     /// Set field or arbitrary content rendered above the optional items.
@@ -668,6 +694,7 @@ impl Render for Popover {
                 .children(body)
                 .children(items);
 
+            // Above a modal (priority 2), so a picker inside a form is not covered by it.
             root = root.child(
                 deferred(
                     anchored()
@@ -683,7 +710,7 @@ impl Render for Popover {
                             content: content.into_any_element(),
                         }),
                 )
-                .with_priority(1),
+                .with_priority(3),
             );
         }
         root

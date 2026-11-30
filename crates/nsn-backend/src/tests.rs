@@ -265,6 +265,23 @@ impl CredentialSource for FakeBackend {
             })
         }
     }
+
+    async fn save_profile(
+        &self,
+        draft: CredentialDraft,
+    ) -> Result<CredentialProfile, BackendError> {
+        Ok(CredentialProfile {
+            id: draft.id,
+            name: draft.name,
+            kind: draft.kind,
+            username: draft.username,
+            ..Self::credential()
+        })
+    }
+
+    async fn delete_profile(&self, id: &str) -> Result<bool, BackendError> {
+        Ok(id == "credential")
+    }
 }
 
 #[async_trait]
@@ -716,4 +733,48 @@ async fn unanswered_host_key_times_out_after_120_seconds() {
     };
     assert!(matches!(error, ConnectError::HostKeyUnanswered { .. }));
     assert_eq!(backend.host_keys().list().await.unwrap(), Vec::new());
+}
+
+#[test]
+fn secret_changes_never_print_their_contents() {
+    let password = SecretChange::Password(Secret::new("nsn-canary-password".to_owned()));
+    let shown = format!("{password:?}");
+    assert_eq!(shown, "SecretChange::Password");
+    let draft = CredentialDraft {
+        id: "p".into(),
+        name: "Core".into(),
+        kind: CredentialKind::Password,
+        username: Some("admin".into()),
+        secret: password,
+    };
+    assert!(!format!("{draft:?}").contains("nsn-canary"));
+    assert_eq!(
+        format!("{:?}", SecretChange::KeyFile("/home/a/id".into())),
+        "SecretChange::KeyFile"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_saves_and_deletes_profiles() {
+    let backend = FakeBackend::new();
+    let saved = backend
+        .credentials()
+        .save_profile(CredentialDraft {
+            id: "new".into(),
+            name: "Edge".into(),
+            kind: CredentialKind::Agent,
+            username: None,
+            secret: SecretChange::Keep,
+        })
+        .await
+        .unwrap();
+    assert_eq!((saved.id.as_str(), saved.name.as_str()), ("new", "Edge"));
+    assert!(
+        backend
+            .credentials()
+            .delete_profile("credential")
+            .await
+            .unwrap()
+    );
+    assert!(!backend.credentials().delete_profile("other").await.unwrap());
 }

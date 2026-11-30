@@ -167,6 +167,8 @@ Tests:
 
 Tests: CRUD through the UI against a fake backend; tree accessibility; Quick connect validation; the visual check with seeded sessions.
 
+Decisions are in `docs/06` §10 (**M1-T6 sessions**) and `docs/01` §3 (**M1-T6 decisions**): an empty catalogue draws no sidebar; Quick connect is `⌘⇧K` / `Ctrl+Shift+K` because `⌘K` is the command palette; a saved session has no user of its own; `CredentialSource` gained `save_profile` and `delete_profile`.
+
 ## M1-T7. Logs, canary and clipboard history
 
 - **Logging:** `tracing` to a rotating file in the data directory's `logs/`, at `info`. A `LogField` newtype makes a field name matching `password|secret|token|key|passphrase|cookie|authorization` a compile error (`docs/03` §3). Spans carry ids only.
