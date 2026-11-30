@@ -1,0 +1,215 @@
+//! The authentication chain.
+
+use std::sync::Arc;
+
+use nsn_backend::SecretPromptKind;
+use nsn_core::{HostKeyEndpoint, Secret};
+use russh::client::{Handle, KeyboardInteractiveAuthResponse};
+use russh::keys::agent::AgentIdentity;
+use russh::keys::{Error as KeyError, PrivateKey, PrivateKeyWithHashAlg, decode_secret_key};
+use tracing::{info, warn};
+
+use crate::agent;
+use crate::config::{AgentLocation, AuthMethod};
+use crate::error::SshError;
+use crate::handler::Handler;
+use crate::hooks::SecretSource;
+
+/// Upper bound on keyboard-interactive rounds, so a hostile server cannot loop forever.
+const MAX_KEYBOARD_ROUNDS: usize = 16;
+
+/// Outcome of one method: it either authenticated, was rejected, or aborts the chain.
+enum Step {
+    Accepted,
+    Rejected,
+}
+
+pub(crate) struct Chain<'a> {
+    pub(crate) handle: &'a mut Handle<Handler>,
+    pub(crate) endpoint: &'a HostKeyEndpoint,
+    pub(crate) username: &'a str,
+    pub(crate) secrets: &'a dyn SecretSource,
+}
+
+impl Chain<'_> {
+    fn target(&self) -> String {
+        self.endpoint.to_string()
+    }
+
+    fn cancelled(&self) -> SshError {
+        SshError::AuthCancelled {
+            target: self.target(),
+        }
+    }
+
+    fn closed(&self) -> SshError {
+        SshError::Protocol {
+            target: self.target(),
+        }
+    }
+
+    /// Try each method in order. Succeeds on the first accepted one.
+    pub(crate) async fn run(mut self, methods: Vec<AuthMethod>) -> Result<(), SshError> {
+        for method in methods {
+            let (name, step) = match method {
+                AuthMethod::Password => ("password", self.password().await?),
+                AuthMethod::PrivateKey { key } => ("private-key", self.private_key(&key).await?),
+                AuthMethod::KeyboardInteractive => {
+                    ("keyboard-interactive", self.keyboard_interactive().await?)
+                }
+                AuthMethod::Agent(location) => ("agent", self.agent(&location).await?),
+            };
+            match step {
+                Step::Accepted => {
+                    info!(method = name, endpoint = %self.endpoint, "authentication accepted");
+                    return Ok(());
+                }
+                Step::Rejected => {
+                    info!(method = name, endpoint = %self.endpoint, "authentication method rejected");
+                }
+            }
+        }
+        Err(SshError::AuthRejected {
+            target: self.target(),
+        })
+    }
+
+    async fn password(&mut self) -> Result<Step, SshError> {
+        let message = format!("Password for {}@{}", self.username, self.endpoint);
+        let password = self
+            .secrets
+            .secret(SecretPromptKind::Password, &message)
+            .await
+            .ok_or_else(|| self.cancelled())?;
+        let result = self
+            .handle
+            .authenticate_password(self.username, password.expose_secret().as_str())
+            .await
+            .map_err(|_| self.closed())?;
+        Ok(step(result.success()))
+    }
+
+    async fn private_key(&mut self, bytes: &Secret<Vec<u8>>) -> Result<Step, SshError> {
+        let Ok(text) = std::str::from_utf8(bytes.expose_secret()) else {
+            warn!(endpoint = %self.endpoint, "private key is not valid text");
+            return Ok(Step::Rejected);
+        };
+        let key = match decode_secret_key(text, None) {
+            Ok(key) => key,
+            Err(KeyError::KeyIsEncrypted) => {
+                let message = format!("Passphrase for the private key of {}", self.endpoint);
+                let passphrase = self
+                    .secrets
+                    .secret(SecretPromptKind::Passphrase, &message)
+                    .await
+                    .ok_or_else(|| self.cancelled())?;
+                let Ok(key) = decode_secret_key(text, Some(passphrase.expose_secret().as_str()))
+                else {
+                    warn!(endpoint = %self.endpoint, "private key could not be decrypted");
+                    return Ok(Step::Rejected);
+                };
+                key
+            }
+            Err(_) => {
+                warn!(endpoint = %self.endpoint, "private key could not be read");
+                return Ok(Step::Rejected);
+            }
+        };
+        let hash = self.rsa_hash(&key).await?;
+        let result = self
+            .handle
+            .authenticate_publickey(
+                self.username,
+                PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+            )
+            .await
+            .map_err(|_| self.closed())?;
+        Ok(step(result.success()))
+    }
+
+    async fn rsa_hash(&self, key: &PrivateKey) -> Result<Option<russh::keys::HashAlg>, SshError> {
+        if !key.algorithm().is_rsa() {
+            return Ok(None);
+        }
+        Ok(self
+            .handle
+            .best_supported_rsa_hash()
+            .await
+            .map_err(|_| self.closed())?
+            .flatten())
+    }
+
+    async fn keyboard_interactive(&mut self) -> Result<Step, SshError> {
+        let mut response = self
+            .handle
+            .authenticate_keyboard_interactive_start(self.username, None)
+            .await
+            .map_err(|_| self.closed())?;
+        for _ in 0..MAX_KEYBOARD_ROUNDS {
+            match response {
+                KeyboardInteractiveAuthResponse::Success => return Ok(Step::Accepted),
+                KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(Step::Rejected),
+                KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                    let mut answers = Vec::with_capacity(prompts.len());
+                    for prompt in &prompts {
+                        let secret = self
+                            .secrets
+                            .secret(SecretPromptKind::KeyboardInteractive, &prompt.prompt)
+                            .await
+                            .ok_or_else(|| self.cancelled())?;
+                        answers.push(secret.expose_secret().clone());
+                    }
+                    response = self
+                        .handle
+                        .authenticate_keyboard_interactive_respond(answers)
+                        .await
+                        .map_err(|_| self.closed())?;
+                }
+            }
+        }
+        Ok(Step::Rejected)
+    }
+
+    async fn agent(&mut self, location: &AgentLocation) -> Result<Step, SshError> {
+        let Ok(mut agent) = agent::connect(location).await else {
+            warn!(endpoint = %self.endpoint, "no SSH agent is reachable");
+            return Ok(Step::Rejected);
+        };
+        let Ok(identities) = agent.request_identities().await else {
+            warn!(endpoint = %self.endpoint, "the SSH agent did not list identities");
+            return Ok(Step::Rejected);
+        };
+        for identity in identities {
+            let AgentIdentity::PublicKey { key, .. } = identity else {
+                continue;
+            };
+            let hash = if key.algorithm().is_rsa() {
+                self.handle
+                    .best_supported_rsa_hash()
+                    .await
+                    .map_err(|_| self.closed())?
+                    .flatten()
+            } else {
+                None
+            };
+            match self
+                .handle
+                .authenticate_publickey_with(self.username, key, hash, &mut agent)
+                .await
+            {
+                Ok(result) if result.success() => return Ok(Step::Accepted),
+                Ok(_) => {}
+                Err(_) => warn!(endpoint = %self.endpoint, "the SSH agent could not sign"),
+            }
+        }
+        Ok(Step::Rejected)
+    }
+}
+
+fn step(accepted: bool) -> Step {
+    if accepted {
+        Step::Accepted
+    } else {
+        Step::Rejected
+    }
+}

@@ -52,10 +52,12 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0c
 getrandom = "0.4"
 hkdf = "0.13"
 keyring-core = "1"
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
 secrecy = "0.10"
 serde = "1"
 sha2 = "0.11"
 thiserror = "2"
+tracing = "0.1"
 tokio = { version = "1", default-features = false }
 windows-native-keyring-store = "1"
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }

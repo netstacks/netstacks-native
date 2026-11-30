@@ -1,3 +1,30 @@
-//! SSH client sessions, authentication, forwarding, and SFTP.
+//! SSH client core: connect, host-key decision, authentication chain and a PTY shell.
+//!
+//! The crate is a thin, typed layer over `russh`. It owns the policy that the
+//! architecture documents require and nothing else:
+//!
+//! - modern algorithm defaults, with a per-session legacy switch that is logged;
+//! - host-key verification through a caller-supplied hook, bounded by
+//!   [`nsn_backend::HOST_KEY_PROMPT_TIMEOUT`];
+//! - an ordered authentication chain whose interactive secrets come from an
+//!   async callback and are never stored, formatted or logged;
+//! - a PTY shell exposed as a byte stream with resize and a typed close reason.
+//!
+//! Jump chains, forwards, SFTP and agent forwarding are later milestones.
 
 #![forbid(unsafe_code)]
+
+mod agent;
+mod auth;
+mod client;
+mod config;
+mod error;
+mod handler;
+mod hooks;
+mod shell;
+
+pub use client::{SshConnection, connect};
+pub use config::{AgentLocation, AuthMethod, ConnectConfig, Keepalive, PtyRequest};
+pub use error::SshError;
+pub use hooks::{HostKeyHook, SecretSource};
+pub use shell::{ShellEvent, ShellSession};
