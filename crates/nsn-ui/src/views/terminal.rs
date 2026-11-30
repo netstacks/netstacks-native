@@ -5,6 +5,7 @@ use std::ops::DerefMut;
 use std::panic::Location;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Element, ElementId, EntityId, EventEmitter,
@@ -18,14 +19,16 @@ use nsn_term::input::{
     self as term_input, MouseButton as ReportButton, MouseModifiers, MousePoint, MouseWheel,
 };
 use nsn_term::{
-    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, FairMutex, PatternError, RenderRun,
-    Scroll as TerminalScroll, SearchOptions, SearchStatus, SelectionSide, TermMode, TerminalModel,
-    TerminalSize, TerminalSnapshot as ModelSnapshot, TerminalTheme,
+    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, FairMutex, Link, PatternError,
+    RenderRun, Scroll as TerminalScroll, SearchOptions, SearchStatus, SelectionSide, TermMode,
+    TerminalModel, TerminalSize, TerminalSnapshot as ModelSnapshot, TerminalTheme,
     UnderlineStyle as TerminalUnderlineStyle,
 };
 
+use crate::terminal_settings::{Bell, RightClick, TerminalSettings};
 use crate::tokens::Theme;
 use crate::views::resolve_font_family;
+use crate::widgets::Tooltip;
 
 #[derive(Clone, Copy, Debug)]
 struct TerminalGeometry {
@@ -102,7 +105,34 @@ pub enum TerminalViewEvent {
     },
     /// Encoded keyboard or mouse-report input for the session's PTY.
     Input(Vec<u8>),
+    /// The pointer asked for the context menu: a right-click that the device
+    /// did not take, at `position` (window coordinates), over `link` if there is one.
+    ContextMenu {
+        /// Where the menu opens.
+        position: Point<Pixels>,
+        /// The link under the pointer.
+        link: Option<Link>,
+    },
+    /// A click asked to paste the clipboard: a middle-click, or a right-click
+    /// when the setting says so. The paste still goes through paste review.
+    PasteRequested,
+    /// The selection was copied because the mouse button was released
+    /// (copy-on-select).
+    Copied(String),
+    /// Whether the terminal has a selection changed.
+    SelectionChanged,
 }
+
+/// The key context of the terminal, for the chords that only it takes.
+pub const TERMINAL_CONTEXT: &str = "Terminal";
+
+/// The smallest and largest terminal font size zoom reaches, in logical pixels.
+const MIN_FONT_PX: f32 = 8.;
+const MAX_FONT_PX: f32 = 32.;
+/// How long the cursor stays on and off while it blinks.
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+/// How long the visual bell flashes.
+const BELL_FLASH: Duration = Duration::from_millis(120);
 
 /// Wheel reports sent for one scroll event, so a fast flick cannot flood the device.
 const MAX_WHEEL_REPORTS: u32 = 5;
@@ -147,9 +177,43 @@ pub struct TerminalView {
     focus: FocusHandle,
     geometry: Rc<RefCell<TerminalGeometry>>,
     scroll: ScrollAccumulator,
-    selecting: bool,
+    selection: SelectionState,
     last_reported_cell: Option<(usize, usize)>,
     ligatures: bool,
+    settings: TerminalSettings,
+    /// Whole pixels added to the theme's font size by zooming this terminal.
+    zoom: i16,
+    zoom_scroll: ScrollAccumulator,
+    /// The view as last painted, for what is under the pointer.
+    snapshot: Option<Rc<ModelSnapshot>>,
+    hover: Option<Link>,
+    /// The open-link modifier was down at the last pointer move.
+    open_modifier: bool,
+    blink: Blink,
+    bell: BellFlash,
+}
+
+/// The pointer's selection: being dragged now, and whether one exists.
+#[derive(Clone, Copy, Debug, Default)]
+struct SelectionState {
+    dragging: bool,
+    present: bool,
+}
+
+/// The cursor's blink: its phase, whether the last paint wanted it to blink
+/// and whether the timer that flips it is running.
+#[derive(Clone, Copy, Debug)]
+struct Blink {
+    on: bool,
+    wanted: bool,
+    running: bool,
+}
+
+/// The visual bell: which ring is current and whether the flash shows.
+#[derive(Clone, Copy, Debug, Default)]
+struct BellFlash {
+    generation: u64,
+    flashing: bool,
 }
 
 impl TerminalView {
@@ -178,10 +242,224 @@ impl TerminalView {
             focus: cx.focus_handle(),
             geometry: Rc::new(RefCell::new(TerminalGeometry::default())),
             scroll: ScrollAccumulator::default(),
-            selecting: false,
+            selection: SelectionState::default(),
             last_reported_cell: None,
             ligatures: false,
+            settings: TerminalSettings::default(),
+            zoom: 0,
+            zoom_scroll: ScrollAccumulator::default(),
+            snapshot: None,
+            hover: None,
+            open_modifier: false,
+            blink: Blink {
+                on: true,
+                wanted: false,
+                running: false,
+            },
+            bell: BellFlash::default(),
         }
+    }
+
+    /// Apply the terminal-area settings: what the mouse does, the cursor and
+    /// the bell. They take effect at once and apply to what is on screen.
+    pub fn set_settings(&mut self, settings: TerminalSettings, cx: &mut Context<Self>) {
+        if self.settings != settings {
+            self.settings = settings;
+            self.apply_cursor_default();
+            cx.notify();
+        }
+    }
+
+    /// The settings in effect.
+    #[must_use]
+    pub const fn settings(&self) -> TerminalSettings {
+        self.settings
+    }
+
+    fn apply_cursor_default(&self) {
+        self.lock_model().set_default_cursor(
+            self.settings.cursor_style.shape(),
+            self.settings.cursor_blink,
+        );
+    }
+
+    /// The font size in logical pixels: the theme's, plus this terminal's zoom.
+    #[must_use]
+    pub fn font_size(&self) -> f32 {
+        (f32::from(self.theme.typography.body) + f32::from(self.zoom))
+            .clamp(MIN_FONT_PX, MAX_FONT_PX)
+    }
+
+    /// Whether zooming in by one step would change the font size.
+    #[must_use]
+    pub fn can_zoom_in(&self) -> bool {
+        self.font_size() < MAX_FONT_PX
+    }
+
+    /// Whether zooming out by one step would change the font size.
+    #[must_use]
+    pub fn can_zoom_out(&self) -> bool {
+        self.font_size() > MIN_FONT_PX
+    }
+
+    /// Whether this terminal is zoomed away from the theme's font size.
+    #[must_use]
+    pub const fn is_zoomed(&self) -> bool {
+        self.zoom != 0
+    }
+
+    /// Make the font `steps` pixels larger (smaller when negative), within
+    /// the limits. The grid refits on the next paint and the session's PTY is
+    /// resized with it.
+    pub fn zoom_by(&mut self, steps: i16, cx: &mut Context<Self>) {
+        let body = f32::from(self.theme.typography.body);
+        #[allow(clippy::cast_possible_truncation)]
+        let (lowest, highest) = (
+            (MIN_FONT_PX - body).ceil() as i16,
+            (MAX_FONT_PX - body).floor() as i16,
+        );
+        let zoom = self.zoom.saturating_add(steps).clamp(lowest, highest);
+        if zoom != self.zoom {
+            self.zoom = zoom;
+            cx.notify();
+        }
+    }
+
+    /// Go back to the theme's font size.
+    pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
+        if self.zoom != 0 {
+            self.zoom = 0;
+            cx.notify();
+        }
+    }
+
+    /// The link under the pointer, which is underlined and named in a tooltip.
+    #[must_use]
+    pub const fn hovered_link(&self) -> Option<&Link> {
+        self.hover.as_ref()
+    }
+
+    /// Whether the cursor is in the on phase of its blink, or does not blink.
+    #[must_use]
+    pub const fn cursor_is_visible(&self) -> bool {
+        !self.blink.wanted || self.blink.on
+    }
+
+    /// Whether the visual bell is flashing.
+    #[must_use]
+    pub const fn bell_is_flashing(&self) -> bool {
+        self.bell.flashing
+    }
+
+    /// The device rang the bell: flash the terminal once, unless the bell is off.
+    pub fn ring_bell(&mut self, cx: &mut Context<Self>) {
+        if self.settings.bell != Bell::Visual {
+            return;
+        }
+        self.bell.generation = self.bell.generation.wrapping_add(1);
+        let generation = self.bell.generation;
+        self.bell.flashing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BELL_FLASH).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.bell.generation == generation {
+                    view.bell.flashing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether anything is selected.
+    #[must_use]
+    pub fn has_selection(&self) -> bool {
+        self.lock_model().has_selection()
+    }
+
+    /// Scroll to the oldest retained line.
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.scroll(TerminalScroll::Top, cx);
+    }
+
+    /// Scroll back to the live screen.
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.scroll(TerminalScroll::Bottom, cx);
+    }
+
+    /// How far the view is scrolled back and how much history there is, in lines.
+    #[must_use]
+    pub fn scrollback(&self) -> (usize, usize) {
+        let model = self.lock_model();
+        (model.display_offset(), model.history_lines())
+    }
+
+    /// Forget the scrollback and keep the screen.
+    pub fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
+        self.lock_model().clear_scrollback();
+        self.after_local_change(cx);
+    }
+
+    /// Reset the terminal's modes and clear its screen and scrollback. Only
+    /// the local model changes; nothing is sent to the device.
+    pub fn reset_terminal(&mut self, cx: &mut Context<Self>) {
+        self.lock_model().reset();
+        self.after_local_change(cx);
+    }
+
+    /// Repaint the whole terminal.
+    pub fn redraw(&mut self, cx: &mut Context<Self>) {
+        self.lock_model().redraw();
+        self.after_local_change(cx);
+    }
+
+    fn after_local_change(&mut self, cx: &mut Context<Self>) {
+        self.hover = None;
+        let mut model = self.lock_model();
+        let _ = model.take_damage();
+        drop(model);
+        self.sync_selection(cx);
+        cx.notify();
+    }
+
+    /// Tell the shell when the selection appears or disappears, so Copy's
+    /// enabled state follows it.
+    fn sync_selection(&mut self, cx: &mut Context<Self>) {
+        let has = self.has_selection();
+        if has != self.selection.present {
+            self.selection.present = has;
+            cx.emit(TerminalViewEvent::SelectionChanged);
+        }
+    }
+
+    /// Start or stop the cursor's blink timer to match what the last paint wanted.
+    fn follow_blink(&mut self, cx: &mut Context<Self>) {
+        if !self.blink.wanted || self.blink.running {
+            return;
+        }
+        self.blink.running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK_INTERVAL).await;
+                let more = this.update(cx, TerminalView::blink_tick);
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn blink_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.blink.wanted {
+            self.blink.on = !self.blink.on;
+        } else {
+            self.blink.on = true;
+            self.blink.running = false;
+        }
+        cx.notify();
+        self.blink.wanted
     }
 
     /// Return the shared model for integration with a session feed task.
@@ -196,6 +474,7 @@ impl TerminalView {
     /// which emits a resize event like any other size change.
     pub fn attach_model(&mut self, model: Arc<FairMutex<TerminalModel>>, cx: &mut Context<Self>) {
         self.model = model;
+        self.apply_cursor_default();
         {
             let mut geometry = self.geometry.borrow_mut();
             geometry.pending_size = geometry.fitted_size;
@@ -290,7 +569,7 @@ impl TerminalView {
     /// Select the scrollback and the screen, for Select All.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.lock_model().select_all();
-        self.selecting = false;
+        self.selection.dragging = false;
         cx.notify();
     }
 
@@ -403,6 +682,7 @@ impl TerminalView {
         }
         let mode = self.lock_model().mode();
         if let Some(bytes) = terminal_key_bytes(&event.keystroke, mode) {
+            self.blink.on = true;
             self.lock_model().scroll_to_bottom();
             cx.stop_propagation();
             cx.emit(TerminalViewEvent::Input(bytes));
@@ -412,6 +692,20 @@ impl TerminalView {
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let line_height = self.geometry.borrow().line_height;
         let delta = event.delta.pixel_delta(line_height).y;
+        // ⌘ or Ctrl with the wheel zooms this terminal, one pixel a notch,
+        // whatever the device asked for.
+        if event.modifiers.secondary(cx) {
+            let notches = self.zoom_scroll.push(delta, line_height);
+            let steps = i16::try_from(notches.signum()).unwrap_or(0);
+            if steps != 0 {
+                self.zoom_by(
+                    steps * i16::try_from(notches.unsigned_abs().min(8)).unwrap_or(1),
+                    cx,
+                );
+            }
+            cx.stop_propagation();
+            return;
+        }
         let lines = self.scroll.push(delta, line_height);
         if lines == 0 {
             return;
@@ -447,18 +741,18 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        let Some((column, line, side)) = self.grid_point(event.position) else {
-            return;
-        };
+        let cell = self.grid_point(event.position);
         let mode = self.lock_model().mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
-            if let Some(report) = button_report(
-                mode,
-                MousePoint { column, line },
-                event.button,
-                true,
-                event.modifiers,
-            ) {
+            if let Some((column, line, _)) = cell
+                && let Some(report) = button_report(
+                    mode,
+                    MousePoint { column, line },
+                    event.button,
+                    true,
+                    event.modifiers,
+                )
+            {
                 self.last_reported_cell = Some((column, line));
                 cx.emit(TerminalViewEvent::Input(report));
                 // The device asked for the mouse, so the click is its: no
@@ -467,24 +761,69 @@ impl TerminalView {
             }
             return;
         }
-        if event.button != MouseButton::Left {
-            return;
+        match event.button {
+            MouseButton::Right => {
+                cx.stop_propagation();
+                if self.settings.right_click == RightClick::Paste && !event.modifiers.shift {
+                    cx.emit(TerminalViewEvent::PasteRequested);
+                } else {
+                    let link = cell.and_then(|(column, line, _)| self.link_at(line, column));
+                    cx.emit(TerminalViewEvent::ContextMenu {
+                        position: event.position,
+                        link,
+                    });
+                }
+            }
+            MouseButton::Middle => {
+                if self.settings.middle_click_paste {
+                    cx.stop_propagation();
+                    cx.emit(TerminalViewEvent::PasteRequested);
+                }
+            }
+            MouseButton::Left => {
+                let Some((column, line, side)) = cell else {
+                    return;
+                };
+                // ⌘-click or Ctrl-click follows a link; a plain click only selects.
+                if event.modifiers.secondary(cx)
+                    && let Some(link) = self.link_at(line, column)
+                    && nsn_term::is_openable(&link.url)
+                {
+                    cx.open_url(&link.url);
+                    return;
+                }
+                let mut model = self.lock_model();
+                if event.modifiers.alt {
+                    model.select_block(column, line, side);
+                } else {
+                    model.select_click(
+                        column,
+                        line,
+                        u8::try_from(event.click_count.min(3)).unwrap_or(3),
+                        side,
+                    );
+                }
+                drop(model);
+                self.selection.dragging = true;
+                self.sync_selection(cx);
+                cx.notify();
+            }
+            MouseButton::Navigate(_) => {}
         }
-        let mut model = self.lock_model();
-        model.select_click(
-            column,
-            line,
-            u8::try_from(event.click_count.min(3)).unwrap_or(3),
-            side,
-        );
-        drop(model);
-        self.selecting = true;
-        cx.notify();
+    }
+
+    /// The link at a visible cell of the last painted view.
+    fn link_at(&self, line: usize, column: usize) -> Option<Link> {
+        self.snapshot.as_ref()?.link_at(line, column)
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let mode = self.lock_model().mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+            // The device has the mouse, so nothing is a link to open.
+            if self.hover.take().is_some() {
+                cx.notify();
+            }
             if let Some((column, line, _)) = self.grid_point(event.position)
                 && self.last_reported_cell != Some((column, line))
                 && let Some(report) = term_input::mouse_motion_report(
@@ -499,14 +838,33 @@ impl TerminalView {
             }
             return;
         }
-        if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
+        self.follow_pointer(event, cx);
+        if !self.selection.dragging || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
         let Some((column, line, side)) = self.grid_point(event.position) else {
             return;
         };
         self.lock_model().select_drag(column, line, side);
+        self.sync_selection(cx);
         cx.notify();
+    }
+
+    /// Track what is under the pointer: the link to underline and name, and
+    /// whether the open-link modifier is down.
+    fn follow_pointer(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let link = if self.selection.dragging {
+            None
+        } else {
+            self.grid_point(event.position)
+                .and_then(|(column, line, _)| self.link_at(line, column))
+        };
+        let modifier = event.modifiers.secondary(cx);
+        if link != self.hover || modifier != self.open_modifier {
+            self.hover = link;
+            self.open_modifier = modifier;
+            cx.notify();
+        }
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
@@ -526,8 +884,15 @@ impl TerminalView {
             }
             return;
         }
-        if self.selecting {
-            self.selecting = false;
+        if self.selection.dragging {
+            self.selection.dragging = false;
+            if self.settings.copy_on_select
+                && event.button == MouseButton::Left
+                && let Some(text) = self.copy_selection()
+            {
+                cx.emit(TerminalViewEvent::Copied(text));
+            }
+            self.sync_selection(cx);
             cx.notify();
         }
     }
@@ -550,17 +915,31 @@ impl Render for TerminalView {
         self.flush_pending_resize(cx);
         let (snapshot, terminal_theme) = {
             let mut model = self.lock_model();
-            (model.snapshot(), model.theme().clone())
+            (Rc::new(model.snapshot()), model.theme().clone())
         };
+        self.snapshot = Some(Rc::clone(&snapshot));
         let accessibility = TerminalAccessibility::from_snapshot(&snapshot);
         let font_family = self.resolved_font_family.clone();
         let focused = self.cursor_is_filled(window);
-        let font_size = px(f32::from(self.theme.typography.body));
+        let font_size = px(self.font_size());
         let line_height = font_size * 1.4;
         let geometry = self.geometry.clone();
+        // The cursor blinks only while it is the one that shows where typing
+        // goes; a hollow cursor stays put.
+        self.blink.wanted = focused && snapshot.cursor.is_some_and(|cursor| cursor.blinking);
+        self.follow_blink(cx);
+        let cursor_visible = self.cursor_is_visible();
+        let theme = self.theme;
+        let pad_x = px(f32::from(theme.layout.terminal_pad_x));
+        let pad_y = px(f32::from(theme.layout.terminal_pad_y));
+        let cell = {
+            let geometry = self.geometry.borrow();
+            (geometry.cell_width, geometry.line_height)
+        };
 
-        div()
+        let root = div()
             .id("terminal")
+            .key_context(TERMINAL_CONTEXT)
             .role(accessibility.role)
             .aria_label(accessibility.label)
             .aria_description(accessibility.description)
@@ -575,6 +954,11 @@ impl Render for TerminalView {
             )
             .on_mouse_down(MouseButton::Right, cx.listener(TerminalView::on_mouse_down))
             .on_mouse_move(cx.listener(|this, event, _window, cx| this.on_mouse_move(event, cx)))
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if !hovered && this.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event, _window, cx| this.on_mouse_up(event, cx)),
@@ -594,19 +978,68 @@ impl Render for TerminalView {
             // seems to float in it. Focus shows as the filled cursor, not a ring
             // (docs/06 §4).
             .bg(gpui_terminal_color(terminal_theme.background))
-            .px(px(f32::from(self.theme.layout.terminal_pad_x)))
-            .py(px(f32::from(self.theme.layout.terminal_pad_y)))
+            .px(pad_x)
+            .py(pad_y)
             .child(TerminalElement {
                 snapshot,
-                theme: terminal_theme,
+                theme: terminal_theme.clone(),
                 font_family,
                 focused,
+                cursor_visible,
+                hover: self.hover.clone(),
                 entity_id: cx.entity_id(),
                 font_size,
                 line_height,
                 ligatures: self.ligatures,
                 geometry,
-            })
+            });
+        root.children(self.link_overlay(pad_x, pad_y, cell, theme))
+            .children(self.bell_overlay(terminal_theme.foreground))
+    }
+}
+
+impl TerminalView {
+    /// The link's cells, carrying a tooltip with the URL so it is read before
+    /// it is opened (`docs/03` §7).
+    fn link_overlay(
+        &self,
+        pad_x: Pixels,
+        pad_y: Pixels,
+        cell: (Pixels, Pixels),
+        theme: Theme,
+    ) -> Option<impl IntoElement + use<>> {
+        let link = self.hover.as_ref()?;
+        let url = SharedString::from(link.url.clone());
+        Some(
+            div()
+                .id("terminal-link")
+                .debug_selector(|| "terminal-link".to_owned())
+                .absolute()
+                .left(pad_x + cell.0 * link.start)
+                .top(pad_y + cell.1 * link.line)
+                .w(cell.0 * (link.end + 1 - link.start))
+                .h(cell.1)
+                .when(self.open_modifier, gpui::Styled::cursor_pointer)
+                .tooltip(move |_window, cx| Tooltip::view(url.clone(), theme, cx)),
+        )
+    }
+
+    /// The flash of the visual bell: the terminal's own foreground, faint.
+    fn bell_overlay(&self, foreground: nsn_term::Rgb) -> Option<impl IntoElement + use<>> {
+        if !self.bell.flashing {
+            return None;
+        }
+        let mut flash = gpui_terminal_color(foreground);
+        flash.a = 0.25;
+        Some(
+            div()
+                .debug_selector(|| "terminal-bell".to_owned())
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .bg(flash),
+        )
     }
 }
 
@@ -920,10 +1353,12 @@ fn gpui_terminal_color(color: nsn_term::Rgb) -> Hsla {
 }
 
 struct TerminalElement {
-    snapshot: ModelSnapshot,
+    snapshot: Rc<ModelSnapshot>,
     theme: TerminalTheme,
     font_family: SharedString,
     focused: bool,
+    cursor_visible: bool,
+    hover: Option<Link>,
     entity_id: EntityId,
     font_size: Pixels,
     line_height: Pixels,
@@ -940,6 +1375,7 @@ struct TerminalPaintState {
     backgrounds: Vec<(Bounds<Pixels>, Hsla)>,
     text: Vec<PaintedRun>,
     cursor: Option<(Bounds<Pixels>, Hsla, TerminalCursorShape)>,
+    link_underline: Option<(Bounds<Pixels>, Hsla)>,
 }
 
 impl Element for TerminalElement {
@@ -1048,7 +1484,7 @@ impl Element for TerminalElement {
         let cursor = self
             .snapshot
             .cursor
-            .filter(|cursor| cursor.shape != TerminalCursorShape::Hidden)
+            .filter(|cursor| cursor.shape != TerminalCursorShape::Hidden && self.cursor_visible)
             .map(|cursor| {
                 (
                     cursor_bounds(
@@ -1062,10 +1498,23 @@ impl Element for TerminalElement {
                     focused_cursor_shape(cursor.shape, self.focused),
                 )
             });
+        let link_underline = self.hover.as_ref().map(|link| {
+            (
+                Bounds::new(
+                    point(
+                        bounds.origin.x + cell_width * link.start,
+                        bounds.origin.y + self.line_height * (link.line + 1) - px(2.),
+                    ),
+                    size(cell_width * (link.end + 1 - link.start), px(1.)),
+                ),
+                gpui_terminal_color(self.theme.foreground),
+            )
+        });
         TerminalPaintState {
             backgrounds,
             text,
             cursor,
+            link_underline,
         }
     }
 
@@ -1093,6 +1542,9 @@ impl Element for TerminalElement {
                     window,
                     cx,
                 );
+            }
+            if let Some((underline, color)) = prepaint.link_underline {
+                window.paint_quad(fill(underline, color));
             }
             if let Some((cursor_bounds, color, shape)) = prepaint.cursor {
                 paint_cursor(cursor_bounds, color, shape, window);

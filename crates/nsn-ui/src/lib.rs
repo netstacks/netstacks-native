@@ -12,8 +12,10 @@ pub mod layout;
 pub mod layout_source;
 pub mod panes;
 pub mod sessions_source;
+pub mod settings_source;
 pub mod shell;
 pub mod skin;
+pub mod terminal_settings;
 mod titles;
 pub mod tokens;
 pub mod vault_source;
@@ -31,6 +33,7 @@ use host_key_source::{BackendHostKeySource, HostKeySource};
 use layout_source::{BackendLayoutSource, LayoutSource};
 use nsn_backend::AppCore;
 use sessions_source::{BackendSessionsSource, SessionsSource};
+use settings_source::{BackendSettingsSource, SettingsSource};
 use skin::{ActionSet, install_chrome, window_options};
 use tokens::{Skin, Theme, tokens};
 use vault_source::{BackendVaultSource, VaultSource};
@@ -63,6 +66,9 @@ pub fn run(core: &AppCore) {
     // Windows and tabs are restored only when the backend keeps a layout.
     let layouts =
         BackendLayoutSource::local(core).map(|layouts| Rc::new(layouts) as Rc<dyn LayoutSource>);
+    // The terminal settings have their defaults when the backend keeps none.
+    let settings = BackendSettingsSource::local(core)
+        .map(|settings| Rc::new(settings) as Rc<dyn SettingsSource>);
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -96,6 +102,7 @@ pub fn run(core: &AppCore) {
                     sessions,
                     host_keys,
                     layouts,
+                    settings,
                 },
                 window_options,
             );

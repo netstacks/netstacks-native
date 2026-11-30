@@ -16,6 +16,7 @@ getrandom.workspace = true
 gpui_platform.workspace = true
 nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }
+nsn-log = { path = "../nsn-log" }
 nsn-term = { path = "../nsn-term" }
 russh.workspace = true
 serde = { workspace = true, features = ["derive"] }

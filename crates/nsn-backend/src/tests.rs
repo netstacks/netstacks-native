@@ -803,3 +803,8 @@ fn session_stats_count_bytes_and_keep_what_was_negotiated() {
 fn a_backend_keeps_no_layout_unless_it_says_so() {
     assert!(FakeBackend::new().layouts().is_none());
 }
+
+#[test]
+fn a_backend_keeps_no_settings_unless_it_says_so() {
+    assert!(FakeBackend::new().settings().is_none());
+}

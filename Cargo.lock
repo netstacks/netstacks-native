@@ -3937,6 +3937,7 @@ dependencies = [
  "gpui_platform",
  "nsn-backend",
  "nsn-core",
+ "nsn-log",
  "nsn-term",
  "russh",
  "serde",

@@ -173,6 +173,7 @@ fn relay(event: SessionEvent, tab: &TabEventSender) -> bool {
         SessionEvent::Title(Some(title)) => tab.send(TabEvent::Title(title)),
         SessionEvent::Title(None) => tab.send(TabEvent::ResetTitle),
         SessionEvent::WorkingDirectory(url) => tab.send(TabEvent::WorkingDirectory(url)),
+        SessionEvent::Bell => tab.send(TabEvent::Bell),
         SessionEvent::Clipboard(text) => tab.send(TabEvent::Clipboard(text)),
         SessionEvent::Closed(reason) => tab.send(TabEvent::Closed(close_text(&reason))),
         // The shell shows the modal and answers on the prompt's own channel.

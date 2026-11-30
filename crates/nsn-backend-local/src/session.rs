@@ -110,11 +110,11 @@ impl SessionTask {
                         self.publish(SessionEvent::Clipboard(text));
                     }
                 }
+                TerminalEvent::Bell => self.publish(SessionEvent::Bell),
                 TerminalEvent::ChildExit(_) | TerminalEvent::Exit => feed.exit = true,
                 TerminalEvent::ClipboardStore(_, _)
                 | TerminalEvent::MouseCursorDirty
                 | TerminalEvent::CursorBlinkingChange
-                | TerminalEvent::Bell
                 | TerminalEvent::Wakeup
                 | TerminalEvent::ClipboardLoad(_, _) => {}
             }

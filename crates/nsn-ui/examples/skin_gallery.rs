@@ -12,7 +12,9 @@
 //! `delete`, `popover` (Session details), `host-key-popover`, `menu`,
 //! `vault-create` (the Create Vault modal, on a window with no vault yet),
 //! `context-menu` (the global Edit menu over the terminal, with a disabled item,
-//! shortcuts, a check item and an open submenu).
+//! shortcuts, a check item and an open submenu), `terminal-menu` (the terminal's
+//! own right-click menu with a selection) and `terminal-menu-link` (the same
+//! over a link).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -31,6 +33,7 @@ use nsn_core::{
     CredentialKind, CredentialProfile, Folder, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource, Osc52Policy, PresentedHostKey, SavedSession, Secret, SessionProtocol,
 };
+use nsn_term::SelectionSide;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::sessions_source::{
     CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceReply,
@@ -42,6 +45,7 @@ use nsn_ui::skin::actions::ToggleSidebar;
 use nsn_ui::skin::{ActionSet, ChromeAction, context_items, install_chrome, window_options};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
+use nsn_ui::views::TerminalViewEvent;
 use nsn_ui::widgets::{Assets, ContextMenuItem, MenuPlacement};
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
@@ -98,6 +102,8 @@ enum Scene {
     Menu,
     VaultCreate,
     ContextMenu,
+    TerminalMenu,
+    TerminalMenuLink,
 }
 
 struct Options {
@@ -133,6 +139,8 @@ fn options() -> Options {
             "menu" => scene = Scene::Menu,
             "vault-create" => scene = Scene::VaultCreate,
             "context-menu" => scene = Scene::ContextMenu,
+            "terminal-menu" => scene = Scene::TerminalMenu,
+            "terminal-menu-link" => scene = Scene::TerminalMenuLink,
             "--light" => light = true,
             "--empty" => empty = true,
             "--size" => {
@@ -442,6 +450,9 @@ fn act(
         Scene::Menu => shell.perform(ChromeAction::OpenMenu, window, cx),
         Scene::VaultCreate => shell.perform(ChromeAction::CreateVault, window, cx),
         Scene::ContextMenu => open_context_menu(skin, shell, window, cx),
+        Scene::TerminalMenu | Scene::TerminalMenuLink => {
+            right_click_terminal(scene == Scene::TerminalMenuLink, shell, window, cx);
+        }
         Scene::None | Scene::HostKeyChanged | Scene::HostKeyNew | Scene::Password => {}
     }
 }
@@ -494,6 +505,45 @@ fn open_context_menu(
     let at = gpui::point(viewport.width * 0.5, viewport.height * 0.4);
     shell.context_menu().update(cx, |menu, cx| {
         menu.open("Terminal", items, MenuPlacement::Pointer(at), window, cx);
+    });
+}
+
+/// Right-click the active terminal as the pointer does: the terminal asks for
+/// its menu, with the link under the pointer when there is one. With
+/// `over_link` the pointer is on a URL the output printed; otherwise a word of
+/// output is selected, so Copy works.
+fn right_click_terminal(
+    over_link: bool,
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    let Some(terminal) = shell.active_terminal(cx) else {
+        return;
+    };
+    terminal.update(cx, |terminal, cx| {
+        terminal.feed(
+            b"\r\nSee https://docs.netstacks.example/guide for the release notes.\r\n",
+            cx,
+        );
+    });
+    let snapshot = terminal.read(cx).model().lock().snapshot();
+    let link = (0..snapshot.lines.len())
+        .find_map(|line| (0..snapshot.columns).find_map(|column| snapshot.link_at(line, column)));
+    if !over_link && let Some(link) = &link {
+        let model = terminal.read(cx).model();
+        let mut model = model.lock();
+        model.select_click(link.start, link.line, 1, SelectionSide::Left);
+        model.select_drag(link.end, link.line, SelectionSide::Right);
+    }
+    let viewport = window.viewport_size();
+    let position = gpui::point(viewport.width * 0.5, viewport.height * 0.4);
+    terminal.update(cx, |terminal, cx| {
+        terminal.notify_damage(cx);
+        cx.emit(TerminalViewEvent::ContextMenu {
+            position,
+            link: link.filter(|_| over_link),
+        });
     });
 }
 

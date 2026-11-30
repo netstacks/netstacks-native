@@ -5,6 +5,7 @@
 pub mod generator;
 pub mod highlight;
 pub mod input;
+pub mod links;
 pub mod local_shell;
 pub mod model;
 mod osc7;
@@ -18,6 +19,7 @@ pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 pub use generator::OutputGenerator;
 pub use highlight::{HighlightRule, HighlightStyle, PatternError};
 pub use input::{PasteHygiene, paste_line_count, paste_needs_review};
+pub use links::{Link, is_openable};
 pub use model::{
     CellStyle, CursorSnapshot, Damage, GridPoint, LineDamage, Osc52Policy, RenderRun, Scroll,
     SearchMatch, SearchOptions, SearchStatus, SelectionSide, SnapshotLine, TerminalModel,

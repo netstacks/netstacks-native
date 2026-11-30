@@ -14,7 +14,7 @@ use alacritty_terminal::term::{
     Config, LineDamageBounds, Osc52, Term, TermDamage, TermMode, point_to_viewport,
     viewport_to_point,
 };
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 
 use crate::highlight::{HighlightRule, HighlightStyle, PatternError};
 use crate::input::encode_paste;
@@ -165,6 +165,8 @@ pub struct CursorSnapshot {
     pub line: usize,
     /// Current cursor shape; [`CursorShape::Hidden`] means not to draw it.
     pub shape: CursorShape,
+    /// Whether the cursor should blink.
+    pub blinking: bool,
 }
 
 /// An owned, bounded snapshot of one viewport.
@@ -562,6 +564,13 @@ impl TerminalModel {
         self.overlay_damage = true;
     }
 
+    /// Start a rectangular selection at the supplied cell edge (Alt-drag).
+    pub fn select_block(&mut self, column: usize, line: usize, side: SelectionSide) {
+        let point = self.viewport_point(column, line);
+        self.term.selection = Some(Selection::new(SelectionType::Block, point, to_side(side)));
+        self.overlay_damage = true;
+    }
+
     /// Extend the active selection through the supplied cell edge.
     pub fn select_drag(&mut self, column: usize, line: usize, side: SelectionSide) {
         self.update_selection(column, line, side);
@@ -591,6 +600,48 @@ impl TerminalModel {
         let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
         selection.update(end, Side::Right);
         self.term.selection = Some(selection);
+        self.overlay_damage = true;
+    }
+
+    /// Whether anything is selected. A click without a drag selects nothing.
+    #[must_use]
+    pub fn has_selection(&self) -> bool {
+        self.term
+            .selection
+            .as_ref()
+            .is_some_and(|selection| !selection.is_empty())
+    }
+
+    /// Mark the whole viewport damaged, so the next frame repaints all of it.
+    pub fn redraw(&mut self) {
+        self.overlay_damage = true;
+    }
+
+    /// Forget the scrollback and keep the screen.
+    pub fn clear_scrollback(&mut self) {
+        self.advance_local(b"\x1b[3J");
+    }
+
+    /// Reset the terminal as `reset` does at a shell: modes, charsets, tab
+    /// stops and the alternate screen go back to their defaults, and the screen
+    /// and the scrollback are cleared. Only this model changes; nothing is sent
+    /// to the device.
+    pub fn reset(&mut self) {
+        self.advance_local(b"\x1bc\x1b[3J");
+    }
+
+    /// Run `bytes` through the parser as a local command, not as device output.
+    fn advance_local(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut self.term, bytes);
+        self.overlay_damage = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The cursor the terminal shows until a program asks for another with
+    /// DECSCUSR: its shape and whether it blinks.
+    pub fn set_default_cursor(&mut self, shape: CursorShape, blinking: bool) {
+        self.config.default_cursor_style = CursorStyle { shape, blinking };
+        self.term.set_options(self.config.clone());
         self.overlay_damage = true;
     }
 
@@ -884,12 +935,14 @@ impl TerminalModel {
             );
         }
 
+        let blinking = self.term.cursor_style().blinking;
         let cursor = point_to_viewport(content.display_offset, content.cursor.point)
             .filter(|point| point.line < self.size.lines)
             .map(|point| CursorSnapshot {
                 column: point.column.0,
                 line: point.line,
                 shape: content.cursor.shape,
+                blinking,
             });
         TerminalSnapshot {
             lines,

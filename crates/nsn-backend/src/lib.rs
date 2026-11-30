@@ -11,6 +11,7 @@ pub mod files;
 pub mod host_keys;
 pub mod layouts;
 pub mod recordings;
+pub mod settings;
 pub mod terminal;
 pub mod topology;
 pub mod vault;
@@ -29,6 +30,7 @@ pub use files::*;
 pub use host_keys::*;
 pub use layouts::*;
 pub use recordings::*;
+pub use settings::*;
 pub use terminal::*;
 pub use topology::*;
 pub use vault::*;
@@ -104,6 +106,13 @@ pub trait Backend: Send + Sync {
     ///
     /// Defaults to absent so a backend that has none says nothing.
     fn layouts(&self) -> Option<&dyn LayoutStore> {
+        None
+    }
+
+    /// The application settings, absent when the backend keeps none.
+    ///
+    /// Defaults to absent so a backend that has none says nothing.
+    fn settings(&self) -> Option<&dyn SettingsStore> {
         None
     }
 

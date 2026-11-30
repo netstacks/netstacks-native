@@ -19,6 +19,7 @@ use crate::host_key_source::HostKeySource;
 use crate::layout::{SavedBounds, SavedLayout};
 use crate::layout_source::LayoutSource;
 use crate::sessions_source::{SessionsSource, SourceReply};
+use crate::settings_source::SettingsSource;
 use crate::shell::{ShellEvent, ShellView, TabSource, WindowSeed, WindowSpawner};
 use crate::skin::ActionSet;
 use crate::tokens::{Skin, Theme};
@@ -44,6 +45,8 @@ pub struct Services {
     pub host_keys: Option<Rc<dyn HostKeySource>>,
     /// The layout of the last run.
     pub layouts: Option<Rc<dyn LayoutSource>>,
+    /// The application settings.
+    pub settings: Option<Rc<dyn SettingsSource>>,
 }
 
 /// The windows of the application and the layout they are saved as.
@@ -201,6 +204,9 @@ impl Workspace {
                 }
                 if let Some(host_keys) = &services.host_keys {
                     shell.set_host_key_source(Rc::clone(host_keys));
+                }
+                if let Some(settings) = &services.settings {
+                    shell.set_settings_source(Rc::clone(settings), window, cx);
                 }
                 shell.set_window_spawner(Rc::clone(&workspace) as Rc<dyn WindowSpawner>);
                 if let Some(seed) = build_seed.borrow_mut().take() {

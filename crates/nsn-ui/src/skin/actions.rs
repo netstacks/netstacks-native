@@ -129,12 +129,35 @@ actions!(
         ShowHostKey,
         /// Edit the saved session the active tab was opened from.
         EditSession,
+        // Terminal area (M1.5-T3).
+        /// Repaint the focused terminal.
+        Redraw,
+        /// Make the focused terminal's font larger.
+        ZoomIn,
+        /// Make the focused terminal's font smaller.
+        ZoomOut,
+        /// Give the focused terminal its normal font size.
+        ActualSize,
+        /// Forget the focused terminal's scrollback.
+        ClearScrollback,
+        /// Reset the focused terminal and clear it.
+        ResetTerminal,
+        /// Scroll the focused terminal to its oldest line.
+        ScrollToTop,
+        /// Scroll the focused terminal to the live screen.
+        ScrollToBottom,
+        /// Copy the address of the link that was right-clicked.
+        CopyLink,
+        /// Open the link that was right-clicked.
+        OpenLink,
     ]
 );
 
 /// The key context of [`TextField`](crate::widgets::TextField), for the
 /// chords that only a text field takes.
 pub const TEXT_FIELD_CONTEXT: &str = "TextField";
+
+pub use crate::views::TERMINAL_CONTEXT;
 
 /// An executable chrome action. Unimplemented product features have no variant.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -233,6 +256,27 @@ pub enum ChromeAction {
     ShowHostKey,
     /// Edit the saved session the active tab was opened from.
     EditSession,
+    /// Repaint the active terminal.
+    Redraw,
+    /// Make the active terminal's font larger.
+    ZoomIn,
+    /// Make the active terminal's font smaller.
+    ZoomOut,
+    /// Give the active terminal its normal font size.
+    ActualSize,
+    /// Forget the active terminal's scrollback.
+    ClearScrollback,
+    /// Reset the active terminal and clear it.
+    ResetTerminal,
+    /// Scroll the active terminal to its oldest line.
+    ScrollToTop,
+    /// Scroll the active terminal to the live screen.
+    ScrollToBottom,
+    /// Copy the address of the link under the last right-click. It is in the
+    /// terminal's context menu only, never in a menu bar.
+    CopyLink,
+    /// Open the link under the last right-click. Context menu only.
+    OpenLink,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -277,8 +321,8 @@ impl ChromeAction {
             Self::NewProfile => "New Credential Profile…",
             Self::EditSelection => "Edit…",
             Self::DeleteSelection => "Delete…",
-            Self::SplitHorizontal => "Split Horizontally",
-            Self::SplitVertical => "Split Vertically",
+            Self::SplitHorizontal => "Split Right",
+            Self::SplitVertical => "Split Down",
             Self::SplitTwoPlusOne => "Split 2 + 1",
             Self::SplitOnePlusTwo => "Split 1 + 2",
             Self::ClosePane => "Close Pane",
@@ -290,6 +334,16 @@ impl ChromeAction {
             Self::ShowSessionDetails => "Session Details",
             Self::ShowHostKey => "Host Key",
             Self::EditSession => "Edit Session…",
+            Self::Redraw => "Redraw Terminal",
+            Self::ZoomIn => "Zoom In",
+            Self::ZoomOut => "Zoom Out",
+            Self::ActualSize => "Actual Size",
+            Self::ClearScrollback => "Clear Scrollback",
+            Self::ResetTerminal => "Reset Terminal",
+            Self::ScrollToTop => "Scroll to Top",
+            Self::ScrollToBottom => "Scroll to Bottom",
+            Self::CopyLink => "Copy Link",
+            Self::OpenLink => "Open Link",
         }
     }
 
@@ -346,6 +400,16 @@ impl ChromeAction {
             Self::ShowSessionDetails,
             Self::ShowHostKey,
             Self::EditSession,
+            Self::Redraw,
+            Self::ZoomIn,
+            Self::ZoomOut,
+            Self::ActualSize,
+            Self::ClearScrollback,
+            Self::ResetTerminal,
+            Self::ScrollToTop,
+            Self::ScrollToBottom,
+            Self::CopyLink,
+            Self::OpenLink,
         ]);
         every
     }
@@ -432,6 +496,16 @@ impl ChromeAction {
             Self::ShowSessionDetails => Box::new(ShowSessionDetails),
             Self::ShowHostKey => Box::new(ShowHostKey),
             Self::EditSession => Box::new(EditSession),
+            Self::Redraw => Box::new(Redraw),
+            Self::ZoomIn => Box::new(ZoomIn),
+            Self::ZoomOut => Box::new(ZoomOut),
+            Self::ActualSize => Box::new(ActualSize),
+            Self::ClearScrollback => Box::new(ClearScrollback),
+            Self::ResetTerminal => Box::new(ResetTerminal),
+            Self::ScrollToTop => Box::new(ScrollToTop),
+            Self::ScrollToBottom => Box::new(ScrollToBottom),
+            Self::CopyLink => Box::new(CopyLink),
+            Self::OpenLink => Box::new(OpenLink),
         };
         Some(action)
     }
@@ -482,6 +556,14 @@ impl ActionSet {
             ChromeAction::FocusPaneUp,
             ChromeAction::FocusPaneDown,
             ChromeAction::ShowSessionDetails,
+            ChromeAction::Redraw,
+            ChromeAction::ZoomIn,
+            ChromeAction::ZoomOut,
+            ChromeAction::ActualSize,
+            ChromeAction::ClearScrollback,
+            ChromeAction::ResetTerminal,
+            ChromeAction::ScrollToTop,
+            ChromeAction::ScrollToBottom,
         ]);
         actions.extend((1..=GO_TO_TAB_COUNT).map(ChromeAction::GoToTab));
         if sidebar_has_rows {
@@ -516,6 +598,15 @@ impl ActionSet {
             ChromeAction::ToggleSidebar,
             ChromeAction::EditSession,
         ]);
+        self
+    }
+
+    /// Add the link actions, which exist only while a context menu is open
+    /// over a link. They are in no menu bar.
+    #[must_use]
+    pub fn with_link_actions(mut self) -> Self {
+        self.actions
+            .extend([ChromeAction::CopyLink, ChromeAction::OpenLink]);
         self
     }
 
@@ -702,6 +793,16 @@ const fn field_chord(gpui: &'static str, display: &'static str) -> KeyChord {
     }
 }
 
+/// A chord bound only while a terminal has the keyboard, so a text field keeps
+/// the key.
+const fn terminal_chord(gpui: &'static str, display: &'static str) -> KeyChord {
+    KeyChord {
+        gpui,
+        display,
+        context: Some(TERMINAL_CONTEXT),
+    }
+}
+
 /// Resolve one action and skin to its fixed shortcut, the one menus show.
 ///
 /// Persistence and user rebinding intentionally do not exist yet (M2).
@@ -763,7 +864,8 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::OpenMenu, Skin::Gnome) => Some(chord("f10", "F10")),
         _ => edit_shortcut(action, skin)
             .or_else(|| window_shortcut(action, skin))
-            .or_else(|| pane_shortcut(action, skin)),
+            .or_else(|| pane_shortcut(action, skin))
+            .or_else(|| terminal_shortcut(action, skin)),
     }
 }
 
@@ -863,6 +965,46 @@ fn pane_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
     }
 }
 
+/// The chords of the terminal-area actions. Zoom follows the terminals of each
+/// platform (`⌘=`, `⌘-`, `⌘0`; Ctrl elsewhere). Clear Scrollback is `⌘K` on
+/// macOS only: `Ctrl+Shift+K` is Quick connect elsewhere, so it has the menu
+/// and the palette there. Scroll to Top and Bottom are Shift+Home and
+/// Shift+End, in the terminal only so a text field keeps them.
+fn terminal_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
+    match (action, skin) {
+        (ChromeAction::ZoomIn, Skin::MacOs) => Some(chord("cmd-=", "⌘=")),
+        (ChromeAction::ZoomOut, Skin::MacOs) => Some(chord("cmd--", "⌘-")),
+        (ChromeAction::ActualSize, Skin::MacOs) => Some(chord("cmd-0", "⌘0")),
+        (ChromeAction::ZoomIn, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-=", "Ctrl+=")),
+        (ChromeAction::ZoomOut, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl--", "Ctrl+-")),
+        (ChromeAction::ActualSize, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-0", "Ctrl+0"))
+        }
+        (ChromeAction::ClearScrollback, Skin::MacOs) => Some(chord("cmd-k", "⌘K")),
+        (ChromeAction::ScrollToTop, Skin::MacOs) => Some(terminal_chord("shift-home", "⇧Home")),
+        (ChromeAction::ScrollToBottom, Skin::MacOs) => Some(terminal_chord("shift-end", "⇧End")),
+        (ChromeAction::ScrollToTop, Skin::Windows11 | Skin::Gnome) => {
+            Some(terminal_chord("shift-home", "Shift+Home"))
+        }
+        (ChromeAction::ScrollToBottom, Skin::Windows11 | Skin::Gnome) => {
+            Some(terminal_chord("shift-end", "Shift+End"))
+        }
+        _ => None,
+    }
+}
+
+/// Second chords for an action whose first needs Shift on most keyboards:
+/// `⌘+` zooms in as `⌘=` does. Menus show only the first.
+#[must_use]
+pub fn alias_shortcuts(skin: Skin) -> &'static [(ChromeAction, KeyChord)] {
+    const MAC: [(ChromeAction, KeyChord); 1] = [(ChromeAction::ZoomIn, chord("cmd-+", "⌘+"))];
+    const CTRL: [(ChromeAction, KeyChord); 1] = [(ChromeAction::ZoomIn, chord("ctrl-+", "Ctrl++"))];
+    match skin {
+        Skin::MacOs => &MAC,
+        Skin::Windows11 | Skin::Gnome => &CTRL,
+    }
+}
+
 /// The plain clipboard chords a text field also takes on Windows and GNOME,
 /// where the menus show the terminal's `Ctrl+Shift` chords (`docs/06` §4).
 /// macOS needs none: `⌘C`, `⌘V` and `⌘A` serve both.
@@ -918,6 +1060,8 @@ pub fn menu_entry(action: ChromeAction, state: &ActionState, skin: Skin) -> Menu
 
 /// The menus and their sections, in display order. A section is a run of
 /// items between separators.
+// One table of every menu: it grows with each action, not with branching.
+#[allow(clippy::too_many_lines)]
 fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
     let mut tabs = vec![ChromeAction::NextTab, ChromeAction::PreviousTab];
     tabs.extend((1..=GO_TO_TAB_COUNT).map(ChromeAction::GoToTab));
@@ -951,7 +1095,20 @@ fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
         ),
         (
             "View",
-            vec![vec![ChromeAction::ToggleSidebar, ChromeAction::FullScreen]],
+            vec![
+                vec![ChromeAction::ToggleSidebar, ChromeAction::FullScreen],
+                vec![
+                    ChromeAction::ActualSize,
+                    ChromeAction::ZoomIn,
+                    ChromeAction::ZoomOut,
+                ],
+                vec![ChromeAction::ScrollToTop, ChromeAction::ScrollToBottom],
+                vec![
+                    ChromeAction::ClearScrollback,
+                    ChromeAction::ResetTerminal,
+                    ChromeAction::Redraw,
+                ],
+            ],
         ),
         (
             "Session",
@@ -1121,6 +1278,7 @@ pub fn install_chrome(
         .chain(
             text_field_shortcuts(skin)
                 .iter()
+                .chain(alias_shortcuts(skin))
                 .copied()
                 .filter(|(action, _)| actions.contains(*action)),
         );

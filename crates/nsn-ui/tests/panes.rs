@@ -536,9 +536,9 @@ fn the_pane_actions_are_in_the_menus_only_when_they_work() {
     );
     let some = ActionSet::from_actions([ChromeAction::SplitHorizontal, ChromeAction::FocusPaneUp]);
     let listed = names(menu_tree(&some, SKIN));
-    assert!(listed.contains(&"Split Horizontally".to_owned()));
+    assert!(listed.contains(&"Split Right".to_owned()));
     assert!(listed.contains(&"Focus Pane Up".to_owned()));
-    assert!(!listed.contains(&"Split Vertically".to_owned()));
+    assert!(!listed.contains(&"Split Down".to_owned()));
 }
 
 // ----- popping a tab out ----------------------------------------------------
@@ -639,6 +639,7 @@ fn workspace(
             sessions: None,
             host_keys: Some(trust.clone()),
             layouts: Some(layouts.clone()),
+            settings: None,
         },
         |_| WindowOptions::default(),
     )

@@ -490,3 +490,87 @@ fn select_all_covers_the_scrollback_and_the_screen() {
     terminal.clear_selection();
     assert_eq!(terminal.copy_selection(), None);
 }
+
+fn numbered_lines(count: usize) -> Vec<u8> {
+    (0..count).fold(Vec::new(), |mut bytes, number| {
+        bytes.extend_from_slice(format!("line {number}\r\n").as_bytes());
+        bytes
+    })
+}
+
+#[test]
+fn clear_scrollback_keeps_the_screen_and_drops_the_history() {
+    let mut terminal = TerminalModel::new(20, 4, 100);
+    terminal.feed(&numbered_lines(30));
+    terminal.scroll(Scroll::Top);
+    assert!(terminal.history_lines() > 0);
+    terminal.clear_scrollback();
+    assert_eq!(terminal.history_lines(), 0);
+    assert_eq!(terminal.display_offset(), 0);
+    assert!(terminal.snapshot().plain_text().contains("line 29"));
+    assert!(matches!(terminal.take_damage(), Damage::Full));
+}
+
+#[test]
+fn reset_clears_screen_history_modes_and_selection() {
+    let mut terminal = TerminalModel::new(20, 4, 100);
+    terminal.feed(&numbered_lines(30));
+    terminal.feed(b"\x1b[?1000h\x1b[?2004h\x1b[?25l\x1b[31m");
+    terminal.select_all();
+    assert!(terminal.mode().intersects(nsn_term::TermMode::MOUSE_MODE));
+    let fed = terminal.bytes_fed();
+    terminal.reset();
+    assert_eq!(terminal.history_lines(), 0);
+    assert_eq!(terminal.snapshot().plain_text().trim(), "");
+    assert!(!terminal.mode().intersects(nsn_term::TermMode::MOUSE_MODE));
+    assert!(
+        !terminal
+            .mode()
+            .contains(nsn_term::TermMode::BRACKETED_PASTE)
+    );
+    assert!(terminal.copy_selection().is_none());
+    assert_eq!(
+        terminal.bytes_fed(),
+        fed,
+        "a local command is not device output"
+    );
+}
+
+#[test]
+fn block_selection_copies_a_rectangle() {
+    let mut terminal = TerminalModel::new(20, 4, 10);
+    terminal.feed(b"abcdef\r\nghijkl\r\nmnopqr");
+    terminal.select_block(1, 0, SelectionSide::Left);
+    terminal.select_drag(3, 2, SelectionSide::Right);
+    assert_eq!(terminal.copy_selection().as_deref(), Some("bcd\nhij\nnop"));
+}
+
+#[test]
+fn the_default_cursor_applies_until_a_program_picks_its_own() {
+    let mut terminal = TerminalModel::new(20, 4, 10);
+    terminal.set_default_cursor(nsn_term::CursorShape::Beam, true);
+    let cursor = terminal.snapshot().cursor.expect("cursor");
+    assert_eq!(cursor.shape, nsn_term::CursorShape::Beam);
+    assert!(cursor.blinking);
+    // DECSCUSR 4: steady underline.
+    terminal.feed(b"\x1b[4 q");
+    let cursor = terminal.snapshot().cursor.expect("cursor");
+    assert_eq!(cursor.shape, nsn_term::CursorShape::Underline);
+    assert!(!cursor.blinking);
+}
+
+#[test]
+fn has_selection_ignores_a_click_without_a_drag() {
+    let mut terminal = TerminalModel::new(20, 4, 10);
+    terminal.feed(b"hello world");
+    terminal.select_click(2, 0, 1, SelectionSide::Left);
+    assert!(!terminal.has_selection());
+    terminal.select_drag(5, 0, SelectionSide::Right);
+    assert!(terminal.has_selection());
+    terminal.clear_selection();
+    assert!(!terminal.has_selection());
+    terminal.select_click(2, 0, 2, SelectionSide::Left);
+    assert!(terminal.has_selection(), "a double-click selects a word");
+    terminal.redraw();
+    assert!(matches!(terminal.take_damage(), Damage::Full));
+}

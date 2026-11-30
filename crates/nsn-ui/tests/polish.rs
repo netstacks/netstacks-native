@@ -310,6 +310,7 @@ fn typing_works_after_launch_and_after_the_window_is_active_again(cx: &mut TestA
             sessions: None,
             host_keys: None,
             layouts: None,
+            settings: None,
         },
         |_| WindowOptions::default(),
     );

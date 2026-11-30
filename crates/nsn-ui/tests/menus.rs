@@ -968,10 +968,11 @@ fn the_shell_menus_agree_and_follow_the_state(cx: &mut TestAppContext) {
         "on the last tab"
     );
     assert!(!state.is_enabled(ChromeAction::ReopenClosedTab));
-    // With the keyboard in the terminal, the Edit actions are the terminal's.
+    // With the keyboard in the terminal, the Edit actions are the terminal's;
+    // Copy waits for a selection.
     assert!(!state.is_enabled(ChromeAction::Cut));
+    assert!(!state.is_enabled(ChromeAction::Copy));
     for action in [
-        ChromeAction::Copy,
         ChromeAction::Paste,
         ChromeAction::PasteRaw,
         ChromeAction::SelectAll,
@@ -1107,17 +1108,20 @@ fn the_global_menu_follows_what_was_right_clicked(cx: &mut TestAppContext) {
     terminal.update(cx, |terminal, cx| terminal.feed(b"hello world", cx));
     flush(cx);
 
-    // The terminal copies, pastes and selects; it has nothing to cut.
+    // A right-click on the terminal opens the terminal's own menu: it has no
+    // Cut, and Copy waits for a selection.
     Harness::right_click("terminal-view", cx);
-    assert_eq!(
-        h.context_rows(cx),
-        rows([
-            ("Cut", false),
-            ("Copy", true),
-            ("Paste", true),
-            ("Select All", true)
-        ])
-    );
+    let terminal_rows = h
+        .context_rows(cx)
+        .into_iter()
+        .filter(|(name, _)| !name.is_empty())
+        .collect::<Vec<_>>();
+    assert!(terminal_rows.contains(&("Copy".to_owned(), false)));
+    assert!(terminal_rows.contains(&("Paste".to_owned(), true)));
+    assert!(terminal_rows.contains(&("Select All".to_owned(), true)));
+    assert!(!terminal_rows.iter().any(|(name, _)| name == "Cut"));
+    press("escape", cx);
+    Harness::right_click("terminal-view", cx);
     // Select All from the menu selects the terminal's text.
     press("s enter", cx);
     let selection = terminal.read_with(cx, |terminal, _| terminal.copy_selection());

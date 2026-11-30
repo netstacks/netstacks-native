@@ -80,6 +80,7 @@ Everything here needs objc, AppKit, Win32 or GTK calls from our crates, a platfo
 | MobaXterm and Xshell importers | scope | format research |
 | i18n | scope | string extraction, a translation workflow |
 | Shared sessions (read-only viewer), bulk input over the controller | G-09, G-10 | controller work |
+| System beep for the terminal bell | GPUI has no beep call; the system sound is a platform API | objc2 or windows-rs calls (or a toolkit API); until then the bell is none or a visual flash |
 | Sixel and kitty graphics in the terminal | alacritty_terminal has none | a different emulation core or a fork |
 | Agent forwarding to brokered sessions | the relay would need the laptop's agent | a controller design |
 

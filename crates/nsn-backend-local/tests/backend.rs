@@ -1387,3 +1387,40 @@ async fn the_window_layout_is_kept_as_one_replaceable_definition() {
         .expect("list");
     assert_eq!(rows.len(), 1, "saving replaces; it never accumulates");
 }
+
+#[tokio::test]
+async fn settings_are_read_by_key_prefix_in_key_order() {
+    let h = harness();
+    {
+        let store = h.store.lock().expect("store");
+        for (key, value) in [
+            ("terminal.copy_on_select", "true"),
+            ("clips.max_count", "5"),
+            ("terminal.bell", "none"),
+        ] {
+            store
+                .settings()
+                .create(&nsn_store::NewSetting {
+                    key: key.to_owned(),
+                    value: value.to_owned(),
+                    updated_at: 1,
+                })
+                .expect("create");
+        }
+    }
+    let settings = h
+        .backend
+        .settings()
+        .expect("the local backend keeps settings");
+    assert_eq!(
+        settings.with_prefix("terminal.").await.expect("read"),
+        vec![
+            ("terminal.bell".to_owned(), "none".to_owned()),
+            ("terminal.copy_on_select".to_owned(), "true".to_owned()),
+        ]
+    );
+    assert_eq!(
+        settings.with_prefix("none.").await.expect("read"),
+        Vec::<(String, String)>::new()
+    );
+}

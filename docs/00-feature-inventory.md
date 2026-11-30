@@ -288,10 +288,10 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | View > Command Palette... (Cmd+Shift+P) | Opens the command palette. | Change | M1.5 | `App.tsx:6287` |
 | View > Toggle Sidebar (Cmd+B) | Shows/hides sidebar. | Keep | M1-done | `App.tsx:6292` |
 | View > Toggle AI Panel (Cmd+I) | Opens or toggles the docked AI panel. Becomes a popover. | Change | M3 | `App.tsx:6297` |
-| View > Redraw Terminal | Rebuilds glyphs and repaints a garbled screen; terminal tabs only. | Keep | M1.5 | `App.tsx:6302` |
-| View > Actual Size (Cmd+0) | Resets app zoom step (terminal font size step) to 0. | Keep | M1.5 | `App.tsx:6310` |
-| View > Zoom In (Cmd+=) | Increases zoom step, font 9 to 24 px range. | Keep | M1.5 | `App.tsx:6315` |
-| View > Zoom Out (Cmd+-) | Decreases zoom step. | Keep | M1.5 | `App.tsx:6320` |
+| View > Redraw Terminal | Rebuilds glyphs and repaints a garbled screen; terminal tabs only. | Keep | M1.5-done | `App.tsx:6302` |
+| View > Actual Size (Cmd+0) | Resets app zoom step (terminal font size step) to 0. | Keep | M1.5-done | `App.tsx:6310` |
+| View > Zoom In (Cmd+=) | Increases zoom step, font 9 to 24 px range. | Keep | M1.5-done | `App.tsx:6315` |
+| View > Zoom Out (Cmd+-) | Decreases zoom step. | Keep | M1.5-done | `App.tsx:6320` |
 | View > Toggle Full Screen | Predefined fullscreen item (Ctrl+Cmd+F on macOS by OS). | Keep | M1-done | `../src-tauri/src/main.rs:1457` |
 | Session > Reconnect (Cmd+Shift+R) | Reconnects the active terminal; enabled when connected, disconnected or error. | Keep | M1-done | `App.tsx:6327` |
 | Session > Toggle Multi-Send (Cmd+Shift+M) | Toggles broadcast of typed input to selected terminals; terminal tabs only. | Keep | M2 | `App.tsx:6340` |
@@ -361,9 +361,9 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Toggle Multi-Send (Cmd+Shift+M) | Toggles multi-send for the tab. | Keep | M2 | `hooks/useKeyboard.ts:102` |
 | Reconnect Session (Cmd+Shift+R) | Reconnects the active terminal. No chord in new app yet (menu item only). | Keep | M1-done | `hooks/useKeyboard.ts:103` |
 | Open Settings (Cmd+,) | Opens Settings tab. Becomes the settings window. | Change | M2 | `hooks/useKeyboard.ts:104` |
-| Zoom In (Cmd+=) | Increases terminal zoom step. | Keep | M1.5 | `hooks/useKeyboard.ts:105` |
-| Zoom Out (Cmd+-) | Decreases zoom step. | Keep | M1.5 | `hooks/useKeyboard.ts:106` |
-| Actual Size (Cmd+0) | Resets zoom. | Keep | M1.5 | `hooks/useKeyboard.ts:107` |
+| Zoom In (Cmd+=) | Increases terminal zoom step. | Keep | M1.5-done | `hooks/useKeyboard.ts:105` |
+| Zoom Out (Cmd+-) | Decreases zoom step. | Keep | M1.5-done | `hooks/useKeyboard.ts:106` |
+| Actual Size (Cmd+0) | Resets zoom. | Keep | M1.5-done | `hooks/useKeyboard.ts:107` |
 | Connect Selected Sessions (Cmd+Shift+Enter) | Opens all sidebar-selected sessions. | Keep | M1.5 | `hooks/useKeyboard.ts:108` |
 | Quick Look: Notes / Templates / Outputs (Cmd+Shift+E / L / U) | Opens docs sidebar at a category. | Drop | Dropped | `hooks/useKeyboard.ts:112` |
 | Save Document (Cmd+S) | Saves the active editable tab; passes through on other tabs. | Drop | Dropped | `hooks/useKeyboard.ts:116` |
@@ -380,7 +380,7 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Settings > Keyboard page | Search box, actions grouped Terminal/Navigation/View/Sessions/AI/Documents, per-row chord kbd, Edit (press keys, Save/Cancel, conflict error), Reset, Reset All. Enterprise hides standalone-only rows. | Keep | M2 | `components/KeyboardSettings.tsx:127` |
 | Settings > Mapped Keys page | List chord to command (optionally vault secret, Reveal/Hide), Edit, Delete confirm, add form with chord capture; duplicates refused. | Keep | M2 | `components/SettingsMappedKeys.tsx:216` |
 | Mapped key firing in terminal | Matching chord in xterm sends the saved command plus Enter instead of the key; secret commands fetched from vault on demand (toast if locked). | Keep | M2 | `components/Terminal.tsx:2486` |
-| Ctrl/Cmd+mouse wheel in terminal | Changes the terminal font size 8 to 32 px, per terminal. | Keep | M1.5 | `components/Terminal.tsx:2668` |
+| Ctrl/Cmd+mouse wheel in terminal | Changes the terminal font size 8 to 32 px, per terminal. | Keep | M1.5-done | `components/Terminal.tsx:2668` |
 | Terminal inline autocomplete: Tab accepts, Esc dismisses | When ghost suggestion shows, Tab accepts the first, Esc clears. No home in docs/00. | Drop | Dropped | `components/Terminal.tsx:3496` |
 | Terminal capture mode: Ctrl/Cmd+D completes, Esc cancels | Output-capture mode for saving to docs. | Drop | Dropped | `components/Terminal.tsx:2628` |
 | Find bar: Enter next, Shift+Enter previous, Esc closes | Keys inside the find input; case and regex toggles are checkboxes. | Keep | M1-done | `components/FindBar.tsx:48` |
@@ -395,7 +395,7 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Context menu keys: arrows, Right/Enter opens submenu, Left/Esc back, Tab closes | Keyboard navigation of context menus. | Keep | M1.5-done | `components/ContextMenu.tsx:141` |
 | Broadcast dialog: Ctrl/Cmd+Enter sends | Submits the broadcast. | Keep | M2 | `components/BroadcastCommandDialog.tsx:147` |
 | macOS Force Touch on terminal | Force click opens an action popover for the selection. | Drop | Dropped | `components/Terminal.tsx:2700` |
-| Middle-click paste and copy-on-select | Settings toggles; middle click pastes unless the app reports mouse. | Keep | M1.5 | `components/Terminal.tsx:2680` |
+| Middle-click paste and copy-on-select | Settings toggles; middle click pastes unless the app reports mouse. | Keep | M1.5-done | `components/Terminal.tsx:2680` |
 
 ### 16.3 Command palette
 
@@ -459,8 +459,8 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Right-click menu: AI: Explain | Disabled without a selection; sends selection to AI explain | Change (assistant popover with proposal chips) | M3 | `components/ContextMenu.tsx:569` |
 | Right-click menu: AI: Fix/Debug | Disabled without a selection; AI fix action | Change (assistant popover) | M3 | `components/ContextMenu.tsx:583` |
 | Right-click menu: AI: Suggest | Disabled without a selection; AI suggest action | Change (assistant popover) | M3 | `components/ContextMenu.tsx:595` |
-| Right-click menu: Copy (terminalCopy chord) | Disabled without a selection; copies selection with clipboard-history provenance | Keep | M1.5 | `components/ContextMenu.tsx:612` |
-| Right-click menu: Paste (terminalPaste chord) | Reads OS clipboard; multi-line goes to paste review dialog, flavor preset applied | Keep | M1.5 | `components/ContextMenu.tsx:626` |
+| Right-click menu: Copy (terminalCopy chord) | Disabled without a selection; copies selection with clipboard-history provenance | Keep | M1.5-done | `components/ContextMenu.tsx:612` |
+| Right-click menu: Paste (terminalPaste chord) | Reads OS clipboard; multi-line goes to paste review dialog, flavor preset applied | Keep | M1.5-done | `components/ContextMenu.tsx:626` |
 | Right-click menu: Session Settings | Only for saved sessions; opens session settings dialog | Change (modal, Edit session) | M1.5 | `components/ContextMenu.tsx:645` |
 | Right-click menu: Start / Stop Session Logging | After a divider; toggles plain-text session log to file; LOG badge shown while on | Keep | M2 | `components/Terminal.tsx:3803` |
 | Right-click menu: Start / Stop Recording | Only with capability local_session_recording; asciicast recording; REC badge while on | Keep | M2 | `components/Terminal.tsx:3834` |
@@ -482,36 +482,39 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Right-click on detected token: Copy: (value) | Last item after divider; copies normalised value | Keep | M2 | `components/ContextMenu.tsx:1170` |
 | Right-click on detected token: custom command items | Detection-typed custom commands appended | Keep | M2 | `components/Terminal.tsx:3913` |
 | Mouse selection (drag) | xterm drag selection; double-click selects word, triple-click selects line; no block mode | Keep | M1-done | `components/Terminal.tsx:2415` |
-| Copy-on-select | Setting terminal.copyOnSelect (session or profile override); on mouseup copies selection | Keep | M1.5 | `components/Terminal.tsx:2646` |
-| Middle-click paste | Pastes clipboard unless remote app has mouse tracking on; setting terminal.middleClickPaste | Keep | M1.5 | `components/Terminal.tsx:2655` |
-| Right-click paste | None in old app: right-click always opens the menu | Drop | Dropped | `components/Terminal.tsx:2635` |
+| Copy-on-select | Setting terminal.copyOnSelect (session or profile override); on mouseup copies selection | Keep | M1.5-done | `components/Terminal.tsx:2646` |
+| Middle-click paste | Pastes clipboard unless remote app has mouse tracking on; setting terminal.middleClickPaste | Keep | M1.5-done | `components/Terminal.tsx:2655` |
+| Right-click paste | None in old app: right-click always opens the menu | Change (new setting `terminal.right_click`: `menu`, the default, or `paste` like PuTTY; Shift+right-click still opens the menu) | M1.5-done | `components/Terminal.tsx:2635` |
+| Right-click menu: Paste Raw, Select All, Find, Clear Scrollback, Reset Terminal, Scroll to Top and Bottom, Split Right and Down | Not in the old menu; each is the shared action of the menu bar, enabled only when it works | Keep (add) | M1.5-done | `components/ContextMenu.tsx:612` |
+| Right-click menu: Copy Link, Open Link | Not in the old menu; shown only over a link (URL or OSC 8) | Keep (add) | M1.5-done | `components/Terminal.tsx:2432` |
+| Block selection (Alt-drag) | No block mode in the old app | Keep (add) | M1.5-done | `components/Terminal.tsx:2415` |
 | Copy chord (Cmd/Ctrl+Shift+C, Ctrl+Insert) | Rebindable; copies selection, never reaches the shell | Keep | M1-done | `components/Terminal.tsx:2526` |
 | Paste chord (Cmd/Ctrl+V, Shift+Insert) | Rebindable; smart paste with multi-line review dialog | Keep | M1-done | `components/Terminal.tsx:2531` |
 | Paste Passthrough (Cmd/Ctrl+Shift+V) | Raw clipboard, no dialog, no preset | Keep (Paste raw) | M1-done | `components/Terminal.tsx:2529` |
 | Paste image | Image on clipboard or dropped: saved as numbered PNG, path typed at prompt (remote: base64 over stty -echo) | Drop (shell-injection style upload; SFTP covers it) | Dropped | `components/Terminal.tsx:1128` |
 | Drop files on terminal | Tauri native drop routes image files to the paste-image handler | Change (SFTP drag and drop) | M2 | `components/Terminal.tsx:1189` |
-| Link detection: URLs | xterm WebLinksAddon; click opens in default browser, toast on failure | Keep | M1.5 | `components/Terminal.tsx:2432` |
-| Link detection: OSC 8 hyperlinks | No custom handler; xterm default | Keep (alacritty OSC 8, docs/00 section 3) | M1.5 | `components/Terminal.tsx:2418` |
+| Link detection: URLs | xterm WebLinksAddon; click opens in default browser, toast on failure | Keep | M1.5-done | `components/Terminal.tsx:2432` |
+| Link detection: OSC 8 hyperlinks | No custom handler; xterm default | Keep (alacritty OSC 8, docs/00 section 3) | M1.5-done | `components/Terminal.tsx:2418` |
 | Link detection: IPs, hostnames, MACs, CIDR, VLAN, interface, ASN | useDetection recognises these for the right-click menu only; not underlined or clickable | Keep (context menu) | M2 | `hooks/useDetection.ts` |
 | Hover enrichment popup | Link providers per matcher; after hover delay (default 500 ms) shows streaming card per source; x, Ctrl/Cmd or click snoozes token 30 s | Keep (popover, D-085) | M2 | `lib/enrichPopup.ts:1` |
 | Hover enrichment: AI Digest button | Optional button swaps source sections for an LM summary; setting off by default | Change (assistant, sanitizer) | M3 | `lib/enrichPopup.ts:5` |
 | Hover tooltips on highlight matches | Mouse over a highlighted span shows its rule tooltip; Ctrl/Cmd closes | Keep | M2 | `components/Terminal.tsx:3256` |
 | Highlighting (keyword rules) | HighlightEngine decorates visible lines from presets | Keep | M2 | `components/Terminal.tsx:678` |
 | AI highlights toggle | Live AI scan of output for errors and anomalies (status bar button) | Drop (assistant never reads output unprompted) | Dropped | `components/StatusBar.tsx:897` |
-| Zoom in/out/reset (Cmd/Ctrl+= , -, 0) | View step applied on top of font size, clamped 9 to 24 px; saved as view.zoomStep | Keep | M1.5 | `commands/zoom.ts:1` |
+| Zoom in/out/reset (Cmd/Ctrl+= , -, 0) | View step applied on top of font size, clamped 9 to 24 px; saved as view.zoomStep | Keep | M1.5-done | `commands/zoom.ts:1` |
 | Ctrl/Cmd+wheel font size | Per-terminal font size 8 to 32, one px per notch, refits | Keep | M1.5 | `components/Terminal.tsx:2666` |
-| Redraw Terminal (View menu) | Rebuilds GPU glyph atlas and repaints; fixes garbled screen | Change (renderer is native; Redraw not needed) | Dropped | `App.tsx:6302` |
-| Clear scrollback / Reset terminal | Not present in old app (only via typing clear or reset) | Keep (add) | M1.5 | `components/Terminal.tsx:2415` |
+| Redraw Terminal (View menu) | Rebuilds GPU glyph atlas and repaints; fixes garbled screen | Keep (owner packet: View > Redraw Terminal; it repaints the whole terminal) | M1.5-done | `App.tsx:6302` |
+| Clear scrollback / Reset terminal | Not present in old app (only via typing clear or reset) | Keep (add) | M1.5-done | `components/Terminal.tsx:2415` |
 | Find (Cmd/Ctrl+F) | Opens FindBar over the terminal; xterm search addon | Keep | M1-done | `components/Terminal.tsx:2618` |
 | FindBar: search field, match count | Placeholder Find in terminal...; shows current of total | Keep | M1-done | `components/FindBar.tsx:76` |
 | FindBar: Previous (Shift+Enter) / Next (Enter) | Step through matches | Keep | M1-done | `components/FindBar.tsx:90` |
 | FindBar: Match case / Use regular expression | Two checkboxes | Keep | M1-done | `components/FindBar.tsx:113` |
 | FindBar: Close (Escape) | Closes bar | Keep | M1-done | `components/FindBar.tsx:131` |
 | Scrollback size | Per session scrollbackLines, default 1000 | Keep | M1-done | `components/Terminal.tsx:231` |
-| Scroll to top/bottom, page keys | No custom handling; xterm defaults (Shift+PageUp/PageDown, wheel) | Keep (add scroll-to-top and bottom shortcuts) | M1.5 | `components/Terminal.tsx:2415` |
+| Scroll to top/bottom, page keys | No custom handling; xterm defaults (Shift+PageUp/PageDown, wheel) | Keep (add scroll-to-top and bottom shortcuts) | M1.5-done | `components/Terminal.tsx:2415` |
 | Line numbers gutter | Setting terminal.lineNumbers; gutter beside terminal | Drop | Dropped | `components/Terminal.tsx:3118` |
-| Cursor | Blinking block, fixed; no setting in terminal | Keep (cursor style in settings) | M2 | `components/Terminal.tsx:2420` |
-| Bell | No bell handling | Drop | Dropped | `components/Terminal.tsx:2415` |
+| Cursor | Blinking block, fixed; no setting in terminal | Keep (cursor style and blink are settings keys read live since M1.5-T3; their UI is M1.5-T7) | M1.5-done (keys), M1.5-T7 (UI) | `components/Terminal.tsx:2420` |
+| Bell | No bell handling | Change (owner: none or visual flash, default visual; a system beep needs a platform call GPUI lacks, so it is v2, `docs/05` section 5) | M1.5-done (key), M1.5-T7 (UI) | `components/Terminal.tsx:2415` |
 | OSC 52 clipboard write | Handler decodes base64 and copies; ignores read requests | Keep (opt-in per session) | M2 | `components/Terminal.tsx:2447` |
 | Mouse reporting to apps | Mouse tracking modes forwarded by xterm | Keep | M1-done | `components/Terminal.tsx:2658` |
 | Force Touch (macOS force click) | Popover with Search the Web, Copy and custom actions | Drop (macOS only gesture; platform code) | Dropped | `components/Terminal.tsx:2700` |

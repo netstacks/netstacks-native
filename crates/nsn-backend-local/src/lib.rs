@@ -17,6 +17,7 @@ mod host_keys;
 mod layouts;
 mod local_shell;
 mod session;
+mod settings;
 mod ssh;
 mod terminals;
 mod vault_service;

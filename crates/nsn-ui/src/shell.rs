@@ -22,8 +22,8 @@ use nsn_backend::{
 };
 use nsn_core::{BackendIdentity, ConnectTarget, NextAction, UserFacing};
 use nsn_term::{
-    FairMutex, PasteHygiene, Shell, TerminalModel, TerminalTheme, WindowSize, paste_line_count,
-    paste_needs_review,
+    FairMutex, Link, PasteHygiene, Shell, TerminalModel, TerminalTheme, WindowSize,
+    paste_line_count, paste_needs_review,
 };
 
 use crate::catalog_tree::{RowRef, build_sections, folder_row};
@@ -36,11 +36,13 @@ use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
 use crate::panes::{Direction, PaneLayout};
 use crate::sessions_source::{CatalogData, SessionsSource};
+use crate::settings_source::SettingsSource;
 use crate::skin::actions;
 use crate::skin::{
     ActionSet, ActionState, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState,
     TabStrip, TabStripEvent, context_items, install_menus, menu_tree, shortcut,
 };
+use crate::terminal_settings::{PREFIX as TERMINAL_SETTINGS_PREFIX, TerminalSettings};
 use crate::titles;
 use crate::tokens::{Skin, Theme};
 use crate::vault_source::{VaultInfo, VaultSource};
@@ -214,6 +216,25 @@ const FALLBACK_MENU: [ChromeAction; 4] = [
     ChromeAction::SelectAll,
 ];
 
+/// The terminal's context menu, in sections. The link actions join it, after
+/// the first section, when the right-click was over a link.
+const TERMINAL_MENU: [&[ChromeAction]; 3] = [
+    &[
+        ChromeAction::Copy,
+        ChromeAction::Paste,
+        ChromeAction::PasteRaw,
+        ChromeAction::SelectAll,
+        ChromeAction::Find,
+    ],
+    &[
+        ChromeAction::ClearScrollback,
+        ChromeAction::ResetTerminal,
+        ChromeAction::ScrollToTop,
+        ChromeAction::ScrollToBottom,
+    ],
+    &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
+];
+
 const INITIAL_SIZE: WindowSize = WindowSize {
     num_lines: 24,
     num_cols: 80,
@@ -287,6 +308,8 @@ pub enum TabEvent {
     WorkingDirectory(String),
     /// The remote side stored text on the clipboard.
     Clipboard(String),
+    /// The remote side rang the bell.
+    Bell,
 }
 
 /// A prompt from a session, handed to the shell to show.
@@ -437,6 +460,12 @@ pub struct ShellView {
     context_menu: Entity<ContextMenu>,
     /// What the open context menu's Edit actions act on.
     context_target: Option<EditTarget>,
+    /// The link the terminal's context menu was opened over, for Copy Link and
+    /// Open Link, until the menu has done its work.
+    context_link: Option<Link>,
+    /// The terminal-area settings every pane follows.
+    terminal_settings: TerminalSettings,
+    settings_source: Option<Rc<dyn SettingsSource>>,
     action_focus: BTreeMap<ChromeAction, FocusHandle>,
     root_focus: FocusHandle,
     resolved_ui_font: SharedString,
@@ -509,6 +538,7 @@ impl ShellView {
         let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.focus_terminal_if_unclaimed(window, cx);
+                this.load_terminal_settings(window, cx);
             }
             cx.notify();
         });
@@ -518,6 +548,11 @@ impl ShellView {
                 let ContextMenuEvent::Closed = event;
                 this.context_target = None;
                 this.refresh_actions(window, cx);
+                // The chosen item runs after this; the link goes once it has.
+                cx.spawn_in(window, async move |this, cx| {
+                    let _ = this.update(cx, ShellView::forget_context_link);
+                })
+                .detach();
             });
         let mut shell = Self {
             skin,
@@ -553,6 +588,9 @@ impl ShellView {
             menu_state: ActionState::default(),
             context_menu,
             context_target: None,
+            context_link: None,
+            terminal_settings: TerminalSettings::default(),
+            settings_source: None,
             action_focus,
             root_focus,
             resolved_ui_font,
@@ -586,6 +624,44 @@ impl ShellView {
             ClipHistoryView::new(theme, variant, labelled, source, shell, history_cx)
         }));
         cx.notify();
+    }
+
+    /// Read the terminal-area settings from `source` now and whenever this
+    /// window becomes the active one, and apply them to every pane. Without a
+    /// source every setting has its default.
+    pub fn set_settings_source(
+        &mut self,
+        source: Rc<dyn SettingsSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_source = Some(source);
+        self.load_terminal_settings(window, cx);
+    }
+
+    fn load_terminal_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(source) = &self.settings_source else {
+            return;
+        };
+        let reply = source.with_prefix(TERMINAL_SETTINGS_PREFIX);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(stored)) = reply.await {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.apply_terminal_settings(TerminalSettings::from_stored(&stored), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Apply `settings` to every pane of the window, and to those opened later.
+    pub fn apply_terminal_settings(&mut self, settings: TerminalSettings, cx: &mut Context<Self>) {
+        self.terminal_settings = settings;
+        for tab in &self.tabs {
+            tab.terminal.update(cx, |terminal, terminal_cx| {
+                terminal.set_settings(settings, terminal_cx);
+            });
+        }
     }
 
     /// The clipboard history popover view, when the window has a history.
@@ -653,8 +729,11 @@ impl ShellView {
             .unwrap_or_else(|| default_terminal_theme(&self.theme));
         let model = new_model();
         model.lock().set_theme(theme.clone());
-        let terminal =
-            cx.new(|terminal_cx| TerminalView::from_shared(model.clone(), self.theme, terminal_cx));
+        let terminal = cx.new(|terminal_cx| {
+            let mut terminal = TerminalView::from_shared(model.clone(), self.theme, terminal_cx);
+            terminal.set_settings(self.terminal_settings, terminal_cx);
+            terminal
+        });
         let find = cx.new(|find_cx| FindBar::new(terminal.clone(), self.theme, find_cx));
         let subscriptions = Self::wire_pane(id, &terminal, &find, window, cx);
         self.tabs.push(LocalTab {
@@ -694,9 +773,13 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
-        let terminal_events = cx.subscribe(terminal, move |this, terminal, event, cx| {
-            this.on_terminal_event(id, &terminal, event, cx);
-        });
+        let terminal_events = cx.subscribe_in(
+            terminal,
+            window,
+            move |this, _terminal, event, window, cx| {
+                this.on_terminal_event(id, event, window, cx);
+            },
+        );
         let find_events = cx.subscribe_in(find, window, move |this, _find, event, window, cx| {
             let FindBarEvent::Closed = event;
             if this.active_pane_id(cx) == Some(id) {
@@ -886,6 +969,34 @@ impl ShellView {
             ChromeAction::SelectAll => {
                 if let Some(terminal) = self.active_terminal(cx) {
                     terminal.update(cx, TerminalView::select_all);
+                }
+            }
+            ChromeAction::Redraw => self.update_terminal(cx, TerminalView::redraw),
+            ChromeAction::ZoomIn => {
+                self.update_terminal(cx, |terminal, cx| terminal.zoom_by(1, cx));
+            }
+            ChromeAction::ZoomOut => {
+                self.update_terminal(cx, |terminal, cx| terminal.zoom_by(-1, cx));
+            }
+            ChromeAction::ActualSize => self.update_terminal(cx, TerminalView::zoom_reset),
+            ChromeAction::ClearScrollback => {
+                self.update_terminal(cx, TerminalView::clear_scrollback);
+            }
+            ChromeAction::ResetTerminal => self.update_terminal(cx, TerminalView::reset_terminal),
+            ChromeAction::ScrollToTop => self.update_terminal(cx, TerminalView::scroll_to_top),
+            ChromeAction::ScrollToBottom => {
+                self.update_terminal(cx, TerminalView::scroll_to_bottom);
+            }
+            ChromeAction::CopyLink => {
+                if let Some(link) = self.context_link.take() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.url));
+                }
+            }
+            ChromeAction::OpenLink => {
+                if let Some(link) = self.context_link.take()
+                    && nsn_term::is_openable(&link.url)
+                {
+                    cx.open_url(&link.url);
                 }
             }
             ChromeAction::ClipboardHistory => {
@@ -1111,6 +1222,12 @@ impl ShellView {
                 }
                 self.refresh_pane_title(id, cx);
             }
+            TabEvent::Bell => {
+                state_changed = false;
+                if let Some(terminal) = self.terminal(id) {
+                    terminal.update(cx, TerminalView::ring_bell);
+                }
+            }
             TabEvent::Clipboard(text) => {
                 state_changed = false;
                 self.record_clip(id, text.clone(), ClipOrigin::Osc52, cx);
@@ -1250,8 +1367,32 @@ impl ShellView {
             ChromeAction::FocusPaneUp => self.neighbor_slot(Direction::Up, cx).is_some(),
             ChromeAction::FocusPaneDown => self.neighbor_slot(Direction::Down, cx).is_some(),
             ChromeAction::PopOutTab => self.can_pop_out(cx),
+            ChromeAction::Copy => self
+                .active_terminal(cx)
+                .is_some_and(|terminal| terminal.read(cx).has_selection()),
+            ChromeAction::ZoomIn => self
+                .active_terminal(cx)
+                .is_some_and(|terminal| terminal.read(cx).can_zoom_in()),
+            ChromeAction::ZoomOut => self
+                .active_terminal(cx)
+                .is_some_and(|terminal| terminal.read(cx).can_zoom_out()),
+            ChromeAction::ActualSize => self
+                .active_terminal(cx)
+                .is_some_and(|terminal| terminal.read(cx).is_zoomed()),
+            ChromeAction::ClearScrollback => self
+                .active_terminal(cx)
+                .is_some_and(|terminal| terminal.read(cx).scrollback().1 > 0),
+            ChromeAction::ScrollToTop => self.active_terminal(cx).is_some_and(|terminal| {
+                let (offset, history) = terminal.read(cx).scrollback();
+                offset < history
+            }),
+            ChromeAction::ScrollToBottom => self
+                .active_terminal(cx)
+                .is_some_and(|terminal| terminal.read(cx).scrollback().0 > 0),
+            ChromeAction::CopyLink | ChromeAction::OpenLink => self.context_link.is_some(),
             ChromeAction::ShowSessionDetails
-            | ChromeAction::Copy
+            | ChromeAction::Redraw
+            | ChromeAction::ResetTerminal
             | ChromeAction::Paste
             | ChromeAction::PasteRaw
             | ChromeAction::SelectAll
@@ -1312,8 +1453,18 @@ impl ShellView {
     /// [`Self::perform`] runs only these.
     #[must_use]
     pub fn available_actions(&self, cx: &App) -> ActionSet {
-        self.actions
+        self.current_actions()
             .filtered(|action| self.action_shown(action) && self.action_works(action, cx))
+    }
+
+    /// The window's actions, and the link actions while a context menu is
+    /// open over a link.
+    fn current_actions(&self) -> ActionSet {
+        if self.context_link.is_some() {
+            self.actions.clone().with_link_actions()
+        } else {
+            self.actions.clone()
+        }
     }
 
     /// What the menus show now: the actions that exist, each enabled when it
@@ -1324,7 +1475,9 @@ impl ShellView {
     }
 
     fn action_state(&self, target: EditTarget, window: &Window, cx: &App) -> ActionState {
-        let shown = self.actions.filtered(|action| self.action_shown(action));
+        let shown = self
+            .current_actions()
+            .filtered(|action| self.action_shown(action));
         ActionState::new(shown, |action| {
             if !action.follows_focus() {
                 return self.action_works(action, cx);
@@ -2492,11 +2645,16 @@ impl ShellView {
     fn on_terminal_event(
         &mut self,
         id: u64,
-        _terminal: &Entity<TerminalView>,
         event: &TerminalViewEvent,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+        let Some(input) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.input.clone())
+        else {
             return;
         };
         let command = match event {
@@ -2512,9 +2670,87 @@ impl ShellView {
                 cell_width: *cell_width,
                 cell_height: *cell_height,
             })),
+            TerminalViewEvent::ContextMenu { position, link } => {
+                self.note_pane_focused(id, window, cx);
+                self.open_terminal_menu(*position, link.clone(), window, cx);
+                None
+            }
+            TerminalViewEvent::PasteRequested => {
+                self.note_pane_focused(id, window, cx);
+                Self::paste_clipboard(false, window, cx);
+                None
+            }
+            TerminalViewEvent::Copied(text) => {
+                self.record_clip(id, text.clone(), ClipOrigin::Selection, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                None
+            }
+            TerminalViewEvent::SelectionChanged => {
+                self.refresh_actions(window, cx);
+                None
+            }
         };
         if let Some(command) = command {
-            let _ = tab.input.send(command);
+            let _ = input.send(command);
+        }
+    }
+
+    /// Run `update` on the active pane's terminal, then bring the menus in line
+    /// with what the change allows (a zoom limit, an empty scrollback).
+    fn update_terminal(
+        &mut self,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut TerminalView, &mut Context<TerminalView>),
+    ) {
+        if let Some(terminal) = self.active_terminal(cx) {
+            terminal.update(cx, update);
+            cx.notify();
+        }
+    }
+
+    /// Open the terminal's context menu at `position`: Copy, Paste, Select All,
+    /// Find, the link actions when the click was over a link, the scrollback
+    /// commands and the splits. Each item is the shared action, so it reads
+    /// and works as it does in the menu bar.
+    fn open_terminal_menu(
+        &mut self,
+        position: Point<Pixels>,
+        link: Option<Link>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_link = link;
+        window.prevent_default();
+        let state = self.action_state(EditTarget::Terminal, window, cx);
+        let links = [ChromeAction::CopyLink, ChromeAction::OpenLink];
+        let sections: Vec<&[ChromeAction]> = if self.context_link.is_some() {
+            vec![
+                &TERMINAL_MENU[0],
+                &links,
+                &TERMINAL_MENU[1],
+                &TERMINAL_MENU[2],
+            ]
+        } else {
+            TERMINAL_MENU.to_vec()
+        };
+        let items = context_items(&sections, &state, self.skin);
+        self.context_target = Some(EditTarget::Terminal);
+        self.context_menu.update(cx, |menu, cx| {
+            menu.open(
+                "Terminal",
+                items,
+                MenuPlacement::Pointer(position),
+                window,
+                cx,
+            );
+        });
+        self.refresh_actions(window, cx);
+    }
+
+    /// Forget the link a context menu was opened over, once its item has run.
+    fn forget_context_link(&mut self, cx: &mut Context<Self>) {
+        if self.context_link.take().is_some() {
+            cx.notify();
         }
     }
 
