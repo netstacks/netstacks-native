@@ -120,6 +120,7 @@ The old app has about 250 settings across 25 tabs (`docs/00` §16.15); 46 belong
   - Snippets: manage.
   - Security: vault idle-lock timeout, Lock now, change master password, and Remember on this device.
 - **Later sections,** declared with their features: jump hosts, tunnels, highlighting, enrichment, recordings, session logs, mapped keys and import (M2); AI and prompts (M3); enterprise and account (M5). Each later packet must list its §16.15 rows.
+- **Shared multi-line text area.** Add a `TextArea` to the shared widgets: multi-line, scrolling, with selection, cut, copy, paste and select all, a monospace option and IME. Use it for the snippet body (M1.5-T6 shipped a single-line field) and for custom terminal theme JSON.
 
 ## M1.5-T8. Polish, gallery and the owner's check
 
