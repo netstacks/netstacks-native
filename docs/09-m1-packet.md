@@ -4,7 +4,7 @@
 
 ## Stop line
 
-**Stop after M1-T9 is on `main` and the owner has a test build to download** (M1-T9). Do not start M2 (`docs/05` §1): jump chains, forwards, SFTP, Telnet, serial, recordings, importers and the settings window. If a task seems to need one of them, record the need in the task's commit message and here, and stop.
+**Stop after M1-T9 is on `main` and the owner has built and checked it on their Mac with `./terminal-dev.sh`** (M1-T9). Do not start M2 (`docs/05` §1): jump chains, forwards, SFTP, Telnet, serial, recordings, importers and the settings window. If a task seems to need one of them, record the need in the task's commit message and here, and stop.
 
 ## Ground rules for every task
 
@@ -229,4 +229,5 @@ Then, on top of the shared system:
 - **Canary:** green.
 - **Record:** M1's exit evidence goes in `docs/05` §1.
 - **Not testable here:** anything that cannot run on this headless Linux host, such as macOS and Windows keychains and native menus. Record it as owed, with how to check it.
+- **The owner's macOS check** (owner, 2026-11-30). The owner builds and checks the macOS UI on their own laptop with `./terminal-dev.sh`. M1 ends when they have done so on the final `main`. The test-build workflow below is optional.
 - **A test build for the owner.** Add a GitHub Actions workflow, `test-build.yml`, that runs on manual dispatch and on `m1-*` tags. It builds `--release` for **macOS arm64 only** (the owner's choice, 2026-11-30; CI still checks all three platforms) and uploads a minimal unsigned `.app` as a workflow artifact, plus a short `TRY-ME.txt` on running an unsigned build (right-click Open, or `xattr -dr com.apple.quarantine`). It also says what to try (Quick connect to a device, saved sessions, host-key prompts, find, paste review, splits) and where the logs are. Signing, notarization and installers stay M4 (`cargo-packager`). The task is done when a dispatched run is green and its artifact link is recorded in `docs/05` §1 with M1's exit evidence.
