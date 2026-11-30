@@ -64,6 +64,8 @@ pub enum NextAction {
     TrustHostKey,
     /// Sign in to the identified controller profile.
     SignIn(String),
+    /// Unlock the local vault, then retry.
+    UnlockVault,
 }
 
 /// An error that can be shown without exposing implementation details or secrets.
@@ -282,6 +284,12 @@ pub enum ConnectError {
         /// UI-safe target scope.
         target: String,
     },
+    /// A stored credential is needed and the local vault is locked.
+    #[error("the vault is locked, so the credential for {target} cannot be used")]
+    VaultLocked {
+        /// UI-safe target scope.
+        target: String,
+    },
     /// A controller-side connection failure.
     #[error(transparent)]
     Controller(#[from] ControllerError),
@@ -344,6 +352,9 @@ impl UserFacing for ConnectError {
             Self::Cancelled { target } => {
                 format!("The connection to {target} was cancelled before it completed.")
             }
+            Self::VaultLocked { target } => format!(
+                "The credential for {target} is stored in the vault, which is locked. Unlock the vault and connect again; nothing was sent to the device."
+            ),
             Self::Controller(error) => error.detail(),
             Self::Internal {
                 target,
@@ -370,6 +381,7 @@ impl UserFacing for ConnectError {
                 Some(NextAction::TrustHostKey)
             }
             Self::AuthenticationRejected { .. } => Some(NextAction::OpenSettings(Page::Profiles)),
+            Self::VaultLocked { .. } => Some(NextAction::UnlockVault),
             Self::Controller(error) => error.next(),
             Self::InvalidTarget { .. } => None,
         }
@@ -383,6 +395,7 @@ impl UserFacing for ConnectError {
             Self::HostKeyDeclined { .. } => "ssh.host_key.declined",
             Self::AuthenticationRejected { .. } => "ssh.auth.rejected",
             Self::Cancelled { .. } => "session.cancelled",
+            Self::VaultLocked { .. } => "vault.locked",
             Self::Controller(error) => error.code(),
             Self::Internal { .. } => "session.internal",
         }
@@ -420,6 +433,9 @@ pub enum BackendError {
         /// Actual operation outcome known by the backend; controls whether retry is safe.
         acted: Acted,
     },
+    /// A stored secret is needed and the local vault is locked.
+    #[error("the vault is locked")]
+    VaultLocked,
     /// A controller API failure.
     #[error(transparent)]
     Controller(#[from] ControllerError),
@@ -432,6 +448,7 @@ impl UserFacing for BackendError {
             Self::InvalidInput { .. } => "Check the entered values",
             Self::Unavailable { .. } => "Service unavailable",
             Self::OperationFailed { .. } => "Operation failed",
+            Self::VaultLocked => "Vault locked",
             Self::Controller(error) => error.title(),
         }
     }
@@ -467,6 +484,9 @@ impl UserFacing for BackendError {
                     "{operation} failed. {outcome} Include correlation id {correlation_id} in a support report."
                 )
             }
+            Self::VaultLocked => {
+                "The vault is locked. Unlock it with the master password and try again; nothing was changed.".to_owned()
+            }
             Self::Controller(error) => error.detail(),
         }
     }
@@ -488,6 +508,7 @@ impl UserFacing for BackendError {
                 ..
             } => Some(NextAction::Retry),
             Self::OperationFailed { .. } | Self::InvalidInput { .. } => None,
+            Self::VaultLocked => Some(NextAction::UnlockVault),
             Self::Controller(error) => error.next(),
         }
     }
@@ -498,6 +519,7 @@ impl UserFacing for BackendError {
             Self::InvalidInput { .. } => "backend.invalid_input",
             Self::Unavailable { .. } => "backend.unavailable",
             Self::OperationFailed { .. } => "backend.operation_failed",
+            Self::VaultLocked => "vault.locked",
             Self::Controller(error) => error.code(),
         }
     }
@@ -699,6 +721,14 @@ mod tests {
                 Some(NextAction::Retry),
             ),
             (
+                ConnectError::VaultLocked {
+                    target: "core-rtr-01:22".into(),
+                },
+                "Could not connect",
+                "vault.locked",
+                Some(NextAction::UnlockVault),
+            ),
+            (
                 ConnectError::Internal {
                     target: "core-rtr-01:22".into(),
                     correlation_id: "corr-connect".into(),
@@ -726,6 +756,12 @@ mod tests {
     #[test]
     fn every_backend_variant_has_safe_stable_user_facing_behaviour() {
         let cases = vec![
+            (
+                BackendError::VaultLocked,
+                "Vault locked",
+                "vault.locked",
+                Some(NextAction::UnlockVault),
+            ),
             (
                 BackendError::NotFound {
                     resource: "recording".into(),

@@ -3755,7 +3755,12 @@ dependencies = [
 name = "netstacks-native"
 version = "0.0.0"
 dependencies = [
+ "nsn-backend",
+ "nsn-backend-local",
+ "nsn-store",
  "nsn-ui",
+ "nsn-vault",
+ "tokio",
 ]
 
 [[package]]
@@ -3836,6 +3841,20 @@ version = "0.0.0"
 [[package]]
 name = "nsn-backend-local"
 version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "nsn-backend",
+ "nsn-core",
+ "nsn-ssh",
+ "nsn-store",
+ "nsn-term",
+ "nsn-vault",
+ "rand 0.10.4",
+ "russh",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
 
 [[package]]
 name = "nsn-core"
@@ -3890,7 +3909,10 @@ version = "0.0.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "nsn-backend",
+ "nsn-core",
  "nsn-term",
+ "tokio",
 ]
 
 [[package]]

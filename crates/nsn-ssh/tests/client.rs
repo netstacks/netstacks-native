@@ -115,6 +115,26 @@ async fn wrong_password_is_rejected_with_a_stable_code() {
 }
 
 #[tokio::test]
+async fn a_rejected_password_then_a_rejected_keyboard_interactive_is_an_auth_rejection() {
+    // The server offers only passwords, so the keyboard-interactive attempt is
+    // refused as an unsupported method, not answered with prompts.
+    let server = TestServer::start(Spec {
+        password: Some("right".to_owned()),
+        ..Spec::new()
+    })
+    .await;
+    let result = connect_shell(
+        config(
+            server.addr,
+            vec![AuthMethod::Password, AuthMethod::KeyboardInteractive],
+        ),
+        ScriptedSecrets::new().password("wrong"),
+    )
+    .await;
+    assert_eq!(code(result), "ssh.auth.rejected");
+}
+
+#[tokio::test]
 async fn cancelling_a_secret_prompt_cancels_authentication() {
     let server = TestServer::start(Spec {
         password: Some("right".to_owned()),

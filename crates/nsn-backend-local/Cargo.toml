@@ -6,5 +6,22 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[dependencies]
+async-trait.workspace = true
+nsn-backend = { path = "../nsn-backend" }
+nsn-core = { path = "../nsn-core" }
+nsn-ssh = { path = "../nsn-ssh" }
+nsn-store = { path = "../nsn-store" }
+nsn-term = { path = "../nsn-term" }
+nsn-vault = { path = "../nsn-vault" }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+rand = { version = "0.10", features = ["thread_rng"] }
+russh.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+
 [lints]
 workspace = true

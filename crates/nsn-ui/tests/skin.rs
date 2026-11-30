@@ -4,16 +4,18 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
 
 use gpui::{
     Context, Entity, FocusHandle, Focusable, KeyUpEvent, Keystroke, Render, Role, TestAppContext,
     VisualTestContext, Window, WindowBackgroundAppearance, WindowDecorations, div, point,
     prelude::*, px,
 };
-use nsn_term::TerminalModel;
-use nsn_ui::shell::{ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
+use nsn_term::{FairMutex, TerminalModel};
+use nsn_ui::shell::{
+    AttachedModel, ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource,
+};
 use nsn_ui::skin::{
     ActionSet, ChromeAction, Sidebar, SidebarRow, SidebarSection, TabConnectionState, TabData,
     TabStrip, TabStripEvent, install_chrome, menu_tree, shortcut, window_options,
@@ -30,7 +32,7 @@ fn theme(skin: Skin) -> Theme {
 
 /// One tab opened through `FakeSource`, driven entirely by the test.
 struct FakeTab {
-    model: Arc<Mutex<TerminalModel>>,
+    model: Arc<FairMutex<TerminalModel>>,
     events: TabEventSender,
     commands: Receiver<TabCommand>,
 }
@@ -646,11 +648,7 @@ fn terminal_text(
     cx: &mut VisualTestContext,
 ) -> String {
     let model = terminal.read_with(cx, |terminal, _cx| terminal.model());
-    model
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .snapshot()
-        .plain_text()
+    model.lock().snapshot().plain_text()
 }
 
 #[gpui::test]
@@ -674,10 +672,7 @@ fn tab_source_output_reaches_the_model_and_writes_reach_the_source(cx: &mut Test
     {
         let tabs = source.tabs.borrow();
         let tab = tabs.first().expect("the shell opened one tab");
-        tab.model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .feed(b"t8-ok\r\n");
+        tab.model.lock().feed(b"t8-ok\r\n");
         assert!(tab.events.send(TabEvent::Running));
         assert!(tab.events.send(TabEvent::Output));
     }
@@ -719,10 +714,7 @@ fn fake_shell(
 fn feed_tab(source: &FakeSource, bytes: &[u8]) {
     let tabs = source.tabs.borrow();
     let tab = tabs.first().expect("the shell opened one tab");
-    tab.model
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .feed(bytes);
+    tab.model.lock().feed(bytes);
     assert!(tab.events.send(TabEvent::Output));
 }
 
@@ -829,26 +821,14 @@ fn escape_closes_find_clears_highlights_and_focuses_the_terminal(cx: &mut TestAp
     flush(cx);
     let terminal = active_terminal(&shell, cx);
     let model = terminal.read_with(cx, |terminal, _| terminal.model());
-    assert!(
-        model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .search_pattern()
-            .is_some()
-    );
+    assert!(model.lock().search_pattern().is_some());
 
     cx.simulate_keystrokes("escape");
     flush(cx);
     let find = shell.read_with(cx, |shell, cx| shell.active_find_bar(cx).expect("find bar"));
     assert!(!find.read_with(cx, |find, _| find.is_open()));
     assert_terminal_focused(&terminal, cx);
-    assert!(
-        model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .search_pattern()
-            .is_none()
-    );
+    assert!(model.lock().search_pattern().is_none());
 }
 
 #[gpui::test]
@@ -870,9 +850,7 @@ fn copy_places_the_selection_text_on_the_clipboard(cx: &mut TestAppContext) {
     let terminal = active_terminal(&shell, cx);
     let model = terminal.read_with(cx, |terminal, _| terminal.model());
     {
-        let mut model = model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut model = model.lock();
         model.select_click(0, 0, 1, nsn_term::SelectionSide::Left);
         model.update_selection(4, 0, nsn_term::SelectionSide::Right);
     }
@@ -1052,4 +1030,32 @@ fn find_and_paste_shortcuts_follow_the_skin_table() {
             .collect::<Vec<_>>();
         assert_eq!(labels, ["Copy", "Paste", "Paste Raw", "Find"]);
     }
+}
+
+#[gpui::test]
+fn an_attached_session_model_replaces_the_placeholder_and_is_what_renders(cx: &mut TestAppContext) {
+    let (shell, source, cx) = fake_shell(Skin::Gnome, cx);
+    let terminal = shell.read_with(cx, |shell, cx| {
+        shell.active_terminal(cx).expect("initial tab")
+    });
+    // A backend creates its own model; the tab shows it once it is attached.
+    let session_model = Arc::new(FairMutex::new(TerminalModel::new(80, 24, 100)));
+    session_model.lock().feed(b"from-the-session\r\n");
+    {
+        let tabs = source.tabs.borrow();
+        let tab = tabs.first().expect("the shell opened one tab");
+        assert!(
+            tab.events
+                .send(TabEvent::Attached(AttachedModel(session_model.clone())))
+        );
+        assert!(tab.events.send(TabEvent::Output));
+    }
+    flush(cx);
+    let attached = terminal.read_with(cx, |terminal, _cx| terminal.model());
+    assert!(Arc::ptr_eq(&attached, &session_model));
+    let output = terminal_text(&terminal, cx);
+    assert!(
+        output.contains("from-the-session"),
+        "terminal output was {output:?}"
+    );
 }

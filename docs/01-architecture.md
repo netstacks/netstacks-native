@@ -32,7 +32,7 @@ Workspace `netstacks-native/` (Rust 1.100.1, edition 2024, `#![forbid(unsafe_cod
 |---|---|---|---|
 | `netstacks-native` | bin | `main`, runtime start-up, window bootstrap, update check | everything |
 | `nsn-core` | lib | Domain types shared by UI and backends: `SavedSession`, `ConnectTarget`, `CredentialRef`, `HostKeyRecord`, `Capabilities`, `TermSize`, typed errors (§7), `Secret<T>` wrappers | — |
-| `nsn-backend` | lib | `trait Backend` and its sub-traits (§3), `BackendEvent`, `TerminalHandle`, `SftpHandle` | `nsn-core`, `nsn-term` |
+| `nsn-backend` | lib | `trait Backend` and its sub-traits (§3), `BackendEvent`, `TerminalHandle`, `SftpHandle`, `AppCore`, `WakeHub` | `nsn-core`, `nsn-term` |
 | `nsn-term` | lib | Terminal model on `alacritty_terminal`: feed, resize, selection, search, mouse-mode reporting, damage, highlight rules, OSC 52 policy | `nsn-core` |
 | `nsn-ssh` | lib | russh client: auth chain, host-key verification hook, jump chains, keepalive, forwards, agent client and forwarding, SFTP (`russh-sftp`) | `nsn-core` |
 | `nsn-telnet` | lib | Telnet negotiator (ECHO, SGA, TTYPE, NAWS, BINARY) on tokio streams | `nsn-core` |
@@ -67,6 +67,7 @@ pub trait Backend: Send + Sync {
     fn topology(&self) -> Option<&dyn TopologyService>;
     fn assistant(&self) -> Option<&dyn Assistant>;
     fn recordings(&self) -> Option<&dyn RecordingStore>;
+    fn vault(&self) -> Option<&dyn VaultService>;
     fn events(&self) -> broadcast::Receiver<BackendEvent>;
 }
 
@@ -125,6 +126,8 @@ pub enum SessionEvent {
     Connected,
     Prompt(SessionPrompt), // HostKey(HostKeyPrompt) | Secret(SecretPrompt)
     Guarded(GuardEvent),   // Held(GuardPrompt) | Denied { line, rule }
+    Title(Option<String>), // OSC 0/2 set (Some) or reset (None)
+    Clipboard(String),     // OSC 52 write, only when the session's policy permits it
     Closed(SessionCloseReason),
 }
 
@@ -174,6 +177,18 @@ pub trait Assistant: Send + Sync {
 }
 
 #[async_trait]
+pub trait VaultService: Send + Sync {
+    async fn status(&self) -> Result<VaultState, VaultFailure>; // exists, unlocked, device_key_enabled
+    async fn create(&self, password: &Secret<String>) -> Result<(), VaultFailure>; // leaves it unlocked
+    async fn unlock(&self, password: &Secret<String>) -> Result<(), VaultFailure>;
+    async fn unlock_with_device_key(&self) -> Result<(), VaultFailure>;
+    async fn lock(&self);
+    async fn device_key_availability(&self) -> DeviceKeyAvailability; // Available | Unavailable { reason }
+    async fn enable_device_key(&self) -> Result<(), VaultFailure>;
+    async fn disable_device_key(&self) -> Result<(), VaultFailure>;
+}
+
+#[async_trait]
 pub trait RecordingStore: Send + Sync {
     async fn list(&self) -> Result<Vec<Recording>, BackendError>;
     async fn playback(&self, id: &str) -> Result<RecordingPlayback, BackendError>;
@@ -190,6 +205,17 @@ The remaining capabilities have concrete invocation paths without extra sub-trai
 
 The Local backend is always present. In enterprise mode the user has both: personal sessions through Local and controller devices through one or more Controller backends. A tab is tagged with its backend identity; the sidebar groups by backend.
 
+M1-T4 decisions (`nsn-backend-local`, `nsn-backend`):
+
+- **`LocalBackend::new(store, vault, wake)`** composes the services over the shared `Arc<Mutex<Store>>` that the vault also uses. Every SQLite statement and vault call runs on the blocking pool. Capabilities are `LocalShell | HostKeyPin`, plus `CredentialReveal` while the vault is unlocked; `files()`, `topology()`, `assistant()` and `recordings()` are `None`. The vault is served through the optional `VaultService` (`Backend::vault()`; `Some` for Local, `None` for a backend that keeps no local secrets), so the UI never holds the `Vault`. Argon2 and SQLite run on the blocking pool inside `nsn-vault`; `lock` is async only for uniformity. Failures are `VaultFailure { kind: VaultFailureKind, title, detail, code, acted, next }`: the kind (`Locked`, `NotCreated`, `AlreadyExists`, `PasswordWrong`, `PasswordWeak(TooShort|Common)`, `Cooldown { retry_after_secs }`, `KeychainUnavailable`, `DeviceKeyDisabled`, `DeviceKeyMissing`, `Other`) is what a modal branches on, and the text comes from the vault's `UserFacing`. Every unlock, create and effective lock announces `BackendEvent::VaultUnlocked` or `VaultLocked` followed by `CapabilitiesChanged`; locking a locked vault announces nothing.
+- **Locked vault.** `BackendError::VaultLocked` (from `CredentialSource::resolve`) and `ConnectError::VaultLocked` (from a session's `completion`) both carry `NextAction::UnlockVault`, code `vault.locked`. A missing vault is `NotFound { resource: "vault" }`.
+- **Credential records.** A `password` profile's `vault_record_id` names a `credential-profile` record holding the password's UTF-8 bytes; a `key` profile's names an `ssh-key` record holding the key file's bytes (the passphrase is asked at connect). `agent` profiles hold no vault secret; `certificate` profiles are refused as an invalid target until `nsn-ssh` supports them.
+- **Targets.** `ConnectTarget::Ssh { host, port, user, credential }` resolves the login name in this order: the credential profile's user name, then the target's ad-hoc `user` (Quick connect), then the login name (`USER` or `USERNAME`); an empty name counts as absent, and with none the open is `InvalidTarget`; without a profile the chain is agent, keyboard-interactive, password. `Saved` resolves a saved session (SSH or local shell) and records it as a recent (setting `sessions.recents`, newline-separated, newest first, ten kept); its legacy-algorithm, keepalive, scrollback and OSC 52 fields apply. Telnet, serial and console targets are `InvalidTarget` until M2.
+- **Host keys.** `decide` classifies by `(lower-cased host, port, key type)` among the endpoint's stored keys: same bytes is `Known` (and refreshes `last_seen`), no key of that type is `Prompt(Unknown)`, another key of that type is `Prompt(Changed { previous })`. The prompt goes out on the open's own channel, the answer comes back on the prompt's channel, and `decide` itself persists a `Trust` (source `first-use`; a trusted change replaces the old key of that type) before the handshake sees it, so a trusted key is never in use without being on disk. A failed write turns the answer into `Cancel`. `pin` stores source `pinned`; `unpin` deletes one record.
+- **Secret prompts.** The `SecretSource` adapter first returns a password resolved from the vault inside the session task (once), and otherwise publishes `SessionEvent::Prompt(SessionPrompt::Secret(..))` and waits up to 120 s for one `Secret<String>`; no answer is a cancelled authentication. Closing the tab drops the handle's input sender, which cancels a connect in progress. Input typed while connecting is discarded except the latest resize.
+- **Sessions.** Each SSH session is a tokio task supervised by a second task that reports a panic as `Closed(Internal { correlation_id })`. The local shell is one dedicated worker thread per tab (the PTY is polled, so it never blocks a runtime thread), with the panic caught in the thread. Both feed output into the handle's `FairMutex<TerminalModel>`, answer terminal queries, publish `Title` and `Clipboard` events, and then call `WakeHub::wake(session_id)`. The PTY's cell size is a fixed 8 by 16, because `TermSize` carries only the grid.
+- **Waking the UI.** `WakeHub` (in `nsn-backend`) maps a session id to one callback registered by the UI; registering calls it once so output fed before registration is not missed. `AppCore { backends, runtime: Handle, wake: Arc<WakeHub> }` is what `main` hands to the UI.
+
 ### 3.1 What the UI may hold
 
 The UI holds references (`CredentialRef`, `SessionId`, `HostKeyFingerprint`), never secrets. `CredentialSource::resolve` is called by the session task inside the runtime; the resolved `Secret<String>` never crosses to the UI thread. The one exception is user input (a password typed into a prompt), which travels UI → runtime as `Secret<String>` and is zeroized after use.
@@ -201,7 +227,7 @@ The UI holds references (`CredentialRef`, `SessionId`, `HostKeyFingerprint`), ne
 1. Connect (TCP, serial open, or WebSocket to the controller).
 2. For SSH: host-key check through `HostKeyStore::decide(endpoint, presented_key, session_events)`, which returns `Known`, or `Prompt(rx)` after publishing `SessionEvent::Prompt(SessionPrompt::HostKey(..))` on that open's own channel; the UI opens the modal and answers on the channel; the handshake waits up to 120 s then resolves `completion` with `ConnectError::HostKeyUnanswered`.
 3. Authenticate (credential resolution inside the task).
-4. Request a PTY of the tab's size; start the feed loop: connection bytes → `TerminalModel::feed` under the `FairMutex`, then `wake_ui()` if the model reports damage. Input from the UI → connection. Resize → connection and model.
+4. Request a PTY of the tab's size; start the feed loop: connection bytes → `TerminalModel::feed` under the `FairMutex`, then `WakeHub::wake(session)`. The UI callback queues a `TabEvent::Output`, and the UI consumes the model's damage when it handles it. Input from the UI → connection. Resize → connection and model.
 5. Recorder and session log tasks subscribe to the same byte stream.
 
 **Rendering.** The UI's `TerminalView` takes the lock, reads `renderable_content()` (runs per visible line, cursor, selection), releases, draws. Lock hold time is bounded by the viewport size, not by output volume. A 100 MB `cat` is fed in chunks between frames; the model's damage tracking coalesces repaints to the frame rate.
@@ -242,7 +268,7 @@ VT target: the alacritty test suite and vttest menus 1 (cursor), 2 (screen), 3 (
 
 `russh-sftp` 4.0.0 (2026-11-21), Apache-2.0: SFTP v3 with the OpenSSH extensions we need (`posix-rename`, `limits`, `fsync`, `expand-path`). Jump chains are `direct-tcpip` channels wrapped as `AsyncRead + AsyncWrite` and handed to the next `russh::client::connect_stream`. Host-key verification is the `check_server_key` handler, which calls our `HostKeyStore`. `ssh2` (libssh2 bindings) was rejected: C library plus OpenSSL, blocking API.
 
-M1-T2 decisions (`nsn-ssh`): `russh` is built with `default-features = false, features = ["ring", "rsa", "flate2"]` (resolved 0.65.1; `aws-lc-rs` is off). `russh` pins `ssh-key =0.7.0-rc.11` and re-exports it as `russh::keys`, so `nsn-ssh` uses that re-export for key parsing (OpenSSH, PEM and PuTTY formats through `decode_secret_key`) and fingerprints, and takes no separate `ssh-key` dependency that could drift from the pin. The host-key hook is `nsn_ssh::HostKeyHook::decide(endpoint, presented)`, the `HostKeyStore::decide` shape without the event sender; the backend adapter closes over its session's `SessionEvent` sender. The 120 s bound (`HOST_KEY_PROMPT_TIMEOUT`) is enforced in `check_server_key` around the answer receiver. The TCP connect has its own timeout, and the whole handshake is bounded by that timeout plus 120 s so a peer that never speaks cannot hang a connect. Errors are `SshError` with `UserFacing` codes (`ssh.connect.refused`, `ssh.connect.unreachable`, `ssh.timeout`, `ssh.algorithms.mismatch`, `ssh.protocol`, `ssh.host_key.declined`, `ssh.host_key.unanswered`, `ssh.host_key.unavailable`, `ssh.auth.rejected`, `ssh.auth.cancelled`, `ssh.channel.refused`, `ssh.session.closed`), with `From<SshError> for ConnectError` for `TerminalService::open`. The host-key and auth codes match the existing `ConnectError` codes. Keepalive is 30 s with a close after 3 unanswered requests, per profile through `Keepalive`; modern defaults drop the SHA-1 `ssh-rsa` host key that `russh` still offers, and the per-session legacy switch adds group1/group14-sha1, CBC, HMAC-SHA1 and `ssh-rsa`.
+M1-T2 decisions (`nsn-ssh`): `russh` is built with `default-features = false, features = ["ring", "rsa", "flate2"]` (resolved 0.65.1; `aws-lc-rs` is off). `russh` pins `ssh-key =0.7.0-rc.11` and re-exports it as `russh::keys`, so `nsn-ssh` uses that re-export for key parsing (OpenSSH, PEM and PuTTY formats through `decode_secret_key`) and fingerprints, and takes no separate `ssh-key` dependency that could drift from the pin. The host-key hook is `nsn_ssh::HostKeyHook::decide(endpoint, presented)`, the `HostKeyStore::decide` shape without the event sender; the backend adapter closes over its session's `SessionEvent` sender. The 120 s bound (`HOST_KEY_PROMPT_TIMEOUT`) is enforced in `check_server_key` around the answer receiver. The TCP connect has its own timeout, and the whole handshake is bounded by that timeout plus 120 s so a peer that never speaks cannot hang a connect. The auth chain treats a connection that closes after a rejected method as `ssh.auth.rejected` (a server with no method left ends the connection right after its failure reply). Errors are `SshError` with `UserFacing` codes (`ssh.connect.refused`, `ssh.connect.unreachable`, `ssh.timeout`, `ssh.algorithms.mismatch`, `ssh.protocol`, `ssh.host_key.declined`, `ssh.host_key.unanswered`, `ssh.host_key.unavailable`, `ssh.auth.rejected`, `ssh.auth.cancelled`, `ssh.channel.refused`, `ssh.session.closed`), with `From<SshError> for ConnectError` for `TerminalService::open`. The host-key and auth codes match the existing `ConnectError` codes. Keepalive is 30 s with a close after 3 unanswered requests, per profile through `Keepalive`; modern defaults drop the SHA-1 `ssh-rsa` host key that `russh` still offers, and the per-session legacy switch adds group1/group14-sha1, CBC, HMAC-SHA1 and `ssh-rsa`.
 
 Agent support: `russh`'s agent client over `SSH_AUTH_SOCK` (Unix) and Pageant (Windows) for signing, and agent-forwarding channels per session when enabled. known_hosts import uses the `ssh-key` crate's parser.
 
@@ -281,14 +307,14 @@ pub trait UserFacing {
     fn title(&self) -> &'static str;      // "Could not connect"
     fn detail(&self) -> String;           // what happened, with the scope ("core-rtr-01:22")
     fn acted(&self) -> Acted;             // Nothing | Partial | Done — did anything change?
-    fn next(&self) -> Option<NextAction>; // Retry, OpenSettings(Page), TrustHostKey, SignIn(profile)
+    fn next(&self) -> Option<NextAction>; // Retry, OpenSettings(Page), TrustHostKey, SignIn(profile), UnlockVault
     fn code(&self) -> &'static str;       // stable, for logs and support: "ssh.auth.rejected"
 }
 ```
 
 Rules, matching the controller's UX spec §15: say what happened, the scope, whether anything acted, and the next safe action; never a stack trace; never a device secret. Controller errors arrive as `netstacks_contracts::http::ApiError` and are mapped by `code` (`SESSION_EXPIRED` → `SignIn`, `PERMISSION_DENIED` → hide and explain, `REVISION_CONFLICT` → reload and ask again, `RATE_LIMITED` → wait `retryAfterSeconds`). An unknown code is shown with its `correlationId` and `code`, never as a 500.
 
-`ConnectError` covers invalid/unreachable targets, host-key unanswered/declined, authentication rejected, cancellation, an internal correlation id, and controller failures. `BackendError` covers not-found, invalid-input, unavailable, correlated operation failures, and controller failures. `OperationFailed` carries its actual `Acted` outcome; only `Acted::Nothing` offers retry, while `Partial` and `Done` require inspection instead of repeating a mutation. `ControllerError` has explicit variants for `AUTHENTICATION_REQUIRED`, `SESSION_EXPIRED`, `PERMISSION_DENIED`, `ORG_CONTEXT_CHANGED`, `REVISION_CONFLICT`, `RATE_LIMITED` (with `retry_after_seconds`), `DEPENDENCY_UNAVAILABLE`, `RESOURCE_NOT_FOUND`, `VALIDATION_FAILED` (field paths only), and `Unknown { code, correlation_id }`. Their native stable codes use dotted forms such as `ssh.auth.rejected`, `controller.session_expired`, and `backend.operation_failed`. `Unknown::code()` remains the stable `controller.unknown`; `detail()` carries the unrecognized controller code and correlation id. A rate-limited `NextAction::Retry` is acted on only after the displayed wait. For revision conflicts and stale resources, `Retry` explicitly means reload/re-fetch and ask again, never resubmit the stale request.
+`ConnectError` covers invalid/unreachable targets, host-key unanswered/declined, authentication rejected, cancellation, a locked vault, an internal correlation id, and controller failures. `BackendError` covers not-found, invalid-input, unavailable, correlated operation failures, a locked vault, and controller failures. `OperationFailed` carries its actual `Acted` outcome; only `Acted::Nothing` offers retry, while `Partial` and `Done` require inspection instead of repeating a mutation. `ControllerError` has explicit variants for `AUTHENTICATION_REQUIRED`, `SESSION_EXPIRED`, `PERMISSION_DENIED`, `ORG_CONTEXT_CHANGED`, `REVISION_CONFLICT`, `RATE_LIMITED` (with `retry_after_seconds`), `DEPENDENCY_UNAVAILABLE`, `RESOURCE_NOT_FOUND`, `VALIDATION_FAILED` (field paths only), and `Unknown { code, correlation_id }`. Their native stable codes use dotted forms such as `ssh.auth.rejected`, `controller.session_expired`, and `backend.operation_failed`. `Unknown::code()` remains the stable `controller.unknown`; `detail()` carries the unrecognized controller code and correlation id. A rate-limited `NextAction::Retry` is acted on only after the displayed wait. For revision conflicts and stale resources, `Retry` explicitly means reload/re-fetch and ask again, never resubmit the stale request.
 
 The old app's `Option<Option<T>>` field-clearing bug is designed out: updates are typed `Patch` structs with `Set(value) | Clear | Keep` per field.
 
@@ -304,7 +330,7 @@ The old app's `Option<Option<T>>` field-clearing bug is designed out: updates ar
 
 ## 9. Process model without IPC: updates and packaging
 
-**Runtime.** `main` builds the tokio runtime, opens the store, loads settings, then hands control to the toolkit's event loop on the main thread. Background tasks are tokio tasks; there is no second process ever. The single-instance behaviour (open a URL or file in the running app) uses a toolkit facility when it exists and is otherwise deferred to v2 (it needs a platform IPC primitive, which the v1 rules exclude).
+**Runtime.** `main` builds the multi-thread tokio runtime (workers = cores, at most 8), opens the store in the platform data directory (`DataDir::current().open_store()`), builds the `Vault` over the OS keychain and the `LocalBackend`, wraps them in an `AppCore`, then hands control to the toolkit's event loop on the main thread through `nsn_ui::run(&core)`. The UI opens every tab through `BackendTabSource`, which runs `TerminalService::open` on the runtime and relays the handle's events to the tab; the tab shows the session's model through `TabEvent::Attached`. Settings loading arrives with the settings window (M2). Background tasks are tokio tasks; there is no second process ever. The single-instance behaviour (open a URL or file in the running app) uses a toolkit facility when it exists and is otherwise deferred to v2 (it needs a platform IPC primitive, which the v1 rules exclude).
 
 **Packaging.** `cargo-packager` 0.11 (CrabNebula; macOS `.app` and DMG, Windows NSIS and WiX MSI, Linux `.deb` and AppImage) produces the bundles; signing happens in CI with the vendor tools, outside our crates: `codesign` and `notarytool` with a Developer ID (macOS), `signtool` or Azure Trusted Signing (Windows), GPG-signed apt repository (Linux `.deb`). An RPM and a Flatpak are v2 (cargo-packager does not emit them; Flatpak's sandbox needs portal work).
 

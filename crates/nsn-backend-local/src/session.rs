@@ -1,0 +1,161 @@
+//! What every session task shares: the model feed, device-initiated events and the handle.
+
+use std::sync::Arc;
+
+use nsn_backend::{SessionEvent, TermInput, TerminalHandle, WakeHub};
+use nsn_core::{ConnectError, SessionId, TermSize};
+use nsn_term::{ClipboardType, FairMutex, Osc52Policy, TerminalEvent, TerminalModel, WindowSize};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+/// Queued input commands per session.
+const INPUT_BUFFER: usize = 256;
+/// Queued session events per subscriber.
+const EVENT_BUFFER: usize = 256;
+/// Scrollback lines when a session does not choose its own.
+pub(crate) const DEFAULT_SCROLLBACK: usize = 10_000;
+/// Cell size assumed when only a grid size is known.
+const CELL_WIDTH: u16 = 8;
+/// Cell size assumed when only a grid size is known.
+const CELL_HEIGHT: u16 = 16;
+
+/// The runtime side of one session: everything the task needs, none of what the UI owns.
+pub(crate) struct SessionTask {
+    pub(crate) id: SessionId,
+    pub(crate) model: Arc<FairMutex<TerminalModel>>,
+    pub(crate) input: mpsc::Receiver<TermInput>,
+    pub(crate) events: broadcast::Sender<SessionEvent>,
+    completion: Option<oneshot::Sender<Result<(), ConnectError>>>,
+    pub(crate) wake: Arc<WakeHub>,
+}
+
+impl SessionTask {
+    /// A task and the handle that belongs to it.
+    ///
+    /// The handle's event receiver exists before the task starts, so no event is missed.
+    pub(crate) fn new(
+        id: SessionId,
+        size: TermSize,
+        scrollback: usize,
+        wake: Arc<WakeHub>,
+    ) -> (Self, TerminalHandle) {
+        let model = Arc::new(FairMutex::new(TerminalModel::new(
+            usize::from(size.columns.max(2)),
+            usize::from(size.rows.max(1)),
+            scrollback,
+        )));
+        let (input_tx, input_rx) = mpsc::channel(INPUT_BUFFER);
+        let (events, event_rx) = broadcast::channel(EVENT_BUFFER);
+        let (completion_tx, completion_rx) = oneshot::channel();
+        let handle = TerminalHandle {
+            id: id.clone(),
+            input: input_tx,
+            model: Arc::clone(&model),
+            events: event_rx,
+            completion: completion_rx,
+        };
+        let task = Self {
+            id,
+            model,
+            input: input_rx,
+            events,
+            completion: Some(completion_tx),
+            wake,
+        };
+        (task, handle)
+    }
+
+    /// Feed device bytes to the model and ask the UI to repaint.
+    ///
+    /// Returns what the model wants written back to the device (answers to
+    /// terminal queries) and whether the terminal asked for the session to end.
+    pub(crate) fn feed(&self, bytes: &[u8], size: WindowSize) -> Feed {
+        let drained = {
+            let mut model = self.model.lock();
+            model.feed(bytes);
+            model.drain_events()
+        };
+        let feed = self.handle_terminal_events(drained, size);
+        self.wake.wake(&self.id);
+        feed
+    }
+
+    fn handle_terminal_events(&self, events: Vec<TerminalEvent>, size: WindowSize) -> Feed {
+        let mut feed = Feed::default();
+        for event in events {
+            match event {
+                TerminalEvent::PtyWrite(text) => feed.replies.push(text.into_bytes()),
+                TerminalEvent::TextAreaSizeRequest(format) => {
+                    feed.replies.push(format(size).into_bytes());
+                }
+                TerminalEvent::ColorRequest(index, format) => {
+                    let color = self.model.lock().query_color(index);
+                    if let Some(color) = color {
+                        feed.replies.push(format(color).into_bytes());
+                    }
+                }
+                TerminalEvent::Title(title) => {
+                    self.publish(SessionEvent::Title(Some(title)));
+                }
+                TerminalEvent::ResetTitle => self.publish(SessionEvent::Title(None)),
+                TerminalEvent::ClipboardStore(ClipboardType::Clipboard, text) => {
+                    if self.model.lock().osc52_policy() == Osc52Policy::OnlyCopy {
+                        self.publish(SessionEvent::Clipboard(text));
+                    }
+                }
+                TerminalEvent::ChildExit(_) | TerminalEvent::Exit => feed.exit = true,
+                TerminalEvent::ClipboardStore(_, _)
+                | TerminalEvent::MouseCursorDirty
+                | TerminalEvent::CursorBlinkingChange
+                | TerminalEvent::Bell
+                | TerminalEvent::Wakeup
+                | TerminalEvent::ClipboardLoad(_, _) => {}
+            }
+        }
+        feed
+    }
+
+    /// Apply the session's OSC 52 clipboard policy.
+    pub(crate) fn set_osc52(&self, policy: Osc52Policy) {
+        self.model.lock().set_osc52_policy(policy);
+    }
+
+    /// Report the connection outcome. Only the first call has an effect.
+    pub(crate) fn complete(&mut self, outcome: Result<(), ConnectError>) {
+        if let Some(completion) = self.completion.take() {
+            // The tab may already be gone.
+            let _ = completion.send(outcome);
+        }
+    }
+
+    /// Resize the model; the caller resizes the device side.
+    pub(crate) fn resize_model(&self, size: TermSize) {
+        self.model
+            .lock()
+            .resize(usize::from(size.columns), usize::from(size.rows));
+        self.wake.wake(&self.id);
+    }
+
+    /// Publish an event. Nobody listening is not an error: the tab may be gone.
+    pub(crate) fn publish(&self, event: SessionEvent) {
+        let _ = self.events.send(event);
+    }
+}
+
+/// What feeding one chunk produced for the device side.
+#[derive(Default)]
+pub(crate) struct Feed {
+    /// Bytes to write back to the device.
+    pub(crate) replies: Vec<Vec<u8>>,
+    /// The terminal asked for the session to end.
+    pub(crate) exit: bool,
+}
+
+/// The window size a PTY needs for a grid size.
+pub(crate) const fn window_size(size: TermSize) -> WindowSize {
+    WindowSize {
+        num_lines: size.rows,
+        num_cols: size.columns,
+        cell_width: CELL_WIDTH,
+        cell_height: CELL_HEIGHT,
+    }
+}

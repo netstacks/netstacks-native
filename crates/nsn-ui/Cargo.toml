@@ -9,7 +9,10 @@ license.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+nsn-backend = { path = "../nsn-backend" }
+nsn-core = { path = "../nsn-core" }
 nsn-term = { path = "../nsn-term" }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

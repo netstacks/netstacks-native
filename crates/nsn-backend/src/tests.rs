@@ -12,14 +12,14 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::*;
 
 #[derive(Clone)]
-struct FakeBackend {
+pub(crate) struct FakeBackend {
     catalog: Arc<Mutex<SessionCatalogSnapshot>>,
     host_keys: Arc<Mutex<Vec<HostKeyRecord>>>,
     backend_events: broadcast::Sender<BackendEvent>,
 }
 
 impl FakeBackend {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (backend_events, _) = broadcast::channel(8);
         Self {
             catalog: Arc::new(Mutex::new(SessionCatalogSnapshot::default())),
@@ -496,6 +496,10 @@ impl Backend for FakeBackend {
         None
     }
 
+    fn vault(&self) -> Option<&dyn VaultService> {
+        None
+    }
+
     fn events(&self) -> broadcast::Receiver<BackendEvent> {
         self.backend_events.subscribe()
     }
@@ -510,6 +514,7 @@ fn target_for(host: &str) -> ConnectTarget {
         backend: BackendIdentity::Local,
         host: host.into(),
         port: 22,
+        user: None,
         credential: Some(CredentialRef::new("credential")),
     }
 }

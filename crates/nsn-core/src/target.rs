@@ -205,6 +205,8 @@ pub enum ConnectTarget {
         host: String,
         /// SSH TCP port.
         port: u16,
+        /// User name typed by the user. A credential profile's user name wins over it.
+        user: Option<String>,
         /// Optional credential profile selected by the user.
         credential: Option<CredentialRef>,
     },

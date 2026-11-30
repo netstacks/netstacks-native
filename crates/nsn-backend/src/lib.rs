@@ -4,12 +4,15 @@
 
 pub mod assistant;
 pub mod catalog;
+pub mod core;
 pub mod credentials;
 pub mod files;
 pub mod host_keys;
 pub mod recordings;
 pub mod terminal;
 pub mod topology;
+pub mod vault;
+pub mod wake;
 
 use async_trait::async_trait;
 use nsn_core::{BackendIdentity, Capabilities};
@@ -17,12 +20,15 @@ use tokio::sync::broadcast;
 
 pub use assistant::*;
 pub use catalog::*;
+pub use core::*;
 pub use credentials::*;
 pub use files::*;
 pub use host_keys::*;
 pub use recordings::*;
 pub use terminal::*;
 pub use topology::*;
+pub use vault::*;
+pub use wake::*;
 
 /// Backend-wide changes that require sidebar or capability updates.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +44,10 @@ pub enum BackendEvent {
         /// Whether the backend is currently reachable.
         reachable: bool,
     },
+    /// The local vault was locked; stored secrets can no longer be resolved.
+    VaultLocked,
+    /// The local vault was unlocked; stored secrets can be resolved again.
+    VaultUnlocked,
 }
 
 /// Facade over capability-gated local and controller services.
@@ -75,6 +85,9 @@ pub trait Backend: Send + Sync {
 
     /// Recording catalogue and playback, absent when not served.
     fn recordings(&self) -> Option<&dyn RecordingStore>;
+
+    /// Vault lifecycle, absent when the backend keeps no local secrets.
+    fn vault(&self) -> Option<&dyn VaultService>;
 
     /// Backend-wide capability, sign-out, expiry, and reachability events.
     fn events(&self) -> broadcast::Receiver<BackendEvent>;

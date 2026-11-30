@@ -1,9 +1,10 @@
 //! Snapshot-backed terminal rendering and local pointer selection.
 
 use std::cell::RefCell;
+use std::ops::DerefMut;
 use std::panic::Location;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Element, ElementId, EntityId, EventEmitter,
@@ -14,7 +15,7 @@ use gpui::{
     fill, outline, point, prelude::*, px, relative, rgb, size,
 };
 use nsn_term::{
-    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, PatternError, RenderRun,
+    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, FairMutex, PatternError, RenderRun,
     Scroll as TerminalScroll, SearchOptions, SearchStatus, SelectionSide, TermMode, TerminalModel,
     TerminalSize, TerminalSnapshot as ModelSnapshot, TerminalTheme,
     UnderlineStyle as TerminalUnderlineStyle,
@@ -134,7 +135,7 @@ impl ScrollAccumulator {
 /// applied once in a subsequent render context, where its event can be emitted.
 /// Call [`TerminalView::notify_damage`] after mutating a shared model elsewhere.
 pub struct TerminalView {
-    model: Arc<Mutex<TerminalModel>>,
+    model: Arc<FairMutex<TerminalModel>>,
     theme: Theme,
     resolved_font_family: SharedString,
     focus: FocusHandle,
@@ -148,13 +149,13 @@ impl TerminalView {
     /// Create a view owning a terminal model.
     #[must_use]
     pub fn new(model: TerminalModel, theme: Theme, cx: &mut Context<Self>) -> Self {
-        Self::from_shared(Arc::new(Mutex::new(model)), theme, cx)
+        Self::from_shared(Arc::new(FairMutex::new(model)), theme, cx)
     }
 
     /// Create a view over the shared model used by a session task.
     #[must_use]
     pub fn from_shared(
-        model: Arc<Mutex<TerminalModel>>,
+        model: Arc<FairMutex<TerminalModel>>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -177,8 +178,21 @@ impl TerminalView {
 
     /// Return the shared model for integration with a session feed task.
     #[must_use]
-    pub fn model(&self) -> Arc<Mutex<TerminalModel>> {
+    pub fn model(&self) -> Arc<FairMutex<TerminalModel>> {
         self.model.clone()
+    }
+
+    /// Show a different shared model, for a session whose model is created after the view.
+    ///
+    /// The new model is fitted to the view's current bounds on the next paint,
+    /// which emits a resize event like any other size change.
+    pub fn attach_model(&mut self, model: Arc<FairMutex<TerminalModel>>, cx: &mut Context<Self>) {
+        self.model = model;
+        {
+            let mut geometry = self.geometry.borrow_mut();
+            geometry.pending_size = geometry.fitted_size;
+        }
+        cx.notify();
     }
 
     /// Current terminal grid dimensions.
@@ -293,10 +307,8 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn lock_model(&self) -> MutexGuard<'_, TerminalModel> {
-        self.model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock_model(&self) -> impl DerefMut<Target = TerminalModel> + '_ {
+        self.model.lock()
     }
 
     fn flush_pending_resize(&mut self, cx: &mut Context<Self>) {

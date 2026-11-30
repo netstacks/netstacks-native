@@ -132,6 +132,10 @@ pub enum SessionEvent {
     Prompt(SessionPrompt),
     /// Guard or controller policy held or denied a line.
     Guarded(GuardEvent),
+    /// The device set its title (`Some`) or reset it (`None`).
+    Title(Option<String>),
+    /// The device stored text on the clipboard and the session's OSC 52 policy permits it.
+    Clipboard(String),
     /// The session closed; its terminal model remains available as scrollback.
     Closed(SessionCloseReason),
 }

@@ -50,14 +50,23 @@ impl Chain<'_> {
 
     /// Try each method in order. Succeeds on the first accepted one.
     pub(crate) async fn run(mut self, methods: Vec<AuthMethod>) -> Result<(), SshError> {
+        let mut rejected_any = false;
         for method in methods {
-            let (name, step) = match method {
-                AuthMethod::Password => ("password", self.password().await?),
-                AuthMethod::PrivateKey { key } => ("private-key", self.private_key(&key).await?),
+            let (name, attempt) = match method {
+                AuthMethod::Password => ("password", self.password().await),
+                AuthMethod::PrivateKey { key } => ("private-key", self.private_key(&key).await),
                 AuthMethod::KeyboardInteractive => {
-                    ("keyboard-interactive", self.keyboard_interactive().await?)
+                    ("keyboard-interactive", self.keyboard_interactive().await)
                 }
-                AuthMethod::Agent(location) => ("agent", self.agent(&location).await?),
+                AuthMethod::Agent(location) => ("agent", self.agent(&location).await),
+            };
+            let step = match attempt {
+                Ok(step) => step,
+                // A server that has no method left for us ends the connection
+                // right after its failure reply, so the next attempt finds it
+                // closed. After a rejection that is a rejection, not a protocol error.
+                Err(SshError::Protocol { .. }) if rejected_any => break,
+                Err(error) => return Err(error),
             };
             match step {
                 Step::Accepted => {
@@ -65,6 +74,7 @@ impl Chain<'_> {
                     return Ok(());
                 }
                 Step::Rejected => {
+                    rejected_any = true;
                     info!(method = name, endpoint = %self.endpoint, "authentication method rejected");
                 }
             }

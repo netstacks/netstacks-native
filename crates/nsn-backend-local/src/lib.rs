@@ -1,3 +1,22 @@
-//! Standalone backend composing local storage, vault, protocols, terminal, and AI.
+//! Standalone backend: saved sessions, credentials, host keys and terminals.
+//!
+//! [`LocalBackend`] implements `nsn_backend::Backend` over `nsn-store`,
+//! `nsn-vault`, `nsn-ssh` and `nsn-term`. Files, topology, the assistant and
+//! recordings are later milestones and are absent (`None`), never stubbed.
+//! Every SQLite statement and vault operation runs on the blocking pool, and
+//! secrets are resolved inside the session task, never on the UI thread.
 
 #![forbid(unsafe_code)]
+
+mod backend;
+mod catalog;
+mod credentials;
+mod db;
+mod host_keys;
+mod local_shell;
+mod session;
+mod ssh;
+mod terminals;
+mod vault_service;
+
+pub use backend::{LocalBackend, capabilities_for};

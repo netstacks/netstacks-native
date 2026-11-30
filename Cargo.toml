@@ -82,7 +82,12 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+nsn-backend = { path = "crates/nsn-backend" }
+nsn-backend-local = { path = "crates/nsn-backend-local" }
+nsn-store = { path = "crates/nsn-store" }
 nsn-ui = { path = "crates/nsn-ui" }
+nsn-vault = { path = "crates/nsn-vault" }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "net"] }
 
 [lints]
 workspace = true

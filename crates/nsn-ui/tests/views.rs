@@ -405,9 +405,7 @@ fn terminal_accessibility_projection_is_current_read_only_and_not_live(cx: &mut 
     });
     let model = view.read_with(cx, |view, _| view.model());
     let (initial, initial_lines) = {
-        let mut model = model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut model = model.lock();
         let snapshot = model.snapshot();
         (
             TerminalAccessibility::from_snapshot(&snapshot),
@@ -433,9 +431,7 @@ fn terminal_accessibility_projection_is_current_read_only_and_not_live(cx: &mut 
     view.update(cx, |view, cx| view.feed(b" update", cx));
     cx.run_until_parked();
     let (updated, updated_lines) = {
-        let mut model = model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut model = model.lock();
         let snapshot = model.snapshot();
         (
             TerminalAccessibility::from_snapshot(&snapshot),
@@ -538,22 +534,10 @@ fn terminal_scroll_and_pointer_selection_are_event_driven(cx: &mut TestAppContex
     });
     cx.focus(&view);
     cx.run_until_parked();
-    assert_eq!(
-        model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .display_offset(),
-        0
-    );
+    assert_eq!(model.lock().display_offset(), 0);
 
     cx.simulate_keystrokes("shift-home");
-    assert!(
-        model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .display_offset()
-            > 0
-    );
+    assert!(model.lock().display_offset() > 0);
 
     cx.simulate_mouse_down(
         gpui::point(gpui::px(4.), gpui::px(4.)),

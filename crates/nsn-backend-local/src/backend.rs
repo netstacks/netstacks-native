@@ -1,0 +1,139 @@
+//! `LocalBackend`: the services composed into one `Backend`.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use nsn_backend::{
+    Assistant, Backend, BackendEvent, CredentialSource, FileService, HostKeyStore, RecordingStore,
+    SessionCatalog, TerminalService, TopologyService, VaultService, WakeHub,
+};
+use nsn_core::{BackendIdentity, Capabilities};
+use nsn_term::Shell;
+use nsn_vault::{SharedStore, Vault};
+use tokio::sync::broadcast;
+
+use crate::catalog::LocalCatalog;
+use crate::credentials::LocalCredentials;
+use crate::db::Db;
+use crate::host_keys::LocalHostKeys;
+use crate::terminals::LocalTerminals;
+use crate::vault_service::LocalVault;
+
+/// Queued backend events per subscriber.
+const EVENT_BUFFER: usize = 32;
+
+/// The capabilities the local backend serves.
+///
+/// A local shell and host-key pinning always work. Credential reveal needs the
+/// vault to be unlocked. Everything else is absent until its milestone.
+#[must_use]
+pub fn capabilities_for(vault_unlocked: bool) -> Capabilities {
+    let mut capabilities = Capabilities::LOCAL_SHELL | Capabilities::HOST_KEY_PIN;
+    if vault_unlocked {
+        capabilities |= Capabilities::CREDENTIAL_REVEAL;
+    }
+    capabilities
+}
+
+/// The always-present standalone backend.
+pub struct LocalBackend {
+    vault: LocalVault,
+    catalog: LocalCatalog,
+    credentials: LocalCredentials,
+    host_keys: LocalHostKeys,
+    terminals: LocalTerminals,
+    events: broadcast::Sender<BackendEvent>,
+}
+
+impl LocalBackend {
+    /// A backend over `store` and `vault`, whose sessions wake the UI through `wake`.
+    ///
+    /// `vault` must have been built over the same `store`.
+    #[must_use]
+    pub fn new(store: SharedStore, vault: Vault, wake: Arc<WakeHub>) -> Self {
+        Self::with_local_shell(store, vault, wake, None)
+    }
+
+    /// Like [`LocalBackend::new`], with a specific program for local-shell tabs
+    /// instead of the user's default shell.
+    #[must_use]
+    pub fn with_local_shell(
+        store: SharedStore,
+        vault: Vault,
+        wake: Arc<WakeHub>,
+        shell: Option<Shell>,
+    ) -> Self {
+        let db = Db::new(store);
+        let catalog = LocalCatalog::new(db.clone());
+        let credentials = LocalCredentials::new(db.clone(), vault.clone());
+        let host_keys = LocalHostKeys::new(db.clone());
+        let terminals = LocalTerminals::new(
+            db,
+            catalog.clone(),
+            credentials.clone(),
+            host_keys.clone(),
+            wake,
+            shell,
+        );
+        let (events, _) = broadcast::channel(EVENT_BUFFER);
+        Self {
+            vault: LocalVault::new(vault, events.clone()),
+            catalog,
+            credentials,
+            host_keys,
+            terminals,
+            events,
+        }
+    }
+}
+
+#[async_trait]
+impl Backend for LocalBackend {
+    fn identity(&self) -> BackendIdentity {
+        BackendIdentity::Local
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities_for(self.vault.is_unlocked())
+    }
+
+    fn sessions(&self) -> &dyn SessionCatalog {
+        &self.catalog
+    }
+
+    fn credentials(&self) -> &dyn CredentialSource {
+        &self.credentials
+    }
+
+    fn host_keys(&self) -> &dyn HostKeyStore {
+        &self.host_keys
+    }
+
+    fn terminals(&self) -> &dyn TerminalService {
+        &self.terminals
+    }
+
+    fn files(&self) -> Option<&dyn FileService> {
+        None
+    }
+
+    fn topology(&self) -> Option<&dyn TopologyService> {
+        None
+    }
+
+    fn assistant(&self) -> Option<&dyn Assistant> {
+        None
+    }
+
+    fn recordings(&self) -> Option<&dyn RecordingStore> {
+        None
+    }
+
+    fn vault(&self) -> Option<&dyn VaultService> {
+        Some(&self.vault)
+    }
+
+    fn events(&self) -> broadcast::Receiver<BackendEvent> {
+        self.events.subscribe()
+    }
+}
