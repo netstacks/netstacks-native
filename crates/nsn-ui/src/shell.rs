@@ -29,11 +29,13 @@ use nsn_term::{
 use crate::catalog_tree::{RowRef, build_sections, folder_row};
 use crate::clip_source::ClipSource;
 use crate::dialogs::{
-    DeleteDialog, DeleteTarget, DialogEvent, FolderDialog, HostKeyDialog, ProfileDialog,
-    QuickConnectDialog, SecretDialog, SessionDialog, UnpinDialog, VaultDialog, VaultDialogKind,
+    DeleteDialog, DeleteTarget, DialogEvent, FolderDialog, HostKeyDialog, PaletteDialog,
+    ProfileDialog, QuickConnectDialog, SecretDialog, SessionDialog, UnpinDialog, VaultDialog,
+    VaultDialogKind,
 };
 use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
+use crate::palette;
 use crate::panes::{Direction, PaneLayout};
 use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::settings_source::SettingsSource;
@@ -137,6 +139,7 @@ enum DialogKind {
     Secret(Entity<SecretDialog>),
     Vault(Entity<VaultDialog>),
     QuickConnect(Entity<QuickConnectDialog>),
+    Palette(Entity<PaletteDialog>),
     Session(Entity<SessionDialog>),
     Folder(Entity<FolderDialog>),
     Profile(Entity<ProfileDialog>),
@@ -1048,6 +1051,7 @@ impl ShellView {
             }
             ChromeAction::LockVault => self.lock_vault(window, cx),
             ChromeAction::QuickConnect => self.open_quick_connect(window, cx),
+            ChromeAction::CommandPalette => self.open_palette(window, cx),
             ChromeAction::NewSession => self.open_session_dialog(false, window, cx),
             ChromeAction::NewFolder => self.open_folder_dialog(false, window, cx),
             ChromeAction::NewProfile => self.open_profile_dialog(false, window, cx),
@@ -1795,6 +1799,7 @@ impl ShellView {
         let Some(finished) = self.dialog.take() else {
             return;
         };
+        let mut keyboard_returned = false;
         match (&finished.kind, event) {
             (DialogKind::HostKey(_) | DialogKind::Secret(_), DialogEvent::Answered { .. }) => {
                 if let Some(tab) = finished.tab
@@ -1824,7 +1829,17 @@ impl ShellView {
                 self.refresh_vault(window, cx);
                 self.retry_after_unlock(window, cx);
             }
-            (DialogKind::QuickConnect(_), DialogEvent::Connect { target, title }) => {
+            (DialogKind::Palette(_), DialogEvent::Command(action)) => {
+                // The keyboard goes back first, so a command that moves it (Find)
+                // keeps what it moved it to.
+                self.return_keyboard(finished.from_sidebar, window, cx);
+                keyboard_returned = true;
+                self.perform(*action, window, cx);
+            }
+            (
+                DialogKind::QuickConnect(_) | DialogKind::Palette(_),
+                DialogEvent::Connect { target, title },
+            ) => {
                 self.open_target(target.clone(), title.clone(), window, cx);
                 self.focus_active_terminal_unchecked(window, cx);
             }
@@ -1858,18 +1873,24 @@ impl ShellView {
         }
         self.refresh_actions(window, cx);
         self.pump_prompts(window, cx);
-        if self.dialog.is_none() {
+        if self.dialog.is_none() && !keyboard_returned {
             // The modal that closed is gone, and so is the focus it restores; put
             // the keyboard back where the user was.
-            match self.sidebar().filter(|_| finished.from_sidebar) {
-                Some(sidebar) => {
-                    let focus = sidebar.read(cx).focus_handle();
-                    window.focus(&focus, cx);
-                }
-                None => self.focus_active_terminal_unchecked(window, cx),
-            }
+            self.return_keyboard(finished.from_sidebar, window, cx);
         }
         cx.notify();
+    }
+
+    /// Give the keyboard to the sidebar when a modal opened from it, else to the
+    /// active terminal.
+    fn return_keyboard(&self, from_sidebar: bool, window: &mut Window, cx: &mut App) {
+        match self.sidebar().filter(|_| from_sidebar) {
+            Some(sidebar) => {
+                let focus = sidebar.read(cx).focus_handle();
+                window.focus(&focus, cx);
+            }
+            None => self.focus_active_terminal_unchecked(window, cx),
+        }
     }
 
     /// Cancel everything that waits for an answer from `tab`, which is going away.
@@ -1897,6 +1918,7 @@ impl ShellView {
             Some(DialogKind::Secret(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Vault(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::QuickConnect(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Palette(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Session(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Folder(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Profile(dialog)) => dialog.read(cx).modal(),
@@ -1913,6 +1935,7 @@ impl ShellView {
             Some(DialogKind::Secret(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Vault(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::QuickConnect(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Palette(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Session(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Folder(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Profile(dialog)) => dialog.clone().into_any_element(),
@@ -2394,6 +2417,39 @@ impl ShellView {
         cx.notify();
     }
 
+    /// Open the command palette over the commands that work now and the saved
+    /// sessions. The commands are the menus' (see [`Self::menu_state`]) as of
+    /// this moment, with the keyboard where it is, so the palette never lists
+    /// what a menu would show disabled.
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.paste_modal.read(cx).is_open() {
+            return;
+        }
+        let state = self.menu_state(window, cx);
+        let mut items = palette::commands(&state, self.skin);
+        let mut connections = Vec::new();
+        if let Some(data) = self.catalog() {
+            items.extend(palette::sessions(data));
+            connections.clone_from(&data.snapshot.recents);
+        }
+        let theme = self.theme;
+        let opener = self.dialog_opener(window, cx);
+        let dialog =
+            cx.new(|dialog_cx| PaletteDialog::new(items, connections, theme, window, dialog_cx));
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        // Present first: it notes whether the sidebar has the keyboard, which
+        // opening the modal takes away.
+        self.present(
+            DialogKind::Palette(dialog.clone()),
+            subscription,
+            window,
+            cx,
+        );
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+    }
+
     fn open_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_open_dialog(cx) {
             return;
@@ -2553,6 +2609,15 @@ impl ShellView {
     pub fn quick_connect_dialog(&self) -> Option<Entity<QuickConnectDialog>> {
         match self.dialog.as_ref().map(|active| &active.kind) {
             Some(DialogKind::QuickConnect(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open command palette, for tests and tools.
+    #[must_use]
+    pub fn palette_dialog(&self) -> Option<Entity<PaletteDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::Palette(dialog)) => Some(dialog.clone()),
             _ => None,
         }
     }
@@ -3070,8 +3135,9 @@ impl ShellView {
     }
 
     /// The status line of Windows and GNOME: a bar along the bottom.
-    fn status_bar(&self, cx: &App) -> AnyElement {
+    fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let status = self.status_text(cx);
+        let palette = self.status_palette_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -3099,12 +3165,37 @@ impl ShellView {
                     format!("{} \u{d7} {}", size.columns, size.lines),
                 )
             }))
+            .children(palette)
             .into_any_element()
     }
 
+    /// The status line's button for the command palette, when the window has one.
+    fn status_palette_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.actions
+            .contains(ChromeAction::CommandPalette)
+            .then(|| {
+                Button::icon(
+                    "status-command-palette",
+                    IconName::Command,
+                    "Open command palette",
+                    self.theme,
+                )
+                .variant(ButtonVariant::Quiet)
+                .height(px(f32::from(self.theme.size.button.saturating_sub(8))))
+                .shortcut(
+                    shortcut(ChromeAction::CommandPalette, self.skin).map(|chord| chord.display),
+                )
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.perform(ChromeAction::CommandPalette, window, cx);
+                }))
+                .into_any_element()
+            })
+    }
+
     /// The macOS status line: a capsule at the bottom right.
-    fn status_capsule(&self, cx: &App) -> AnyElement {
+    fn status_capsule(&self, cx: &mut Context<Self>) -> AnyElement {
         let status = self.status_text(cx);
+        let palette = self.status_palette_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -3128,6 +3219,7 @@ impl ShellView {
                 )
             }))
             .child(text(TextRole::Caption, self.theme, status))
+            .children(palette)
             .into_any_element()
     }
 
@@ -3432,10 +3524,14 @@ impl ShellView {
             - f32::from(
                 u16::try_from(anchors).unwrap_or(0) * (theme.size.icon_button + spacing.space_2),
             );
-        let wanted = [
+        let wanted: Vec<(ChromeAction, IconName)> = [
             (ChromeAction::NewTab, IconName::Plus),
             (ChromeAction::Find, IconName::Search),
-        ];
+            (ChromeAction::CommandPalette, IconName::Command),
+        ]
+        .into_iter()
+        .filter(|(action, _)| self.actions.contains(*action))
+        .collect();
         let (actions, overflowed) = self.fitting(&wanted, circle, available);
         self.overflowed = dropped(&wanted, &actions);
         let background = self
@@ -3613,6 +3709,7 @@ impl ShellView {
             (ChromeAction::Copy, IconName::Copy),
             (ChromeAction::Paste, IconName::Paste),
             (ChromeAction::Find, IconName::Search),
+            (ChromeAction::CommandPalette, IconName::Command),
             (ChromeAction::FullScreen, IconName::FullScreen),
         ];
         commands.retain(|(action, _)| self.actions.contains(*action));
@@ -3764,6 +3861,18 @@ impl ShellView {
                 Look::icon(ButtonVariant::Quiet),
                 cx,
             ))
+            .children(
+                self.actions
+                    .contains(ChromeAction::CommandPalette)
+                    .then(|| {
+                        self.action_button(
+                            ChromeAction::CommandPalette,
+                            IconName::Command,
+                            Look::icon(ButtonVariant::Quiet),
+                            cx,
+                        )
+                    }),
+            )
             // No view switcher until a second view exists; the title of the
             // active tab sits in the middle as GNOME header bars do.
             .child(div().flex_1().min_w_0().flex().justify_center().child(text(

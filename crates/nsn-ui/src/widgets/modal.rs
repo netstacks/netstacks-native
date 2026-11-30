@@ -129,6 +129,7 @@ pub struct Modal {
     confirm_focus: FocusHandle,
     keep_editing_focus: FocusHandle,
     discard_focus: FocusHandle,
+    key_handler: Option<KeyHandler>,
     fields: Vec<FocusHandle>,
     body_actions: Vec<FocusHandle>,
     opener: Option<WeakFocusHandle>,
@@ -140,6 +141,9 @@ pub struct Modal {
     discard_pending: bool,
     flags: ModalFlags,
 }
+
+/// Sees every key press before the modal does; `true` means it took the key.
+type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
 
 /// Behaviour switches the owner sets with the `with_` builders and setters.
 #[derive(Clone, Copy, Default)]
@@ -272,6 +276,7 @@ impl Modal {
             confirm_focus: cx.focus_handle().tab_stop(true),
             keep_editing_focus: cx.focus_handle().tab_stop(true),
             discard_focus: cx.focus_handle().tab_stop(true),
+            key_handler: None,
             fields: Vec::new(),
             body_actions: Vec::new(),
             opener: None,
@@ -323,6 +328,18 @@ impl Modal {
     #[must_use]
     pub fn with_typed_confirmation(mut self, required: impl Into<SharedString>) -> Self {
         self.required_confirmation = Some(required.into());
+        self
+    }
+
+    /// Let the owner take keys before the modal's own Tab, Escape and Enter rules
+    /// see them, for a body with its own list navigation. The handler returns
+    /// whether it took the key; the modal draws again after it.
+    #[must_use]
+    pub fn with_key_handler(
+        mut self,
+        handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.key_handler = Some(Rc::new(handler));
         self
     }
 
@@ -591,6 +608,14 @@ impl Modal {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.key_handler.clone()
+            && self.open
+            && handler(event, window, cx)
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // A popover opened from inside the form takes Escape and Tab first.
         if matches!(event.keystroke.key.as_str(), "escape" | "tab")
             && crate::widgets::popover::dismiss_active_popover(window, cx)

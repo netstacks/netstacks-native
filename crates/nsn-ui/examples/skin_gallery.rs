@@ -13,8 +13,9 @@
 //! `vault-create` (the Create Vault modal, on a window with no vault yet),
 //! `context-menu` (the global Edit menu over the terminal, with a disabled item,
 //! shortcuts, a check item and an open submenu), `terminal-menu` (the terminal's
-//! own right-click menu with a selection) and `terminal-menu-link` (the same
-//! over a link).
+//! own right-click menu with a selection), `terminal-menu-link` (the same
+//! over a link), `palette` (the command palette with an empty query) and
+//! `palette-query` (the same after typing `ne`).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -104,6 +105,8 @@ enum Scene {
     ContextMenu,
     TerminalMenu,
     TerminalMenuLink,
+    Palette,
+    PaletteQuery,
 }
 
 struct Options {
@@ -141,6 +144,8 @@ fn options() -> Options {
             "context-menu" => scene = Scene::ContextMenu,
             "terminal-menu" => scene = Scene::TerminalMenu,
             "terminal-menu-link" => scene = Scene::TerminalMenuLink,
+            "palette" => scene = Scene::Palette,
+            "palette-query" => scene = Scene::PaletteQuery,
             "--light" => light = true,
             "--empty" => empty = true,
             "--size" => {
@@ -452,6 +457,14 @@ fn act(
         Scene::ContextMenu => open_context_menu(skin, shell, window, cx),
         Scene::TerminalMenu | Scene::TerminalMenuLink => {
             right_click_terminal(scene == Scene::TerminalMenuLink, shell, window, cx);
+        }
+        Scene::Palette => shell.perform(ChromeAction::CommandPalette, window, cx),
+        Scene::PaletteQuery => {
+            shell.perform(ChromeAction::CommandPalette, window, cx);
+            if let Some(palette) = shell.palette_dialog() {
+                let field = palette.read(cx).search_field();
+                field.update(cx, |field, cx| field.set_text("ne", cx));
+            }
         }
         Scene::None | Scene::HostKeyChanged | Scene::HostKeyNew | Scene::Password => {}
     }

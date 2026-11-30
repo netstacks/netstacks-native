@@ -84,6 +84,8 @@ pub enum IconName {
     MatchCase,
     /// Regular expression.
     Regex,
+    /// The command palette.
+    Command,
 }
 
 macro_rules! icon_files {
@@ -145,6 +147,7 @@ icon_files! {
     Check => "check",
     MatchCase => "match-case",
     Regex => "regex",
+    Command => "command",
 }
 
 /// The application's assets: the icon set, compiled in.

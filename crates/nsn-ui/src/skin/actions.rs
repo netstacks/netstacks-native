@@ -150,6 +150,8 @@ actions!(
         CopyLink,
         /// Open the link that was right-clicked.
         OpenLink,
+        /// Open the command palette.
+        ShowCommandPalette,
     ]
 );
 
@@ -277,6 +279,8 @@ pub enum ChromeAction {
     CopyLink,
     /// Open the link under the last right-click. Context menu only.
     OpenLink,
+    /// Open the command palette.
+    CommandPalette,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -344,6 +348,7 @@ impl ChromeAction {
             Self::ScrollToBottom => "Scroll to Bottom",
             Self::CopyLink => "Copy Link",
             Self::OpenLink => "Open Link",
+            Self::CommandPalette => "Command Palette",
         }
     }
 
@@ -410,6 +415,7 @@ impl ChromeAction {
             Self::ScrollToBottom,
             Self::CopyLink,
             Self::OpenLink,
+            Self::CommandPalette,
         ]);
         every
     }
@@ -506,6 +512,7 @@ impl ChromeAction {
             Self::ScrollToBottom => Box::new(ScrollToBottom),
             Self::CopyLink => Box::new(CopyLink),
             Self::OpenLink => Box::new(OpenLink),
+            Self::CommandPalette => Box::new(ShowCommandPalette),
         };
         Some(action)
     }
@@ -564,6 +571,7 @@ impl ActionSet {
             ChromeAction::ResetTerminal,
             ChromeAction::ScrollToTop,
             ChromeAction::ScrollToBottom,
+            ChromeAction::CommandPalette,
         ]);
         actions.extend((1..=GO_TO_TAB_COUNT).map(ChromeAction::GoToTab));
         if sidebar_has_rows {
@@ -860,6 +868,10 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         }
         (ChromeAction::Quit, Skin::MacOs) => Some(chord("cmd-q", "⌘Q")),
         (ChromeAction::Quit, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-q", "Ctrl+Q")),
+        (ChromeAction::CommandPalette, Skin::MacOs) => Some(chord("cmd-shift-p", "⌘⇧P")),
+        (ChromeAction::CommandPalette, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-p", "Ctrl+Shift+P"))
+        }
         (ChromeAction::OpenMenu, Skin::Windows11) => Some(chord("alt", "Alt")),
         (ChromeAction::OpenMenu, Skin::Gnome) => Some(chord("f10", "F10")),
         _ => edit_shortcut(action, skin)
@@ -1062,7 +1074,7 @@ pub fn menu_entry(action: ChromeAction, state: &ActionState, skin: Skin) -> Menu
 /// items between separators.
 // One table of every menu: it grows with each action, not with branching.
 #[allow(clippy::too_many_lines)]
-fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
+pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
     let mut tabs = vec![ChromeAction::NextTab, ChromeAction::PreviousTab];
     tabs.extend((1..=GO_TO_TAB_COUNT).map(ChromeAction::GoToTab));
     tabs.push(ChromeAction::GoToLastTab);
@@ -1108,6 +1120,7 @@ fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::ResetTerminal,
                     ChromeAction::Redraw,
                 ],
+                vec![ChromeAction::CommandPalette],
             ],
         ),
         (

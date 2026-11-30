@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, ElementId, Entity, FocusHandle, FontWeight, IntoElement, Role,
-    SharedString, Window, div, prelude::*, px, relative,
+    ScrollHandle, SharedString, Window, div, prelude::*, px, relative,
 };
 
 use super::tooltip::Tooltip;
@@ -140,6 +140,120 @@ impl Checkbox {
     }
 }
 
+/// One row of a [`ListBox`]: an icon, a label, a muted detail and an accelerator.
+pub struct ListRow {
+    group: Option<SharedString>,
+    label: SharedString,
+    detail: Option<SharedString>,
+    accelerator: Option<SharedString>,
+    icon: Option<IconName>,
+    selected: bool,
+    choose: ToggleHandler,
+}
+
+impl ListRow {
+    /// The accessibility role of a row.
+    pub const ROLE: Role = Role::ListBoxOption;
+
+    /// A row named `label`; `choose` runs when it is clicked.
+    pub fn new(
+        label: impl Into<SharedString>,
+        choose: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            group: None,
+            label: label.into(),
+            detail: None,
+            accelerator: None,
+            icon: None,
+            selected: false,
+            choose: Rc::new(choose),
+        }
+    }
+
+    /// The group the row belongs to; a heading shows before the first row of each run of one group.
+    #[must_use]
+    pub fn group(mut self, group: impl Into<SharedString>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// A muted text after the label.
+    #[must_use]
+    pub fn detail(mut self, detail: Option<impl Into<SharedString>>) -> Self {
+        self.detail = detail.map(Into::into);
+        self
+    }
+
+    /// The row's shortcut, shown at its end and exposed to assistive technology.
+    #[must_use]
+    pub fn accelerator(mut self, accelerator: Option<impl Into<SharedString>>) -> Self {
+        self.accelerator = accelerator.map(Into::into);
+        self
+    }
+
+    /// An icon before the label.
+    #[must_use]
+    pub const fn icon(mut self, icon: Option<IconName>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    /// Mark the row as the one Enter would choose.
+    #[must_use]
+    pub const fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+}
+
+/// A list of rows under group headings, scrolling inside its own height. The
+/// keyboard stays with the field above it: its owner moves [`ListRow::selected`].
+pub struct ListBox {
+    id: ElementId,
+    label: SharedString,
+    rows: Vec<ListRow>,
+    empty: SharedString,
+    scroll: ScrollHandle,
+    reveal: Option<usize>,
+}
+
+impl ListBox {
+    /// The accessibility role of the list.
+    pub const ROLE: Role = Role::ListBox;
+
+    /// A list named `label`, scrolled by `scroll`, that says `empty` when it has no rows.
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        empty: impl Into<SharedString>,
+        scroll: &ScrollHandle,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            rows: Vec::new(),
+            empty: empty.into(),
+            scroll: scroll.clone(),
+            reveal: None,
+        }
+    }
+
+    /// Add the rows, in display order.
+    #[must_use]
+    pub fn rows(mut self, rows: impl IntoIterator<Item = ListRow>) -> Self {
+        self.rows.extend(rows);
+        self
+    }
+
+    /// Scroll so that row `index` is in view.
+    #[must_use]
+    pub const fn reveal(mut self, index: Option<usize>) -> Self {
+        self.reveal = index;
+        self
+    }
+}
+
 /// A block of monospace text: a fingerprint, a randomart picture, text to paste.
 pub struct Code {
     id: ElementId,
@@ -199,6 +313,7 @@ enum Block {
     Section(Option<SharedString>, Form),
     Columns(Vec<Form>),
     Custom(AnyElement),
+    List(ListBox),
 }
 
 /// A declared body: blocks rendered top to bottom by the shared widgets.
@@ -302,6 +417,12 @@ impl Form {
     #[must_use]
     pub fn columns(self, columns: impl IntoIterator<Item = Self>) -> Self {
         self.push(Block::Columns(columns.into_iter().collect()))
+    }
+
+    /// A list of rows under group headings.
+    #[must_use]
+    pub fn list(self, list: ListBox) -> Self {
+        self.push(Block::List(list))
     }
 
     /// A widget the form has no row for, such as a list view entity. Never a
@@ -418,7 +539,159 @@ impl Painter {
                 }))
                 .into_any_element(),
             Block::Custom(element) => element,
+            Block::List(list) => self.list(list),
         }
+    }
+
+    fn list(&self, list: ListBox) -> AnyElement {
+        let theme = self.theme;
+        let colors = theme.colors;
+        let ListBox {
+            id,
+            label,
+            rows,
+            empty,
+            scroll,
+            reveal,
+        } = list;
+        if rows.is_empty() {
+            return div()
+                .id((id, "empty"))
+                .role(Role::Status)
+                .aria_label(empty.clone())
+                .w_full()
+                .min_w_0()
+                .p(Self::px(theme.spacing.space_2))
+                .text_color(gpui_color(colors.fg.muted))
+                .child(empty)
+                .into_any_element();
+        }
+        let focus_color = gpui_color(theme.focus.color);
+        let border_width = px(f32::from(theme.focus.width));
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut previous: Option<SharedString> = None;
+        let mut scroll_to = None;
+        for (index, row) in rows.into_iter().enumerate() {
+            let first_child = children.len();
+            if let Some(group) = row.group.clone()
+                && previous.as_ref() != Some(&group)
+            {
+                children.push(
+                    div()
+                        .id((id.clone(), format!("group-{index}")))
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(group.clone())
+                        .flex_none()
+                        .px(Self::px(theme.spacing.space_2))
+                        .pt(Self::px(theme.spacing.space_2))
+                        .pb(Self::px(theme.spacing.space_1))
+                        .text_color(gpui_color(colors.fg.muted))
+                        .text_size(Self::px(theme.typography.caption))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(group.clone())
+                        .into_any_element(),
+                );
+                previous = Some(group);
+            }
+            if reveal == Some(index) {
+                scroll_to = Some(first_child);
+            }
+            children.push(self.list_row(&id, index, row, focus_color, border_width));
+        }
+        if let Some(child) = scroll_to {
+            scroll.scroll_to_item(child);
+        }
+        div()
+            .id(id)
+            .role(ListBox::ROLE)
+            .aria_label(label)
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .max_h(Self::px(theme.spacing.space_6 * 12))
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .children(children)
+            .into_any_element()
+    }
+
+    fn list_row(
+        &self,
+        id: &ElementId,
+        index: usize,
+        row: ListRow,
+        focus_color: gpui::Hsla,
+        border_width: gpui::Pixels,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let colors = theme.colors;
+        let choose = row.choose;
+        let slot = super::icon::icon_size(theme.typography.body);
+        let selector = row.label.clone();
+        let mut element = div()
+            .id((id.clone(), index.to_string()))
+            .debug_selector(move || format!("list-row: {selector}"))
+            .role(ListRow::ROLE)
+            .aria_label(row.label.clone())
+            .aria_selected(row.selected)
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap(Self::px(theme.spacing.space_2))
+            .w_full()
+            .min_h(Self::px(theme.size.control))
+            .px(Self::px(theme.spacing.space_2))
+            .rounded(Self::px(theme.radius.control))
+            .border(border_width)
+            .border_color(gpui_color(colors.bg.panel))
+            .text_color(gpui_color(colors.fg.text))
+            .cursor_pointer()
+            .hover(move |style| style.bg(gpui_color(colors.bg.hover)))
+            .active(move |style| style.bg(gpui_color(colors.bg.active)))
+            .when(row.selected, |element| {
+                element
+                    .aria_active_descendant()
+                    .border_color(focus_color)
+                    .bg(gpui_color(colors.bg.active))
+            })
+            .on_click(move |_event, window, cx| choose(window, cx));
+        if let Some(accelerator) = &row.accelerator {
+            element = element.aria_keyshortcuts(accelerator.clone());
+        }
+        element
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(slot)
+                    .children(
+                        row.icon
+                            .map(|icon| Icon::new(icon, slot, gpui_color(colors.fg.muted))),
+                    ),
+            )
+            .child(div().flex_none().min_w_0().truncate().child(row.label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(gpui_color(colors.fg.muted))
+                    .text_size(Self::px(theme.typography.caption))
+                    .children(row.detail),
+            )
+            .children(row.accelerator.map(|accelerator| {
+                div()
+                    .flex_none()
+                    .text_color(gpui_color(colors.fg.muted))
+                    .text_size(Self::px(theme.typography.caption))
+                    .child(accelerator)
+            }))
+            .into_any_element()
     }
 
     fn captioned(&self, caption: Option<SharedString>, content: AnyElement) -> AnyElement {

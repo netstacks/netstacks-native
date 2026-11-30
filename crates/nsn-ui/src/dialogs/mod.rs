@@ -11,6 +11,7 @@ mod delete;
 mod folder;
 mod form;
 mod host_key;
+mod palette;
 mod profile;
 mod quick_connect;
 pub mod randomart;
@@ -22,6 +23,7 @@ mod vault;
 pub use delete::{DeleteDialog, DeleteTarget};
 pub use folder::FolderDialog;
 pub use host_key::HostKeyDialog;
+pub use palette::{PaletteAccessibility, PaletteDialog, PaletteRowAccessibility};
 pub use profile::ProfileDialog;
 pub use quick_connect::QuickConnectDialog;
 pub use secret::SecretDialog;
@@ -39,7 +41,9 @@ pub enum DialogEvent {
     },
     /// The user closed the dialog without answering.
     Cancelled,
-    /// Quick connect finished: open a tab for this target.
+    /// The command palette chose a command: perform it once the palette has closed.
+    Command(crate::skin::ChromeAction),
+    /// Quick connect or the command palette chose a target: open a tab for it.
     Connect {
         /// What to open.
         target: nsn_core::ConnectTarget,

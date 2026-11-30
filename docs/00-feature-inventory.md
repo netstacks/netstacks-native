@@ -207,8 +207,8 @@ From `bugs/TRACKER.md` and the audits: `Option<Option<T>>` never clearing nullab
 | Target | Rows |
 |---|---|
 | M1-done | 108 |
-| M1.5-done | 12 |
-| M1.5 | 117 |
+| M1.5-done | 28 |
+| M1.5 | 101 |
 | M2 | 257 |
 | M3 | 132 |
 | M4 | 6 |
@@ -285,7 +285,7 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | Edit > Paste | Predefined OS paste; goes through paste hygiene. | Keep | M1-done | `../src-tauri/src/main.rs:1417` |
 | Edit > Select All | Predefined select all. Terminal select-all of scrollback. | Keep | M1.5-done | `../src-tauri/src/main.rs:1418` |
 | Edit > Find... (Cmd+F) | Opens the terminal find bar; enabled only on terminal tabs. | Keep | M1-done | `App.tsx:6244` |
-| View > Command Palette... (Cmd+Shift+P) | Opens the command palette. | Change | M1.5 | `App.tsx:6287` |
+| View > Command Palette... (Cmd+Shift+P) | Opens the command palette. | Change | M1.5-done | `App.tsx:6287` |
 | View > Toggle Sidebar (Cmd+B) | Shows/hides sidebar. | Keep | M1-done | `App.tsx:6292` |
 | View > Toggle AI Panel (Cmd+I) | Opens or toggles the docked AI panel. Becomes a popover. | Change | M3 | `App.tsx:6297` |
 | View > Redraw Terminal | Rebuilds glyphs and repaints a garbled screen; terminal tabs only. | Keep | M1.5-done | `App.tsx:6302` |
@@ -346,7 +346,7 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Close All Tabs (Cmd+Shift+W) | Closes all tabs. New app maps Cmd+Shift+W to Close Window instead; Close All Tabs is menu only. | Change | M1.5-done | `hooks/useKeyboard.ts:90` |
 | Reopen Closed Tab (Cmd+Shift+T) | Reopens last closed tab. New app: Cmd+Shift+T, Ctrl+Shift+T, GNOME Ctrl+Shift+Alt+T; the last 10 closed tabs. | Keep | M1.5-done | `hooks/useKeyboard.ts:91` |
 | Quick Connect (Cmd+Shift+Q) | Opens Quick Connect. New app: Cmd+Shift+K, Ctrl+Shift+K. | Change | M1-done | `hooks/useKeyboard.ts:92` |
-| Command Palette (Cmd+Shift+P) | Opens command palette. | Keep | M1.5 | `hooks/useKeyboard.ts:93` |
+| Command Palette (Cmd+Shift+P) | Opens command palette. | Keep | M1.5-done | `hooks/useKeyboard.ts:93` |
 | Find in Terminal (Cmd+F / Ctrl+F) | Opens find bar (handled in Terminal keydown because xterm defers Ctrl). New app: Cmd+F, Ctrl+F, gnome Ctrl+Shift+F. | Keep | M1-done | `hooks/useKeyboard.ts:94` |
 | Save Terminal Output to Docs (Cmd+Shift+S) | Opens save-to-docs dialog for the terminal. | Drop | Dropped | `hooks/useKeyboard.ts:95` |
 | AI Assistant (Cmd+I) | Opens AI chat with active terminal as context. Becomes the AI popover. | Change | M3 | `hooks/useKeyboard.ts:96` |
@@ -403,21 +403,21 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Open palette (Cmd+Shift+P) | Overlay with search input focused, selection reset. Click outside or Esc closes. | Change | M1.5 | `components/CommandPalette.tsx:271` |
-| Command rows | Each row shows category, label and shortcut (current rebound chord, glyphs on macOS); hover selects; disabled rows show "Not available in the current context" tooltip. | Change | M1.5 | `components/CommandPalette.tsx:297` |
-| Filtering and ranking | Case-insensitive: label prefix, word prefix, substring, then category or description match. Enabled rows first, then rank, then alphabetical. | Keep | M1.5 | `components/CommandPalette.tsx:103` |
-| Keys: Down/Tab next, Up/Shift+Tab previous, Enter runs, Esc closes | One cursor spans hits then commands; disabled rows skipped. | Keep | M1.5 | `components/CommandPalette.tsx:196` |
-| Empty state | "No commands found" when nothing matches and no hits. | Keep | M1.5 | `components/CommandPalette.tsx:295` |
-| Search hits: session / device | Opens the session (`netstacks:open-session`). docs/00: palette lists sessions, settings and trusted hosts. | Keep | M1.5 | `App.tsx:2981` |
+| Open palette (Cmd+Shift+P) | Overlay with search input focused, selection reset. Click outside or Esc closes. | Change | M1.5-done | `components/CommandPalette.tsx:271` |
+| Command rows | Each row shows category, label and shortcut (current rebound chord, glyphs on macOS); hover selects; disabled rows show "Not available in the current context" tooltip. | Change | M1.5-done | `components/CommandPalette.tsx:297` |
+| Filtering and ranking | Case-insensitive: label prefix, word prefix, substring, then category or description match. Enabled rows first, then rank, then alphabetical. | Keep | M1.5-done | `components/CommandPalette.tsx:103` |
+| Keys: Down/Tab next, Up/Shift+Tab previous, Enter runs, Esc closes | One cursor spans hits then commands; disabled rows skipped. | Keep | M1.5-done | `components/CommandPalette.tsx:196` |
+| Empty state | "No commands found" when nothing matches and no hits. | Keep | M1.5-done | `components/CommandPalette.tsx:295` |
+| Search hits: session / device | Opens the session (`netstacks:open-session`). docs/00: palette lists sessions, settings and trusted hosts. | Keep | M1.5-done | `App.tsx:2981` |
 | Search hits: topology | Opens the topology tab. | Keep | M3 | `App.tsx:2987` |
 | Search hits: mop / doc / script / workspace / quick-action / snippet | Opens a MOP, document or script tab; the last three have no opener. | Drop | Dropped | `App.tsx:2990` |
 | Search hits: settings pages and trusted hosts | Not in old hits; docs/00 adds them to the new palette. | New | M2 | docs/00-feature-inventory.md:142 |
-| Commands: File group | New Session, New Terminal Tab, Quick Connect..., Close Tab. | Keep | M1.5 | `App.tsx:6161` |
-| Commands: Edit group | Find..., Clipboard: History..., Clipboard: Paste with preview..., Clipboard: Import from OS clipboard (records the OS clipboard in history). | Keep | M1.5 | `App.tsx:6244` |
-| Commands: View group | Settings..., Command Palette..., Toggle Sidebar, Redraw Terminal, Actual Size, Zoom In, Zoom Out. Settings is M2, others M1.5. | Keep | M1.5 | `App.tsx:6237` |
-| Commands: Session group | Reconnect, Toggle Multi-Send, Connect Selected Sessions. | Keep | M1.5 | `App.tsx:6327` |
-| Commands: Window group | Show Next Tab, Show Previous Tab, Close All Tabs, Close Tabs to the Right, Reopen Closed Tab. | Keep | M1.5 | `App.tsx:6368` |
-| Commands: Navigation group | Go to Tab 1..8 and Go to Last Tab (only when that many tabs exist). | Keep | M1.5 | `App.tsx:6531` |
+| Commands: File group | New Session, New Terminal Tab, Quick Connect..., Close Tab. | Keep | M1.5-done | `App.tsx:6161` |
+| Commands: Edit group | Find..., Clipboard: History..., Clipboard: Paste with preview..., Clipboard: Import from OS clipboard (records the OS clipboard in history). | Keep | M1.5-done | `App.tsx:6244` |
+| Commands: View group | Settings..., Command Palette..., Toggle Sidebar, Redraw Terminal, Actual Size, Zoom In, Zoom Out. Settings is M2, others M1.5. | Keep | M1.5-done | `App.tsx:6237` |
+| Commands: Session group | Reconnect, Toggle Multi-Send, Connect Selected Sessions. | Keep | M1.5-done | `App.tsx:6327` |
+| Commands: Window group | Show Next Tab, Show Previous Tab, Close All Tabs, Close Tabs to the Right, Reopen Closed Tab. | Keep | M1.5-done | `App.tsx:6368` |
+| Commands: Navigation group | Go to Tab 1..8 and Go to Last Tab (only when that many tabs exist). | Keep | M1.5-done | `App.tsx:6531` |
 | Commands: Show Sessions / Show Devices | Switches sidebar view and opens the sidebar; label depends on mode. | Change | M1.5 | `App.tsx:6611` |
 | Commands: Show Topology | Switches sidebar to topology. | Change | M3 | `App.tsx:6616` |
 | Commands: Tools group (Snippets, Mapped Keys, Credential Vault, Recordings, Saved Layouts, Session Logs, Trusted Host Keys) | Each opens a Settings tab. Become settings-window pages. | Change | M2 | `App.tsx:6404` |
@@ -643,7 +643,7 @@ Bottom bar `StatusBar.tsx` (left, empty centre, right). Whole bar: right-click s
 | AI Highlights toggle | Live output scanning | Drop | Dropped | `components/StatusBar.tsx:897` |
 | Agent runs N | Shown while agents run; opens run tab | Drop (agents dropped) | Dropped | `components/StatusBar.tsx:910` |
 | Scratch button (Cmd/Ctrl+Shift+J) | Opens scratchpad; dot when minimised | Drop | Dropped | `components/StatusBar.tsx:920` |
-| Command palette button (Cmd/Ctrl+Shift+P) | Opens palette; optional shortcut hint | Keep | M1.5 | `components/StatusBar.tsx:931` |
+| Command palette button (Cmd/Ctrl+Shift+P) | Opens palette; optional shortcut hint | Keep | M1.5-done | `components/StatusBar.tsx:931` |
 | Settings button | Opens settings tab | Keep (settings window) | M2 | `components/StatusBar.tsx:941` |
 | Status Bar Settings: Show Status Bar | Hide or show the bar | Change | M2 | `components/StatusBarSettings.tsx:102` |
 | Status Bar Settings: Theme (presets, custom colours) | Theme buttons plus background and text colour pickers for custom | Change (skin decides) | Dropped | `components/StatusBarSettings.tsx:113` |
@@ -663,7 +663,7 @@ Old window chrome: `TopBar` (command center, clipboard button, drag regions), Wi
 | Top bar drag region | Left, centre, right all `data-tauri-drag-region`; double-click maximises natively | Keep (window-move area) | M1-done | `components/TopBar.tsx:27` |
 | Traffic-light gap (macOS) | Left area reserved for overlaid traffic lights | Keep | M1-done | `components/TopBar.tsx:28` |
 | Menu bar slot (Windows, Linux) | HTML MenuBar: File, Edit, View, Session, Tools, MOP, AI, Window, Help | Change (native menus per skin, documented elsewhere) | M1-done | `components/TopBar.tsx:29` |
-| Command center button (Search everything) | Wide button; opens command palette (chord tooltip) | Keep | M1.5 | `components/TopBar.tsx:35` |
+| Command center button (Search everything) | Wide button; opens command palette (chord tooltip) | Keep | M1.5-done | `components/TopBar.tsx:35` |
 | Clipboard history button | Icon button on the right; opens clipboard history | Keep | M1-done | `components/TopBar.tsx:50` |
 | Caption buttons (Windows) | Min, Max, Close drawn in the bar | Keep | M1-done | `App.tsx:772` |
 | Browser build: no top bar | Hidden when not in desktop window | Drop | Dropped | `App.tsx:7353` |
