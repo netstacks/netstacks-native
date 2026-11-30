@@ -23,6 +23,7 @@ binding; the spikes in `spikes/` are throwaway and are not product code.
 - Secrets are `Secret<T>`; nothing secret reaches the UI thread except user input; nothing secret reaches a log.
 - Every crate ships its tests. CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (pedantic on), `cargo test`, `cargo deny check`.
 - Rust toolchain: `rust-toolchain.toml` (1.100.1). Edition 2024.
+- UI is built only from the shared `nsn-ui::widgets` components (dialog, form building blocks, popover, button, text field). No one-off modal, popover, form layout or button styling in feature code: add or extend a shared widget instead (owner rule; `docs/06` §10).
 - Update docs in place when a decision changes; do not start parallel plans.
 - Commit only when asked. Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 

@@ -194,6 +194,17 @@ Tests: pane layout and focus; restore round trip; each popover's content and key
 
 The owner ran `./terminal-dev.sh` on a Mac and found the macOS skin unpolished. Every earlier visual check had rendered the GNOME skin under Xvfb. Fix:
 
+**First, one shared component system (owner rule, 2026-11-30).** The app uses standard modals, popovers, form layout and buttons everywhere. There are no one-off layouts per feature, because that fragments the UI. Build these once in `nsn-ui::widgets`, then migrate every existing screen onto them:
+
+- **Dialog.** A dialog is declared, not laid out by hand. Each one supplies a title, an optional description, sections of fields or content, and actions. One shared modal component renders every dialog, with the alert and danger variants, sizes, dragging, fit and scroll, focus rules and responsiveness. Feature code supplies data and handles events only.
+- **Form building blocks.** Section, label and field grid, field row (text, masked, picker, checkbox, read-only value, monospace value), inline error, help text, and action row. Wrapping, ellipsis and full-text access for long values (fingerprints, hosts, errors) are handled in these, once.
+- **Popover.** One component with the standard header (title, drag handle, close), a body made from the same building blocks or the list, menu and details kinds, and an action row. Anchoring, clamping, detach-on-drag and keyboard rules are built in.
+- **Button.** One component with primary, secondary, danger, quiet and capsule variants and an icon-only form with a required accessible name, styled per skin from tokens. Every button uses it: tab actions, +, History, header and command-row actions, and modal actions.
+- **Migration.** Host key, secret, vault, Quick connect, session, folder, profile, delete, paste review, clipboard history, picker, find bar controls, and every M1-T8 popover move onto the shared components. A dialog or popover that builds its own container or button styling is a defect.
+- **Enforcement.** Feature modules under `crates/nsn-ui/src/dialogs/` and `views/` do not call `div()` styling for containers, borders, radii, shadows or buttons. A source-scan test asserts this, with the shared widgets exempt. `docs/06` §6, §7 and §10 state the rule.
+
+Then, on top of the shared system:
+
 - **macOS title strip.** Replace the floating capsule over the terminal with a title strip about 38 px tall, in `bg.chrome`: traffic lights on the left (`traffic_light_position` vertically centred in the strip), the tab capsule centred, and action capsules on the right (+, History, and later popover anchors). The terminal starts below the strip and never draws under the traffic lights or the tabs. This changes `docs/06` §4.1, which is updated in place.
 - **Terminal.** Inner padding of about 10 px on every side, from a spacing token. No focus ring around the terminal view: focus shows as the filled or hollow cursor. Controls keep their rings.
 - **Tabs and buttons.** The active tab is `bg.selected.subtle` with `fg.text`, not a saturated fill. Each tab has a maximum width, with an ellipsis and the full title as a tooltip and accessible name. +, History and the other action buttons share one capsule button style per skin. Check that the Windows title-bar tabs and the GNOME header bar get the same treatment.
