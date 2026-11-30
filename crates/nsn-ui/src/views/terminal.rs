@@ -203,6 +203,14 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Whether the cursor is drawn filled: the terminal has the keyboard and its
+    /// window is the active one. Otherwise it is hollow, so the cursor shows
+    /// where typing would go only when typing would go there (`docs/06` §4).
+    #[must_use]
+    pub fn cursor_is_filled(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) && window.is_window_active()
+    }
+
     /// The terminal theme's background, for the surface around the terminal.
     #[must_use]
     pub fn background(&self) -> Hsla {
@@ -536,7 +544,7 @@ impl Render for TerminalView {
         };
         let accessibility = TerminalAccessibility::from_snapshot(&snapshot);
         let font_family = self.resolved_font_family.clone();
-        let focused = self.focus.is_focused(window);
+        let focused = self.cursor_is_filled(window);
         let font_size = px(f32::from(self.theme.typography.body));
         let line_height = font_size * 1.4;
         let geometry = self.geometry.clone();
@@ -874,6 +882,26 @@ fn grid_coordinate(value: f32) -> usize {
     } else {
         0
     }
+}
+
+/// The terminal theme of a session that names none: the built-in `default` (or
+/// `netstacks-light` in a light UI) on the `bg.content` background, so the
+/// terminal and the content area around it read as one surface (`docs/06` §2).
+#[must_use]
+pub fn default_terminal_theme(theme: &Theme) -> TerminalTheme {
+    let content = theme.colors.bg.content;
+    let light =
+        u32::from(content.red) + u32::from(content.green) + u32::from(content.blue) > 3 * 128;
+    let mut terminal = TerminalTheme::builtin(if light { "netstacks-light" } else { "default" })
+        .unwrap_or_default();
+    let background = nsn_term::Rgb {
+        r: content.red,
+        g: content.green,
+        b: content.blue,
+    };
+    terminal.background = background;
+    terminal.cursor_accent = background;
+    terminal
 }
 
 fn gpui_terminal_color(color: nsn_term::Rgb) -> Hsla {

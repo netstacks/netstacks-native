@@ -1,8 +1,10 @@
-//! Shared modal and popover widgets.
+//! The shared widget set: buttons, icons, forms, modals, popovers and surfaces.
 
 pub mod bar;
 pub mod button;
+pub mod empty_state;
 pub mod form;
+pub mod icon;
 pub mod info_popover;
 pub mod modal;
 pub mod picker;
@@ -20,7 +22,9 @@ use gpui::{
 
 pub use bar::Bar;
 pub use button::{Button, ButtonVariant};
+pub use empty_state::EmptyState;
 pub use form::{Checkbox, Code, Control, Field, Form, Tone};
+pub use icon::{Assets, Icon, IconName};
 pub use info_popover::{InfoContent, InfoPopover, InfoRow, InfoSpec};
 pub use modal::{Modal, ModalAccessibility, ModalEvent, ModalLayout, ModalSize};
 pub use picker::{Picker, PickerEvent, PickerOption};

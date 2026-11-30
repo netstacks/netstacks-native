@@ -18,6 +18,7 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, R
 
 use crate::highlight::{HighlightRule, HighlightStyle, PatternError};
 use crate::input::encode_paste;
+use crate::osc7::Osc7Scanner;
 use crate::theme::TerminalTheme;
 
 /// OSC 52 policy for one terminal session.
@@ -320,6 +321,9 @@ pub struct TerminalModel {
     revision: u64,
     bytes_fed: u64,
     overlay_damage: bool,
+    osc7: Osc7Scanner,
+    working_directory: Option<String>,
+    working_directory_changed: bool,
 }
 
 impl TerminalModel {
@@ -349,6 +353,9 @@ impl TerminalModel {
             revision: 0,
             bytes_fed: 0,
             overlay_damage: false,
+            osc7: Osc7Scanner::default(),
+            working_directory: None,
+            working_directory_changed: false,
         }
     }
 
@@ -358,8 +365,31 @@ impl TerminalModel {
             return;
         }
         self.parser.advance(&mut self.term, bytes);
+        if let Some(report) = self.osc7.feed(bytes)
+            && self.working_directory.as_deref() != Some(report.as_str())
+        {
+            self.working_directory = Some(report);
+            self.working_directory_changed = true;
+        }
         self.bytes_fed = self.bytes_fed.saturating_add(bytes.len() as u64);
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The working directory the shell last reported with OSC 7, as the
+    /// `file://host/path` URL it sent.
+    #[must_use]
+    pub fn working_directory(&self) -> Option<&str> {
+        self.working_directory.as_deref()
+    }
+
+    /// The working directory, once each time it changes: `Some` after a feed
+    /// that reported a different one, `None` until it changes again.
+    pub fn take_working_directory(&mut self) -> Option<String> {
+        if std::mem::replace(&mut self.working_directory_changed, false) {
+            self.working_directory.clone()
+        } else {
+            None
+        }
     }
 
     /// Total number of device bytes fed to this model.
@@ -1202,6 +1232,28 @@ fn named_color(named: NamedColor, theme: &TerminalTheme) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_working_directory_is_taken_once_per_change() {
+        let mut terminal = TerminalModel::new(80, 24, 100);
+        assert_eq!(terminal.take_working_directory(), None);
+        terminal.feed(b"\x1b]7;file://mac/Users/me\x07$ ");
+        assert_eq!(terminal.working_directory(), Some("file://mac/Users/me"));
+        assert_eq!(
+            terminal.take_working_directory().as_deref(),
+            Some("file://mac/Users/me")
+        );
+        assert_eq!(terminal.take_working_directory(), None);
+        // The same directory again is no change; the report draws nothing.
+        terminal.feed(b"\x1b]7;file://mac/Users/me\x07");
+        assert_eq!(terminal.take_working_directory(), None);
+        assert!(!terminal.snapshot().plain_text().contains("file://"));
+        terminal.feed(b"\x1b]7;file://mac/tmp\x1b\\");
+        assert_eq!(
+            terminal.take_working_directory().as_deref(),
+            Some("file://mac/tmp")
+        );
+    }
 
     #[test]
     fn no_highlight_rules_allocate_no_overlay_grid() {

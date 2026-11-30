@@ -10,7 +10,10 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use gpui::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{
+    Bounds, Entity, Font, KeyUpEvent, Keystroke, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    TextRun, VisualTestContext, point, px, size,
+};
 use nsn_backend::{
     DeviceKeyAvailability, HostKeyAnswer, HostKeyPrompt, HostKeyPromptKind, SecretPrompt,
     SecretPromptKind, SessionPrompt, VaultFailure, VaultFailureKind, VaultState, WeakPassword,
@@ -1076,4 +1079,131 @@ fn cancelling_a_vault_modal_changes_nothing(cx: &mut TestAppContext) {
     assert!(vault.attempts.borrow().is_empty());
     assert_eq!(events.borrow().as_slice(), [DialogEvent::Cancelled]);
     assert!(shell.read_with(cx, |shell, _| shell.vault_dialog().is_none()));
+}
+
+// ----- dialogs fit small windows (M1-T8c, found by the M1-T9 smoke run) ------
+
+/// The window sizes every dialog is checked at: the minimum window, and a
+/// laptop screen's usable height.
+const SMALL_WINDOWS: [(f32, f32); 2] = [(640., 420.), (1440., 700.)];
+
+/// Scroll the open modal's body as far down as it goes.
+fn scroll_modal_to_end(cx: &mut VisualTestContext) {
+    let body = cx.debug_bounds("modal-body").expect("the modal body");
+    cx.simulate_event(ScrollEvent {
+        position: body.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
+        ..ScrollEvent::default()
+    });
+    flush(cx);
+}
+
+/// Whether `inner` lies inside `outer` from top to bottom, give or take rounding.
+fn within(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    inner.top() >= outer.top() - px(0.5) && inner.bottom() <= outer.bottom() + px(0.5)
+}
+
+#[gpui::test]
+fn the_changed_host_key_help_is_never_cut_off_in_a_small_window(cx: &mut TestAppContext) {
+    for (width, height) in SMALL_WINDOWS {
+        let mut app = cx.clone();
+        let (_shell, source, cx) = fake_shell(&mut app);
+        cx.simulate_resize(size(px(width), px(height)));
+        flush(cx);
+        let (prompt, _answers) = host_key(changed_from("oldoldold"), "aBcDeFgH");
+        source.send(
+            0,
+            TabEvent::Prompt(TabPrompt(SessionPrompt::HostKey(prompt))),
+        );
+        flush(cx);
+        // Whatever does not fit is reached by scrolling the body, and the
+        // last line, the help, then shows whole inside it.
+        scroll_modal_to_end(cx);
+        let body = cx.debug_bounds("modal-body").expect("the modal body");
+        let help = cx
+            .debug_bounds("form-help: Type to trust")
+            .expect("the help line");
+        assert!(
+            within(help, body),
+            "{width}x{height}: the help {help:?} is cut by the body {body:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_create_vault_labels_wrap_inside_their_column_in_a_small_window(cx: &mut TestAppContext) {
+    let labels = [
+        (
+            "New master password",
+            "form-label: New master password",
+            "form-field: New master password",
+        ),
+        (
+            "Repeat the master password",
+            "form-label: Repeat the master password",
+            "form-field: Repeat the master password",
+        ),
+    ];
+    for (width, height) in SMALL_WINDOWS {
+        let mut app = cx.clone();
+        let vault = FakeVault::new(
+            VaultState {
+                exists: false,
+                unlocked: false,
+                device_key_enabled: false,
+            },
+            DeviceKeyAvailability::Available,
+        );
+        let (shell, _source, cx) = shell_with(Some(vault), &mut app);
+        cx.simulate_resize(size(px(width), px(height)));
+        flush(cx);
+        open_vault(&shell, ChromeAction::CreateVault, cx);
+        scroll_modal_to_end(cx);
+        let body = cx.debug_bounds("modal-body").expect("the modal body");
+        let column = px(f32::from(theme().size.label_column));
+        let font_size = px(f32::from(theme().typography.body));
+        for (text, label_selector, field_selector) in labels {
+            let label = cx.debug_bounds(label_selector).expect("the label");
+            let field = cx.debug_bounds(field_selector).expect("the field");
+            // The label keeps to its column: beside the field, or above it
+            // when the row is too narrow for both.
+            assert!(
+                label.right() <= field.left() + px(0.5) || label.bottom() <= field.top() + px(0.5),
+                "{width}x{height}: {text} runs into its field"
+            );
+            assert!(
+                label.size.width <= column + px(0.5),
+                "{width}x{height}: {text}"
+            );
+            // A label longer than its column wraps onto more lines.
+            let unwrapped = cx.update(|window, _cx| {
+                window
+                    .text_system()
+                    .shape_line(
+                        text.into(),
+                        font_size,
+                        &[TextRun {
+                            len: text.len(),
+                            font: Font::default(),
+                            color: gpui::black(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    )
+                    .width
+            });
+            if unwrapped > column {
+                assert!(
+                    label.size.height > font_size * 1.6,
+                    "{width}x{height}: {text} is {unwrapped:?} wide and should wrap in {column:?}"
+                );
+            }
+            assert!(
+                within(field, body) || field.top() < body.top(),
+                "{width}x{height}: {text}"
+            );
+        }
+    }
 }

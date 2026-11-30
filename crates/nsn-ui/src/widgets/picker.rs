@@ -151,7 +151,7 @@ impl Picker {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let text = format!("{}  \u{25be}", self.selected_label());
+        let text = self.selected_label().to_owned();
         self.popover.update(cx, |popover, popover_cx| {
             popover.set_anchor_text(text, popover_cx);
         });

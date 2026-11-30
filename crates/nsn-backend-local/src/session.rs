@@ -74,12 +74,15 @@ impl SessionTask {
     /// terminal queries) and whether the terminal asked for the session to end.
     pub(crate) fn feed(&self, bytes: &[u8], size: WindowSize) -> Feed {
         self.stats.record_received(bytes.len());
-        let drained = {
+        let (drained, directory) = {
             let mut model = self.model.lock();
             model.feed(bytes);
-            model.drain_events()
+            (model.drain_events(), model.take_working_directory())
         };
         let feed = self.handle_terminal_events(drained, size);
+        if let Some(directory) = directory {
+            self.publish(SessionEvent::WorkingDirectory(directory));
+        }
         self.wake.wake(&self.id);
         feed
     }

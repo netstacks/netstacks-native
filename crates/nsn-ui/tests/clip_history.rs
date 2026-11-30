@@ -252,7 +252,7 @@ fn a_copied_selection_is_recorded_with_its_tab_and_origin(cx: &mut TestAppContex
         [ClipCopy {
             content: "alpha".to_owned(),
             origin: ClipOrigin::Selection,
-            tab: "Local shell 1".to_owned(),
+            tab: "Local shell".to_owned(),
         }]
     );
 

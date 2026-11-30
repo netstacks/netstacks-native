@@ -41,15 +41,18 @@ use crate::skin::{
     ActionSet, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState, TabStrip,
     TabStripEvent, install_menus, menu_tree, shortcut,
 };
+use crate::titles;
 use crate::tokens::{Skin, Theme};
 use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::{
-    ClipHistoryView, FindBar, FindBarEvent, TerminalView, TerminalViewEvent, resolve_font_family,
+    ClipHistoryView, FindBar, FindBarEvent, TerminalView, TerminalViewEvent,
+    default_terminal_theme, resolve_font_family,
 };
+use crate::widgets::icon::icon_size;
 use crate::widgets::{
-    Button, ButtonVariant, Checkbox, Code, Form, InfoPopover, InfoSpec, Modal, ModalEvent,
-    ModalSize, Popover, PopoverItem, PopoverKind, Surface, TextRole, Tone, surface, text,
-    title_block,
+    Button, ButtonVariant, Checkbox, Code, EmptyState, Form, Icon, IconName, InfoPopover, InfoSpec,
+    Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind, Surface, TextRole, Tone,
+    surface, text, title_block,
 };
 use nsn_core::HostKeyRecord;
 
@@ -81,10 +84,18 @@ struct LocalTab {
     generation: u64,
     target: ConnectTarget,
     program: Option<Shell>,
-    /// The colour theme of the saved session this pane opened, if it names one.
-    theme: Option<TerminalTheme>,
+    /// The colour theme of the saved session this pane opened, or the
+    /// default one whose background is `bg.content`.
+    theme: TerminalTheme,
+    /// The name the pane starts with: the saved session's, the host, or
+    /// "Local shell" (or what a restored pane was called).
     default_title: String,
-    /// The title the pane shows: the device's, or the default.
+    /// The title the device last set, if any.
+    device_title: Option<String>,
+    /// Where a local shell is, from its OSC 7 report, as a person reads it.
+    place: Option<String>,
+    /// The name the pane shows, before any number that tells it from another
+    /// tab (see [`titles`]).
     title: SharedString,
     state: TabConnectionState,
     detail: Option<SharedString>,
@@ -233,6 +244,8 @@ pub enum TabEvent {
     Title(String),
     /// The remote side reset the title.
     ResetTitle,
+    /// The shell reported its working directory (OSC 7) as a `file://` URL.
+    WorkingDirectory(String),
     /// The remote side stored text on the clipboard.
     Clipboard(String),
 }
@@ -381,8 +394,11 @@ pub struct ShellView {
     action_focus: BTreeMap<ChromeAction, FocusHandle>,
     root_focus: FocusHandle,
     resolved_ui_font: SharedString,
+    /// The user's home folder, so a local shell's folder reads `~/…`.
+    home: Option<String>,
     _tab_strip_subscription: Subscription,
     _paste_modal_subscription: Subscription,
+    _activation_subscription: Subscription,
 }
 
 impl ShellView {
@@ -440,6 +456,15 @@ impl ShellView {
             cx.subscribe_in(&paste_modal, window, |this, _modal, event, window, cx| {
                 this.on_paste_modal_event(*event, window, cx);
             });
+        // Typing works as soon as the window is the active one again, with no
+        // click: the keyboard goes back to the terminal when nothing else of
+        // the window holds it, and the cursor redraws filled or hollow.
+        let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.focus_terminal_if_unclaimed(window, cx);
+            }
+            cx.notify();
+        });
         let mut shell = Self {
             skin,
             theme,
@@ -474,8 +499,12 @@ impl ShellView {
             action_focus,
             root_focus,
             resolved_ui_font,
+            home: std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok(),
             _tab_strip_subscription: tab_strip_subscription,
             _paste_modal_subscription: paste_modal_subscription,
+            _activation_subscription: activation_subscription,
         };
         shell.refresh_actions(window, cx);
         shell
@@ -489,14 +518,15 @@ impl ShellView {
     pub fn set_clip_source(&mut self, source: Rc<dyn ClipSource>, cx: &mut Context<Self>) {
         let theme = self.theme;
         let shell = cx.weak_entity();
-        let variant = match self.skin {
-            Skin::MacOs => ButtonVariant::Capsule,
-            Skin::Windows11 => ButtonVariant::Quiet,
-            Skin::Gnome => ButtonVariant::Secondary,
+        // An icon like the other header buttons; the Windows command row adds its label.
+        let (variant, labelled) = match self.skin {
+            Skin::MacOs => (ButtonVariant::Capsule, false),
+            Skin::Windows11 => (ButtonVariant::Quiet, true),
+            Skin::Gnome => (ButtonVariant::Quiet, false),
         };
-        self.clip_history = Some(
-            cx.new(|history_cx| ClipHistoryView::new(theme, variant, source, shell, history_cx)),
-        );
+        self.clip_history = Some(cx.new(|history_cx| {
+            ClipHistoryView::new(theme, variant, labelled, source, shell, history_cx)
+        }));
         cx.notify();
     }
 
@@ -516,8 +546,7 @@ impl ShellView {
         let target = ConnectTarget::LocalShell {
             backend: BackendIdentity::Local,
         };
-        let title = format!("Local shell {}", self.next_tab_id);
-        self.open_tab(target, title, program, window, cx)
+        self.open_tab(target, titles::LOCAL_SHELL.to_owned(), program, window, cx)
     }
 
     /// Open a tab for `target` through the tab source and select it.
@@ -561,11 +590,11 @@ impl ShellView {
     ) -> (u64, Arc<FairMutex<TerminalModel>>) {
         let id = self.next_tab_id;
         self.next_tab_id = self.next_tab_id.saturating_add(1);
-        let theme = self.saved_theme(&target);
+        let theme = self
+            .saved_theme(&target)
+            .unwrap_or_else(|| default_terminal_theme(&self.theme));
         let model = new_model();
-        if let Some(theme) = &theme {
-            model.lock().set_theme(theme.clone());
-        }
+        model.lock().set_theme(theme.clone());
         let terminal =
             cx.new(|terminal_cx| TerminalView::from_shared(model.clone(), self.theme, terminal_cx));
         let find = cx.new(|find_cx| FindBar::new(terminal.clone(), self.theme, find_cx));
@@ -577,6 +606,8 @@ impl ShellView {
             program,
             theme,
             default_title: title.clone(),
+            device_title: None,
+            place: None,
             title: SharedString::from(title),
             state: TabConnectionState::Connecting,
             detail: None,
@@ -675,6 +706,18 @@ impl ShellView {
 
     fn focus_active_terminal(&self, window: &mut Window, cx: &mut App) {
         if self.terminal_focus_is_allowed(window, cx) {
+            self.focus_active_terminal_unchecked(window, cx);
+        }
+    }
+
+    /// Give the keyboard to the active terminal when nothing in the window has
+    /// it, or only the window itself does: after launch, and when the window
+    /// becomes active again.
+    pub(crate) fn focus_terminal_if_unclaimed(&self, window: &mut Window, cx: &mut App) {
+        let unclaimed = window
+            .focused(cx)
+            .is_none_or(|focused| focused == self.root_focus);
+        if unclaimed {
             self.focus_active_terminal_unchecked(window, cx);
         }
     }
@@ -930,13 +973,8 @@ impl ShellView {
             }
             TabEvent::Attached(AttachedModel(model)) => {
                 state_changed = false;
-                if let Some(theme) = self
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .and_then(|tab| tab.theme.clone())
-                {
-                    model.lock().set_theme(theme);
+                if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
+                    model.lock().set_theme(tab.theme.clone());
                 }
                 if let Some(terminal) = self.terminal(id) {
                     terminal.update(cx, |terminal, cx| terminal.attach_model(model, cx));
@@ -968,16 +1006,27 @@ impl ShellView {
             ),
             TabEvent::Title(title) => {
                 state_changed = false;
-                self.set_pane_title(id, SharedString::from(title), cx);
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.device_title = Some(title).filter(|title| !title.trim().is_empty());
+                }
+                self.refresh_pane_title(id, cx);
             }
             TabEvent::ResetTitle => {
                 state_changed = false;
-                let title = self
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .map_or_else(String::new, |tab| tab.default_title.clone());
-                self.set_pane_title(id, SharedString::from(title), cx);
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.device_title = None;
+                }
+                self.refresh_pane_title(id, cx);
+            }
+            TabEvent::WorkingDirectory(url) => {
+                state_changed = false;
+                let home = self.home.clone();
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+                    && let Some(path) = titles::path_from_osc7(&url)
+                {
+                    tab.place = Some(titles::display_path(&path, home.as_deref()));
+                }
+                self.refresh_pane_title(id, cx);
             }
             TabEvent::Clipboard(text) => {
                 state_changed = false;
@@ -1005,13 +1054,21 @@ impl ShellView {
         self.sync_strip_for_pane(id, cx);
     }
 
-    /// Change the title a pane shows; an empty one is ignored.
-    fn set_pane_title(&mut self, id: u64, title: SharedString, cx: &mut Context<Self>) {
-        if title.is_empty() {
-            return;
-        }
+    /// Work out the pane's name again from what it knows (`docs/06` §10): a
+    /// local shell is "Local shell" and its folder, from OSC 7 or else its
+    /// title; any other pane keeps the name it was opened with.
+    fn refresh_pane_title(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-            tab.title = title;
+            let local = matches!(tab.target, ConnectTarget::LocalShell { .. });
+            let place = tab.place.clone().or_else(|| {
+                tab.device_title
+                    .as_deref()
+                    .and_then(titles::place_from_title)
+            });
+            tab.title = SharedString::from(match place {
+                Some(place) if local => titles::local_title(Some(&place)),
+                _ => tab.default_title.clone(),
+            });
         }
         self.sync_strip_for_pane(id, cx);
     }
@@ -1037,13 +1094,14 @@ impl ShellView {
             return;
         };
         let model = new_model();
-        if let Some(theme) = &tab.theme {
-            model.lock().set_theme(theme.clone());
-        }
-        let title = SharedString::from(tab.default_title.clone());
+        model.lock().set_theme(tab.theme.clone());
         tab.terminal
             .update(cx, |terminal, cx| terminal.attach_model(model.clone(), cx));
-        self.set_pane_title(id, title, cx);
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.device_title = None;
+            tab.place = None;
+        }
+        self.refresh_pane_title(id, cx);
         self.set_connection_state(id, TabConnectionState::Connecting, None, cx);
         self.start_session(id, model, window, cx);
         self.refresh_actions(window, cx);
@@ -1090,7 +1148,7 @@ impl ShellView {
                     .is_some_and(|profile| profile.kind != nsn_core::CredentialKind::Certificate),
             });
         let deletable = selected.as_deref().and_then(RowRef::parse).is_some();
-        let sidebar_rows = self.sidebar_has_rows(cx);
+        let catalogue = self.sessions.is_some();
         let panes = self.active_pane_count(cx);
         self.actions.filtered(|action| match action {
             ChromeAction::SplitHorizontal => self.can_split(PaneLayout::Horizontal, cx),
@@ -1110,7 +1168,7 @@ impl ShellView {
             ChromeAction::EditSession => {
                 self.sessions.is_some() && self.active_saved_session(cx).is_some()
             }
-            ChromeAction::ToggleSidebar => sidebar_rows,
+            ChromeAction::ToggleSidebar => catalogue,
             ChromeAction::QuickConnect
             | ChromeAction::NewSession
             | ChromeAction::NewFolder
@@ -1610,7 +1668,8 @@ impl ShellView {
             .map(|sessions| sessions.sidebar.clone())
     }
 
-    /// Whether the catalogue has anything to show.
+    /// Whether the catalogue has anything to show; without, the sidebar shows
+    /// its empty state.
     fn sidebar_has_rows(&self, cx: &App) -> bool {
         self.sessions
             .as_ref()
@@ -1624,15 +1683,17 @@ impl ShellView {
         &self.overflowed
     }
 
-    /// Whether the sidebar is drawn: it has rows and has not been collapsed.
+    /// Whether the sidebar is drawn: the window has a catalogue and the
+    /// sidebar has not been collapsed. An empty catalogue shows the sidebar's
+    /// empty state (`docs/06` §10).
     #[must_use]
-    pub fn sidebar_shown(&self, cx: &App) -> bool {
+    pub fn sidebar_shown(&self, _cx: &App) -> bool {
         let wanted = if self.is_narrow() {
             self.sidebar_opened_narrow
         } else {
             self.sidebar_visible
         };
-        wanted && self.sidebar_has_rows(cx)
+        wanted && self.sessions.is_some()
     }
 
     /// The catalogue as last loaded.
@@ -2092,6 +2153,8 @@ impl ShellView {
                     had_focus |= self.pane_owns_focus(*pane, window, cx);
                 }
                 self.tabs.retain(|tab| !group.panes.contains(&tab.id));
+                self.sync_titles(cx);
+                self.sync_sidebar_states(cx);
                 if had_focus {
                     self.focus_active_terminal_unchecked(window, cx);
                 }
@@ -2278,7 +2341,7 @@ impl ShellView {
     fn action_button(
         &self,
         action: ChromeAction,
-        icon: &'static str,
+        icon: IconName,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2311,7 +2374,7 @@ impl ShellView {
         &self,
         action: ChromeAction,
         area: WindowControlArea,
-        icon: &'static str,
+        icon: IconName,
     ) -> AnyElement {
         Button::icon(
             SharedString::from(format!("windows-caption-{}", action.label())),
@@ -2328,9 +2391,9 @@ impl ShellView {
 
     fn gnome_control(&self, button: WindowButton, cx: &mut Context<Self>) -> AnyElement {
         let (action, icon) = match button {
-            WindowButton::Minimize => (ChromeAction::Minimize, "\u{2212}"),
-            WindowButton::Maximize => (ChromeAction::Maximize, "\u{25a1}"),
-            WindowButton::Close => (ChromeAction::CloseWindow, "\u{2715}"),
+            WindowButton::Minimize => (ChromeAction::Minimize, IconName::Minimize),
+            WindowButton::Maximize => (ChromeAction::Maximize, IconName::Maximize),
+            WindowButton::Close => (ChromeAction::CloseWindow, IconName::Close),
         };
         self.action_button(
             action,
@@ -2416,6 +2479,11 @@ impl ShellView {
                 .flex_none()
                 .px(px(f32::from(spacing.space_3)))
                 .py(px(f32::from(spacing.space_1)))
+                .child(Icon::token(
+                    tab.state.icon(),
+                    icon_size(self.theme.typography.body),
+                    tab.state.color(&self.theme),
+                ))
                 .child(div().flex_1().min_w_0().child(text(
                     if tab.state == TabConnectionState::Failed {
                         TextRole::Danger
@@ -2423,15 +2491,20 @@ impl ShellView {
                         TextRole::Body
                     },
                     self.theme,
-                    format!("{} {message}", tab.state.glyph()),
+                    message,
                 )))
                 .when(offered.contains(&ChromeAction::Reconnect), |banner| {
-                    banner.child(self.action_button(ChromeAction::Reconnect, "\u{21bb}", look, cx))
+                    banner.child(self.action_button(
+                        ChromeAction::Reconnect,
+                        IconName::Reconnect,
+                        look,
+                        cx,
+                    ))
                 })
                 .when(offered.contains(&ChromeAction::UnlockVault), |banner| {
                     banner.child(self.action_button(
                         ChromeAction::UnlockVault,
-                        "\u{1f513}",
+                        IconName::Unlock,
                         look,
                         cx,
                     ))
@@ -2608,35 +2681,17 @@ impl ShellView {
             .any(|action| self.shown_actions.contains(*action))
     }
 
-    /// The title and subtitle of the active tab, for the macOS header and the
-    /// Windows command row.
-    fn active_heading(&self, cx: &App) -> (SharedString, SharedString) {
+    /// The header's title and subtitle for the active tab (the macOS header, the
+    /// Windows command row, the GNOME header bar): the tab's name over the
+    /// protocol, the host and, for SSH, the user; and the state while the
+    /// session is not connected.
+    #[must_use]
+    pub fn heading(&self, cx: &App) -> (SharedString, SharedString) {
         let title = self.tab_strip.read(cx).active_tab().map_or_else(
             || SharedString::new_static("NetStacks"),
             |tab| tab.title.clone(),
         );
-        let kind = self
-            .active_pane_id(cx)
-            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
-            .map(|tab| match &tab.target {
-                ConnectTarget::LocalShell { .. } => "Local shell",
-                ConnectTarget::Saved { id, .. } => match self.session(id) {
-                    Some(session) if session.protocol == nsn_core::SessionProtocol::Local => {
-                        "Local shell"
-                    }
-                    _ => "SSH",
-                },
-                ConnectTarget::Ssh { .. } => "SSH",
-                ConnectTarget::Telnet { .. } => "Telnet",
-                ConnectTarget::Serial { .. } => "Serial",
-                ConnectTarget::Console { .. } => "Console",
-            });
-        let status = self.status_text(cx);
-        let subtitle = match kind {
-            Some(kind) => SharedString::from(format!("{kind} \u{b7} {status}")),
-            None => status,
-        };
-        (title, subtitle)
+        (title, self.active_subtitle(cx))
     }
 
     /// The vault and mode card at the bottom of the sidebar, when the window keeps a vault.
@@ -2707,10 +2762,10 @@ impl ShellView {
     /// of controls that always stay; the rest go to the "…" menu.
     fn fitting(
         &self,
-        actions: &[(ChromeAction, &'static str)],
+        actions: &[(ChromeAction, IconName)],
         look: Look,
         available: f32,
-    ) -> (Vec<(ChromeAction, &'static str)>, bool) {
+    ) -> (Vec<(ChromeAction, IconName)>, bool) {
         let theme = self.theme;
         let gap = f32::from(theme.spacing.space_2);
         let width = |action: ChromeAction| {
@@ -2745,9 +2800,43 @@ impl ShellView {
         (shown, true)
     }
 
-    fn sidebar_tree(&self) -> Option<AnyElement> {
-        self.sidebar()
-            .map(|sidebar| div().flex_1().min_h_0().child(sidebar).into_any_element())
+    /// The catalogue tree, or while the catalogue is empty a short empty state
+    /// with the actions that fill it.
+    fn sidebar_tree(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sidebar = self.sidebar()?;
+        let content = if self.sidebar_has_rows(cx) {
+            sidebar.into_any_element()
+        } else {
+            let mut empty = EmptyState::new(
+                "sidebar-empty",
+                "No saved sessions",
+                "Save a session to find it here, or connect to a host once.",
+                self.theme,
+            );
+            for (action, icon) in [
+                (ChromeAction::NewSession, IconName::NewSession),
+                (ChromeAction::QuickConnect, IconName::QuickConnect),
+            ] {
+                if self.shown_actions.contains(action) {
+                    empty = empty.action(
+                        Button::icon_label(
+                            SharedString::from(format!("sidebar-empty-{}", action.label())),
+                            icon,
+                            action.label(),
+                            self.theme,
+                        )
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.perform(action, window, cx);
+                            },
+                        )),
+                    );
+                }
+            }
+            empty.into_any_element()
+        };
+        Some(div().flex_1().min_h_0().child(content).into_any_element())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2769,10 +2858,15 @@ impl ShellView {
         } else {
             f32::from(spacing.space_4 + spacing.space_6 * 2 + spacing.space_4)
         };
-        let (title, subtitle) = self.active_heading(cx);
+        let (title, subtitle) = self.heading(cx);
         let anchors = self.clip_history.iter().count() + self.pane_controls().len();
         let circle = Look::icon(ButtonVariant::Capsule);
-        let title_width = f32::from(theme.size.tab_max - spacing.space_6);
+        // The title gives way to the tabs in a narrow window.
+        let title_width = f32::from(if self.is_narrow() {
+            theme.size.tab_max - spacing.space_6
+        } else {
+            theme.size.tab_max + spacing.space_5
+        });
         let available = f32::from(self.viewport.width)
             - content_left
             - header_left
@@ -2783,16 +2877,16 @@ impl ShellView {
                 u16::try_from(anchors).unwrap_or(0) * (theme.size.icon_button + spacing.space_2),
             );
         let wanted = [
-            (ChromeAction::NewTab, "+"),
-            (ChromeAction::Find, "\u{2315}"),
+            (ChromeAction::NewTab, IconName::Plus),
+            (ChromeAction::Find, IconName::Search),
         ];
         let (actions, overflowed) = self.fitting(&wanted, circle, available);
         self.overflowed = dropped(&wanted, &actions);
         let background = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).background());
-        let show_sidebar = (!sidebar_shown && self.sidebar_has_rows(cx)).then(|| {
-            Button::icon("show-sidebar", "\u{25e7}", "Show sidebar", theme)
+        let show_sidebar = (!sidebar_shown && self.sessions.is_some()).then(|| {
+            Button::icon("show-sidebar", IconName::Sidebar, "Show sidebar", theme)
                 .variant(ButtonVariant::Quiet)
                 .height(px(f32::from(theme.size.button)))
                 .on_click(cx.listener(|this, _event, window, cx| {
@@ -2828,7 +2922,7 @@ impl ShellView {
             .children(
                 actions
                     .iter()
-                    .map(|(action, icon)| self.action_button(*action, icon, circle, cx))
+                    .map(|(action, icon)| self.action_button(*action, *icon, circle, cx))
                     .collect::<Vec<_>>(),
             )
             .children(self.clip_history.clone())
@@ -2881,7 +2975,7 @@ impl ShellView {
                         .h(px(f32::from(theme.size.header)))
                         .px(px(f32::from(spacing.space_2)))
                         .child(
-                            Button::icon("hide-sidebar", "\u{25e7}", "Hide sidebar", theme)
+                            Button::icon("hide-sidebar", IconName::Sidebar, "Hide sidebar", theme)
                                 .variant(ButtonVariant::Quiet)
                                 .height(px(f32::from(theme.size.button)))
                                 .on_click(cx.listener(|this, _event, window, cx| {
@@ -2889,7 +2983,7 @@ impl ShellView {
                                 })),
                         ),
                 )
-                .children(self.sidebar_tree())
+                .children(self.sidebar_tree(cx))
                 .children(self.status_card())
         });
         div()
@@ -2929,19 +3023,27 @@ impl ShellView {
             )
             .child(self.action_button(
                 ChromeAction::NewTab,
-                "+",
+                IconName::Plus,
                 Look::icon(ButtonVariant::Quiet).on_chrome(),
                 cx,
             ))
             .child(div().flex_none().w(px(f32::from(spacing.space_6))))
-            .child(self.windows_control(ChromeAction::Minimize, WindowControlArea::Min, "\u{2212}"))
-            .child(self.windows_control(ChromeAction::Maximize, WindowControlArea::Max, "\u{25a1}"))
+            .child(self.windows_control(
+                ChromeAction::Minimize,
+                WindowControlArea::Min,
+                IconName::Minimize,
+            ))
+            .child(self.windows_control(
+                ChromeAction::Maximize,
+                WindowControlArea::Max,
+                IconName::Maximize,
+            ))
             .child(self.windows_control(
                 ChromeAction::CloseWindow,
                 WindowControlArea::Close,
-                "\u{2715}",
+                IconName::Close,
             ));
-        let (title, subtitle) = self.active_heading(cx);
+        let (title, subtitle) = self.heading(cx);
         let content_width = f32::from(self.viewport.width)
             - if sidebar_shown {
                 f32::from(theme.size.sidebar)
@@ -2949,13 +3051,13 @@ impl ShellView {
                 0.
             };
         let mut commands = vec![
-            (ChromeAction::NewTab, "+"),
-            (ChromeAction::QuickConnect, "\u{bb}"),
-            (ChromeAction::NewSession, "\u{271a}"),
-            (ChromeAction::Copy, "\u{29c9}"),
-            (ChromeAction::Paste, "\u{25a3}"),
-            (ChromeAction::Find, "\u{2315}"),
-            (ChromeAction::FullScreen, "\u{26f6}"),
+            (ChromeAction::NewTab, IconName::Plus),
+            (ChromeAction::QuickConnect, IconName::QuickConnect),
+            (ChromeAction::NewSession, IconName::NewSession),
+            (ChromeAction::Copy, IconName::Copy),
+            (ChromeAction::Paste, IconName::Paste),
+            (ChromeAction::Find, IconName::Search),
+            (ChromeAction::FullScreen, IconName::FullScreen),
         ];
         commands.retain(|(action, _)| self.actions.contains(*action));
         let anchors = self.clip_history.iter().count() + self.pane_controls().len();
@@ -2993,7 +3095,7 @@ impl ShellView {
             .children(
                 shown
                     .iter()
-                    .map(|(action, icon)| self.action_button(*action, icon, look, cx))
+                    .map(|(action, icon)| self.action_button(*action, *icon, look, cx))
                     .collect::<Vec<_>>(),
             )
             .children(self.clip_history.clone())
@@ -3022,7 +3124,7 @@ impl ShellView {
                 .h_full()
                 .p(px(f32::from(spacing.space_2)))
                 .gap(px(f32::from(spacing.space_2)))
-                .children(self.sidebar_tree())
+                .children(self.sidebar_tree(cx))
                 .children(self.status_card())
         });
         div()
@@ -3085,7 +3187,7 @@ impl ShellView {
                 },
             )
         };
-        let (title, _) = self.active_heading(cx);
+        let (title, _) = self.heading(cx);
         let header = move_window(surface(Surface::HeaderBar, theme).id("gnome-header"))
             .flex()
             .flex_row()
@@ -3102,8 +3204,8 @@ impl ShellView {
             )
             .child(self.action_button(
                 ChromeAction::NewTab,
-                "+",
-                Look::labelled(ButtonVariant::Secondary),
+                IconName::Plus,
+                Look::icon(ButtonVariant::Quiet),
                 cx,
             ))
             // No view switcher until a second view exists; the title of the
@@ -3157,7 +3259,7 @@ impl ShellView {
                         .h(px(f32::from(theme.size.header)))
                         .child(text(TextRole::Strong, theme, "NetStacks")),
                 )
-                .children(self.sidebar_tree())
+                .children(self.sidebar_tree(cx))
                 .children(self.status_card().map(|card| {
                     div()
                         .flex_none()
@@ -3198,27 +3300,28 @@ impl Render for ShellView {
             Skin::Gnome => self.render_gnome(window, cx),
         };
         let font = self.resolved_ui_font.clone();
-        // macOS shows its window material around the floating sidebar; every
-        // other surface is opaque (docs/06 §9).
-        let mut root = surface(
-            if self.skin == Skin::MacOs {
-                Surface::Material
-            } else {
-                Surface::Window
-            },
-            self.theme,
-        )
-        .id("netstacks-shell")
-        .role(Role::Application)
-        .aria_label("NetStacks")
-        .track_focus(&self.root_focus)
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" && this.menu_popover.read(cx).is_open() {
-                this.menu_popover.update(cx, |popover, cx| {
-                    popover.close(window, cx);
-                });
-            }
-        }));
+        // The window is opaque bg.app on every skin in v1, so every gutter,
+        // such as the one around the floating macOS sidebar, is painted (docs/06 §9).
+        let mut root = surface(Surface::Window, self.theme)
+            .id("netstacks-shell")
+            .role(Role::Application)
+            .aria_label("NetStacks")
+            .track_focus(&self.root_focus)
+            // A click on bare chrome (a gutter, the header's background) leaves the
+            // keyboard with the window; give it back to the terminal.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event, window, cx| {
+                    this.focus_terminal_if_unclaimed(window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.menu_popover.read(cx).is_open() {
+                    this.menu_popover.update(cx, |popover, cx| {
+                        popover.close(window, cx);
+                    });
+                }
+            }));
         macro_rules! register {
             ($gpui_action:ident, $chrome_action:expr) => {
                 root = root.on_action(cx.listener(
@@ -3329,8 +3432,8 @@ fn build_menu_popover(
         .with_kind(PopoverKind::Menu)
         .with_anchor_icon(match skin {
             // The overflow of the macOS header and of the Windows command row.
-            Skin::MacOs | Skin::Windows11 => "\u{2026}",
-            Skin::Gnome => "\u{2630}",
+            Skin::MacOs | Skin::Windows11 => IconName::More,
+            Skin::Gnome => IconName::Menu,
         })
         .with_anchor_variant(match skin {
             Skin::MacOs => ButtonVariant::Capsule,
@@ -3381,7 +3484,7 @@ fn build_info_popovers(
             id: "session-details",
             anchor_label: "Session details",
             anchor_text: details_text,
-            anchor_icon: Some("ⓘ"),
+            anchor_icon: Some(IconName::Info),
             anchor_variant: details_variant,
             kind: PopoverKind::Details,
             panel_size: size(
@@ -3399,7 +3502,7 @@ fn build_info_popovers(
             id: "host-key-popover",
             anchor_label: "Host key",
             anchor_text: host_key_text,
-            anchor_icon: Some("⚷"),
+            anchor_icon: Some(IconName::Key),
             anchor_variant: host_key_variant,
             kind: PopoverKind::List,
             panel_size: size(
@@ -3433,7 +3536,7 @@ fn build_split_menu(skin: Skin, theme: Theme, cx: &mut Context<ShellView>) -> En
             popover_cx,
         )
         .with_kind(PopoverKind::Menu)
-        .with_anchor_icon("\u{25eb}")
+        .with_anchor_icon(IconName::Split)
         .with_anchor_variant(variant);
         match text {
             Some(text) => popover.with_anchor_text(text),
@@ -3614,8 +3717,8 @@ impl Look {
 
 /// The actions of `wanted` that are not in `shown`.
 fn dropped(
-    wanted: &[(ChromeAction, &'static str)],
-    shown: &[(ChromeAction, &'static str)],
+    wanted: &[(ChromeAction, IconName)],
+    shown: &[(ChromeAction, IconName)],
 ) -> Vec<ChromeAction> {
     wanted
         .iter()

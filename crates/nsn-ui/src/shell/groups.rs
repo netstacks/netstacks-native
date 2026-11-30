@@ -1,12 +1,16 @@
 //! Tabs as groups of panes: splitting, closing, focus between panes, moving a
 //! tab to its own window, and saving and restoring the window's tabs.
 
+use std::collections::BTreeMap;
+
 use gpui::{App, Context, Focusable, Pixels, SharedString, Window, WindowBounds};
+use nsn_core::ConnectTarget;
 
 use super::{LocalTab, ShellEvent, ShellView, TabGroup};
 use crate::layout::{SavedBounds, SavedPane, SavedTab, SavedTarget, SavedWindow};
 use crate::panes::{Direction, PaneLayout};
 use crate::skin::{TabConnectionState, TabData};
+use crate::titles;
 
 /// Which way a new window's top-left corner moves from the window it came from.
 const CASCADE: f32 = 32.0;
@@ -182,11 +186,64 @@ impl ShellView {
         else {
             return;
         };
-        let (title, state, detail) = (tab.title.clone(), tab.state, tab.detail.clone());
+        let (state, detail) = (tab.state, tab.detail.clone());
         self.tab_strip.update(cx, |strip, cx| {
-            strip.set_title(id, title, cx);
             strip.set_state(id, state, detail, cx);
         });
+        self.sync_titles(cx);
+        self.sync_sidebar_states(cx);
+    }
+
+    /// Give every tab its focused pane's name, with a number after any name an
+    /// earlier tab already shows, so no two tabs read the same (`docs/06` §10).
+    pub(super) fn sync_titles(&mut self, cx: &mut Context<Self>) {
+        let named = self
+            .tab_strip
+            .read(cx)
+            .tabs()
+            .iter()
+            .filter_map(|data| {
+                let group = self.groups.iter().find(|group| group.id == data.id)?;
+                let pane = group.panes.get(group.focused)?;
+                let tab = self.tabs.iter().find(|tab| tab.id == *pane)?;
+                Some((data.id, tab.title.to_string()))
+            })
+            .collect::<Vec<_>>();
+        let titles = named
+            .iter()
+            .map(|(_, title)| title.clone())
+            .collect::<Vec<_>>();
+        let shown = titles::distinct(&titles);
+        self.tab_strip.update(cx, |strip, cx| {
+            for ((id, _), title) in named.iter().zip(shown) {
+                if strip
+                    .tabs()
+                    .iter()
+                    .any(|tab| tab.id == *id && tab.title.as_ref() != title)
+                {
+                    strip.set_title(*id, title.into(), cx);
+                }
+            }
+        });
+    }
+
+    /// Show on each saved session's sidebar row the state of the pane that has
+    /// it open; the most advanced state wins when several do.
+    pub(super) fn sync_sidebar_states(&mut self, cx: &mut Context<Self>) {
+        let Some(sidebar) = self.sidebar() else {
+            return;
+        };
+        let mut states = BTreeMap::new();
+        for tab in &self.tabs {
+            if let ConnectTarget::Saved { id, .. } = &tab.target {
+                let key = SharedString::from(id.clone());
+                let current = states.get(&key).copied();
+                if current.is_none_or(|current| state_rank(tab.state) > state_rank(current)) {
+                    states.insert(key, tab.state);
+                }
+            }
+        }
+        sidebar.update(cx, |sidebar, cx| sidebar.set_states(states, cx));
     }
 
     /// Add a tab for already-made panes and select it.
@@ -216,6 +273,8 @@ impl ShellView {
             focused,
         });
         self.tab_strip.update(cx, |strip, cx| strip.add(data, cx));
+        self.sync_titles(cx);
+        self.sync_sidebar_states(cx);
     }
 
     // ----- focus between panes -------------------------------------------------
@@ -442,6 +501,8 @@ impl ShellView {
             }
         }
         self.tab_strip.update(cx, |strip, cx| strip.detach(id, cx));
+        self.sync_titles(cx);
+        self.sync_sidebar_states(cx);
         if had_focus {
             self.focus_active_terminal_unchecked(window, cx);
         }
@@ -583,6 +644,8 @@ impl ShellView {
             WindowSeed::Restored(saved) => self.restore(&saved, window, cx),
         }
         self.refresh_actions(window, cx);
+        // Typing works right after launch, with no click.
+        self.focus_terminal_if_unclaimed(window, cx);
     }
 }
 
@@ -606,4 +669,15 @@ fn window_bounds(window: &Window) -> SavedBounds {
 
 fn pixels(value: Pixels) -> f32 {
     f32::from(value)
+}
+
+/// How far along a session is, so a sidebar row shows its best pane.
+const fn state_rank(state: TabConnectionState) -> u8 {
+    match state {
+        TabConnectionState::Closed => 0,
+        TabConnectionState::Failed => 1,
+        TabConnectionState::Connecting => 2,
+        TabConnectionState::Prompting => 3,
+        TabConnectionState::Connected => 4,
+    }
 }

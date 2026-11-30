@@ -10,7 +10,7 @@ pub use actions::{
     menu_tree, shortcut,
 };
 pub use sidebar::{
-    Sidebar, SidebarAccessibility, SidebarEvent, SidebarRow, SidebarRowAccessibility,
+    RowMark, Sidebar, SidebarAccessibility, SidebarEvent, SidebarRow, SidebarRowAccessibility,
     SidebarSection,
 };
 pub use tabs::{

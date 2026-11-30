@@ -25,11 +25,13 @@ use nsn_ui::sessions_source::{
     CatalogData, FailureKind, FolderDraft, ProfileDraft, SessionDraft, SessionsSource,
     SourceFailure, SourceReply,
 };
-use nsn_ui::shell::{ShellView, TabCommand, TabEventSender, TabRequest, TabSource};
-use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, menu_tree, shortcut};
+use nsn_ui::shell::{ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
+use nsn_ui::skin::{
+    ActionSet, ChromeAction, TabConnectionState, install_chrome, menu_tree, shortcut,
+};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
-use nsn_ui::widgets::Modal;
+use nsn_ui::widgets::{IconName, Modal};
 use tokio::sync::oneshot;
 
 const SKIN: Skin = Skin::Gnome;
@@ -501,13 +503,14 @@ fn set_text(field: &Entity<nsn_ui::widgets::TextField>, text: &str, cx: &mut Vis
 // ----- sidebar -------------------------------------------------------------
 
 #[gpui::test]
-fn an_empty_catalogue_draws_no_sidebar_and_offers_no_toggle(cx: &mut TestAppContext) {
+fn an_empty_catalogue_shows_the_sidebar_with_its_empty_state(cx: &mut TestAppContext) {
     let (h, cx) = harness(CatalogData::default(), cx);
     let sidebar = h.sidebar(cx);
     assert!(!sidebar.read_with(cx, |sidebar, _| sidebar.has_rows()));
-    assert!(!h.shell.read_with(cx, ShellView::sidebar_shown));
+    // The sidebar shows, with its empty state, and can be hidden (docs/06 §10).
+    assert!(h.shell.read_with(cx, ShellView::sidebar_shown));
     let available = h.available(cx);
-    assert!(!available.contains(ChromeAction::ToggleSidebar));
+    assert!(available.contains(ChromeAction::ToggleSidebar));
     // Without rows there is nothing to edit or delete; creating still works.
     assert!(!available.contains(ChromeAction::EditSelection));
     assert!(!available.contains(ChromeAction::DeleteSelection));
@@ -519,6 +522,85 @@ fn an_empty_catalogue_draws_no_sidebar_and_offers_no_toggle(cx: &mut TestAppCont
     ] {
         assert!(available.contains(action), "{action:?}");
     }
+}
+
+#[gpui::test]
+fn the_empty_sidebar_offers_new_session_and_quick_connect(cx: &mut TestAppContext) {
+    let (h, cx) = harness(CatalogData::default(), cx);
+    let new_session = cx
+        .debug_bounds("button: New Session…")
+        .expect("the empty state's New Session button");
+    cx.simulate_click(new_session.center(), gpui::Modifiers::none());
+    flush(cx);
+    assert!(
+        h.shell
+            .read_with(cx, |shell, _| shell.session_dialog().is_some()),
+        "New Session opens the session form"
+    );
+    press("escape", cx);
+    assert!(
+        h.shell
+            .read_with(cx, |shell, _| shell.session_dialog().is_none())
+    );
+    let quick = cx
+        .debug_bounds("button: Quick Connect…")
+        .expect("the empty state's Quick Connect button");
+    cx.simulate_click(quick.center(), gpui::Modifiers::none());
+    flush(cx);
+    assert!(
+        h.shell
+            .read_with(cx, |shell, _| shell.quick_connect_dialog().is_some()),
+        "Quick Connect opens its modal"
+    );
+}
+
+#[gpui::test]
+fn every_row_has_a_leading_mark_and_sessions_show_their_state(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    let marks = |cx: &mut VisualTestContext| {
+        h.sidebar(cx).read_with(cx, |sidebar, _| {
+            sidebar
+                .accessibility()
+                .rows
+                .into_iter()
+                .map(|row| (row.label.to_string(), row.icon, row.state))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        marks(cx),
+        [
+            ("Lab".to_owned(), Some(IconName::ChevronDown), None),
+            ("Edge".to_owned(), Some(IconName::ChevronDown), None),
+            ("edge-fw".to_owned(), Some(IconName::Idle), None),
+            ("lab-sw".to_owned(), Some(IconName::Idle), None),
+            ("core-rtr-01".to_owned(), Some(IconName::Idle), None),
+            ("core-rtr-01".to_owned(), Some(IconName::Idle), None),
+            ("Lab key (key)".to_owned(), Some(IconName::Key), None),
+            ("Agent (agent)".to_owned(), Some(IconName::Key), None),
+        ]
+    );
+    // Opening a session shows its state on its rows, in the tree and in Recent.
+    h.select("session:s1", cx);
+    h.focus_sidebar(cx);
+    press("enter", cx);
+    let opened = h.tabs.opened.borrow().len() - 1;
+    assert!(
+        h.tabs.opened.borrow()[opened]
+            .events
+            .send(TabEvent::Running)
+    );
+    flush(cx);
+    let core = marks(cx)
+        .into_iter()
+        .filter(|(label, _, _)| label == "core-rtr-01")
+        .collect::<Vec<_>>();
+    let connected = (
+        "core-rtr-01".to_owned(),
+        Some(IconName::Ok),
+        Some(TabConnectionState::Connected),
+    );
+    assert_eq!(core, [connected.clone(), connected]);
 }
 
 #[gpui::test]
@@ -733,7 +815,14 @@ fn quick_connect_opens_the_ad_hoc_target_with_its_user(cx: &mut TestAppContext) 
     let title = strip.read_with(cx, |strip, _| {
         strip.active_tab().map(|tab| tab.title.to_string())
     });
-    assert_eq!(title.as_deref(), Some("admin@fw.example.net"));
+    // The tab is named by the host; the header's subtitle adds the user and port.
+    assert_eq!(title.as_deref(), Some("fw.example.net"));
+    let (heading, subtitle) = h.shell.read_with(cx, ShellView::heading);
+    assert_eq!(heading.as_ref(), "fw.example.net");
+    assert!(
+        subtitle.starts_with("SSH \u{b7} admin@fw.example.net:2200"),
+        "{subtitle}"
+    );
 }
 
 #[gpui::test]

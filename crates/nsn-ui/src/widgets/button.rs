@@ -3,7 +3,9 @@
 //! Every clickable control that looks like a button is a [`Button`]: modal and
 //! popover actions, the tab capsule's +, History, header and command-row
 //! actions, find-bar controls and window controls. Its look comes from the
-//! theme's tokens only, so each skin styles every button the same way.
+//! theme's tokens only, so each skin styles every button the same way, in
+//! every state: rest, hover, pressed, keyboard focus (a ring), selected or
+//! toggled, and disabled. Enabled buttons show the pointer cursor.
 
 use std::rc::Rc;
 
@@ -12,6 +14,7 @@ use gpui::{
     IntoElement, Pixels, Role, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
+use super::icon::{Icon, IconName, icon_size};
 use super::tooltip::Tooltip;
 use super::{gpui_color, gpui_focus_ring};
 use crate::tokens::Theme;
@@ -38,9 +41,19 @@ pub enum ButtonVariant {
     Field,
 }
 
+/// The colours of one button state.
+#[derive(Clone, Copy)]
+struct Paint {
+    fill: Option<Hsla>,
+    text: Hsla,
+    border: Option<Hsla>,
+    hover: Option<Hsla>,
+    pressed: Option<Hsla>,
+}
+
 /// A themed button with a required accessible name.
 ///
-/// [`Button::new`] shows its name; [`Button::icon`] shows a glyph and needs the
+/// [`Button::new`] shows its name; [`Button::icon`] shows an icon and needs the
 /// name for assistive technology and the tooltip, so an icon-only button can
 /// never be built without one.
 // The flags are independent states a button combines freely, not a state machine.
@@ -50,7 +63,8 @@ pub struct Button {
     id: ElementId,
     name: SharedString,
     label: Option<SharedString>,
-    icon: Option<SharedString>,
+    icon: Option<IconName>,
+    trailing_icon: Option<IconName>,
     variant: ButtonVariant,
     theme: Theme,
     focus: Option<FocusHandle>,
@@ -73,7 +87,7 @@ impl Button {
     }
 
     /// A text button whose visible label differs from its accessible name, as
-    /// for "History" named "Clipboard history".
+    /// for a "+2" overflow named "2 more tabs".
     pub fn labelled(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -87,35 +101,29 @@ impl Button {
     /// the tooltip (`docs/06` §8).
     pub fn icon(
         id: impl Into<ElementId>,
-        icon: impl Into<SharedString>,
+        icon: IconName,
         name: impl Into<SharedString>,
         theme: Theme,
     ) -> Self {
-        Self::build(id.into(), name.into(), None, Some(icon.into()), theme)
+        Self::build(id.into(), name.into(), None, Some(icon), theme)
     }
 
     /// A button with an icon before its visible label (the Windows command row).
     pub fn icon_label(
         id: impl Into<ElementId>,
-        icon: impl Into<SharedString>,
+        icon: IconName,
         label: impl Into<SharedString>,
         theme: Theme,
     ) -> Self {
         let label = label.into();
-        Self::build(
-            id.into(),
-            label.clone(),
-            Some(label),
-            Some(icon.into()),
-            theme,
-        )
+        Self::build(id.into(), label.clone(), Some(label), Some(icon), theme)
     }
 
     fn build(
         id: ElementId,
         name: SharedString,
         label: Option<SharedString>,
-        icon: Option<SharedString>,
+        icon: Option<IconName>,
         theme: Theme,
     ) -> Self {
         Self {
@@ -123,6 +131,7 @@ impl Button {
             name,
             label,
             icon,
+            trailing_icon: None,
             variant: ButtonVariant::default(),
             theme,
             focus: None,
@@ -140,8 +149,15 @@ impl Button {
 
     /// Show `icon` before the visible label.
     #[must_use]
-    pub fn leading_icon(mut self, icon: impl Into<SharedString>) -> Self {
-        self.icon = Some(icon.into());
+    pub const fn leading_icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Show `icon` after the visible label, at the far end (a picker's chevron).
+    #[must_use]
+    pub const fn trailing_icon(mut self, icon: IconName) -> Self {
+        self.trailing_icon = Some(icon);
         self
     }
 
@@ -236,8 +252,9 @@ impl Button {
         &self.name
     }
 
-    /// (fill, text, border, hover fill) for the button's state.
-    fn colors(&self) -> (Option<Hsla>, Hsla, Option<Hsla>, Hsla) {
+    /// The colours of the button's state. Hover and pressed fills are absent
+    /// while the button is disabled.
+    fn paint(&self) -> Paint {
         let colors = self.theme.colors;
         let surface = if self.on_chrome {
             colors.bg.chrome
@@ -250,65 +267,81 @@ impl Button {
             colors.fg.text
         };
         let filled = self.variant != ButtonVariant::Quiet;
+        let hover = gpui_color(if self.on_chrome {
+            colors.bg.panel
+        } else {
+            colors.bg.hover
+        });
+        let pressed = gpui_color(colors.bg.active);
         if !self.enabled {
-            return (
-                filled.then(|| gpui_color(surface)),
-                gpui_color(colors.fg.muted),
-                filled.then(|| gpui_color(colors.border.normal)),
-                gpui_color(surface),
-            );
+            return Paint {
+                fill: filled.then(|| gpui_color(surface)),
+                text: gpui_color(colors.fg.muted),
+                border: filled.then(|| gpui_color(colors.border.normal)),
+                hover: None,
+                pressed: None,
+            };
         }
         if self.selected || self.toggled == Some(true) {
-            return (
-                Some(gpui_color(colors.bg.selected_subtle)),
-                gpui_color(colors.fg.text),
-                Some(gpui_color(colors.border.control)),
-                gpui_color(colors.bg.selected_subtle),
-            );
-        }
-        match self.variant {
-            ButtonVariant::Primary => (
-                Some(gpui_color(colors.brand)),
-                gpui_color(colors.fg.on_selected),
-                None,
-                gpui_color(colors.bg.selected),
-            ),
-            ButtonVariant::Secondary | ButtonVariant::Capsule => (
-                Some(gpui_color(surface)),
-                gpui_color(text),
-                Some(gpui_color(colors.border.normal)),
-                gpui_color(colors.bg.selected_subtle),
-            ),
-            ButtonVariant::Field => (
-                Some(gpui_color(colors.bg.panel)),
-                gpui_color(colors.fg.text),
-                Some(gpui_color(colors.border.control)),
-                gpui_color(colors.bg.panel),
-            ),
-            ButtonVariant::Danger => (
-                Some(gpui_color(surface)),
-                gpui_color(colors.danger),
-                Some(gpui_color(colors.danger)),
-                gpui_color(colors.bg.selected_subtle),
-            ),
-            ButtonVariant::Quiet => (
-                None,
-                gpui_color(text),
-                None,
-                gpui_color(if self.on_chrome {
-                    colors.bg.panel
+            return Paint {
+                fill: Some(pressed),
+                text: gpui_color(colors.fg.text),
+                border: Some(gpui_color(if self.toggled == Some(true) {
+                    colors.border.control
                 } else {
-                    colors.bg.selected_subtle
-                }),
-            ),
+                    colors.border.normal
+                })),
+                hover: Some(pressed),
+                pressed: Some(pressed),
+            };
+        }
+        let brand = gpui_color(colors.brand);
+        match self.variant {
+            ButtonVariant::Primary => Paint {
+                fill: Some(brand),
+                text: gpui_color(colors.fg.on_selected),
+                border: None,
+                hover: Some(brand.opacity(0.86)),
+                pressed: Some(brand.opacity(0.72)),
+            },
+            ButtonVariant::Secondary | ButtonVariant::Capsule => Paint {
+                fill: Some(gpui_color(surface)),
+                text: gpui_color(text),
+                border: Some(gpui_color(colors.border.normal)),
+                hover: Some(hover),
+                pressed: Some(pressed),
+            },
+            ButtonVariant::Field => Paint {
+                fill: Some(gpui_color(colors.bg.panel)),
+                text: gpui_color(colors.fg.text),
+                border: Some(gpui_color(colors.border.control)),
+                hover: Some(hover),
+                pressed: Some(pressed),
+            },
+            ButtonVariant::Danger => Paint {
+                fill: Some(gpui_color(surface)),
+                text: gpui_color(colors.danger),
+                border: Some(gpui_color(colors.danger)),
+                hover: Some(hover),
+                pressed: Some(pressed),
+            },
+            ButtonVariant::Quiet => Paint {
+                fill: None,
+                text: gpui_color(text),
+                border: None,
+                hover: Some(hover),
+                pressed: Some(pressed),
+            },
         }
     }
 }
 
 impl RenderOnce for Button {
+    // One declared element: name, state, size, colours, then content.
+    #[allow(clippy::too_many_lines)]
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let theme = self.theme;
-        let (fill, text, border, hover) = self.colors();
+        let paint = self.paint();
         let icon_only = self.label.is_none();
         let field = self.variant == ButtonVariant::Field;
         let height = self.height.unwrap_or_else(|| {
@@ -325,10 +358,17 @@ impl RenderOnce for Button {
             ButtonVariant::Field => px(f32::from(theme.radius.control)),
             _ => px(f32::from(theme.radius.button)),
         };
+        // An icon is a little larger than the text, and never crowds a small button.
+        let glyph = icon_size(theme.typography.body)
+            .min(height - px(6.))
+            .max(px(10.));
         let enabled = self.enabled;
         let tooltip_text = self.name.clone();
+        let selector_name = self.name.clone();
         let mut element = div()
             .id(self.id)
+            // Tests find a drawn button by its accessible name.
+            .debug_selector(move || format!("button: {selector_name}"))
             .role(Role::Button)
             .aria_label(self.name.clone())
             .when_some(self.shortcut, |element, shortcut| {
@@ -348,7 +388,7 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(px(f32::from(theme.spacing.space_1)))
+            .gap(px(f32::from(theme.spacing.space_1) + 2.))
             .h(height)
             .min_w(height)
             .when(icon_only, |element| element.w(height))
@@ -358,28 +398,44 @@ impl RenderOnce for Button {
             .when(self.fill_width, |element| element.flex_1().min_w_0())
             .when(field, |element| element.w_full().justify_start())
             .rounded(radius)
-            .when_some(fill, Styled::bg)
-            .when_some(border, |element, border| {
+            .when_some(paint.fill, Styled::bg)
+            .when_some(paint.border, |element, border| {
                 element.border_1().border_color(border)
             })
-            .text_color(text)
+            .text_color(paint.text)
             .text_size(px(f32::from(theme.typography.body)))
             .when(
                 matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Danger),
                 |element| element.font_weight(FontWeight::SEMIBOLD),
             )
-            .focus(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
-            .when(enabled, |element| {
-                element.cursor_pointer().hover(move |style| style.bg(hover))
+            // The ring shows for keyboard focus, not after a click.
+            .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .when(enabled, gpui::Styled::cursor_pointer)
+            .when_some(paint.hover, |element, hover| {
+                element.hover(move |style| style.bg(hover))
+            })
+            .when_some(paint.pressed, |element, pressed| {
+                element.active(move |style| style.bg(pressed))
             })
             .when(icon_only, |element| {
                 element.tooltip(move |_window, cx| -> AnyView {
                     Tooltip::view(tooltip_text.clone(), theme, cx)
                 })
             })
-            .when_some(self.icon, ParentElement::child)
+            .when_some(self.icon, |element, icon| {
+                element.child(Icon::new(icon, glyph, paint.text))
+            })
             .when_some(self.label, |element, label| {
-                element.child(div().min_w_0().truncate().child(label))
+                element.child(
+                    div()
+                        .min_w_0()
+                        .when(field, gpui::Styled::flex_1)
+                        .truncate()
+                        .child(label),
+                )
+            })
+            .when_some(self.trailing_icon, |element, icon| {
+                element.child(Icon::new(icon, glyph, gpui_color(theme.colors.fg.muted)))
             });
         if enabled && let Some(handler) = self.on_click {
             element = element.on_click(move |event, window, cx| handler(event, window, cx));

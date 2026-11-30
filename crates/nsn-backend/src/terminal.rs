@@ -139,6 +139,9 @@ pub enum SessionEvent {
     Guarded(GuardEvent),
     /// The device set its title (`Some`) or reset it (`None`).
     Title(Option<String>),
+    /// The shell reported a new working directory (OSC 7), as the
+    /// `file://host/path` URL it sent.
+    WorkingDirectory(String),
     /// The device stored text on the clipboard and the session's OSC 52 policy permits it.
     Clipboard(String),
     /// The session closed; its terminal model remains available as scrollback.

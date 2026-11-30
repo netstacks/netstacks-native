@@ -1,13 +1,15 @@
 //! Data-driven tab list with state glyphs, closing, and overflow.
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Pixels, Render,
-    Role, SharedString, Window, canvas, div, prelude::*, px, size,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels,
+    Render, Role, SharedString, Window, canvas, div, prelude::*, px, size,
 };
 
-use crate::tokens::{Skin, Theme};
+use crate::tokens::{Color, Skin, Theme};
+use crate::widgets::icon::icon_size;
 use crate::widgets::{
-    Button, ButtonVariant, Popover, PopoverItem, PopoverKind, Tooltip, gpui_color, gpui_focus_ring,
+    Button, ButtonVariant, Icon, IconName, Popover, PopoverItem, PopoverKind, Tooltip, gpui_color,
+    gpui_focus_ring,
 };
 
 /// How many tabs show before the strip has measured its width.
@@ -41,15 +43,28 @@ impl TabConnectionState {
         }
     }
 
-    /// Non-colour state signal drawn inside the tab.
+    /// The state icon drawn in the tab and on a session's sidebar row, so
+    /// colour is never the only signal (`docs/06` §8).
     #[must_use]
-    pub const fn glyph(self) -> &'static str {
+    pub const fn icon(self) -> IconName {
         match self {
-            Self::Connecting => "…",
-            Self::Prompting => "?",
-            Self::Connected => "✓",
-            Self::Failed => "!",
-            Self::Closed => "✕",
+            Self::Connecting => IconName::Busy,
+            Self::Prompting => IconName::Question,
+            Self::Connected => IconName::Ok,
+            Self::Failed => IconName::Error,
+            Self::Closed => IconName::Closed,
+        }
+    }
+
+    /// The colour of the state icon.
+    #[must_use]
+    pub const fn color(self, theme: &Theme) -> Color {
+        let colors = theme.colors;
+        match self {
+            Self::Connected => colors.success,
+            Self::Failed => colors.danger,
+            Self::Closed | Self::Prompting => colors.warning,
+            Self::Connecting => colors.fg.muted,
         }
     }
 }
@@ -59,8 +74,6 @@ impl TabConnectionState {
 pub struct TabData {
     /// Stable tab identifier.
     pub id: u64,
-    /// Short terminal icon.
-    pub icon: SharedString,
     /// Current tab title.
     pub title: SharedString,
     /// Live connection state.
@@ -70,23 +83,15 @@ pub struct TabData {
 }
 
 impl TabData {
-    /// Create local-shell tab data with the standard terminal icon.
+    /// Create tab data.
     #[must_use]
     pub fn new(id: u64, title: impl Into<SharedString>, state: TabConnectionState) -> Self {
         Self {
             id,
-            icon: SharedString::new_static("›_"),
             title: title.into(),
             state,
             detail: None,
         }
-    }
-
-    /// Replace the terminal icon.
-    #[must_use]
-    pub fn with_icon(mut self, icon: impl Into<SharedString>) -> Self {
-        self.icon = icon.into();
-        self
     }
 }
 
@@ -112,10 +117,12 @@ pub struct TabAccessibility {
     pub label: SharedString,
     /// Whether this is the active tab.
     pub selected: bool,
-    /// Non-colour connection-state glyph.
-    pub state_glyph: &'static str,
+    /// Non-colour connection-state icon.
+    pub state_icon: IconName,
     /// Accessible name of the tab's close button.
     pub close_label: SharedString,
+    /// Whether the close button shows: on the active tab and the tab under the pointer.
+    pub close_shown: bool,
 }
 
 /// Accessibility projection for the tab list.
@@ -135,6 +142,8 @@ pub struct TabStrip {
     theme: Theme,
     tabs: Vec<TabData>,
     active: Option<u64>,
+    /// The tab under the pointer, which shows its close button.
+    hovered: Option<u64>,
     focus: FocusHandle,
     overflow: Entity<Popover>,
     capacity: usize,
@@ -160,6 +169,7 @@ impl TabStrip {
             theme,
             tabs: Vec::new(),
             active: None,
+            hovered: None,
             focus: cx.focus_handle().tab_stop(true),
             overflow,
             capacity: UNMEASURED_CAPACITY,
@@ -220,6 +230,9 @@ impl TabStrip {
         };
         let was_active = self.active == Some(id);
         self.tabs.remove(index);
+        if self.hovered == Some(id) {
+            self.hovered = None;
+        }
         let new_active = if was_active {
             self.tabs
                 .get(index)
@@ -324,10 +337,32 @@ impl TabStrip {
                     role: Role::Tab,
                     label: SharedString::from(format!("{}, {}", tab.title, tab.state.label())),
                     selected: self.active == Some(tab.id),
-                    state_glyph: tab.state.glyph(),
+                    state_icon: tab.state.icon(),
                     close_label: SharedString::from(format!("Close {}", tab.title)),
+                    close_shown: self.shows_close(tab.id),
                 })
                 .collect(),
+        }
+    }
+
+    /// Whether tab `id` shows its close button: the active tab always, another
+    /// only while the pointer is over it.
+    fn shows_close(&self, id: u64) -> bool {
+        self.active == Some(id) || self.hovered == Some(id)
+    }
+
+    /// The pointer entered (`hovered`) or left tab `id`.
+    fn note_hover(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
+        let now = if hovered {
+            Some(id)
+        } else if self.hovered == Some(id) {
+            None
+        } else {
+            self.hovered
+        };
+        if now != self.hovered {
+            self.hovered = now;
+            cx.notify();
         }
     }
 
@@ -444,12 +479,6 @@ impl TabStrip {
         let selected = self.active == Some(tab.id);
         let id = tab.id;
         let focus = self.focus.clone();
-        let state_color = match tab.state {
-            TabConnectionState::Connected => colors.success,
-            TabConnectionState::Failed => colors.danger,
-            TabConnectionState::Closed | TabConnectionState::Prompting => colors.warning,
-            TabConnectionState::Connecting => colors.fg.muted,
-        };
         let close_label = format!("Close {}", tab.title);
         let title = tab.title.clone();
         let tooltip = tab.title.clone();
@@ -458,17 +487,22 @@ impl TabStrip {
             Skin::Windows11 => theme.size.header.saturating_sub(8),
             Skin::Gnome => theme.size.header.saturating_sub(10),
         };
+        // The active tab is a subtle fill, never a saturated one; on Windows it
+        // takes the content's colour so it joins the content card.
         let background = match (self.skin, selected) {
             (_, false) => None,
-            (Skin::Windows11, true) => Some(colors.bg.panel),
-            (Skin::MacOs | Skin::Gnome, true) => Some(colors.bg.selected_subtle),
+            (Skin::Windows11, true) => Some(colors.bg.content),
+            (Skin::MacOs | Skin::Gnome, true) => Some(colors.bg.active),
         };
         let radius = match self.skin {
             Skin::MacOs => theme.radius.capsule,
             Skin::Windows11 | Skin::Gnome => theme.radius.control,
         };
+        let close_side = px(f32::from(height.saturating_sub(8).max(16)));
+        let glyph = icon_size(theme.typography.caption);
         div()
             .id(("terminal-tab", id))
+            .debug_selector(move || format!("terminal-tab-{id}"))
             .role(Role::Tab)
             .aria_label(format!("{}, {}", tab.title, tab.state.label()))
             .aria_selected(selected)
@@ -477,7 +511,7 @@ impl TabStrip {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(f32::from(theme.spacing.space_1)))
+            .gap(px(f32::from(theme.spacing.space_1) + 2.))
             .h(px(f32::from(height)))
             .min_w(px(f32::from(theme.size.tab_min)))
             .max_w(px(f32::from(theme.size.tab_max)))
@@ -495,35 +529,76 @@ impl TabStrip {
                 colors.fg.muted
             }))
             .when(selected, |tab| tab.font_weight(gpui::FontWeight::MEDIUM))
-            .when(selected && self.skin != Skin::Windows11, |tab| {
-                tab.border_1()
-                    .border_color(gpui_color(colors.border.normal))
+            .when(!selected, |tab| {
+                tab.hover(move |style| {
+                    style
+                        .bg(gpui_color(colors.bg.hover))
+                        .text_color(gpui_color(colors.fg.text))
+                })
+                .active(move |style| style.bg(gpui_color(colors.bg.active)))
             })
-            .hover(move |style| style.text_color(gpui_color(colors.fg.text)))
             .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                this.note_hover(id, *hovered, cx);
+            }))
             .on_click(cx.listener(move |this, _event, window, cx| {
                 window.focus(&focus, cx);
                 this.select(id, cx);
             }))
+            // A middle click closes the tab, as in browsers and other terminals.
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(move |this, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.close(id, cx);
+                }),
+            )
             .child(
                 div()
                     .id(("tab-state", id))
                     .role(Role::Image)
                     .aria_label(tab.state.label())
+                    .flex()
                     .flex_none()
-                    .text_color(gpui_color(state_color))
-                    .child(tab.state.glyph()),
+                    .items_center()
+                    .child(Icon::new(
+                        tab.state.icon(),
+                        glyph,
+                        gpui_color(tab.state.color(&theme)),
+                    )),
             )
             .child(div().flex_1().min_w_0().truncate().child(title))
-            .child(
-                Button::icon(("close-tab", id), "\u{2715}", close_label, theme)
-                    .variant(ButtonVariant::Quiet)
-                    .height(px(f32::from(height.saturating_sub(8).max(16))))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        cx.stop_propagation();
-                        this.close(id, cx);
-                    })),
-            )
+            .child(self.close_slot(id, close_label, close_side, cx))
+            .into_any_element()
+    }
+
+    /// The tab's close button, shown on the active and the hovered tab. The
+    /// slot keeps its width, so a title does not move when the button appears.
+    fn close_slot(
+        &self,
+        id: u64,
+        label: String,
+        side: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(side)
+            .when(self.shows_close(id), |slot| {
+                slot.child(
+                    Button::icon(("close-tab", id), IconName::Close, label, theme)
+                        .variant(ButtonVariant::Quiet)
+                        .height(side)
+                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                            cx.stop_propagation();
+                            this.close(id, cx);
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -557,15 +632,24 @@ impl Render for TabStrip {
         // Measure the space the skin gives the strip; when a different number
         // of tabs fits, render again with the new split.
         let measure = canvas(
-            move |bounds, _window, cx| {
-                let _ = this.update(cx, |strip, cx| {
-                    let fits = strip.capacity_for(bounds.size.width);
-                    if fits != capacity {
-                        strip.capacity = fits;
-                        strip.rebuild_overflow(cx);
-                        cx.notify();
-                    }
-                });
+            move |bounds, window, cx| {
+                let changed = this
+                    .update(cx, |strip, cx| {
+                        let fits = strip.capacity_for(bounds.size.width);
+                        let changed = fits != capacity;
+                        if changed {
+                            strip.capacity = fits;
+                            strip.rebuild_overflow(cx);
+                            cx.notify();
+                        }
+                        changed
+                    })
+                    .unwrap_or(false);
+                // A notification made while the frame is drawn does not draw
+                // another; ask for one once this frame is done.
+                if changed {
+                    window.defer(cx, |window, _cx| window.refresh());
+                }
             },
             |_bounds, (), _window, _cx| {},
         )

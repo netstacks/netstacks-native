@@ -9,7 +9,9 @@ use nsn_term::SearchOptions;
 use super::TerminalView;
 use crate::tokens::Theme;
 use crate::widgets::bar::status_text;
-use crate::widgets::{Bar, Button, ButtonVariant, TextField, TextFieldEvent, focus_deferred};
+use crate::widgets::{
+    Bar, Button, ButtonVariant, IconName, TextField, TextFieldEvent, focus_deferred,
+};
 
 /// Events emitted by a [`FindBar`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -246,10 +248,10 @@ impl FindBar {
         &self,
         id: &'static str,
         label: &'static str,
-        glyph: &'static str,
+        icon: IconName,
         focus: &FocusHandle,
     ) -> Button {
-        Button::icon(id, glyph, label, self.theme)
+        Button::icon(id, icon, label, self.theme)
             .variant(ButtonVariant::Quiet)
             .focus(focus)
     }
@@ -272,28 +274,53 @@ impl Render for FindBar {
         Bar::new("find-bar", Role::Search, "Find in terminal", self.theme)
             .field(self.field.clone())
             .child(
-                self.control("find-case", "Match case", "Aa", &self.case_focus)
-                    .toggled(self.options.case_sensitive)
-                    .on_click(cx.listener(|this, _event, _window, cx| this.toggle_case(cx))),
+                self.control(
+                    "find-case",
+                    "Match case",
+                    IconName::MatchCase,
+                    &self.case_focus,
+                )
+                .toggled(self.options.case_sensitive)
+                .on_click(cx.listener(|this, _event, _window, cx| this.toggle_case(cx))),
             )
             .child(
-                self.control("find-regex", "Regular expression", ".*", &self.regex_focus)
-                    .toggled(self.options.regex)
-                    .on_click(cx.listener(|this, _event, _window, cx| this.toggle_regex(cx))),
+                self.control(
+                    "find-regex",
+                    "Regular expression",
+                    IconName::Regex,
+                    &self.regex_focus,
+                )
+                .toggled(self.options.regex)
+                .on_click(cx.listener(|this, _event, _window, cx| this.toggle_regex(cx))),
             )
             .child(
-                self.control("find-previous", "Previous match", "↑", &self.previous_focus)
-                    .on_click(cx.listener(|this, _event, _window, cx| this.step(false, cx))),
+                self.control(
+                    "find-previous",
+                    "Previous match",
+                    IconName::ChevronUp,
+                    &self.previous_focus,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| this.step(false, cx))),
             )
             .child(
-                self.control("find-next", "Next match", "↓", &self.next_focus)
-                    .on_click(cx.listener(|this, _event, _window, cx| this.step(true, cx))),
+                self.control(
+                    "find-next",
+                    "Next match",
+                    IconName::ChevronDown,
+                    &self.next_focus,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| this.step(true, cx))),
             )
             .child(status_text("find-count", label, self.theme))
             .spacer()
             .child(
-                self.control("find-close", "Close find bar", "✕", &self.close_focus)
-                    .on_click(cx.listener(|this, _event, _window, cx| this.close(cx))),
+                self.control(
+                    "find-close",
+                    "Close find bar",
+                    IconName::Close,
+                    &self.close_focus,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| this.close(cx))),
             )
             .into_any_element()
     }

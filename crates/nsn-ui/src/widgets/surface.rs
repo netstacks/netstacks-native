@@ -2,8 +2,8 @@
 //! capsules and cards (`docs/06` §4, §9, §10).
 //!
 //! A skin lays these out; it never picks a fill, border, radius or shadow of
-//! its own. Every surface is opaque except the window itself, which shows the
-//! platform material only behind the floating macOS sidebar.
+//! its own. Every surface is opaque, the window included: in v1 the window is
+//! `bg.app` behind everything and every gutter shows it (`docs/06` §9).
 
 use gpui::{Div, FontWeight, Hsla, IntoElement, SharedString, div, prelude::*, px};
 
@@ -13,12 +13,9 @@ use crate::tokens::Theme;
 /// Which surface to draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Surface {
-    /// The window behind everything: `bg.app`.
+    /// The window behind everything, and every gutter: `bg.app`.
     Window,
-    /// The window with no fill of ours, so the platform's material shows
-    /// (macOS, around the floating sidebar; `docs/06` §9).
-    Material,
-    /// The opaque area that holds the terminal: `bg.panel`.
+    /// The opaque area that holds the terminal: `bg.content`.
     Content,
     /// The area around and behind the terminal, in the terminal theme's
     /// background, so the terminal's padding and the macOS header row blend
@@ -26,7 +23,7 @@ pub enum Surface {
     Terminal(Hsla),
     /// The hairline frame around one pane of a split tab.
     PaneFrame,
-    /// The Windows content card: `bg.panel`, a hairline border and a rounded
+    /// The Windows content card: `bg.content`, a hairline border and a rounded
     /// top-left corner where it meets the title bar and the navigation list.
     ContentCard,
     /// A title bar or header bar on `bg.chrome` (Windows; GNOME in dark).
@@ -59,14 +56,13 @@ pub fn surface(surface: Surface, theme: Theme) -> Div {
     let base = div().text_color(gpui_color(colors.fg.text));
     match surface {
         Surface::Window => base.bg(gpui_color(colors.bg.app)),
-        Surface::Material => base,
-        Surface::Content => base.bg(gpui_color(colors.bg.panel)),
+        Surface::Content => base.bg(gpui_color(colors.bg.content)),
         Surface::Terminal(background) => base.bg(background),
         Surface::PaneFrame => base
             .border_1()
             .border_color(gpui_color(colors.border.normal)),
         Surface::ContentCard => base
-            .bg(gpui_color(colors.bg.panel))
+            .bg(gpui_color(colors.bg.content))
             .border_t_1()
             .border_l_1()
             .border_color(gpui_color(colors.border.normal))
@@ -139,7 +135,7 @@ pub fn text(role: TextRole, theme: Theme, content: impl Into<SharedString>) -> D
     let line = div().min_w_0().truncate().child(content.into());
     match role {
         TextRole::Title => line
-            .text_size(px(f32::from(theme.typography.body + 1)))
+            .text_size(px(f32::from(theme.typography.heading)))
             .font_weight(FontWeight::SEMIBOLD),
         TextRole::Subtitle | TextRole::Caption => line
             .text_size(px(f32::from(theme.typography.caption)))
@@ -150,7 +146,8 @@ pub fn text(role: TextRole, theme: Theme, content: impl Into<SharedString>) -> D
     }
 }
 
-/// A title over a muted subtitle, as in the macOS content header.
+/// A title over a muted subtitle, as in the macOS content header: the
+/// `type.heading` title, semibold, over a `type.caption` line in `fg.muted`.
 #[must_use]
 pub fn title_block(
     theme: Theme,

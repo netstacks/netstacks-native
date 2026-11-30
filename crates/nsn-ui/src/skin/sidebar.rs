@@ -1,12 +1,33 @@
 //! Data-driven accessible sidebar tree.
+//!
+//! Every row has the same leading slot, so names line up across sections: a
+//! folder's disclosure chevron, a session's state icon, or a fixed icon such
+//! as a credential's key.
+
+use std::collections::BTreeMap;
 
 use gpui::{
     AnyElement, ClickEvent, Context, ElementId, Empty, EventEmitter, FocusHandle, KeyDownEvent,
     Render, Role, SharedString, Window, div, prelude::*, px,
 };
 
+use super::TabConnectionState;
 use crate::tokens::{Skin, Theme};
-use crate::widgets::{gpui_color, gpui_focus_ring};
+use crate::widgets::icon::icon_size;
+use crate::widgets::{Icon, IconName, gpui_color, gpui_focus_ring};
+
+/// What a row shows in its leading slot, before its name.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum RowMark {
+    /// Nothing, or the disclosure chevron when the row has children.
+    #[default]
+    None,
+    /// The connection state of the saved session this key names: its state
+    /// icon while a tab has it open, the idle dot otherwise.
+    Session(SharedString),
+    /// A fixed icon, such as a credential profile's key.
+    Icon(IconName),
+}
 
 /// One section of related sidebar rows.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,6 +65,8 @@ pub struct SidebarRow {
     pub label: SharedString,
     /// Child rows revealed while expanded.
     pub children: Vec<SidebarRow>,
+    /// What the leading slot shows.
+    pub mark: RowMark,
     expanded: bool,
 }
 
@@ -55,8 +78,16 @@ impl SidebarRow {
             id: id.into(),
             label: label.into(),
             children: Vec::new(),
+            mark: RowMark::None,
             expanded: false,
         }
+    }
+
+    /// Choose what the leading slot shows.
+    #[must_use]
+    pub fn with_mark(mut self, mark: RowMark) -> Self {
+        self.mark = mark;
+        self
     }
 
     /// Add descendants, making this a disclosure row.
@@ -117,6 +148,10 @@ pub struct SidebarRowAccessibility {
     pub position_in_set: usize,
     /// Number of visible siblings.
     pub size_of_set: usize,
+    /// The icon in the leading slot, if any.
+    pub icon: Option<IconName>,
+    /// The connection state of a session row with an open tab.
+    pub state: Option<TabConnectionState>,
 }
 
 /// Accessibility projection for the whole sidebar.
@@ -136,6 +171,7 @@ pub struct SidebarAccessibility {
 struct VisibleRow {
     id: SharedString,
     label: SharedString,
+    mark: RowMark,
     level: usize,
     selected: bool,
     expanded: Option<bool>,
@@ -144,7 +180,31 @@ struct VisibleRow {
 }
 
 impl VisibleRow {
-    fn accessibility(&self) -> SidebarRowAccessibility {
+    /// The icon of the leading slot and the state it shows, for `states`.
+    fn icon(
+        &self,
+        states: &BTreeMap<SharedString, TabConnectionState>,
+    ) -> (Option<IconName>, Option<TabConnectionState>) {
+        match (&self.mark, self.expanded) {
+            (_, Some(true)) => (Some(IconName::ChevronDown), None),
+            (_, Some(false)) => (Some(IconName::ChevronRight), None),
+            (RowMark::Session(key), None) => {
+                let state = states.get(key).copied();
+                (
+                    Some(state.map_or(IconName::Idle, TabConnectionState::icon)),
+                    state,
+                )
+            }
+            (RowMark::Icon(icon), None) => (Some(*icon), None),
+            (RowMark::None, None) => (None, None),
+        }
+    }
+
+    fn accessibility(
+        &self,
+        states: &BTreeMap<SharedString, TabConnectionState>,
+    ) -> SidebarRowAccessibility {
+        let (icon, state) = self.icon(states);
         SidebarRowAccessibility {
             id: self.id.clone(),
             role: Role::TreeItem,
@@ -154,6 +214,8 @@ impl VisibleRow {
             expanded: self.expanded,
             position_in_set: self.position_in_set,
             size_of_set: self.size_of_set,
+            icon,
+            state,
         }
     }
 }
@@ -164,6 +226,8 @@ pub struct Sidebar {
     theme: Theme,
     sections: Vec<SidebarSection>,
     selected: Option<SharedString>,
+    /// The connection state of each saved session that has a tab open.
+    states: BTreeMap<SharedString, TabConnectionState>,
     focus: FocusHandle,
 }
 
@@ -181,7 +245,20 @@ impl Sidebar {
             theme,
             sections,
             selected: None,
+            states: BTreeMap::new(),
             focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    /// Show these connection states on the session rows whose mark names them.
+    pub fn set_states(
+        &mut self,
+        states: BTreeMap<SharedString, TabConnectionState>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.states != states {
+            self.states = states;
+            cx.notify();
         }
     }
 
@@ -251,7 +328,7 @@ impl Sidebar {
             rows: self
                 .visible_rows()
                 .iter()
-                .map(VisibleRow::accessibility)
+                .map(|row| row.accessibility(&self.states))
                 .collect(),
         }
     }
@@ -374,28 +451,42 @@ impl Sidebar {
     }
 
     fn row_element(&self, row: &VisibleRow, focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let colors = self.theme.colors;
+        let theme = self.theme;
+        let colors = theme.colors;
         let selected = row.selected;
         let id = row.id.to_string();
         let focus = self.focus.clone();
-        let ring = gpui_focus_ring(self.theme);
-        let row_height = self.theme.size.sidebar_row;
+        let ring = gpui_focus_ring(theme);
         // macOS fills the selected row with the accent; Windows and GNOME use
         // the subtle fill, and Windows adds its pill marker (docs/06 §4).
         let (selected_fill, selected_text) = match self.skin {
             Skin::MacOs => (colors.bg.selected, colors.fg.on_selected),
             Skin::Windows11 | Skin::Gnome => (colors.bg.selected_subtle, colors.fg.text),
         };
+        let text = if selected {
+            selected_text
+        } else {
+            colors.fg.text
+        };
         let depth = u16::try_from(row.level.saturating_sub(1)).unwrap_or(0);
-        let indentation = self
-            .theme
+        let indentation = theme
             .spacing
             .space_2
-            .saturating_add(self.theme.spacing.space_3.saturating_mul(depth));
+            .saturating_add(theme.spacing.space_3.saturating_mul(depth));
+        let (icon, state) = row.icon(&self.states);
+        // A state icon keeps its colour, except on the accent fill, where it
+        // takes the row's text colour so it stays legible.
+        let icon_color = match state {
+            Some(state) if !(selected && self.skin == Skin::MacOs) => state.color(&theme),
+            _ if selected => selected_text,
+            _ => colors.fg.muted,
+        };
+        let slot = icon_size(theme.typography.body);
         let mut element = div()
             .id(ElementId::from(format!("sidebar-row-{}", row.id)))
             .role(Role::TreeItem)
             .aria_label(row.label.clone())
+            .when_some(state, |row, state| row.aria_description(state.label()))
             .aria_level(row.level)
             .aria_position_in_set(row.position_in_set)
             .aria_size_of_set(row.size_of_set)
@@ -404,13 +495,14 @@ impl Sidebar {
             .when_some(row.expanded, StatefulInteractiveElement::aria_expanded)
             .flex()
             .flex_row()
+            .flex_none()
             .items_center()
-            .gap(px(f32::from(self.theme.spacing.space_2)))
+            .gap(px(f32::from(theme.spacing.space_2)))
             .w_full()
-            .h(px(f32::from(row_height)))
+            .h(px(f32::from(theme.size.sidebar_row)))
             .pl(px(f32::from(indentation)))
-            .pr(px(f32::from(self.theme.spacing.space_2)))
-            .rounded(px(f32::from(self.theme.radius.control)))
+            .pr(px(f32::from(theme.spacing.space_2)))
+            .rounded(px(f32::from(theme.radius.control)))
             .cursor_pointer()
             .when(selected && focused, |row| row.shadow(vec![ring]))
             .when(selected, |row| {
@@ -418,13 +510,10 @@ impl Sidebar {
                     .font_weight(gpui::FontWeight::MEDIUM)
             })
             .when(!selected, |row| {
-                row.hover(move |style| style.bg(gpui_color(colors.bg.selected_subtle)))
+                row.hover(move |style| style.bg(gpui_color(colors.bg.hover)))
+                    .active(move |style| style.bg(gpui_color(colors.bg.active)))
             })
-            .text_color(gpui_color(if selected {
-                selected_text
-            } else {
-                colors.fg.text
-            }))
+            .text_color(gpui_color(text))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&focus, cx);
                 if event.click_count() >= 2 {
@@ -442,22 +531,21 @@ impl Sidebar {
                     .w(px(3.))
                     .h(px(16.))
                     .flex_none()
-                    .rounded(px(f32::from(self.theme.radius.capsule)))
+                    .rounded(px(f32::from(theme.radius.capsule)))
                     .when(selected, |pill| pill.bg(gpui_color(colors.bg.selected))),
             );
         }
         element
             .child(
                 div()
-                    .w(px(f32::from(self.theme.spacing.space_3)))
+                    .flex()
                     .flex_none()
-                    .child(match row.expanded {
-                        Some(true) => "▾",
-                        Some(false) => "▸",
-                        None => "",
-                    }),
+                    .items_center()
+                    .justify_center()
+                    .size(slot)
+                    .children(icon.map(|icon| Icon::new(icon, slot, gpui_color(icon_color)))),
             )
-            .child(row.label.clone())
+            .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             .into_any_element()
     }
 }
@@ -539,6 +627,7 @@ fn flatten_rows(
         output.push(VisibleRow {
             id: row.id.clone(),
             label: row.label.clone(),
+            mark: row.mark.clone(),
             level,
             selected: selected == Some(&row.id),
             expanded: row.is_disclosure().then_some(row.expanded),

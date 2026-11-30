@@ -7,6 +7,7 @@ pub mod highlight;
 pub mod input;
 pub mod local_shell;
 pub mod model;
+mod osc7;
 pub mod theme;
 
 pub use alacritty_terminal::event::{Event as TerminalEvent, WindowSize};

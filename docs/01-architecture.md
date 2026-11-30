@@ -134,6 +134,7 @@ pub enum SessionEvent {
     Prompt(SessionPrompt), // HostKey(HostKeyPrompt) | Secret(SecretPrompt)
     Guarded(GuardEvent),   // Held(GuardPrompt) | Denied { line, rule }
     Title(Option<String>), // OSC 0/2 set (Some) or reset (None)
+    WorkingDirectory(String), // OSC 7 `file://host/path` report, once per change (M1-T8c)
     Clipboard(String),     // OSC 52 write, only when the session's policy permits it
     Closed(SessionCloseReason),
 }
@@ -274,7 +275,7 @@ Options considered (state verified 2026-11-29; details in the research notes):
 | `vte` 0.15 plus our own grid | Parser only; we would write grid, scrollback, selection, search, reflow. | Rejected: months of work with no gain over alacritty_terminal. |
 | `rio-vt` 0.5.32 (2026-11-15) | Embeddable core extracted from Rio, PTY optional. Dozens of 0.5.x releases since July 2026, single maintainer. | Kept in view; too much churn to build on in v1. |
 
-VT target: the alacritty test suite and vttest menus 1 (cursor), 2 (screen), 3 (character sets), 8 (mouse) and the colour tests pass as alacritty does; images are explicitly out of scope. `nsn-term` adds: highlight rules as an overlay on cell attributes, search UI state, the copy model (plain text and with attributes), paste hygiene, and the Guard predicate hook at the line boundary.
+VT target: the alacritty test suite and vttest menus 1 (cursor), 2 (screen), 3 (character sets), 8 (mouse) and the colour tests pass as alacritty does; images are explicitly out of scope. `nsn-term` adds: highlight rules as an overlay on cell attributes, search UI state, the copy model (plain text and with attributes), paste hygiene, and the Guard predicate hook at the line boundary. It also scans the bytes it is fed for OSC 7 (the shell's working directory, which the VT engine ignores), keeping state across reads and at most 4 KiB of one report; `TerminalModel::take_working_directory` returns the `file://` URL once per change, and the local backend publishes it as `SessionEvent::WorkingDirectory` (M1-T8c, for the local shell's tab title).
 
 #### vttest results (M1-T9, 2026-11-30)
 

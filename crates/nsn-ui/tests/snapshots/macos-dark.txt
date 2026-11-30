@@ -4,13 +4,16 @@ mode=dark
 
 [color]
 bg.app=#0d1117
+bg.content=#131417
 bg.panel=#161b22
 bg.panel.tint=#1b2129
 bg.chrome=#0b1320
 bg.selected=#5b4bd6
 bg.selected.subtle=#141027
+bg.hover=#22262d
+bg.active=#2a2e35
 fg.text=#e6edf3
-fg.muted=#8b949e
+fg.muted=#9da5ae
 fg.on-selected=#ffffff
 fg.on-chrome=#e6edf3
 border=#30363d
@@ -29,6 +32,7 @@ type.body=13
 type.caption=11
 type.title=15
 type.title.weight=600
+type.heading=14
 
 [spacing]
 space.1=4

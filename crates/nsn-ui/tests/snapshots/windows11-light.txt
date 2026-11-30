@@ -4,11 +4,14 @@ mode=light
 
 [color]
 bg.app=#eef1f5
+bg.content=#ffffff
 bg.panel=#ffffff
 bg.panel.tint=#f6f8fb
 bg.chrome=#0f1b2d
 bg.selected=#1f5fbf
 bg.selected.subtle=#e4edfa
+bg.hover=#eef2f6
+bg.active=#e1e7ee
 fg.text=#1b2430
 fg.muted=#5b6675
 fg.on-selected=#ffffff
@@ -29,6 +32,7 @@ type.body=14
 type.caption=12
 type.title=20
 type.title.weight=600
+type.heading=14
 
 [spacing]
 space.1=4

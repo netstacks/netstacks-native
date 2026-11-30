@@ -19,7 +19,7 @@ use nsn_backend::{ClipCopy, ClipEntry, ClipOrigin};
 use crate::clip_source::{ClipReply, ClipSource};
 use crate::shell::ShellView;
 use crate::tokens::Theme;
-use crate::widgets::{ButtonVariant, Form, Popover, PopoverItem, PopoverKind, Tone};
+use crate::widgets::{ButtonVariant, Form, IconName, Popover, PopoverItem, PopoverKind, Tone};
 
 /// Longest label before an entry is cut with an ellipsis.
 const PREVIEW_CHARS: usize = 80;
@@ -38,11 +38,14 @@ pub struct ClipHistoryView {
 }
 
 impl ClipHistoryView {
-    /// A closed popover over `source`, inserting into `shell`. Its anchor is a
-    /// button of `anchor_variant`, as the skin's chrome wants it.
+    /// A closed popover over `source`, inserting into `shell`. Its anchor is the
+    /// History icon on a button of `anchor_variant`, with the word "History"
+    /// beside it when `labelled` (the Windows command row), as the skin's
+    /// chrome wants it.
     pub fn new(
         theme: Theme,
         anchor_variant: ButtonVariant,
+        labelled: bool,
         source: Rc<dyn ClipSource>,
         shell: WeakEntity<ShellView>,
         cx: &mut Context<Self>,
@@ -50,7 +53,7 @@ impl ClipHistoryView {
         let notice = Rc::new(RefCell::new(SharedString::default()));
         let body_notice = Rc::clone(&notice);
         let popover = cx.new(|popover_cx| {
-            Popover::new(
+            let popover = Popover::new(
                 "clipboard-history",
                 "Clipboard history",
                 "Clipboard history",
@@ -62,7 +65,7 @@ impl ClipHistoryView {
                 popover_cx,
             )
             .with_kind(PopoverKind::List)
-            .with_anchor_text("History")
+            .with_anchor_icon(IconName::History)
             .with_anchor_variant(anchor_variant)
             .with_body(move |_window, _cx| {
                 let notice = body_notice.borrow().clone();
@@ -72,7 +75,12 @@ impl ClipHistoryView {
                 } else {
                     form.status("clipboard-history-notice", Tone::Muted, notice)
                 }
-            })
+            });
+            if labelled {
+                popover.with_anchor_text("History")
+            } else {
+                popover
+            }
         });
         Self {
             popover,

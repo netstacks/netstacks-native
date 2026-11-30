@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use gpui::{
     AnyElement, App, Context, DragMoveEvent, ElementId, Empty, EventEmitter, FocusHandle,
     FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString,
-    WeakEntity, WeakFocusHandle, Window, deferred, div, prelude::*, px,
+    WeakEntity, WeakFocusHandle, Window, canvas, deferred, div, prelude::*, px,
 };
 
 use crate::tokens::Theme;
@@ -845,6 +845,69 @@ impl Modal {
         cx.notify();
     }
 
+    /// Whether the body hides content above and below its view, from the
+    /// last frame's scroll position.
+    fn body_overflow(&self) -> (bool, bool) {
+        body_overflow(&self.body_scroll)
+    }
+
+    /// The body: the one part that scrolls. While it hides content, the edge
+    /// that hides it shows a hairline and a scroll thumb shows where the view
+    /// is, so content cut at an edge reads as more to scroll to.
+    fn body_element(&self, body: impl IntoElement) -> AnyElement {
+        let theme = self.theme;
+        let spacing = theme.spacing;
+        let handle = self.body_scroll.clone();
+        let drawn = self.body_overflow();
+        let range = handle.max_offset().y;
+        let view = handle.bounds().size.height;
+        let thumb = (range > px(0.5) && view > px(0.)).then(|| {
+            let content = view + range;
+            let length = (view * (view / content)).max(px(f32::from(spacing.space_5)));
+            let scrolled = (-handle.offset().y).clamp(px(0.), range);
+            let top = (view - length) * (scrolled / range);
+            div()
+                .absolute()
+                .right(px(2.))
+                .top(top)
+                .w(px(f32::from(spacing.space_1)))
+                .h(length)
+                .rounded(px(f32::from(theme.radius.capsule)))
+                .bg(gpui_color(theme.colors.border.control))
+        });
+        // The scroll range is known only once the body is laid out: when it
+        // changes what the edges should show, draw again.
+        let watch = canvas(
+            move |_bounds, window, cx| {
+                if body_overflow(&handle) != drawn {
+                    window.defer(cx, |window, _cx| window.refresh());
+                }
+            },
+            |_bounds, (), _window, _cx| {},
+        )
+        .absolute()
+        .size_full();
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(
+                div()
+                    .id((self.id.clone(), "body"))
+                    .debug_selector(|| "modal-body".to_owned())
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
+                    .px(px(f32::from(spacing.space_4)))
+                    .py(px(f32::from(spacing.space_1)))
+                    .child(body),
+            )
+            .child(watch)
+            .children(thumb)
+            .into_any_element()
+    }
+
     fn header(&self) -> AnyElement {
         let theme = self.theme;
         let colors = theme.colors;
@@ -868,6 +931,11 @@ impl Modal {
             .px(px(f32::from(theme.spacing.space_4)))
             .pt(px(f32::from(theme.spacing.space_4)))
             .pb(px(f32::from(theme.spacing.space_3)))
+            .when(self.body_overflow().0, |header| {
+                header
+                    .border_b_1()
+                    .border_color(gpui_color(colors.border.normal))
+            })
             .when(centered, |header| header.items_center().text_center())
             .cursor_move()
             .on_mouse_down(MouseButton::Left, move |event, window, _cx| {
@@ -968,23 +1036,21 @@ impl Render for Modal {
             .text_size(px(f32::from(theme.typography.body)))
             .shadow(vec![gpui_shadow(theme.elevation.modal)])
             .child(self.header())
-            .child(
-                // Only the body scrolls: the title and the actions stay in view.
-                div()
-                    .id((self.id.clone(), "body"))
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.body_scroll)
-                    .px(px(f32::from(spacing.space_4)))
-                    .py(px(f32::from(spacing.space_1)))
-                    .child(body),
-            )
+            // Only the body scrolls: the title and the actions stay in view.
+            .child(self.body_element(body))
             .child(
                 div()
                     .id((self.id.clone(), "actions"))
                     .track_scroll(&self.actions_bounds)
                     .flex_none()
-                    .p(px(f32::from(spacing.space_4)))
+                    .px(px(f32::from(spacing.space_4)))
+                    .pt(px(f32::from(spacing.space_3)))
+                    .pb(px(f32::from(spacing.space_4)))
+                    .when(self.body_overflow().1, |actions| {
+                        actions
+                            .border_t_1()
+                            .border_color(gpui_color(colors.border.normal))
+                    })
                     .child(action_row(theme, theme.layout.dialog_centered, actions)),
             );
         if let Some(description) = &self.description {
@@ -1033,6 +1099,14 @@ fn write_page_accessibility(node: &mut gpui::accesskit::Node, hidden: bool) {
     if hidden {
         node.set_hidden();
     }
+}
+
+/// Whether the body scrolled by `handle` hides content above and below its
+/// view. Half a pixel is rounding, not content.
+fn body_overflow(handle: &ScrollHandle) -> (bool, bool) {
+    let range = handle.max_offset().y;
+    let scrolled = -handle.offset().y;
+    (scrolled > px(0.5), range - scrolled > px(0.5))
 }
 
 #[cfg(test)]

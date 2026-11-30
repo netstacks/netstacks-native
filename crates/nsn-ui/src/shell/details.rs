@@ -12,6 +12,7 @@ use crate::dialogs::UnpinDialog;
 use crate::host_key_source::HostKeySource;
 use crate::sessions_source::{SourceFailure, SourceReply};
 use crate::skin::{ChromeAction, TabConnectionState};
+use crate::titles;
 use crate::widgets::{InfoContent, InfoRow, PopoverItem};
 
 /// How often an open Session details popover refreshes its uptime and counts.
@@ -81,6 +82,50 @@ impl ShellView {
     }
 
     // ----- the active pane's endpoint -----------------------------------------
+
+    /// The header's subtitle for the active pane, its parts joined by " · ":
+    /// "SSH · admin@core-rtr-01:2200", "Local shell · ~/src", and the state
+    /// when the session is not connected.
+    pub(super) fn active_subtitle(&self, cx: &App) -> SharedString {
+        let Some(pane) = self.active_pane(cx) else {
+            return self.status_text(cx);
+        };
+        let mut parts = Vec::new();
+        match self.endpoint_of(&pane.target) {
+            Endpoint::Local => {
+                parts.push("Local shell".to_owned());
+                // The whole folder: from OSC 7, or else from the shell's title.
+                parts.extend(pane.place.clone().or_else(|| {
+                    pane.device_title
+                        .as_deref()
+                        .and_then(titles::place_from_title)
+                }));
+            }
+            Endpoint::Ssh { host, port, user } => {
+                parts.push("SSH".to_owned());
+                let user = pane
+                    .stats
+                    .as_ref()
+                    .and_then(|stats| stats.connection())
+                    .map(|connection| connection.user)
+                    .or(user);
+                let port = if port == 22 {
+                    String::new()
+                } else {
+                    format!(":{port}")
+                };
+                parts.push(match user {
+                    Some(user) => format!("{user}@{host}{port}"),
+                    None => format!("{host}{port}"),
+                });
+            }
+            Endpoint::Unknown => parts.push(protocol_name(&pane.target).to_owned()),
+        }
+        if pane.state != TabConnectionState::Connected {
+            parts.push(pane.state.label().to_owned());
+        }
+        SharedString::from(parts.join(" \u{b7} "))
+    }
 
     fn endpoint_of(&self, target: &ConnectTarget) -> Endpoint {
         match target {
@@ -494,6 +539,17 @@ pub fn format_date(epoch_seconds: i64) -> String {
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The protocol of a target the details cannot describe further.
+const fn protocol_name(target: &ConnectTarget) -> &'static str {
+    match target {
+        ConnectTarget::LocalShell { .. } => "Local shell",
+        ConnectTarget::Ssh { .. } | ConnectTarget::Saved { .. } => "SSH",
+        ConnectTarget::Telnet { .. } => "Telnet",
+        ConnectTarget::Serial { .. } => "Serial",
+        ConnectTarget::Console { .. } => "Console",
+    }
 }
 
 #[cfg(test)]

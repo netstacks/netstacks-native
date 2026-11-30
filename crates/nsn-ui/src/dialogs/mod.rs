@@ -43,7 +43,7 @@ pub enum DialogEvent {
     Connect {
         /// What to open.
         target: nsn_core::ConnectTarget,
-        /// The tab's title until the device sets its own.
+        /// The tab's title: the host.
         title: String,
     },
     /// Saving needs the vault: the dialog stays open while the owner shows the

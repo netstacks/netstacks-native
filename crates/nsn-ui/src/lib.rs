@@ -14,6 +14,7 @@ pub mod panes;
 pub mod sessions_source;
 pub mod shell;
 pub mod skin;
+mod titles;
 pub mod tokens;
 pub mod vault_source;
 pub mod views;
@@ -33,6 +34,7 @@ use sessions_source::{BackendSessionsSource, SessionsSource};
 use skin::{ActionSet, install_chrome, window_options};
 use tokens::{Skin, Theme, tokens};
 use vault_source::{BackendVaultSource, VaultSource};
+use widgets::Assets;
 use workspace::{Services, Workspace};
 
 /// Runs the application event loop.
@@ -61,42 +63,44 @@ pub fn run(core: &AppCore) {
     // Windows and tabs are restored only when the backend keeps a layout.
     let layouts =
         BackendLayoutSource::local(core).map(|layouts| Rc::new(layouts) as Rc<dyn LayoutSource>);
-    gpui_platform::application().run(move |cx: &mut App| {
-        let skin = Skin::current();
-        let theme = tokens(skin, Theme::dark());
-        let mut actions = ActionSet::local_shell(skin, false).with_windows();
-        if clips.is_some() {
-            actions = actions.with_clipboard_history();
-        }
-        if vault.is_some() {
-            actions = actions.with_vault();
-        }
-        if sessions.is_some() {
-            actions = actions.with_sessions();
-        }
-        if host_keys.is_some() {
-            actions = actions.with_host_keys();
-        }
-        if let Err(error) = install_chrome(cx, skin, &actions) {
-            eprintln!("failed to install NetStacks chrome: {error}");
-            std::process::exit(1);
-        }
-        let workspace = Workspace::new(
-            skin,
-            theme,
-            actions,
-            Services {
-                tabs,
-                clips,
-                vault,
-                sessions,
-                host_keys,
-                layouts,
-            },
-            window_options,
-        );
-        workspace.watch_lifecycle(cx);
-        workspace.start(cx);
-        cx.activate(true);
-    });
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            let skin = Skin::current();
+            let theme = tokens(skin, Theme::dark());
+            let mut actions = ActionSet::local_shell(skin, false).with_windows();
+            if clips.is_some() {
+                actions = actions.with_clipboard_history();
+            }
+            if vault.is_some() {
+                actions = actions.with_vault();
+            }
+            if sessions.is_some() {
+                actions = actions.with_sessions();
+            }
+            if host_keys.is_some() {
+                actions = actions.with_host_keys();
+            }
+            if let Err(error) = install_chrome(cx, skin, &actions) {
+                eprintln!("failed to install NetStacks chrome: {error}");
+                std::process::exit(1);
+            }
+            let workspace = Workspace::new(
+                skin,
+                theme,
+                actions,
+                Services {
+                    tabs,
+                    clips,
+                    vault,
+                    sessions,
+                    host_keys,
+                    layouts,
+                },
+                window_options,
+            );
+            workspace.watch_lifecycle(cx);
+            workspace.start(cx);
+            cx.activate(true);
+        });
 }

@@ -16,7 +16,7 @@ use nsn_ui::sessions_source::{
 use nsn_ui::shell::{ShellView, TabCommand, TabEventSender, TabRequest, TabSource};
 use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, menu_tree};
 use nsn_ui::tokens::{Skin, Theme, tokens};
-use nsn_ui::widgets::{Button, ButtonVariant};
+use nsn_ui::widgets::{Button, ButtonVariant, IconName};
 use tokio::sync::oneshot;
 
 const SKINS: [Skin; 3] = [Skin::MacOs, Skin::Windows11, Skin::Gnome];
@@ -259,7 +259,8 @@ fn the_macos_header_keeps_its_actions_at_200_percent(cx: &mut TestAppContext) {
 #[test]
 fn icon_only_buttons_carry_their_accessible_name() {
     let theme = tokens(Skin::MacOs, Theme::dark());
-    let icon = Button::icon("new-tab", "+", "New tab", theme).variant(ButtonVariant::Capsule);
+    let icon =
+        Button::icon("new-tab", IconName::Plus, "New tab", theme).variant(ButtonVariant::Capsule);
     assert_eq!(icon.name().as_ref(), "New tab");
     let labelled = Button::labelled("history", "History", "Clipboard history", theme);
     assert_eq!(labelled.name().as_ref(), "Clipboard history");

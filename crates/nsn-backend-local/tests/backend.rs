@@ -855,6 +855,35 @@ mod local_shell {
     }
 
     #[tokio::test]
+    async fn the_shell_reports_its_working_directory() {
+        let h = harness_with_shell(Some(shell(
+            "printf '\\033]7;file://host/tmp/nsn%%20dir\\007'; read line",
+        )));
+        let mut handle = h
+            .backend
+            .terminals()
+            .open(
+                ConnectTarget::LocalShell {
+                    backend: BackendIdentity::Local,
+                },
+                SIZE,
+            )
+            .await
+            .expect("open");
+        completion(&mut handle).await.expect("started");
+        let reported = timeout(WAIT, async {
+            loop {
+                if let SessionEvent::WorkingDirectory(url) = next_event(&mut handle.events).await {
+                    break url;
+                }
+            }
+        })
+        .await
+        .expect("a working directory report");
+        assert_eq!(reported, "file://host/tmp/nsn%20dir");
+    }
+
+    #[tokio::test]
     async fn dropping_the_handle_ends_the_shell() {
         let h = harness_with_shell(Some(shell("sleep 30")));
         let mut handle = h

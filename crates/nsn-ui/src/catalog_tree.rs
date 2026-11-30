@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 use nsn_core::{CredentialKind, Folder, SavedSession};
 
 use crate::sessions_source::CatalogData;
-use crate::skin::{SidebarRow, SidebarSection};
+use crate::skin::{RowMark, SidebarRow, SidebarSection};
+use crate::widgets::IconName;
 
 /// What a sidebar row stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +71,10 @@ pub(crate) fn build_sections(
         .recents
         .iter()
         .filter_map(|id| sessions.iter().find(|session| session.id == *id))
-        .map(|session| SidebarRow::new(format!("recent:{}", session.id), session.name.clone()))
+        .map(|session| {
+            SidebarRow::new(format!("recent:{}", session.id), session.name.clone())
+                .with_mark(RowMark::Session(session.id.clone().into()))
+        })
         .collect();
     let profile_rows = data
         .profiles
@@ -86,6 +90,7 @@ pub(crate) fn build_sections(
                 format!("profile:{}", profile.id),
                 format!("{} ({kind})", profile.name),
             )
+            .with_mark(RowMark::Icon(IconName::Key))
         })
         .collect();
     vec![
@@ -97,6 +102,7 @@ pub(crate) fn build_sections(
 
 fn session_row(session: &SavedSession) -> SidebarRow {
     SidebarRow::new(format!("session:{}", session.id), session.name.clone())
+        .with_mark(RowMark::Session(session.id.clone().into()))
 }
 
 fn ordered_sessions(

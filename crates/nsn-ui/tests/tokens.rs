@@ -37,6 +37,7 @@ fn windows11_applies_exact_value_overrides() {
             caption: 12,
             title: 20,
             title_weight: 600,
+            heading: 14,
         }
     );
     assert_eq!(
@@ -87,6 +88,7 @@ fn gnome_applies_exact_value_overrides() {
             caption: 12,
             title: 15,
             title_weight: 700,
+            heading: 15,
         }
     );
     assert_eq!(
@@ -205,6 +207,7 @@ fn all_applicable_pairs_meet_wcag_aa_in_every_combination() {
             let context = format!("{skin_name}/{mode}");
             let text_surfaces = [
                 ("bg.app", colors.bg.app),
+                ("bg.content", colors.bg.content),
                 ("bg.panel", colors.bg.panel),
                 ("bg.panel.tint", colors.bg.panel_tint),
                 ("bg.selected.subtle", colors.bg.selected_subtle),
@@ -256,6 +259,7 @@ fn all_applicable_pairs_meet_wcag_aa_in_every_combination() {
 
             let control_surfaces = [
                 ("bg.app", colors.bg.app),
+                ("bg.content", colors.bg.content),
                 ("bg.panel", colors.bg.panel),
                 ("bg.panel.tint", colors.bg.panel_tint),
                 ("bg.selected.subtle", colors.bg.selected_subtle),
@@ -285,6 +289,43 @@ fn all_applicable_pairs_meet_wcag_aa_in_every_combination() {
                 colors.bg.selected_subtle,
                 3.0,
             );
+        }
+    }
+}
+
+#[test]
+fn hover_and_pressed_fills_keep_text_and_state_icons_legible() {
+    for (skin, skin_name) in SKINS {
+        for (mode, base) in [("light", Theme::light()), ("dark", Theme::dark())] {
+            let colors = tokens(skin, base).colors;
+            let context = format!("{skin_name}/{mode}");
+            // Hover and pressed fills, the active capsule segment and toggled
+            // buttons carry body and secondary text, and state icons, which
+            // are graphics (3:1).
+            for (background_name, background) in [
+                ("bg.hover", colors.bg.hover),
+                ("bg.active", colors.bg.active),
+            ] {
+                for (foreground_name, foreground) in
+                    [("fg.text", colors.fg.text), ("fg.muted", colors.fg.muted)]
+                {
+                    assert_contrast(
+                        &context,
+                        foreground_name,
+                        foreground,
+                        background_name,
+                        background,
+                        4.5,
+                    );
+                }
+                for (icon_name, icon) in [
+                    ("warning", colors.warning),
+                    ("danger", colors.danger),
+                    ("success", colors.success),
+                ] {
+                    assert_contrast(&context, icon_name, icon, background_name, background, 3.0);
+                }
+            }
         }
     }
 }
@@ -382,11 +423,14 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     let colors = theme.colors;
     line!(output, "[color]");
     line!(output, "bg.app={}", colors.bg.app);
+    line!(output, "bg.content={}", colors.bg.content);
     line!(output, "bg.panel={}", colors.bg.panel);
     line!(output, "bg.panel.tint={}", colors.bg.panel_tint);
     line!(output, "bg.chrome={}", colors.bg.chrome);
     line!(output, "bg.selected={}", colors.bg.selected);
     line!(output, "bg.selected.subtle={}", colors.bg.selected_subtle);
+    line!(output, "bg.hover={}", colors.bg.hover);
+    line!(output, "bg.active={}", colors.bg.active);
     line!(output, "fg.text={}", colors.fg.text);
     line!(output, "fg.muted={}", colors.fg.muted);
     line!(output, "fg.on-selected={}", colors.fg.on_selected);
@@ -409,6 +453,7 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     line!(output, "type.caption={}", typography.caption);
     line!(output, "type.title={}", typography.title);
     line!(output, "type.title.weight={}", typography.title_weight);
+    line!(output, "type.heading={}", typography.heading);
     line!(output, "");
 
     let spacing = theme.spacing;

@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use super::tooltip::Tooltip;
-use super::{Picker, TextField, gpui_color, gpui_focus_ring};
+use super::{Icon, IconName, Picker, TextField, gpui_color, gpui_focus_ring};
 use crate::tokens::{Color, Theme};
 use crate::views::resolve_font_family;
 
@@ -345,7 +345,7 @@ impl Painter {
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(Self::px(self.theme.spacing.space_3))
+            .gap(Self::px(self.theme.spacing.space_2))
             .children(form.blocks.into_iter().map(|block| self.block(block)))
     }
 
@@ -442,8 +442,13 @@ impl Painter {
     fn field(&self, field: Field) -> AnyElement {
         let theme = self.theme;
         let label = field.label.clone();
+        let selector = label.clone();
         let control = self.control(&label, field.control);
         let under = div()
+            .debug_selector({
+                let label = label.clone();
+                move || format!("form-field: {label}")
+            })
             .flex()
             .flex_col()
             .flex_1()
@@ -451,7 +456,11 @@ impl Painter {
             .gap(Self::px(theme.spacing.space_1))
             .child(control)
             .children(field.help.map(|help| {
+                let selector = label.clone();
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .debug_selector(move || format!("form-help: {selector}"))
                     .text_size(Self::px(theme.typography.caption))
                     .text_color(gpui_color(theme.colors.fg.muted))
                     .child(help)
@@ -477,14 +486,23 @@ impl Painter {
             .gap_x(Self::px(theme.spacing.space_3))
             .gap_y(Self::px(theme.spacing.space_1))
             .child(
+                // A column, so the label wraps inside its width instead of
+                // running under the field.
                 div()
                     .flex_none()
                     .w(Self::px(theme.size.label_column))
                     .min_h(Self::px(theme.size.control))
                     .flex()
-                    .items_center()
+                    .flex_col()
+                    .justify_center()
                     .text_color(gpui_color(theme.colors.fg.muted))
-                    .child(label),
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .debug_selector(move || format!("form-label: {selector}"))
+                            .child(label),
+                    ),
             )
             .child(under)
             .into_any_element()
@@ -542,8 +560,9 @@ impl Painter {
             .min_h(Self::px(theme.size.control))
             .gap(Self::px(theme.spacing.space_2))
             .rounded(Self::px(theme.radius.control))
-            .focus(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
             .cursor_pointer()
+            .hover(move |style| style.bg(gpui_color(colors.bg.hover)))
             .on_click(move |_event, window, cx| {
                 toggle(window, cx);
                 window.refresh();
@@ -563,10 +582,11 @@ impl Painter {
                         colors.border.control
                     }))
                     .when(checkbox.on, |mark| {
-                        mark.bg(gpui_color(colors.brand))
-                            .text_color(gpui_color(colors.fg.on_selected))
-                            .text_size(Self::px(theme.typography.caption))
-                            .child("\u{2713}")
+                        mark.bg(gpui_color(colors.brand)).child(Icon::new(
+                            IconName::Check,
+                            Self::px(theme.typography.caption),
+                            gpui_color(colors.fg.on_selected),
+                        ))
                     }),
             )
             .child(div().flex_1().min_w_0().child(checkbox.label))

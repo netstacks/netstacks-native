@@ -22,7 +22,7 @@ use nsn_ui::skin::{
 };
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::views::TerminalView;
-use nsn_ui::widgets::{Form, Modal};
+use nsn_ui::widgets::{Form, IconName, Modal};
 
 const SKINS: [Skin; 3] = [Skin::MacOs, Skin::Windows11, Skin::Gnome];
 
@@ -63,7 +63,8 @@ impl TabSource for FakeSource {
 #[test]
 fn window_options_match_all_three_skins_on_every_host() {
     let mac = window_options(Skin::MacOs);
-    assert_eq!(mac.window_background, WindowBackgroundAppearance::Blurred);
+    // v1 is opaque on every skin: no desktop shows through a gutter (docs/06 §9).
+    assert_eq!(mac.window_background, WindowBackgroundAppearance::Opaque);
     assert_eq!(mac.window_decorations, None);
     let mac_titlebar = mac.titlebar.as_ref().expect("macOS titlebar options");
     assert!(mac_titlebar.appears_transparent);
@@ -89,7 +90,7 @@ fn window_options_match_all_three_skins_on_every_host() {
     let windows = window_options(Skin::Windows11);
     assert_eq!(
         windows.window_background,
-        WindowBackgroundAppearance::MicaBackdrop
+        WindowBackgroundAppearance::Opaque
     );
     assert_eq!(windows.window_decorations, None);
     let windows_titlebar = windows.titlebar.as_ref().expect("Windows titlebar options");
@@ -311,7 +312,7 @@ fn tab_strip_add_navigate_close_and_last_tab_event(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn tab_accessibility_has_roles_names_state_glyphs_and_close_names(cx: &mut TestAppContext) {
+fn tab_accessibility_has_roles_names_state_icons_and_close_names(cx: &mut TestAppContext) {
     let (strip, cx) =
         cx.add_window_view(|_window, cx| TabStrip::new(Skin::MacOs, theme(Skin::MacOs), cx));
     strip.update(cx, |strip, cx| {
@@ -324,10 +325,10 @@ fn tab_accessibility_has_roles_names_state_glyphs_and_close_names(cx: &mut TestA
     assert_eq!(accessibility.tabs.len(), 2);
     assert_eq!(accessibility.tabs[0].role, Role::Tab);
     assert_eq!(accessibility.tabs[0].label.as_str(), "Router, Connected");
-    assert_eq!(accessibility.tabs[0].state_glyph, "✓");
+    assert_eq!(accessibility.tabs[0].state_icon, IconName::Ok);
     assert_eq!(accessibility.tabs[0].close_label.as_str(), "Close Router");
     assert!(!accessibility.tabs[0].selected);
-    assert_eq!(accessibility.tabs[1].state_glyph, "!");
+    assert_eq!(accessibility.tabs[1].state_icon, IconName::Error);
     assert!(accessibility.tabs[1].selected);
 }
 

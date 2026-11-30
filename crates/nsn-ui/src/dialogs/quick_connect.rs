@@ -206,10 +206,8 @@ impl QuickConnectDialog {
                 .iter()
                 .any(|candidate| candidate.id == profile))
         .then(|| CredentialRef::from(profile));
-        let title = match &user {
-            Some(user) if credential.is_none() => format!("{user}@{host}"),
-            _ => host.clone(),
-        };
+        // The tab is named by the host; the header's subtitle adds the user.
+        let title = host.clone();
         self.outcome = Some(DialogEvent::Connect {
             target: ConnectTarget::Ssh {
                 backend: BackendIdentity::Local,

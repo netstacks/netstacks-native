@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use gpui::{AppContext, Context, Entity, FocusHandle, SharedString, Size};
 
-use super::{ButtonVariant, Form, Popover, PopoverKind, Tone};
+use super::{ButtonVariant, Form, IconName, Popover, PopoverKind, Tone};
 use crate::tokens::Theme;
 
 /// One fact: a label and its value.
@@ -55,8 +55,8 @@ pub struct InfoSpec {
     pub anchor_label: &'static str,
     /// The anchor's visible text, when it shows text.
     pub anchor_text: Option<&'static str>,
-    /// The anchor's glyph: alone, or before the text.
-    pub anchor_icon: Option<&'static str>,
+    /// The anchor's icon: alone, or before the text.
+    pub anchor_icon: Option<IconName>,
     /// The anchor button's variant.
     pub anchor_variant: ButtonVariant,
     /// The popover's keyboard behaviour.

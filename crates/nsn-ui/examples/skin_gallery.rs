@@ -2,12 +2,15 @@
 //! optional open dialog or popover, for visual checks on any host.
 //!
 //! ```text
-//! cargo run -p nsn-ui --example skin_gallery -- <macos|windows|gnome> [scene] [--size WxH]
+//! cargo run -p nsn-ui --example skin_gallery -- <macos|windows|gnome> [scene] [--size WxH] [--light] [--empty]
 //! ```
 //!
+//! `--light` uses the light theme; `--empty` gives the window an empty
+//! catalogue and one local shell, to show the sidebar's empty state.
 //! Scenes: `none` (the default), `hostkey` (a changed host key), `hostkey-new`,
 //! `session-form`, `folder-form`, `profile-form`, `quick-connect`, `password`,
-//! `delete`, `popover` (Session details), `host-key-popover`, `menu`.
+//! `delete`, `popover` (Session details), `host-key-popover`, `menu`,
+//! `vault-create` (the Create Vault modal, on a window with no vault yet).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -21,6 +24,7 @@ use nsn_backend::{
     DeviceKeyAvailability, HostKeyPrompt, HostKeyPromptKind, SecretPrompt, SecretPromptKind,
     SessionCatalogSnapshot, SessionPrompt, VaultFailure, VaultState,
 };
+use nsn_core::{BackendIdentity, ConnectTarget};
 use nsn_core::{
     CredentialKind, CredentialProfile, Folder, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource, Osc52Policy, PresentedHostKey, SavedSession, Secret, SessionProtocol,
@@ -35,6 +39,7 @@ use nsn_ui::shell::{
 use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, window_options};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
+use nsn_ui::widgets::Assets;
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
@@ -63,12 +68,16 @@ Neighbor        Spk    AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down  St/PfxRcd
 \r\n\
 \x1b[32mRP/0/RP0/CPU0:core-rtr-01#\x1b[0m ";
 
-const TITLES: [&str; 4] = [
-    "core-rtr-01",
-    "core-rtr-02",
-    "pe-avl-01 \u{b7} a long title that needs an ellipsis",
-    "xrd-lab-1",
+/// The saved sessions the gallery opens as tabs, by id and name.
+const OPEN: [(&str, &str); 3] = [
+    ("s1", "core-rtr-01"),
+    ("s2", "core-rtr-02"),
+    ("s4", "pe-avl-01"),
 ];
+
+/// What a local shell prints and the title it sets, as Oh My Zsh does.
+const LOCAL_OUTPUT: &str = "Last login: Mon Nov 30 11:43:54 on ttys002\r\n\x1b[1;32m\u{279c}\x1b[0m  \x1b[1;36mnetstacks-native\x1b[0m \x1b[1;34mgit:(\x1b[31mmain\x1b[34m)\x1b[0m ";
+const LOCAL_TITLE: &str = "cwdavis@DNWLHW5C:~/src/netstacks-native";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scene {
@@ -84,18 +93,22 @@ enum Scene {
     Details,
     HostKeyPopover,
     Menu,
+    VaultCreate,
 }
 
 struct Options {
     skin: Skin,
     scene: Scene,
     size: (f32, f32),
+    light: bool,
+    empty: bool,
 }
 
 fn options() -> Options {
     let mut skin = Skin::MacOs;
     let mut scene = Scene::None;
     let mut size = (1440., 900.);
+    let (mut light, mut empty) = (false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -114,6 +127,9 @@ fn options() -> Options {
             "popover" => scene = Scene::Details,
             "host-key-popover" => scene = Scene::HostKeyPopover,
             "menu" => scene = Scene::Menu,
+            "vault-create" => scene = Scene::VaultCreate,
+            "--light" => light = true,
+            "--empty" => empty = true,
             "--size" => {
                 let value = args.next().unwrap_or_default();
                 let (width, height) = value.split_once('x').unwrap_or(("1440", "900"));
@@ -128,7 +144,13 @@ fn options() -> Options {
             }
         }
     }
-    Options { skin, scene, size }
+    Options {
+        skin,
+        scene,
+        size,
+        light,
+        empty,
+    }
 }
 
 fn key(text: &str) -> PublicKey {
@@ -187,9 +209,15 @@ impl TabSource for FakeTabs {
     ) -> io::Result<mpsc::Sender<TabCommand>> {
         let index = self.opened.get();
         self.opened.set(index + 1);
-        request.model.lock().feed(OUTPUT.as_bytes());
+        if matches!(request.target, ConnectTarget::LocalShell { .. }) {
+            request.model.lock().feed(LOCAL_OUTPUT.as_bytes());
+            events.send(TabEvent::Title(LOCAL_TITLE.to_owned()));
+        } else {
+            request.model.lock().feed(OUTPUT.as_bytes());
+            // A device's own title never renames a saved session's tab.
+            events.send(TabEvent::Title("RP/0/RP0/CPU0:core-rtr-01".to_owned()));
+        }
         events.send(TabEvent::Running);
-        events.send(TabEvent::Title(TITLES[index % TITLES.len()].to_owned()));
         events.send(TabEvent::Output);
         if index == 0 {
             let prompt = match self.scene {
@@ -221,15 +249,17 @@ fn reply<T: Send + 'static>(value: T) -> oneshot::Receiver<T> {
     receiver
 }
 
-/// An unlocked vault that accepts anything.
-struct FakeVault;
+/// An unlocked vault that accepts anything, or no vault yet.
+struct FakeVault {
+    exists: bool,
+}
 
 impl VaultSource for FakeVault {
     fn info(&self) -> VaultReply<VaultInfo> {
         reply(Ok(VaultInfo {
             state: VaultState {
-                exists: true,
-                unlocked: true,
+                exists: self.exists,
+                unlocked: self.exists,
                 device_key_enabled: false,
             },
             device_key: DeviceKeyAvailability::Available,
@@ -307,11 +337,16 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
     }
 }
 
-/// A catalogue of folders and sessions that never changes.
-struct FakeCatalog;
+/// A catalogue of folders and sessions that never changes, or an empty one.
+struct FakeCatalog {
+    empty: bool,
+}
 
 impl SessionsSource for FakeCatalog {
     fn load(&self) -> SourceReply<CatalogData> {
+        if self.empty {
+            return reply(Ok(CatalogData::default()));
+        }
         reply(Ok(CatalogData {
             snapshot: SessionCatalogSnapshot {
                 folders: vec![
@@ -329,7 +364,7 @@ impl SessionsSource for FakeCatalog {
                     saved("s7", "xrd-lab-1", Some("lab"), "xrd-lab-1.example.net"),
                     saved("s8", "xrd-lab-2", Some("lab"), "xrd-lab-2.example.net"),
                 ],
-                recents: Vec::new(),
+                recents: vec!["s1".to_owned(), "s4".to_owned()],
             },
             profiles: vec![CredentialProfile {
                 id: "p1".to_owned(),
@@ -399,6 +434,7 @@ fn act(
         Scene::Details => shell.perform(ChromeAction::ShowSessionDetails, window, cx),
         Scene::HostKeyPopover => shell.perform(ChromeAction::ShowHostKey, window, cx),
         Scene::Menu => shell.perform(ChromeAction::OpenMenu, window, cx),
+        Scene::VaultCreate => shell.perform(ChromeAction::CreateVault, window, cx),
         Scene::None | Scene::HostKeyChanged | Scene::HostKeyNew | Scene::Password => {}
     }
 }
@@ -408,52 +444,67 @@ fn main() {
         skin,
         scene,
         size: (width, height),
+        light,
+        empty,
     } = options();
-    gpui_platform::application().run(move |cx: &mut App| {
-        let theme = tokens(skin, Theme::dark());
-        let actions = ActionSet::local_shell(skin, false)
-            .with_windows()
-            .with_vault()
-            .with_sessions();
-        install_chrome(cx, skin, &actions).expect("chrome installs");
-        let mut options = window_options(skin);
-        options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(width), px(height)),
-            cx,
-        )));
-        let window = cx
-            .open_window(options, |window, cx| {
-                cx.new(|cx| {
-                    let mut shell = ShellView::new(
-                        skin,
-                        theme,
-                        actions,
-                        Rc::new(FakeTabs {
-                            scene,
-                            opened: Cell::new(0),
-                            sessions: RefCell::default(),
-                        }),
-                        None,
-                        window,
-                        cx,
-                    );
-                    shell.set_vault_source(Rc::new(FakeVault), window, cx);
-                    shell.set_sessions_source(Rc::new(FakeCatalog), window, cx);
-                    for _ in 1..TITLES.len() {
-                        shell.perform(ChromeAction::NewTab, window, cx);
-                    }
-                    shell
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            let theme = tokens(skin, if light { Theme::light() } else { Theme::dark() });
+            let actions = ActionSet::local_shell(skin, false)
+                .with_windows()
+                .with_vault()
+                .with_sessions();
+            install_chrome(cx, skin, &actions).expect("chrome installs");
+            let mut options = window_options(skin);
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(width), px(height)),
+                cx,
+            )));
+            let window = cx
+                .open_window(options, |window, cx| {
+                    cx.new(|cx| {
+                        let mut shell = ShellView::new_empty(
+                            skin,
+                            theme,
+                            actions,
+                            Rc::new(FakeTabs {
+                                scene,
+                                opened: Cell::new(0),
+                                sessions: RefCell::default(),
+                            }),
+                            window,
+                            cx,
+                        );
+                        let exists = scene != Scene::VaultCreate;
+                        shell.set_vault_source(Rc::new(FakeVault { exists }), window, cx);
+                        shell.set_sessions_source(Rc::new(FakeCatalog { empty }), window, cx);
+                        if !empty {
+                            for (id, name) in OPEN {
+                                let target = ConnectTarget::Saved {
+                                    backend: BackendIdentity::Local,
+                                    id: id.to_owned(),
+                                };
+                                shell.open_target(target, name, window, cx);
+                            }
+                        }
+                        shell.new_local_tab(None, window, cx);
+                        if !empty {
+                            // The concept shows the first session active.
+                            shell.tab_strip().update(cx, |strip, cx| strip.go_to(1, cx));
+                        }
+                        shell
+                    })
                 })
+                .expect("the gallery window opens");
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(600))
+                    .await;
+                let _ = window.update(cx, |shell, window, cx| act(scene, shell, window, cx));
             })
-            .expect("the gallery window opens");
-        cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(600))
-                .await;
-            let _ = window.update(cx, |shell, window, cx| act(scene, shell, window, cx));
-        })
-        .detach();
-        cx.activate(true);
-    });
+            .detach();
+            cx.activate(true);
+        });
 }

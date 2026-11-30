@@ -55,8 +55,11 @@ impl fmt::Display for Color {
 /// terminal colour themes, not to the UI theme.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BackgroundTokens {
-    /// Window background behind panels.
+    /// Window background behind panels, and every gutter between them.
     pub app: Color,
+    /// The content area: the header row, the terminal and its padding. It is
+    /// also the background of the default terminal theme, so they read as one.
+    pub content: Color,
     /// Sidebar, sheet, popover, and modal background.
     pub panel: Color,
     /// Flat material background where vibrancy is unavailable.
@@ -65,8 +68,12 @@ pub struct BackgroundTokens {
     pub chrome: Color,
     /// Selected rows, capsule segments, and the Windows selection pill.
     pub selected: Color,
-    /// Hover and inactive-selection background.
+    /// Inactive-selection background: a selected sidebar row on Windows and GNOME.
     pub selected_subtle: Color,
+    /// A control or row under the pointer.
+    pub hover: Color,
+    /// A pressed control, a toggled button and the active segment of a capsule.
+    pub active: Color,
 }
 
 /// Foreground colours used by the shared widget set.
@@ -136,6 +143,8 @@ pub struct TypographyTokens {
     pub title: u16,
     /// Title font weight on the CSS/OpenType 1–1000 scale.
     pub title_weight: u16,
+    /// A header title: the session name over its subtitle (semibold).
+    pub heading: u16,
 }
 
 /// The six shared spacing steps, in logical pixels.
@@ -292,11 +301,14 @@ impl Theme {
             ColorTokens {
                 bg: BackgroundTokens {
                     app: Color::rgb(0xee, 0xf1, 0xf5),
+                    content: Color::rgb(0xff, 0xff, 0xff),
                     panel: Color::rgb(0xff, 0xff, 0xff),
                     panel_tint: Color::rgb(0xf6, 0xf8, 0xfb),
                     chrome: Color::rgb(0x0f, 0x1b, 0x2d),
                     selected: Color::rgb(0x1f, 0x5f, 0xbf),
                     selected_subtle: Color::rgb(0xe4, 0xed, 0xfa),
+                    hover: Color::rgb(0xee, 0xf2, 0xf6),
+                    active: Color::rgb(0xe1, 0xe7, 0xee),
                 },
                 fg: ForegroundTokens {
                     text: Color::rgb(0x1b, 0x24, 0x30),
@@ -328,15 +340,18 @@ impl Theme {
             ColorTokens {
                 bg: BackgroundTokens {
                     app: Color::rgb(0x0d, 0x11, 0x17),
+                    content: Color::rgb(0x13, 0x14, 0x17),
                     panel: Color::rgb(0x16, 0x1b, 0x22),
                     panel_tint: Color::rgb(0x1b, 0x21, 0x29),
                     chrome: Color::rgb(0x0b, 0x13, 0x20),
                     selected: Color::rgb(0x5b, 0x4b, 0xd6),
                     selected_subtle: Color::rgb(0x14, 0x10, 0x27),
+                    hover: Color::rgb(0x22, 0x26, 0x2d),
+                    active: Color::rgb(0x2a, 0x2e, 0x35),
                 },
                 fg: ForegroundTokens {
                     text: Color::rgb(0xe6, 0xed, 0xf3),
-                    muted: Color::rgb(0x8b, 0x94, 0x9e),
+                    muted: Color::rgb(0x9d, 0xa5, 0xae),
                     on_selected: Color::rgb(0xff, 0xff, 0xff),
                     on_chrome: Color::rgb(0xe6, 0xed, 0xf3),
                 },
@@ -367,6 +382,7 @@ impl Theme {
                 caption: 11,
                 title: 15,
                 title_weight: 600,
+                heading: 14,
             },
             spacing: SpacingTokens {
                 space_1: 4,
@@ -486,6 +502,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 caption: 12,
                 title: 20,
                 title_weight: 600,
+                heading: 14,
             },
             spacing: SpacingTokens {
                 space_1: 4,
@@ -539,6 +556,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 caption: 12,
                 title: 15,
                 title_weight: 700,
+                heading: 15,
             },
             spacing: SpacingTokens {
                 space_1: 6,

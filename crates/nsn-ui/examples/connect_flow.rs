@@ -26,6 +26,7 @@ use nsn_ui::shell::{
 use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, window_options};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
+use nsn_ui::widgets::Assets;
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
@@ -168,48 +169,50 @@ fn scene_from_args() -> Scene {
 
 fn main() {
     let scene = scene_from_args();
-    gpui_platform::application().run(move |cx: &mut App| {
-        let skin = Skin::current();
-        let theme = tokens(skin, Theme::dark());
-        let actions = ActionSet::local_shell(skin, false).with_vault();
-        install_chrome(cx, skin, &actions).expect("chrome installs");
-        let mut options = window_options(skin);
-        options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1100.), px(720.)),
-            cx,
-        )));
-        let window = cx
-            .open_window(options, |window, cx| {
-                cx.new(|cx| {
-                    let mut shell = ShellView::new(
-                        skin,
-                        theme,
-                        actions,
-                        Rc::new(PromptSource {
-                            scene,
-                            sessions: RefCell::default(),
-                        }),
-                        None,
-                        window,
-                        cx,
-                    );
-                    shell.set_vault_source(Rc::new(AnyPassword), window, cx);
-                    shell
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            let skin = Skin::current();
+            let theme = tokens(skin, Theme::dark());
+            let actions = ActionSet::local_shell(skin, false).with_vault();
+            install_chrome(cx, skin, &actions).expect("chrome installs");
+            let mut options = window_options(skin);
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1100.), px(720.)),
+                cx,
+            )));
+            let window = cx
+                .open_window(options, |window, cx| {
+                    cx.new(|cx| {
+                        let mut shell = ShellView::new(
+                            skin,
+                            theme,
+                            actions,
+                            Rc::new(PromptSource {
+                                scene,
+                                sessions: RefCell::default(),
+                            }),
+                            None,
+                            window,
+                            cx,
+                        );
+                        shell.set_vault_source(Rc::new(AnyPassword), window, cx);
+                        shell
+                    })
                 })
-            })
-            .expect("the example window opens");
-        if matches!(scene, Scene::VaultUnlock) {
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-                let _ = window.update(cx, |shell, window, cx| {
-                    shell.perform(ChromeAction::UnlockVault, window, cx);
-                });
-            })
-            .detach();
-        }
-        cx.activate(true);
-    });
+                .expect("the example window opens");
+            if matches!(scene, Scene::VaultUnlock) {
+                cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        shell.perform(ChromeAction::UnlockVault, window, cx);
+                    });
+                })
+                .detach();
+            }
+            cx.activate(true);
+        });
 }

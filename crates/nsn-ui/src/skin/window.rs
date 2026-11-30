@@ -10,8 +10,9 @@ use crate::tokens::{Skin, Theme, tokens};
 ///
 /// The macOS and Windows transparent title bars keep GPUI's native caption
 /// integration. GNOME requests client-side decorations and draws its own header.
-/// Every skin has the minimum size of `docs/06` §3, below which no layout is
-/// designed.
+/// Every skin's window background is opaque in v1: the shell paints `bg.app`
+/// behind everything, so no gutter shows the desktop (`docs/06` §9). Every
+/// skin has the minimum size of `docs/06` §3, below which no layout is designed.
 #[must_use]
 pub fn window_options(skin: Skin) -> WindowOptions {
     let theme = tokens(skin, Theme::dark());
@@ -33,7 +34,7 @@ pub fn window_options(skin: Skin) -> WindowOptions {
                     px(f32::from(spacing.space_2 + theme.size.header / 2 - 7)),
                 )),
             }),
-            window_background: WindowBackgroundAppearance::Blurred,
+            window_background: WindowBackgroundAppearance::Opaque,
             app_id: Some("netstacks-native".to_owned()),
             window_min_size,
             ..WindowOptions::default()
@@ -44,7 +45,7 @@ pub fn window_options(skin: Skin) -> WindowOptions {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_background: WindowBackgroundAppearance::MicaBackdrop,
+            window_background: WindowBackgroundAppearance::Opaque,
             app_id: Some("netstacks-native".to_owned()),
             window_min_size,
             ..WindowOptions::default()

@@ -591,7 +591,8 @@ fn a_tab_moves_to_a_new_window_with_its_sessions_still_running(cx: &mut TestAppC
             )
         })
         .expect("the new window");
-    assert_eq!(title, "core-rtr");
+    // A local shell's title names it: "Local shell" and what the title says.
+    assert_eq!(title, "Local shell \u{b7} core-rtr");
     assert_eq!(
         states,
         [TabConnectionState::Connected, TabConnectionState::Connected]
@@ -600,7 +601,7 @@ fn a_tab_moves_to_a_new_window_with_its_sessions_still_running(cx: &mut TestAppC
     let old_title = h.shell.read_with(cx, |shell, cx| {
         shell.tab_strip().read(cx).tabs()[0].title.to_string()
     });
-    assert_eq!(old_title, "Local shell 1");
+    assert_eq!(old_title, "Local shell");
 }
 
 #[gpui::test]
@@ -734,7 +735,7 @@ fn the_windows_are_saved_and_restored_disconnected(cx: &mut TestAppContext) {
     assert_eq!(tabs, 2);
     assert_eq!(
         selected.as_deref(),
-        Some("edge-sw1"),
+        Some("Local shell \u{b7} edge-sw1"),
         "the selected tab is restored"
     );
     assert_eq!(

@@ -16,7 +16,9 @@ pub use table::{
     TableHeaderAccessibility, TablePage, TablePageRequest, TablePageResult, TableRow,
     TableRowAccessibility, TableSource, TableView,
 };
-pub use terminal::{TerminalAccessibility, TerminalView, TerminalViewEvent};
+pub use terminal::{
+    TerminalAccessibility, TerminalView, TerminalViewEvent, default_terminal_theme,
+};
 
 pub(crate) fn resolve_font_family(
     families: &[&str],

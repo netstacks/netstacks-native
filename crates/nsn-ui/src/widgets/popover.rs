@@ -23,8 +23,8 @@ use gpui::{
 use crate::tokens::Theme;
 use crate::widgets::button::action_row;
 use crate::widgets::{
-    Button, ButtonVariant, DragGhost, Form, FormFactory, clamp_origin, focus_deferred, gpui_color,
-    gpui_shadow,
+    Button, ButtonVariant, DragGhost, Form, FormFactory, IconName, clamp_origin, focus_deferred,
+    gpui_color, gpui_shadow,
 };
 
 type SelectionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -199,7 +199,7 @@ pub struct Popover {
     this: WeakEntity<Self>,
     anchor_label: SharedString,
     anchor_text: Option<SharedString>,
-    anchor_icon: Option<SharedString>,
+    anchor_icon: Option<IconName>,
     anchor_variant: ButtonVariant,
     panel_label: SharedString,
     kind: PopoverKind,
@@ -286,11 +286,11 @@ impl Popover {
         self
     }
 
-    /// Show a glyph on the anchor: alone (the accessible name becomes the
+    /// Show an icon on the anchor: alone (the accessible name becomes the
     /// tooltip) or, with [`Popover::with_anchor_text`], before the text.
     #[must_use]
-    pub fn with_anchor_icon(mut self, icon: impl Into<SharedString>) -> Self {
-        self.anchor_icon = Some(icon.into());
+    pub const fn with_anchor_icon(mut self, icon: IconName) -> Self {
+        self.anchor_icon = Some(icon);
         self
     }
 
@@ -651,11 +651,13 @@ impl Popover {
             .rounded(px(f32::from(self.theme.radius.control)))
             .border(border_width)
             .border_color(gpui_color(colors.bg.panel))
-            .hover(move |style| style.bg(gpui_color(colors.bg.selected_subtle)))
+            .hover(move |style| style.bg(gpui_color(colors.bg.hover)))
+            .active(move |style| style.bg(gpui_color(colors.bg.active)))
+            // In a list the focused item is the keyboard's cursor, so it always shows.
             .focus(move |style| {
                 style
                     .border_color(focus_color)
-                    .bg(gpui_color(colors.bg.selected_subtle))
+                    .bg(gpui_color(colors.bg.active))
             })
             .text_color(gpui_color(colors.fg.text))
             .px(px(f32::from(self.theme.spacing.space_2)))
@@ -816,7 +818,7 @@ impl Popover {
             .child(
                 Button::icon(
                     (self.id.clone(), "close"),
-                    "\u{2715}",
+                    IconName::Close,
                     format!("Close {}", self.panel_label),
                     theme,
                 )
@@ -835,12 +837,10 @@ impl Popover {
         let panel_node_id = self.panel_node_id.clone();
         let id = (self.id.clone(), "anchor");
         let button = match (&self.anchor_icon, &self.anchor_text) {
-            (Some(icon), None) => {
-                Button::icon(id, icon.clone(), self.anchor_label.clone(), self.theme)
-            }
+            (Some(icon), None) => Button::icon(id, *icon, self.anchor_label.clone(), self.theme),
             (Some(icon), Some(text)) => {
                 Button::labelled(id, text.clone(), self.anchor_label.clone(), self.theme)
-                    .leading_icon(icon.clone())
+                    .leading_icon(*icon)
             }
             (None, Some(text)) => {
                 Button::labelled(id, text.clone(), self.anchor_label.clone(), self.theme)
@@ -851,6 +851,12 @@ impl Popover {
         let keys = cx.listener(Popover::on_key_down);
         let this = self.this.clone();
         let request = self.open_request.clone();
+        // A picker's anchor ends in a chevron, as a field that opens a list does.
+        let button = if self.anchor_variant == ButtonVariant::Field {
+            button.trailing_icon(IconName::ChevronDown)
+        } else {
+            button
+        };
         button
             .variant(self.anchor_variant)
             .focus(&self.anchor_focus)
