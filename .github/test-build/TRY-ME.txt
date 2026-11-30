@@ -1,0 +1,61 @@
+NetStacks Native: unsigned test build
+=====================================
+
+This is a development build for trying the app. It is not signed or
+notarized, has no installer and does not update itself.
+
+Running it
+----------
+
+macOS
+  1. Unzip the download, then double-click
+     netstacks-native-macos-arm64.tar.gz to get "NetStacks Native.app".
+     Move it anywhere, such as Applications.
+  2. The first time, right-click the app, choose Open, then choose
+     Open again.
+  3. If macOS says the app is damaged, run this once in Terminal:
+       xattr -dr com.apple.quarantine "/path/to/NetStacks Native.app"
+
+Windows
+  1. Unzip and run netstacks-native.exe.
+  2. If SmartScreen appears, choose "More info", then "Run anyway".
+
+Linux
+  1. Unzip the download.
+  2. Run: tar xzf netstacks-native-linux-x86_64.tar.gz && ./netstacks-native
+  3. You need a desktop session with X11 or Wayland, plus
+     libxkbcommon, fontconfig and Vulkan or Mesa drivers.
+
+What to try
+-----------
+
+What works depends on how far M1 has got when the build was made.
+The menus show only what works.
+
+- New tab (⌘T, or Ctrl+Shift+T on Linux) opens a local shell.
+- Find in the terminal: ⌘F, Ctrl+F on Windows, Ctrl+Shift+F on Linux.
+- Copy and paste. Pasting text with a line break opens Paste review
+  first.
+- As M1 progresses:
+  - Quick connect to an SSH device;
+  - saved sessions and folders in the sidebar;
+  - host-key prompts, which Enter never accepts;
+  - split panes;
+  - the vault, with "Remember on this device".
+
+Where your data is
+------------------
+
+- macOS: ~/Library/Application Support/NetStacks Native/
+- Windows: %LOCALAPPDATA%\NetStacks Native\
+- Linux: $XDG_DATA_HOME/netstacks-native/, or
+  ~/.local/share/netstacks-native/
+
+Delete that folder to start fresh. When logging lands in M1, the logs
+go in its logs/ folder.
+
+Reporting problems
+------------------
+
+Note the platform, what you did and what happened, and attach a
+screenshot if you can.
