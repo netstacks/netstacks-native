@@ -2,13 +2,12 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::fmt;
-use std::future::Future;
 use std::io;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
-use std::task::{Context as TaskContext, Poll, Waker};
+use std::sync::Arc;
+use std::sync::mpsc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -16,18 +15,22 @@ use gpui::{
     WeakEntity, Window, WindowButton, WindowButtonLayout, WindowControlArea, div, prelude::*, px,
     size,
 };
-use nsn_backend::{ClipCopy, ClipOrigin};
+use nsn_backend::{ClipCopy, ClipOrigin, HostKeyPromptKind, SessionPrompt, VaultFailure};
+use nsn_core::{BackendIdentity, ConnectTarget, NextAction, UserFacing};
 use nsn_term::{
     FairMutex, PasteHygiene, Shell, TerminalModel, WindowSize, paste_line_count, paste_needs_review,
 };
 
 use crate::clip_source::ClipSource;
+use crate::dialogs::{DialogEvent, HostKeyDialog, SecretDialog, VaultDialog, VaultDialogKind};
+use crate::inbox::{EventQueue, EventSender, event_channel};
 use crate::skin::actions;
 use crate::skin::{
     ActionSet, ChromeAction, MenuGroup, Sidebar, TabConnectionState, TabData, TabStrip,
-    TabStripEvent, menu_tree, shortcut,
+    TabStripEvent, install_menus, menu_tree, shortcut,
 };
 use crate::tokens::{Skin, Theme};
+use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::{
     ClipHistoryView, FindBar, FindBarEvent, TerminalView, TerminalViewEvent, resolve_font_family,
 };
@@ -44,11 +47,54 @@ pub enum ShellEvent {
 
 struct LocalTab {
     id: u64,
+    /// Counts the sessions this tab has opened; events of an older one are stale.
+    generation: u64,
+    target: ConnectTarget,
+    program: Option<Shell>,
+    default_title: String,
+    failure: Option<TabFailure>,
     terminal: Entity<TerminalView>,
     find: Entity<FindBar>,
     input: mpsc::Sender<TabCommand>,
     _subscription: Subscription,
     _find_subscription: Subscription,
+}
+
+/// A prompt that waits for its modal, with the session it came from.
+struct PendingPrompt {
+    tab: u64,
+    generation: u64,
+    prompt: SessionPrompt,
+}
+
+enum DialogKind {
+    HostKey(Entity<HostKeyDialog>),
+    Secret(Entity<SecretDialog>),
+    Vault(Entity<VaultDialog>),
+}
+
+/// The modal that is open. At most one is, besides the paste review.
+struct ActiveDialog {
+    /// The tab whose session asked, for prompts.
+    tab: Option<u64>,
+    kind: DialogKind,
+    _subscription: Subscription,
+}
+
+struct VaultUi {
+    source: Rc<dyn VaultSource>,
+    info: Option<VaultInfo>,
+}
+
+const INITIAL_SIZE: WindowSize = WindowSize {
+    num_lines: 24,
+    num_cols: 80,
+    cell_width: 8,
+    cell_height: 16,
+};
+
+fn new_model() -> Arc<FairMutex<TerminalModel>> {
+    Arc::new(FairMutex::new(TerminalModel::new(80, 24, 10_000)))
 }
 
 /// The paste the review modal is showing: the clipboard text, the hygiene
@@ -94,8 +140,13 @@ pub enum TabEvent {
     Attached(AttachedModel),
     /// The terminal model changed and needs a redraw.
     Output,
+    /// The session needs the user: a host key, a password, a passphrase or an answer.
+    ///
+    /// The shell queues the prompt, shows its modal and sends the answer on the
+    /// prompt's own channel.
+    Prompt(TabPrompt),
     /// The session could not start or broke.
-    Failed(String),
+    Failed(TabFailure),
     /// The session ended.
     Closed(String),
     /// The remote side set a title.
@@ -104,6 +155,57 @@ pub enum TabEvent {
     ResetTitle,
     /// The remote side stored text on the clipboard.
     Clipboard(String),
+}
+
+/// A prompt from a session, handed to the shell to show.
+///
+/// It has no useful `Debug`: a secret prompt's channel carries what the user types.
+#[derive(Clone)]
+pub struct TabPrompt(pub SessionPrompt);
+
+impl fmt::Debug for TabPrompt {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("TabPrompt")
+    }
+}
+
+/// Why a session failed, in the words of [`UserFacing`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TabFailure {
+    /// Short heading.
+    pub title: String,
+    /// What happened and what to do.
+    pub detail: String,
+    /// The next safe action the error offers.
+    pub next: Option<NextAction>,
+}
+
+impl TabFailure {
+    /// The title, detail and next action of `error`.
+    #[must_use]
+    pub fn from_error(error: &impl UserFacing) -> Self {
+        Self {
+            title: error.title().to_owned(),
+            detail: error.detail(),
+            next: error.next(),
+        }
+    }
+
+    /// A failure that has only a message.
+    #[must_use]
+    pub fn message(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+            next: None,
+        }
+    }
+
+    /// The text for the status line.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!("{}: {}", self.title, self.detail)
+    }
 }
 
 /// A session's terminal model, handed to the shell when the session creates it.
@@ -120,6 +222,8 @@ impl fmt::Debug for AttachedModel {
 pub struct TabRequest {
     /// The shell's id for this tab.
     pub id: u64,
+    /// What to open: a local shell or a saved or ad-hoc SSH target.
+    pub target: ConnectTarget,
     /// A program to run, for sources that run one.
     pub program: Option<Shell>,
     /// The terminal model the source feeds with remote output.
@@ -146,71 +250,8 @@ pub trait TabSource {
     ) -> io::Result<mpsc::Sender<TabCommand>>;
 }
 
-struct TabEventQueue {
-    receiver: Receiver<TabEvent>,
-    waker: Arc<Mutex<Option<Waker>>>,
-}
-
-/// Sends events from a tab's I/O source to the shell.
-pub struct TabEventSender {
-    sender: mpsc::Sender<TabEvent>,
-    waker: Arc<Mutex<Option<Waker>>>,
-}
-
-impl TabEventSender {
-    /// Queue an event and wake the shell. Returns false once the shell has
-    /// dropped the tab.
-    pub fn send(&self, event: TabEvent) -> bool {
-        if self.sender.send(event).is_err() {
-            return false;
-        }
-        if let Some(waker) = self
-            .waker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            waker.wake();
-        }
-        true
-    }
-}
-
-struct NextTabEvent(Rc<TabEventQueue>);
-
-impl Future for NextTabEvent {
-    type Output = Result<TabEvent, mpsc::RecvError>;
-
-    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
-        let queue = &self.0;
-        match queue.receiver.try_recv() {
-            Ok(event) => return Poll::Ready(Ok(event)),
-            Err(TryRecvError::Disconnected) => {
-                return Poll::Ready(Err(mpsc::RecvError));
-            }
-            Err(TryRecvError::Empty) => {}
-        }
-        *queue
-            .waker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cx.waker().clone());
-        match queue.receiver.try_recv() {
-            Ok(event) => Poll::Ready(Ok(event)),
-            Err(TryRecvError::Disconnected) => Poll::Ready(Err(mpsc::RecvError)),
-            Err(TryRecvError::Empty) => Poll::Pending,
-        }
-    }
-}
-
-fn tab_event_channel() -> (TabEventSender, Rc<TabEventQueue>) {
-    let (sender, receiver) = mpsc::channel();
-    let waker = Arc::new(Mutex::new(None));
-    let queue = Rc::new(TabEventQueue {
-        receiver,
-        waker: waker.clone(),
-    });
-    (TabEventSender { sender, waker }, queue)
-}
+/// Sends events from a tab's I/O source to the shell and wakes it.
+pub type TabEventSender = EventSender<TabEvent>;
 
 /// One GPUI window with skin chrome and a focused local terminal.
 pub struct ShellView {
@@ -227,6 +268,11 @@ pub struct ShellView {
     clip_history: Option<Entity<ClipHistoryView>>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
+    prompts: VecDeque<PendingPrompt>,
+    dialog: Option<ActiveDialog>,
+    vault: Option<VaultUi>,
+    note: Option<SharedString>,
+    shown_actions: ActionSet,
     action_focus: BTreeMap<ChromeAction, FocusHandle>,
     root_focus: FocusHandle,
     resolved_ui_font: SharedString,
@@ -283,6 +329,11 @@ impl ShellView {
             clip_history: None,
             paste_modal,
             paste_review,
+            prompts: VecDeque::new(),
+            dialog: None,
+            vault: None,
+            note: None,
+            shown_actions: ActionSet::from_actions([]),
             action_focus,
             root_focus,
             resolved_ui_font,
@@ -290,6 +341,7 @@ impl ShellView {
             _paste_modal_subscription: paste_modal_subscription,
         };
         shell.new_local_tab(initial_shell, window, cx);
+        shell.refresh_actions(window, cx);
         shell
     }
 
@@ -319,9 +371,38 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
+        let target = ConnectTarget::LocalShell {
+            backend: BackendIdentity::Local,
+        };
+        let title = format!("Local shell {}", self.next_tab_id);
+        self.open_tab(target, title, program, window, cx)
+    }
+
+    /// Open a tab for `target` through the tab source and select it.
+    ///
+    /// `title` names the tab until the device sets its own. The tab keeps
+    /// `target`, so **Reconnect** opens the same target again.
+    pub fn open_target(
+        &mut self,
+        target: ConnectTarget,
+        title: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.open_tab(target, title.into(), None, window, cx)
+    }
+
+    fn open_tab(
+        &mut self,
+        target: ConnectTarget,
+        title: String,
+        program: Option<Shell>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         let id = self.next_tab_id;
         self.next_tab_id = self.next_tab_id.saturating_add(1);
-        let model = Arc::new(FairMutex::new(TerminalModel::new(80, 24, 10_000)));
+        let model = new_model();
         let terminal =
             cx.new(|terminal_cx| TerminalView::from_shared(model.clone(), self.theme, terminal_cx));
         let subscription = cx.subscribe(&terminal, move |this, terminal, event, cx| {
@@ -335,49 +416,60 @@ impl ShellView {
                     this.focus_active_terminal_unchecked(window, cx);
                 }
             });
-        let (events, event_queue) = tab_event_channel();
-        let title = format!("Local shell {id}");
-        let initial_size = WindowSize {
-            num_lines: 24,
-            num_cols: 80,
-            cell_width: 8,
-            cell_height: 16,
-        };
-        let request = TabRequest {
-            id,
-            program,
-            model,
-            window_id: window.window_handle().window_id().as_u64(),
-            size: initial_size,
-        };
-        let (input, failure) = match self.source.open(request, events) {
-            Ok(input) => (input, None),
-            Err(error) => (mpsc::channel().0, Some(error)),
-        };
         self.tabs.push(LocalTab {
             id,
+            generation: 0,
+            target,
+            program,
+            default_title: title.clone(),
+            failure: None,
             terminal: terminal.clone(),
             find,
-            input,
+            input: mpsc::channel().0,
             _subscription: subscription,
             _find_subscription: find_subscription,
         });
         self.tab_strip.update(cx, |strip, cx| {
             strip.add(TabData::new(id, title, TabConnectionState::Connecting), cx);
         });
-        if let Some(error) = failure {
-            self.tab_strip.update(cx, |strip, cx| {
-                strip.set_state(
-                    id,
-                    TabConnectionState::Failed,
-                    Some(SharedString::from(error.to_string())),
-                    cx,
-                );
-            });
-        } else {
-            Self::spawn_event_bridge(id, event_queue, window, cx);
-        }
+        self.start_session(id, model, window, cx);
         id
+    }
+
+    /// Open the tab's session on a fresh terminal model and watch its events.
+    fn start_session(
+        &mut self,
+        id: u64,
+        model: Arc<FairMutex<TerminalModel>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        tab.generation = tab.generation.saturating_add(1);
+        tab.failure = None;
+        let generation = tab.generation;
+        let (events, event_queue) = event_channel();
+        let request = TabRequest {
+            id,
+            target: tab.target.clone(),
+            program: tab.program.clone(),
+            model,
+            window_id: window.window_handle().window_id().as_u64(),
+            size: INITIAL_SIZE,
+        };
+        match self.source.open(request, events) {
+            Ok(input) => {
+                tab.input = input;
+                Self::spawn_event_bridge(id, generation, event_queue, window, cx);
+            }
+            Err(error) => {
+                tab.input = mpsc::channel().0;
+                let failure = TabFailure::message("Could not start the session", error.to_string());
+                self.fail_tab(id, failure, cx);
+            }
+        }
     }
 
     /// The data-driven tab list used by the current skin.
@@ -419,7 +511,7 @@ impl ShellView {
         {
             return true;
         }
-        if self.paste_modal.read(cx).is_open() {
+        if self.paste_modal.read(cx).is_open() || self.dialog.is_some() {
             return false;
         }
         let menu = self.menu_popover.read(cx);
@@ -448,7 +540,7 @@ impl ShellView {
 
     /// Perform an available action from a button, shortcut, or menu.
     pub fn perform(&mut self, action: ChromeAction, window: &mut Window, cx: &mut Context<Self>) {
-        if action != ChromeAction::OpenMenu && !self.actions.contains(action) {
+        if action != ChromeAction::OpenMenu && !self.available_actions(cx).contains(action) {
             return;
         }
         match action {
@@ -498,6 +590,19 @@ impl ShellView {
                 window.remove_window();
             }
             ChromeAction::Quit => cx.quit(),
+            ChromeAction::Reconnect => {
+                self.note = None;
+                if let Some(active) = self.tab_strip.read(cx).active_id() {
+                    self.reconnect(active, window, cx);
+                }
+            }
+            ChromeAction::CreateVault => {
+                self.open_vault_dialog(VaultDialogKind::Create, window, cx);
+            }
+            ChromeAction::UnlockVault => {
+                self.open_vault_dialog(VaultDialogKind::Unlock, window, cx);
+            }
+            ChromeAction::LockVault => self.lock_vault(window, cx),
             ChromeAction::OpenMenu => {
                 self.menu_popover.update(cx, |popover, cx| {
                     popover.toggle(window, cx);
@@ -508,71 +613,106 @@ impl ShellView {
 
     fn spawn_event_bridge(
         id: u64,
-        queue: Rc<TabEventQueue>,
+        generation: u64,
+        queue: Rc<EventQueue<TabEvent>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let event = NextTabEvent(queue.clone()).await;
-                if let Ok(event) = event {
-                    if this
-                        .update(cx, |shell, cx| shell.on_tab_event(id, event, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                } else {
-                    let _ = this.update(cx, |shell, cx| {
-                        let state = shell
-                            .tab_strip
-                            .read(cx)
-                            .tabs()
-                            .iter()
-                            .find(|tab| tab.id == id)
-                            .map(|tab| tab.state);
-                        if matches!(
-                            state,
-                            Some(TabConnectionState::Connecting | TabConnectionState::Connected)
-                        ) {
-                            shell.tab_strip.update(cx, |strip, cx| {
-                                strip.set_state(
-                                    id,
-                                    TabConnectionState::Closed,
-                                    Some(SharedString::new_static("Shell I/O thread stopped")),
-                                    cx,
-                                );
-                            });
-                        }
-                    });
-                    break;
+            while let Ok(event) = queue.next().await {
+                if this
+                    .update_in(cx, |shell, window, cx| {
+                        shell.on_tab_event(id, generation, event, window, cx);
+                    })
+                    .is_err()
+                {
+                    return;
                 }
             }
+            // Every sender is gone: the session task has ended.
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.on_session_gone(id, generation, window, cx);
+            });
         })
         .detach();
     }
 
-    fn on_tab_event(&mut self, id: u64, event: TabEvent, cx: &mut Context<Self>) {
+    fn tab_is_current(&self, id: u64, generation: u64) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| tab.id == id && tab.generation == generation)
+    }
+
+    fn tab_state(&self, id: u64, cx: &App) -> Option<TabConnectionState> {
+        self.tab_strip
+            .read(cx)
+            .tabs()
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.state)
+    }
+
+    /// The session's event source ended without reporting an end.
+    fn on_session_gone(
+        &mut self,
+        id: u64,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab_is_current(id, generation)
+            && matches!(
+                self.tab_state(id, cx),
+                Some(
+                    TabConnectionState::Connecting
+                        | TabConnectionState::Prompting
+                        | TabConnectionState::Connected
+                )
+            )
+        {
+            self.set_connection_state(
+                id,
+                TabConnectionState::Closed,
+                Some(SharedString::new_static("The session stopped unexpectedly")),
+                cx,
+            );
+            self.refresh_actions(window, cx);
+        }
+    }
+
+    fn on_tab_event(
+        &mut self,
+        id: u64,
+        generation: u64,
+        event: TabEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tab_is_current(id, generation) {
+            // An earlier session of a tab that has reconnected, or a closed tab.
+            return;
+        }
+        let mut state_changed = true;
         match event {
             TabEvent::Running => {
                 self.set_connection_state(id, TabConnectionState::Connected, None, cx);
             }
             TabEvent::Attached(AttachedModel(model)) => {
+                state_changed = false;
                 if let Some(terminal) = self.terminal(id) {
                     terminal.update(cx, |terminal, cx| terminal.attach_model(model, cx));
                 }
             }
             TabEvent::Output => {
+                state_changed = false;
                 if let Some(terminal) = self.terminal(id) {
                     terminal.update(cx, TerminalView::notify_damage);
                 }
             }
-            TabEvent::Failed(detail) => self.set_connection_state(
-                id,
-                TabConnectionState::Failed,
-                Some(SharedString::from(detail)),
-                cx,
-            ),
+            TabEvent::Prompt(TabPrompt(prompt)) => {
+                self.on_prompt(id, generation, prompt, window, cx);
+            }
+            TabEvent::Failed(failure) => self.fail_tab(id, failure, cx),
             TabEvent::Closed(detail) => self.set_connection_state(
                 id,
                 TabConnectionState::Closed,
@@ -580,19 +720,30 @@ impl ShellView {
                 cx,
             ),
             TabEvent::Title(title) => {
+                state_changed = false;
                 self.tab_strip.update(cx, |strip, cx| {
                     strip.set_title(id, SharedString::from(title), cx);
                 });
             }
             TabEvent::ResetTitle => {
+                state_changed = false;
+                let title = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map_or_else(String::new, |tab| tab.default_title.clone());
                 self.tab_strip.update(cx, |strip, cx| {
-                    strip.set_title(id, SharedString::from(format!("Local shell {id}")), cx);
+                    strip.set_title(id, SharedString::from(title), cx);
                 });
             }
             TabEvent::Clipboard(text) => {
+                state_changed = false;
                 self.record_clip(id, text.clone(), ClipOrigin::Osc52, cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
+        }
+        if state_changed {
+            self.refresh_actions(window, cx);
         }
         cx.notify();
     }
@@ -607,6 +758,456 @@ impl ShellView {
         self.tab_strip.update(cx, |strip, cx| {
             strip.set_state(id, state, detail, cx);
         });
+    }
+
+    /// Show `failure` in the tab and keep it for the next-action buttons.
+    fn fail_tab(&mut self, id: u64, failure: TabFailure, cx: &mut Context<Self>) {
+        let text = SharedString::from(failure.text());
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.failure = Some(failure);
+        }
+        self.set_connection_state(id, TabConnectionState::Failed, Some(text), cx);
+    }
+
+    /// Open the tab's target again, on a fresh terminal. Only a closed or failed tab reconnects.
+    fn reconnect(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(
+            self.tab_state(id, cx),
+            Some(TabConnectionState::Closed | TabConnectionState::Failed)
+        ) {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let model = new_model();
+        let title = SharedString::from(tab.default_title.clone());
+        tab.terminal
+            .update(cx, |terminal, cx| terminal.attach_model(model.clone(), cx));
+        self.tab_strip.update(cx, |strip, cx| {
+            strip.set_title(id, title, cx);
+            strip.set_state(id, TabConnectionState::Connecting, None, cx);
+        });
+        self.start_session(id, model, window, cx);
+        self.refresh_actions(window, cx);
+        cx.notify();
+    }
+
+    /// Stop connecting: the session task ends when its input channel does.
+    fn abandon(&mut self, id: u64, reason: &'static str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        tab.generation = tab.generation.saturating_add(1);
+        tab.input = mpsc::channel().0;
+        self.set_connection_state(
+            id,
+            TabConnectionState::Closed,
+            Some(SharedString::new_static(reason)),
+            cx,
+        );
+    }
+
+    /// The actions that work right now: the window's set, less the ones whose
+    /// precondition does not hold (`docs/06` §10).
+    #[must_use]
+    pub fn available_actions(&self, cx: &App) -> ActionSet {
+        let reconnectable = self.tab_strip.read(cx).active_tab().is_some_and(|tab| {
+            matches!(
+                tab.state,
+                TabConnectionState::Closed | TabConnectionState::Failed
+            )
+        });
+        let vault = self.vault.as_ref().and_then(|vault| vault.info.as_ref());
+        self.actions.filtered(|action| match action {
+            ChromeAction::Reconnect => reconnectable,
+            ChromeAction::CreateVault => vault.is_some_and(|info| !info.state.exists),
+            ChromeAction::UnlockVault => {
+                vault.is_some_and(|info| info.state.exists && !info.state.unlocked)
+            }
+            ChromeAction::LockVault => {
+                vault.is_some_and(|info| info.state.exists && info.state.unlocked)
+            }
+            _ => true,
+        })
+    }
+
+    /// Bring the drawn menu and the native menus in line with [`Self::available_actions`].
+    fn refresh_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let available = self.available_actions(cx);
+        if available == self.shown_actions {
+            return;
+        }
+        self.shown_actions = available.clone();
+        let weak = cx.weak_entity();
+        let tree = menu_tree(&available, self.skin);
+        self.menu_popover.update(cx, |popover, popover_cx| {
+            let items = menu_items(tree, &weak, popover_cx);
+            popover.set_items(items, window, popover_cx);
+        });
+        install_menus(cx, self.skin, &available);
+        cx.notify();
+    }
+
+    // ----- prompts and modals -------------------------------------------------
+
+    fn on_prompt(
+        &mut self,
+        id: u64,
+        generation: u64,
+        prompt: SessionPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let detail = match &prompt {
+            SessionPrompt::HostKey(prompt) => {
+                let endpoint = format!("{}:{}", prompt.endpoint.host(), prompt.endpoint.port());
+                match prompt.kind {
+                    HostKeyPromptKind::Unknown => format!("Check the host key of {endpoint}"),
+                    HostKeyPromptKind::Changed { .. } => {
+                        format!("The host key of {endpoint} changed")
+                    }
+                }
+            }
+            SessionPrompt::Secret(prompt) => prompt.message.clone(),
+        };
+        self.set_connection_state(
+            id,
+            TabConnectionState::Prompting,
+            Some(SharedString::from(detail)),
+            cx,
+        );
+        self.prompts.push_back(PendingPrompt {
+            tab: id,
+            generation,
+            prompt,
+        });
+        self.pump_prompts(window, cx);
+    }
+
+    /// Show the next queued prompt when no modal is open.
+    fn pump_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.paste_modal.read(cx).is_open() {
+            return;
+        }
+        while let Some(pending) = self.prompts.pop_front() {
+            if self.tab_is_current(pending.tab, pending.generation) {
+                self.show_prompt(pending, window, cx);
+                return;
+            }
+        }
+    }
+
+    fn opener_for(&self, tab: u64, cx: &App) -> FocusHandle {
+        self.terminal(tab).map_or_else(
+            || self.root_focus.clone(),
+            |terminal| terminal.read(cx).focus_handle(cx),
+        )
+    }
+
+    fn show_prompt(&mut self, pending: PendingPrompt, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let opener = self.opener_for(pending.tab, cx);
+        let (kind, subscription) = match pending.prompt {
+            SessionPrompt::HostKey(prompt) => {
+                let dialog =
+                    cx.new(|dialog_cx| HostKeyDialog::new(&prompt, theme, window, dialog_cx));
+                let subscription = Self::subscribe_dialog(&dialog, window, cx);
+                dialog.update(cx, |dialog, dialog_cx| {
+                    dialog.open(&opener, window, dialog_cx);
+                });
+                (DialogKind::HostKey(dialog), subscription)
+            }
+            SessionPrompt::Secret(prompt) => {
+                let dialog =
+                    cx.new(|dialog_cx| SecretDialog::new(&prompt, theme, window, dialog_cx));
+                let subscription = Self::subscribe_dialog(&dialog, window, cx);
+                dialog.update(cx, |dialog, dialog_cx| {
+                    dialog.open(&opener, window, dialog_cx);
+                });
+                (DialogKind::Secret(dialog), subscription)
+            }
+        };
+        self.dialog = Some(ActiveDialog {
+            tab: Some(pending.tab),
+            kind,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn subscribe_dialog<D: EventEmitter<DialogEvent>>(
+        dialog: &Entity<D>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            dialog,
+            window,
+            |this, _dialog, event: &DialogEvent, window, cx| {
+                this.on_dialog_event(event, window, cx);
+            },
+        )
+    }
+
+    fn on_dialog_event(
+        &mut self,
+        event: &DialogEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(finished) = self.dialog.take() else {
+            return;
+        };
+        match (&finished.kind, event) {
+            (DialogKind::HostKey(_) | DialogKind::Secret(_), DialogEvent::Answered { .. }) => {
+                if let Some(tab) = finished.tab
+                    && self.tab_state(tab, cx) == Some(TabConnectionState::Prompting)
+                {
+                    self.set_connection_state(tab, TabConnectionState::Connecting, None, cx);
+                }
+            }
+            (DialogKind::Secret(_), DialogEvent::Cancelled) => {
+                if let Some(tab) = finished.tab {
+                    self.abandon(tab, "Cancelled at the prompt", cx);
+                }
+            }
+            // The handshake reports the refused key itself.
+            (DialogKind::HostKey(_), DialogEvent::Cancelled) => {
+                if let Some(tab) = finished.tab {
+                    self.set_connection_state(
+                        tab,
+                        TabConnectionState::Connecting,
+                        Some(SharedString::new_static("Host key not trusted")),
+                        cx,
+                    );
+                }
+            }
+            (DialogKind::Vault(_), DialogEvent::Answered { note }) => {
+                self.note = note.clone().map(SharedString::from);
+                self.refresh_vault(window, cx);
+                self.retry_after_unlock(window, cx);
+            }
+            (DialogKind::Vault(_), DialogEvent::Cancelled) => {}
+        }
+        self.refresh_actions(window, cx);
+        self.pump_prompts(window, cx);
+        if self.dialog.is_none() {
+            self.focus_active_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Cancel everything that waits for an answer from `tab`, which is going away.
+    fn drop_prompts_of(&mut self, tab: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompts.retain(|pending| pending.tab != tab);
+        if let Some(active) = &self.dialog
+            && active.tab == Some(tab)
+        {
+            match &active.kind {
+                DialogKind::HostKey(dialog) => {
+                    dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
+                }
+                DialogKind::Secret(dialog) => {
+                    dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
+                }
+                DialogKind::Vault(_) => {}
+            }
+        }
+    }
+
+    /// The modal that is open, if any, for the inert page.
+    fn open_modal(&self, cx: &App) -> Entity<Modal> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::HostKey(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Secret(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Vault(dialog)) => dialog.read(cx).modal(),
+            None => self.paste_modal.clone(),
+        }
+    }
+
+    /// The dialog that is open, as an element.
+    fn dialog_element(&self) -> AnyElement {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::HostKey(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Secret(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Vault(dialog)) => dialog.clone().into_any_element(),
+            None => gpui::Empty.into_any_element(),
+        }
+    }
+
+    /// The open host-key dialog, for tests and tools.
+    #[must_use]
+    pub fn host_key_dialog(&self) -> Option<Entity<HostKeyDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::HostKey(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open password, passphrase or keyboard-interactive dialog.
+    #[must_use]
+    pub fn secret_dialog(&self) -> Option<Entity<SecretDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::Secret(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open vault dialog.
+    #[must_use]
+    pub fn vault_dialog(&self) -> Option<Entity<VaultDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::Vault(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    // ----- the vault ----------------------------------------------------------
+
+    /// Give the window a vault. The vault actions appear in the menus when they
+    /// work: Create while there is no vault, Unlock while it is locked, Lock while
+    /// it is unlocked.
+    ///
+    /// Call it once, right after [`ShellView::new`], only when the backend keeps a
+    /// vault, and build the action set with [`ActionSet::with_vault`].
+    pub fn set_vault_source(
+        &mut self,
+        source: Rc<dyn VaultSource>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (sender, changes) = event_channel::<()>();
+        source.watch(sender);
+        self.vault = Some(VaultUi { source, info: None });
+        cx.spawn_in(window, async move |this, cx| {
+            while changes.next().await.is_ok() {
+                if this
+                    .update_in(cx, |shell, window, cx| shell.refresh_vault(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.refresh_vault(window, cx);
+    }
+
+    /// Read the vault's state again on the runtime and apply it when it arrives.
+    fn refresh_vault(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        let reply = vault.source.info();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(info) = reply.await {
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    shell.apply_vault_info(info, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn apply_vault_info(
+        &mut self,
+        info: Result<VaultInfo, VaultFailure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = &mut self.vault else {
+            return;
+        };
+        match info {
+            Ok(info) => vault.info = Some(info),
+            Err(failure) => {
+                vault.info = None;
+                self.note = Some(SharedString::from(format!(
+                    "{}: {}",
+                    failure.title(),
+                    failure.detail()
+                )));
+            }
+        }
+        self.refresh_actions(window, cx);
+        cx.notify();
+    }
+
+    /// The vault's last known state, once it has been read.
+    #[must_use]
+    pub fn vault_info(&self) -> Option<&VaultInfo> {
+        self.vault.as_ref().and_then(|vault| vault.info.as_ref())
+    }
+
+    /// Open the create or unlock modal.
+    fn open_vault_dialog(
+        &mut self,
+        kind: VaultDialogKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.is_some() || self.paste_modal.read(cx).is_open() {
+            return;
+        }
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        let Some(info) = vault.info.clone() else {
+            return;
+        };
+        let source = Rc::clone(&vault.source);
+        let theme = self.theme;
+        let opener = self
+            .tab_strip
+            .read(cx)
+            .active_id()
+            .map_or_else(|| self.root_focus.clone(), |id| self.opener_for(id, cx));
+        let dialog =
+            cx.new(|dialog_cx| VaultDialog::new(kind, &info, source, theme, window, dialog_cx));
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.dialog = Some(ActiveDialog {
+            tab: None,
+            kind: DialogKind::Vault(dialog),
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn lock_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = &self.vault else {
+            return;
+        };
+        let reply = vault.source.lock();
+        cx.spawn_in(window, async move |this, cx| {
+            if reply.await.is_ok() {
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    shell.note = Some(SharedString::new_static("Vault locked"));
+                    shell.refresh_vault(window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// After an unlock, open again every tab that failed because the vault was locked.
+    fn retry_after_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let waiting = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                tab.failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.next == Some(NextAction::UnlockVault))
+            })
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>();
+        for id in waiting {
+            self.reconnect(id, window, cx);
+        }
     }
 
     fn terminal(&self, id: u64) -> Option<Entity<TerminalView>> {
@@ -624,10 +1225,13 @@ impl ShellView {
     ) {
         match *event {
             TabStripEvent::Selected(_) => {
+                self.note = None;
                 self.focus_active_terminal(window, cx);
+                self.refresh_actions(window, cx);
                 cx.notify();
             }
             TabStripEvent::Closed(id) => {
+                self.drop_prompts_of(id, window, cx);
                 let closed_terminal_had_focus = self.tabs.iter().any(|tab| {
                     let terminal_focus = tab.terminal.read(cx).focus_handle(cx);
                     tab.id == id
@@ -639,6 +1243,7 @@ impl ShellView {
                 if closed_terminal_had_focus {
                     self.focus_active_terminal_unchecked(window, cx);
                 }
+                self.refresh_actions(window, cx);
                 cx.notify();
             }
             TabStripEvent::LastTabClosed => {
@@ -744,7 +1349,7 @@ impl ShellView {
         let Some(active) = self.tab_strip.read(cx).active_id() else {
             return;
         };
-        if text.is_empty() || self.paste_modal.read(cx).is_open() {
+        if text.is_empty() || self.paste_modal.read(cx).is_open() || self.dialog.is_some() {
             return;
         }
         if !paste_needs_review(&text) {
@@ -785,13 +1390,14 @@ impl ShellView {
     fn on_paste_modal_event(
         &mut self,
         event: ModalEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let review = self.paste_review.borrow_mut().take();
         if let (ModalEvent::Confirmed, Some(review)) = (event, review) {
             self.send_paste(review.tab, &review.cleaned(), cx);
         }
+        self.pump_prompts(window, cx);
         cx.notify();
     }
 
@@ -908,15 +1514,111 @@ impl ShellView {
         self.action_button(action, icon, false, on_chrome, cx)
     }
 
-    fn status_text(&self, cx: &App) -> SharedString {
-        self.tab_strip.read(cx).active_tab().map_or_else(
-            || SharedString::new_static("No local shell tab"),
+    /// The status line's text: what the active tab is doing, after any note about
+    /// something the user just did (a vault unlocked, a vault locked).
+    #[must_use]
+    pub fn status_text(&self, cx: &App) -> SharedString {
+        let tab = self.tab_strip.read(cx).active_tab().map_or_else(
+            || SharedString::new_static("No tab"),
             |tab| {
                 tab.detail.as_ref().map_or_else(
                     || SharedString::new_static(tab.state.label()),
                     |detail| SharedString::from(format!("{} · {}", tab.state.label(), detail)),
                 )
             },
+        );
+        match &self.note {
+            Some(note) => SharedString::from(format!("{note} · {tab}")),
+            None => tab,
+        }
+    }
+
+    /// The buttons under the active tab when its session has ended: Reconnect, and
+    /// Unlock Vault when the failure says the vault must be unlocked first.
+    #[must_use]
+    pub fn banner_actions(&self, cx: &App) -> Vec<ChromeAction> {
+        let Some(tab) = self.tab_strip.read(cx).active_tab() else {
+            return Vec::new();
+        };
+        if !matches!(
+            tab.state,
+            TabConnectionState::Closed | TabConnectionState::Failed
+        ) {
+            return Vec::new();
+        }
+        let available = self.available_actions(cx);
+        let wants_unlock = self
+            .tabs
+            .iter()
+            .find(|candidate| candidate.id == tab.id)
+            .and_then(|candidate| candidate.failure.as_ref())
+            .is_some_and(|failure| failure.next == Some(NextAction::UnlockVault));
+        [
+            Some(ChromeAction::Reconnect),
+            wants_unlock.then_some(ChromeAction::UnlockVault),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|action| available.contains(*action))
+        .collect()
+    }
+
+    /// The message under a closed or failed tab, with the buttons its next action allows.
+    fn tab_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.tab_strip.read(cx).active_tab()?.clone();
+        if !matches!(
+            tab.state,
+            TabConnectionState::Closed | TabConnectionState::Failed
+        ) {
+            return None;
+        }
+        let offered = self.banner_actions(cx);
+        let colors = self.theme.colors;
+        let message = tab
+            .detail
+            .clone()
+            .unwrap_or_else(|| SharedString::new_static(tab.state.label()));
+        let tone = if tab.state == TabConnectionState::Failed {
+            colors.danger
+        } else {
+            colors.fg.text
+        };
+        let spacing = self.theme.spacing;
+        Some(
+            div()
+                .id("tab-banner")
+                .role(Role::Group)
+                .aria_label("Session ended")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(f32::from(spacing.space_2)))
+                .flex_none()
+                .px(px(f32::from(spacing.space_2)))
+                .py(px(f32::from(spacing.space_1)))
+                .border_t_1()
+                .border_color(gpui_color(colors.border.normal))
+                .bg(gpui_color(colors.bg.panel_tint))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(gpui_color(tone))
+                        .child(format!("{} {message}", tab.state.glyph())),
+                )
+                .when(offered.contains(&ChromeAction::Reconnect), |banner| {
+                    banner.child(self.action_button(ChromeAction::Reconnect, "↻", true, false, cx))
+                })
+                .when(offered.contains(&ChromeAction::UnlockVault), |banner| {
+                    banner.child(self.action_button(
+                        ChromeAction::UnlockVault,
+                        "🔓",
+                        true,
+                        false,
+                        cx,
+                    ))
+                })
+                .into_any_element(),
         )
     }
 
@@ -1232,8 +1934,13 @@ impl Render for ShellView {
         register!(CloseWindow, ChromeAction::CloseWindow);
         register!(Quit, ChromeAction::Quit);
         register!(OpenMenu, ChromeAction::OpenMenu);
+        register!(Reconnect, ChromeAction::Reconnect);
+        register!(CreateVault, ChromeAction::CreateVault);
+        register!(UnlockVault, ChromeAction::UnlockVault);
+        register!(LockVault, ChromeAction::LockVault);
+        let banner = self.tab_banner(cx);
         let page = self
-            .paste_modal
+            .open_modal(cx)
             .read(cx)
             .inert_page("shell-page", "NetStacks", gpui::Empty)
             .flex()
@@ -1241,6 +1948,7 @@ impl Render for ShellView {
             .flex_1()
             .min_h_0()
             .child(body)
+            .children(banner)
             .child(self.status_line(cx));
         root.relative()
             .flex()
@@ -1252,6 +1960,7 @@ impl Render for ShellView {
             .font_family(font)
             .child(page)
             .child(self.paste_modal.clone())
+            .child(self.dialog_element())
     }
 }
 

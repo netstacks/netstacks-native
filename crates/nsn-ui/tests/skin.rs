@@ -313,10 +313,7 @@ fn tab_accessibility_has_roles_names_state_glyphs_and_close_names(cx: &mut TestA
     assert_eq!(accessibility.label.as_str(), "Terminal tabs");
     assert_eq!(accessibility.tabs.len(), 2);
     assert_eq!(accessibility.tabs[0].role, Role::Tab);
-    assert_eq!(
-        accessibility.tabs[0].label.as_str(),
-        "Router, Local shell connected"
-    );
+    assert_eq!(accessibility.tabs[0].label.as_str(), "Router, Connected");
     assert_eq!(accessibility.tabs[0].state_glyph, "✓");
     assert_eq!(accessibility.tabs[0].close_label.as_str(), "Close Router");
     assert!(!accessibility.tabs[0].selected);

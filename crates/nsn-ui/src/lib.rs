@@ -4,9 +4,12 @@
 
 pub mod backend_source;
 pub mod clip_source;
+pub mod dialogs;
+pub mod inbox;
 pub mod shell;
 pub mod skin;
 pub mod tokens;
+pub mod vault_source;
 pub mod views;
 pub mod widgets;
 
@@ -19,6 +22,7 @@ use nsn_backend::AppCore;
 use shell::ShellView;
 use skin::{ActionSet, install_chrome, window_options};
 use tokens::{Skin, Theme, tokens};
+use vault_source::{BackendVaultSource, VaultSource};
 
 /// Runs the application event loop with one skinned local-shell window.
 ///
@@ -33,12 +37,17 @@ pub fn run(core: &AppCore) {
     let source = Rc::new(source);
     // The history control exists only when the backend keeps a history.
     let clips = BackendClipSource::local(core).map(|clips| Rc::new(clips) as Rc<dyn ClipSource>);
+    // The vault menus exist only when the backend keeps a vault.
+    let vault = BackendVaultSource::local(core).map(|vault| Rc::new(vault) as Rc<dyn VaultSource>);
     gpui_platform::application().run(move |cx: &mut App| {
         let skin = Skin::current();
         let theme = tokens(skin, Theme::dark());
         let mut actions = ActionSet::local_shell(skin, false);
         if clips.is_some() {
             actions = actions.with_clipboard_history();
+        }
+        if vault.is_some() {
+            actions = actions.with_vault();
         }
         if let Err(error) = install_chrome(cx, skin, &actions) {
             eprintln!("failed to install NetStacks chrome: {error}");
@@ -56,6 +65,9 @@ pub fn run(core: &AppCore) {
                     ShellView::new(skin, theme, actions, source.clone(), None, window, cx);
                 if let Some(clips) = &clips {
                     shell.set_clip_source(clips.clone(), cx);
+                }
+                if let Some(vault) = &vault {
+                    shell.set_vault_source(vault.clone(), window, cx);
                 }
                 shell
             })

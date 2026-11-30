@@ -454,7 +454,12 @@ impl ScriptedSecrets {
 
 #[async_trait]
 impl SecretSource for ScriptedSecrets {
-    async fn secret(&self, kind: SecretPromptKind, message: &str) -> Option<Secret<String>> {
+    async fn secret(
+        &self,
+        kind: SecretPromptKind,
+        message: &str,
+        _echo: bool,
+    ) -> Option<Secret<String>> {
         self.asked
             .lock()
             .expect("lock")

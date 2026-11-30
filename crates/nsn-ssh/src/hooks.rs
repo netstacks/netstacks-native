@@ -32,5 +32,12 @@ pub trait SecretSource: Send + Sync {
     ///
     /// `message` is device-supplied or generated prompt text and never contains
     /// a response value.
-    async fn secret(&self, kind: SecretPromptKind, message: &str) -> Option<Secret<String>>;
+    /// `echo` is the server's keyboard-interactive echo flag; it is false for
+    /// passwords and passphrases.
+    async fn secret(
+        &self,
+        kind: SecretPromptKind,
+        message: &str,
+        echo: bool,
+    ) -> Option<Secret<String>>;
 }

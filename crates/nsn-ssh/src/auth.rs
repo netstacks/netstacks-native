@@ -88,7 +88,7 @@ impl Chain<'_> {
         let message = format!("Password for {}@{}", self.username, self.endpoint);
         let password = self
             .secrets
-            .secret(SecretPromptKind::Password, &message)
+            .secret(SecretPromptKind::Password, &message, false)
             .await
             .ok_or_else(|| self.cancelled())?;
         let result = self
@@ -110,7 +110,7 @@ impl Chain<'_> {
                 let message = format!("Passphrase for the private key of {}", self.endpoint);
                 let passphrase = self
                     .secrets
-                    .secret(SecretPromptKind::Passphrase, &message)
+                    .secret(SecretPromptKind::Passphrase, &message, false)
                     .await
                     .ok_or_else(|| self.cancelled())?;
                 let Ok(key) = decode_secret_key(text, Some(passphrase.expose_secret().as_str()))
@@ -164,7 +164,11 @@ impl Chain<'_> {
                     for prompt in &prompts {
                         let secret = self
                             .secrets
-                            .secret(SecretPromptKind::KeyboardInteractive, &prompt.prompt)
+                            .secret(
+                                SecretPromptKind::KeyboardInteractive,
+                                &prompt.prompt,
+                                prompt.echo,
+                            )
                             .await
                             .ok_or_else(|| self.cancelled())?;
                         answers.push(secret.expose_secret().clone());

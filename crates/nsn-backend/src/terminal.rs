@@ -53,6 +53,10 @@ pub struct SecretPrompt {
     pub kind: SecretPromptKind,
     /// Device-supplied prompt text without any response value.
     pub message: String,
+    /// Whether the response may be shown while typed (keyboard-interactive `echo`).
+    ///
+    /// Password and passphrase prompts are never echoed.
+    pub echo: bool,
     /// Channel on which exactly one zeroizing response is sent.
     pub respond: mpsc::Sender<Secret<String>>,
 }

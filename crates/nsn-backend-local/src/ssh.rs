@@ -66,7 +66,12 @@ impl SessionSecrets {
 
 #[async_trait]
 impl SecretSource for SessionSecrets {
-    async fn secret(&self, kind: SecretPromptKind, message: &str) -> Option<Secret<String>> {
+    async fn secret(
+        &self,
+        kind: SecretPromptKind,
+        message: &str,
+        echo: bool,
+    ) -> Option<Secret<String>> {
         if kind == SecretPromptKind::Password {
             let stored = self
                 .stored
@@ -81,6 +86,7 @@ impl SecretSource for SessionSecrets {
         let prompt = SecretPrompt {
             kind,
             message: message.to_owned(),
+            echo,
             respond,
         };
         // Nobody to ask means no answer; the chain reports the authentication as cancelled.

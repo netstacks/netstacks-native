@@ -12,7 +12,9 @@ gpui_platform.workspace = true
 nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }
 nsn-term = { path = "../nsn-term" }
+russh.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

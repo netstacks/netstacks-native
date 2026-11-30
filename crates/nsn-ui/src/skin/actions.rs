@@ -59,6 +59,14 @@ actions!(
         Quit,
         /// Open the drawn application menu.
         OpenMenu,
+        /// Reconnect the closed or failed tab.
+        Reconnect,
+        /// Create the vault.
+        CreateVault,
+        /// Unlock the vault.
+        UnlockVault,
+        /// Lock the vault.
+        LockVault,
     ]
 );
 
@@ -99,6 +107,14 @@ pub enum ChromeAction {
     Quit,
     /// Open the Windows overflow or GNOME primary menu.
     OpenMenu,
+    /// Open the active closed or failed tab's session again.
+    Reconnect,
+    /// Create the local vault.
+    CreateVault,
+    /// Unlock the local vault.
+    UnlockVault,
+    /// Lock the local vault.
+    LockVault,
 }
 
 impl ChromeAction {
@@ -123,6 +139,10 @@ impl ChromeAction {
             Self::CloseWindow => "Close Window",
             Self::Quit => "Quit NetStacks",
             Self::OpenMenu => "Application Menu",
+            Self::Reconnect => "Reconnect",
+            Self::CreateVault => "Create Vault…",
+            Self::UnlockVault => "Unlock Vault…",
+            Self::LockVault => "Lock Vault",
         }
     }
 
@@ -164,6 +184,10 @@ impl ChromeAction {
             Self::CloseWindow => Some(Box::new(CloseWindow)),
             Self::Quit => Some(Box::new(Quit)),
             Self::OpenMenu => Some(Box::new(OpenMenu)),
+            Self::Reconnect => Some(Box::new(Reconnect)),
+            Self::CreateVault => Some(Box::new(CreateVault)),
+            Self::UnlockVault => Some(Box::new(UnlockVault)),
+            Self::LockVault => Some(Box::new(LockVault)),
             Self::GoToTab(_) => None,
         }
     }
@@ -193,6 +217,7 @@ impl ActionSet {
             ChromeAction::Maximize,
             ChromeAction::CloseWindow,
             ChromeAction::Quit,
+            ChromeAction::Reconnect,
         ]);
         actions.extend((1..=9).map(ChromeAction::GoToTab));
         if sidebar_has_rows {
@@ -206,6 +231,36 @@ impl ActionSet {
     #[must_use]
     pub fn with_clipboard_history(mut self) -> Self {
         self.actions.insert(ChromeAction::ClipboardHistory);
+        self
+    }
+
+    /// The actions of this set for which `keep` holds.
+    ///
+    /// The shell uses it to drop the actions whose precondition does not hold at
+    /// the moment, so menus never list one that would do nothing.
+    #[must_use]
+    pub fn filtered(&self, keep: impl Fn(ChromeAction) -> bool) -> Self {
+        Self {
+            actions: self
+                .actions
+                .iter()
+                .copied()
+                .filter(|action| keep(*action))
+                .collect(),
+        }
+    }
+
+    /// Add the vault actions, for a backend that keeps a vault.
+    ///
+    /// Which of them a window offers at a moment depends on the vault's state;
+    /// the shell filters this set as that state changes.
+    #[must_use]
+    pub fn with_vault(mut self) -> Self {
+        self.actions.extend([
+            ChromeAction::CreateVault,
+            ChromeAction::UnlockVault,
+            ChromeAction::LockVault,
+        ]);
         self
     }
 
@@ -369,7 +424,21 @@ pub fn menu_tree(actions: &ActionSet, skin: Skin) -> Vec<MenuGroup> {
             "File",
             actions,
             skin,
-            &[ChromeAction::NewTab, ChromeAction::CloseTab],
+            &[
+                ChromeAction::NewTab,
+                ChromeAction::Reconnect,
+                ChromeAction::CloseTab,
+            ],
+        ),
+        menu_group(
+            "Vault",
+            actions,
+            skin,
+            &[
+                ChromeAction::CreateVault,
+                ChromeAction::UnlockVault,
+                ChromeAction::LockVault,
+            ],
         ),
         menu_group(
             "Edit",
@@ -445,8 +514,16 @@ pub fn install_chrome(
         }
     }
     cx.bind_keys(bindings);
-    cx.set_menus(menu_tree(actions, skin).into_iter().map(native_menu));
+    install_menus(cx, skin, actions);
     Ok(())
+}
+
+/// Install the full menu description for `actions`, replacing the earlier one.
+///
+/// The shell calls this when the vault or a tab changes which actions work, so
+/// a native menu never lists an action that would do nothing.
+pub fn install_menus(cx: &mut App, skin: Skin, actions: &ActionSet) {
+    cx.set_menus(menu_tree(actions, skin).into_iter().map(native_menu));
 }
 
 fn native_menu(group: MenuGroup) -> Menu {

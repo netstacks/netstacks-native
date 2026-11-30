@@ -128,7 +128,8 @@ Table `host_keys(endpoint_host, endpoint_port, key_type, public_key, fingerprint
 ### 5.3 The modal
 
 - Title **Unknown host key** or **Host key changed**. Body: endpoint, key type, SHA256 fingerprint and randomart. Buttons: **Cancel** (focused) and **Trust and connect**. No default button: Enter activates only the focused button, so an Enter typed into the terminal a moment too late cancels. Escape cancels. Focus is trapped; the window behind is inert and dimmed.
-- **Host key changed** is red, shows old and new fingerprints side by side, and its trust button is enabled only after the user types the first four characters of the new fingerprint. There is no "always accept" and no bypass flag anywhere in the code.
+- **Host key changed** is red, shows old and new fingerprints side by side, and its trust button is enabled only after the user types the first four characters of the new fingerprint, counted after the `SHA256:` label (the label is the same for every key and would prove nothing). The match is exact and case-sensitive. Enter in the typed field never confirms. There is no "always accept" and no bypass flag anywhere in the code.
+- **Password, passphrase and keyboard-interactive prompts (M1-T5).** One modal per prompt, so a keyboard-interactive round with several prompts shows one modal after another. The field is masked unless the server set `echo`; the text leaves the field only as a `Secret<String>` on the prompt's channel and the field is overwritten when the modal closes, however it closes. Secret fields never mark a modal dirty, so Escape cancels at once. Cancel sends no answer and abandons the connection: the tab drops its input channel, which ends the session task (a dropped answer channel alone cannot, because the prompt event stays buffered in the broadcast channel).
 - Jump chains prompt per hop, in order, each in its own modal.
 
 ### 5.4 Enterprise

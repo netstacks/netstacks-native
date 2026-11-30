@@ -10,14 +10,17 @@ use std::sync::mpsc;
 use std::thread;
 
 use nsn_backend::{
-    AppCore, Backend, GuardAnswer, GuardEvent, HostKeyAnswer, SessionCloseReason, SessionEvent,
-    SessionPrompt, TermInput, TerminalHandle, WakeHub,
+    AppCore, Backend, GuardAnswer, GuardEvent, SessionCloseReason, SessionEvent, TermInput,
+    TerminalHandle, WakeHub,
 };
-use nsn_core::{BackendIdentity, ConnectTarget, TermSize, UserFacing};
+use nsn_core::{BackendIdentity, ConnectTarget, TermSize};
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc as tokio_mpsc};
 
-use crate::shell::{AttachedModel, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
+use crate::shell::{
+    AttachedModel, TabCommand, TabEvent, TabEventSender, TabFailure, TabPrompt, TabRequest,
+    TabSource,
+};
 
 /// Opens every tab as a local-shell session of the local backend.
 pub struct BackendTabSource {
@@ -73,6 +76,7 @@ impl TabSource for BackendTabSource {
         self.runtime.spawn(drive(
             Arc::clone(&self.backend),
             Arc::clone(&self.wake),
+            request.target,
             size,
             Arc::new(events),
             from_shell,
@@ -85,17 +89,15 @@ impl TabSource for BackendTabSource {
 async fn drive(
     backend: Arc<dyn Backend>,
     wake: Arc<WakeHub>,
+    target: ConnectTarget,
     size: TermSize,
     tab: Arc<TabEventSender>,
     mut commands: tokio_mpsc::UnboundedReceiver<TabCommand>,
 ) {
-    let target = ConnectTarget::LocalShell {
-        backend: BackendIdentity::Local,
-    };
     let handle = match backend.terminals().open(target, size).await {
         Ok(handle) => handle,
         Err(error) => {
-            tab.send(TabEvent::Failed(describe(&error)));
+            tab.send(TabEvent::Failed(TabFailure::from_error(&error)));
             return;
         }
     };
@@ -125,11 +127,14 @@ async fn drive(
                 let delivered = match outcome {
                     Some(Ok(())) => tab.send(TabEvent::Running),
                     Some(Err(error)) => {
-                        tab.send(TabEvent::Failed(describe(&error)));
+                        tab.send(TabEvent::Failed(TabFailure::from_error(&error)));
                         return;
                     }
                     None => {
-                        tab.send(TabEvent::Failed("The session task stopped unexpectedly".to_owned()));
+                        tab.send(TabEvent::Failed(TabFailure::message(
+                            "Session stopped",
+                            "The session task stopped unexpectedly",
+                        )));
                         return;
                     }
                 };
@@ -168,20 +173,8 @@ fn relay(event: SessionEvent, tab: &TabEventSender) -> bool {
         SessionEvent::Title(None) => tab.send(TabEvent::ResetTitle),
         SessionEvent::Clipboard(text) => tab.send(TabEvent::Clipboard(text)),
         SessionEvent::Closed(reason) => tab.send(TabEvent::Closed(close_text(&reason))),
-        // This window has no prompt UI yet. A host key is never trusted
-        // implicitly, and a secret prompt cannot be answered, so end the
-        // session by reporting it; dropping the handle then cancels the connect.
-        SessionEvent::Prompt(SessionPrompt::HostKey(prompt)) => {
-            // The handshake may already have given up.
-            let _ = prompt.respond.try_send(HostKeyAnswer::Cancel);
-            true
-        }
-        SessionEvent::Prompt(SessionPrompt::Secret(_)) => {
-            tab.send(TabEvent::Failed(
-                "This session needs a secret that this window cannot ask for yet".to_owned(),
-            ));
-            false
-        }
+        // The shell shows the modal and answers on the prompt's own channel.
+        SessionEvent::Prompt(prompt) => tab.send(TabEvent::Prompt(TabPrompt(prompt))),
         SessionEvent::Guarded(GuardEvent::Held(prompt)) => {
             let _ = prompt.respond.try_send(GuardAnswer::Cancel);
             true
@@ -197,10 +190,6 @@ fn term_input(command: TabCommand) -> TermInput {
             rows: size.num_lines,
         }),
     }
-}
-
-fn describe(error: &impl UserFacing) -> String {
-    format!("{}: {}", error.title(), error.detail())
 }
 
 fn close_text(reason: &SessionCloseReason) -> String {

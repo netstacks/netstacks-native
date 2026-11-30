@@ -13,13 +13,15 @@ const VISIBLE_TAB_LIMIT: usize = 6;
 /// Connection state shown by a tab and the focused status line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TabConnectionState {
-    /// The local process is being spawned.
+    /// The session is being opened.
     Connecting,
-    /// The local process is running.
+    /// The connection waits for the user: a host key, a password or an answer.
+    Prompting,
+    /// The session is up.
     Connected,
-    /// Process creation or I/O failed.
+    /// The session could not start or broke.
     Failed,
-    /// The local process exited.
+    /// The session ended.
     Closed,
 }
 
@@ -28,10 +30,11 @@ impl TabConnectionState {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Connecting => "Connecting to local shell",
-            Self::Connected => "Local shell connected",
-            Self::Failed => "Local shell failed",
-            Self::Closed => "Local shell closed",
+            Self::Connecting => "Connecting",
+            Self::Prompting => "Waiting for your answer",
+            Self::Connected => "Connected",
+            Self::Failed => "Connection failed",
+            Self::Closed => "Closed",
         }
     }
 
@@ -40,6 +43,7 @@ impl TabConnectionState {
     pub const fn glyph(self) -> &'static str {
         match self {
             Self::Connecting => "…",
+            Self::Prompting => "?",
             Self::Connected => "✓",
             Self::Failed => "!",
             Self::Closed => "✕",
@@ -417,7 +421,7 @@ impl TabStrip {
         let state_color = match tab.state {
             TabConnectionState::Connected => colors.success,
             TabConnectionState::Failed => colors.danger,
-            TabConnectionState::Closed => colors.warning,
+            TabConnectionState::Closed | TabConnectionState::Prompting => colors.warning,
             TabConnectionState::Connecting => colors.fg.muted,
         };
         let close_label = format!("Close {}", tab.title);

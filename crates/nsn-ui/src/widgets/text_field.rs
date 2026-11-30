@@ -7,6 +7,7 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, Render, Role, SharedString,
     UTF16Selection, Window, canvas, div, prelude::*, px,
 };
+use zeroize::Zeroize;
 
 use super::gpui_color;
 use crate::skin::actions::{Paste, PasteRaw};
@@ -39,6 +40,7 @@ pub struct TextField {
     cursor: usize,
     marked: Option<Range<usize>>,
     invalid: bool,
+    masked: bool,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -60,9 +62,44 @@ impl TextField {
             cursor: 0,
             marked: None,
             invalid: false,
+            masked: false,
             theme,
             focus: cx.focus_handle().tab_stop(true),
         }
+    }
+
+    /// Show bullets instead of the text, and keep the text out of the accessibility tree.
+    ///
+    /// A masked field holds a secret the user is typing: its buffer is overwritten
+    /// when cleared or dropped. Use it for passwords and keyboard-interactive
+    /// answers that the server asked not to echo.
+    #[must_use]
+    pub fn with_masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
+        self
+    }
+
+    /// Change whether the field shows bullets instead of the text.
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.masked = masked;
+            cx.notify();
+        }
+    }
+
+    /// Whether the field shows bullets instead of the text.
+    #[must_use]
+    pub const fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    /// Empty the field, overwriting the old text in memory, and emit [`TextFieldEvent::Changed`].
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.text.zeroize();
+        self.cursor = 0;
+        self.marked = None;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
     }
 
     /// The current text, including any uncommitted composition.
@@ -203,6 +240,10 @@ impl TextField {
     }
 }
 
+fn bullets(text: &str) -> String {
+    text.chars().map(|_| '\u{2022}').collect()
+}
+
 fn single_line(text: &str) -> String {
     text.chars()
         .map(|character| {
@@ -213,6 +254,14 @@ fn single_line(text: &str) -> String {
             }
         })
         .collect()
+}
+
+impl Drop for TextField {
+    fn drop(&mut self) {
+        if self.masked {
+            self.text.zeroize();
+        }
+    }
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -345,6 +394,11 @@ impl Render for TextField {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let (before, after) = self.text.split_at(self.cursor);
+        let (before, after) = if self.masked {
+            (bullets(before), bullets(after))
+        } else {
+            (before.to_owned(), after.to_owned())
+        };
         let empty = self.text.is_empty();
         let caret = div()
             .flex_none()
@@ -355,7 +409,9 @@ impl Render for TextField {
             .id(self.id.clone())
             .role(Role::TextInput)
             .aria_label(self.label.clone())
-            .aria_value(SharedString::from(self.text.clone()))
+            .when(!self.masked, |field| {
+                field.aria_value(SharedString::from(self.text.clone()))
+            })
             .track_focus(&self.focus)
             .key_context("TextField")
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key_down(event, cx)))
@@ -386,9 +442,9 @@ impl Render for TextField {
                 .absolute()
                 .size_full(),
             )
-            .child(before.to_owned())
+            .child(before)
             .child(caret)
-            .child(after.to_owned())
+            .child(after)
             .when(empty, |field| {
                 field.child(
                     div()

@@ -43,6 +43,8 @@ pub enum ModalEvent {
     Dismissed,
     /// The alert's explicitly focused and enabled confirm action was activated.
     Confirmed,
+    /// The owner closed a form modal with [`Modal::close`] after its work finished.
+    Closed,
 }
 
 /// Accessibility state projected onto the modal and its inert page wrapper.
@@ -73,7 +75,7 @@ enum ChangeState {
     Underway,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum ButtonAction {
     Dismiss,
     Confirm,
@@ -115,6 +117,15 @@ pub struct Modal {
     dirty: bool,
     change: ChangeState,
     discard_pending: bool,
+    flags: ModalFlags,
+}
+
+/// Behaviour switches the owner sets with the `with_` builders and setters.
+#[derive(Clone, Copy, Default)]
+struct ModalFlags {
+    confirm_keeps_open: bool,
+    confirm_blocked: bool,
+    danger: bool,
 }
 
 struct ModalDefinition {
@@ -176,6 +187,34 @@ impl Modal {
         )
     }
 
+    /// Create a form dialog: it opens on its first field and has a dismiss and a confirm action.
+    ///
+    /// Unlike an alert it has no typed confirmation and Enter in a field is the
+    /// field's business (usually submit). Pair it with
+    /// [`Modal::with_confirm_keeps_open`] when the work can be refused.
+    pub fn form(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        dismiss_label: impl Into<SharedString>,
+        confirm_label: impl Into<SharedString>,
+        body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::construct(
+            id.into(),
+            ModalDefinition {
+                kind: ModalKind::Dialog,
+                title: title.into(),
+                dismiss_label: dismiss_label.into(),
+                confirm_label: Some(confirm_label.into()),
+            },
+            body,
+            theme,
+            cx,
+        )
+    }
+
     fn construct(
         id: ElementId,
         definition: ModalDefinition,
@@ -217,6 +256,7 @@ impl Modal {
             dirty: false,
             change: ChangeState::Idle,
             discard_pending: false,
+            flags: ModalFlags::default(),
         }
     }
 
@@ -231,6 +271,26 @@ impl Modal {
     #[must_use]
     pub fn with_description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Keep the modal open when its confirm action is activated.
+    ///
+    /// [`ModalEvent::Confirmed`] is emitted as before, but the owner decides when
+    /// to end the modal, with [`Modal::close`] on success. A refusal therefore
+    /// stays in the modal, as `docs/06` §6 requires.
+    #[must_use]
+    pub fn with_confirm_keeps_open(mut self) -> Self {
+        self.flags.confirm_keeps_open = true;
+        self
+    }
+
+    /// Mark the modal as dangerous: the title and the panel border use the danger colour.
+    ///
+    /// Colour is never the only signal; the title and body must say why.
+    #[must_use]
+    pub fn with_danger(mut self) -> Self {
+        self.flags.danger = true;
         self
     }
 
@@ -305,6 +365,34 @@ impl Modal {
         self.finish_close(ModalEvent::Dismissed, window, cx);
     }
 
+    /// Close the modal from the owner, for example when the work behind a form succeeded.
+    ///
+    /// Emits [`ModalEvent::Closed`]. It ends the modal even while busy.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.finish_close(ModalEvent::Closed, window, cx);
+        }
+    }
+
+    /// Activate the confirm action as the confirm button would, if it is enabled.
+    pub fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open && self.confirm_enabled() {
+            if self.flags.confirm_keeps_open {
+                cx.emit(ModalEvent::Confirmed);
+            } else {
+                self.finish_close(ModalEvent::Confirmed, window, cx);
+            }
+        }
+    }
+
+    /// Disable the confirm action for a reason the body explains, such as a wait.
+    pub fn set_confirm_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
+        if self.flags.confirm_blocked != blocked {
+            self.flags.confirm_blocked = blocked;
+            cx.notify();
+        }
+    }
+
     /// Report whether the body contains unsaved typed input.
     pub fn set_dirty(&mut self, dirty: bool, cx: &mut Context<Self>) {
         if self.dirty != dirty {
@@ -358,6 +446,7 @@ impl Modal {
     pub fn confirm_enabled(&self) -> bool {
         self.confirm_label.is_some()
             && !self.is_busy()
+            && !self.flags.confirm_blocked
             && self
                 .required_confirmation
                 .as_ref()
@@ -451,7 +540,7 @@ impl Modal {
         if !self.is_busy() {
             chain.push(self.dismiss_focus.clone());
         }
-        if self.kind == ModalKind::Alert && self.confirm_enabled() {
+        if self.confirm_enabled() {
             chain.push(self.confirm_focus.clone());
         }
         chain
@@ -509,12 +598,6 @@ impl Modal {
                 }
             }
             _ => {}
-        }
-    }
-
-    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == ModalKind::Alert && self.confirm_enabled() {
-            self.finish_close(ModalEvent::Confirmed, window, cx);
         }
     }
 
@@ -601,7 +684,10 @@ impl Modal {
         .clone();
         handle.clone().tab_stop(activatable);
 
-        let border = if matches!(action, ButtonAction::Confirm | ButtonAction::Discard) {
+        let border = if action == ButtonAction::Discard
+            || (action == ButtonAction::Confirm
+                && (self.kind == ModalKind::Alert || self.flags.danger))
+        {
             colors.danger
         } else {
             colors.border.control
@@ -673,7 +759,7 @@ impl Modal {
                     !self.is_busy(),
                 ),
             ]
-        } else if self.kind == ModalKind::Alert {
+        } else if self.confirm_label.is_some() {
             vec![
                 self.action_button(
                     ButtonAction::Dismiss,
@@ -741,9 +827,17 @@ impl Render for Modal {
             .text_color(gpui_color(colors.fg.text))
             .text_size(px(f32::from(self.theme.typography.body)))
             .shadow(vec![gpui_shadow(self.theme.elevation.modal)])
+            .when(self.flags.danger, |panel| {
+                panel
+                    .border(px(f32::from(self.theme.focus.width)))
+                    .border_color(gpui_color(colors.danger))
+            })
             .child(
                 div()
                     .flex_none()
+                    .when(self.flags.danger, |title| {
+                        title.text_color(gpui_color(colors.danger))
+                    })
                     .p(px(f32::from(spacing.space_4)))
                     .font_weight(gpui::FontWeight(f32::from(
                         self.theme.typography.title_weight,
