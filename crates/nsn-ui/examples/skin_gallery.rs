@@ -14,10 +14,14 @@
 //! `context-menu` (the global Edit menu over the terminal, with a disabled item,
 //! shortcuts, a check item and an open submenu), `terminal-menu` (the terminal's
 //! own right-click menu with a selection), `terminal-menu-link` (the same
-//! over a link), `palette` (the command palette with an empty query) and
+//! over a link), `palette` (the command palette with an empty query),
 //! `palette-query` (the same after typing `ne`), `snippets` (the Snippets popover
 //! over a few snippets, one with a folder and one limited to the active tab's
-//! host) and `snippet-form` (its Edit dialog).
+//! host), `snippet-form` (its Edit dialog), `tab-menu` (the tab context menu),
+//! `split` (three panes with their headers), `pane-menu` (a pane header's
+//! menu), `drop` (a tab dragged over the right half of the terminal area, with
+//! its drop zone) and `tab-drop` (a tab dragged over the strip, with its drop
+//! line).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -26,7 +30,10 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use gpui::{AnyWindowHandle, App, AppContext, Bounds, Keystroke, WindowBounds, px, size};
+use gpui::{
+    AnyWindowHandle, App, AppContext, Bounds, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PlatformInput, WindowBounds, px, size,
+};
 use nsn_backend::{
     DeviceKeyAvailability, HostKeyPrompt, HostKeyPromptKind, SecretPrompt, SecretPromptKind,
     SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft, VaultFailure, VaultState,
@@ -112,6 +119,11 @@ enum Scene {
     PaletteQuery,
     Snippets,
     SnippetForm,
+    TabMenu,
+    Split,
+    PaneMenu,
+    Drop,
+    TabDrop,
 }
 
 struct Options {
@@ -153,6 +165,11 @@ fn options() -> Options {
             "palette-query" => scene = Scene::PaletteQuery,
             "snippets" => scene = Scene::Snippets,
             "snippet-form" => scene = Scene::SnippetForm,
+            "tab-menu" => scene = Scene::TabMenu,
+            "split" => scene = Scene::Split,
+            "pane-menu" => scene = Scene::PaneMenu,
+            "drop" => scene = Scene::Drop,
+            "tab-drop" => scene = Scene::TabDrop,
             "--light" => light = true,
             "--empty" => empty = true,
             "--size" => {
@@ -524,7 +541,101 @@ fn act(
             }
         }
         Scene::Snippets | Scene::SnippetForm => shell.perform(ChromeAction::Snippets, window, cx),
-        Scene::None | Scene::HostKeyChanged | Scene::HostKeyNew | Scene::Password => {}
+        Scene::TabMenu => open_tab_menu(shell, window, cx),
+        Scene::Split => split_panes(shell, window, cx),
+        Scene::PaneMenu => {
+            split_panes(shell, window, cx);
+            open_pane_menu(shell, window, cx);
+        }
+        Scene::None
+        | Scene::Drop
+        | Scene::TabDrop
+        | Scene::HostKeyChanged
+        | Scene::HostKeyNew
+        | Scene::Password => {}
+    }
+}
+
+/// Right-click the second tab, as the pointer does: it is selected and its menu opens.
+fn open_tab_menu(
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    let second = shell.tab_strip().read(cx).tabs().get(1).map(|tab| tab.id);
+    let viewport = window.viewport_size();
+    let at = gpui::point(viewport.width * 0.5, px(44.));
+    if let Some(id) = second {
+        shell
+            .tab_strip()
+            .update(cx, |strip, cx| strip.open_menu(id, at, cx));
+    }
+}
+
+/// Three panes: the first tab split side by side, then with one across the bottom.
+fn split_panes(
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    shell.perform(ChromeAction::SplitHorizontal, window, cx);
+    shell.perform(ChromeAction::SplitTwoPlusOne, window, cx);
+}
+
+/// Open the menu of the first pane of the split.
+fn open_pane_menu(
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    let viewport = window.viewport_size();
+    let at = gpui::point(viewport.width * 0.4, viewport.height * 0.3);
+    if let Some(header) = shell.pane_headers(cx).first() {
+        shell.open_pane_menu(header.pane, at, window, cx);
+    }
+}
+
+/// Press on the third tab and drag, leaving the button down: over the right
+/// half of the terminal area (`over_area`), or over the first tab.
+fn drag_tab(skin: Skin, over_area: bool, window: &mut gpui::Window, cx: &mut App) {
+    let viewport = window.viewport_size();
+    let (third, first) = tab_points(skin);
+    let from = gpui::point(px(third.0), px(third.1));
+    let to = if over_area {
+        gpui::point(viewport.width * 0.75, viewport.height * 0.5)
+    } else {
+        gpui::point(px(first.0), px(first.1))
+    };
+    for event in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: from + gpui::point(px(6.), px(6.)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::none(),
+        }),
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::none(),
+        }),
+    ] {
+        window.dispatch_event(event, cx);
+    }
+}
+
+/// Where the third and the first tab are in a 1200 x 760 window, as the skin
+/// lays the strip out, for the scenes that drag a tab.
+const fn tab_points(skin: Skin) -> ((f32, f32), (f32, f32)) {
+    match skin {
+        Skin::MacOs => ((763., 31.), (558., 31.)),
+        Skin::Windows11 => ((440., 23.), (153., 23.)),
+        Skin::Gnome => ((808., 68.), (363., 68.)),
     }
 }
 
@@ -618,6 +729,8 @@ fn right_click_terminal(
     });
 }
 
+// One window set-up and the scenes that need a second step after it opens.
+#[allow(clippy::too_many_lines)]
 fn main() {
     let Options {
         skin,
@@ -684,6 +797,15 @@ fn main() {
                     .timer(Duration::from_millis(600))
                     .await;
                 let _ = window.update(cx, |shell, window, cx| act(scene, skin, shell, window, cx));
+                if matches!(scene, Scene::Drop | Scene::TabDrop) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let any: AnyWindowHandle = window.into();
+                    let _ = any.update(cx, |_root, window, cx| {
+                        drag_tab(skin, scene == Scene::Drop, window, cx);
+                    });
+                }
                 if scene == Scene::SnippetForm {
                     // Choose Edit on the first row, as the keyboard does.
                     cx.background_executor()

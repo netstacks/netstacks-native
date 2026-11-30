@@ -29,6 +29,9 @@ use crate::widgets::{
 
 type SelectionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// What a right-click on a menu item runs, with where the pointer was.
+type SecondaryCallback = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+
 /// Keyboard behaviour for a popover.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PopoverKind {
@@ -54,6 +57,7 @@ pub struct PopoverItem {
     enabled: bool,
     focus: FocusHandle,
     on_select: SelectionCallback,
+    on_secondary: Option<SecondaryCallback>,
 }
 
 /// A secondary action of one item: a small button in the row and, while the
@@ -82,7 +86,20 @@ impl PopoverItem {
             enabled: true,
             focus: cx.focus_handle().tab_stop(true),
             on_select: Rc::new(on_select),
+            on_secondary: None,
         }
+    }
+
+    /// Run `on_secondary` with the pointer's position when the item is
+    /// right-clicked, after closing the popover: a context menu for the thing
+    /// the item stands for.
+    #[must_use]
+    pub fn with_secondary_click(
+        mut self,
+        on_secondary: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_secondary = Some(Rc::new(on_secondary));
+        self
     }
 
     /// Add a top-level menu group heading before the first item in that group.
@@ -726,6 +743,10 @@ impl Popover {
             .id((self.id.clone(), index.to_string()))
             .role(role)
             .aria_label(item.label.clone())
+            .debug_selector({
+                let label = item.label.clone();
+                move || format!("popover-item:{label}")
+            })
             .track_focus(&handle)
             .w_full()
             .flex_none()
@@ -773,6 +794,15 @@ impl Popover {
             });
         if let Some(accelerator) = &item.accelerator {
             row = row.aria_keyshortcuts(accelerator.clone());
+        }
+
+        if let Some(secondary) = item.on_secondary.clone() {
+            let this = self.this.clone();
+            row = row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
+                let _ = this.update(cx, |popover, cx| popover.close_without_focus(window, cx));
+                secondary(event.position, window, cx);
+            });
         }
 
         let mut wrapper = div().flex().flex_col().w_full().flex_none();

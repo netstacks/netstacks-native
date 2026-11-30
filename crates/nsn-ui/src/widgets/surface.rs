@@ -23,6 +23,9 @@ pub enum Surface {
     Terminal(Hsla),
     /// The hairline frame around one pane of a split tab.
     PaneFrame,
+    /// The thin header over a pane of a split tab: its title, on `bg.panel_tint`
+    /// with a hairline under it.
+    PaneHeader,
     /// The Windows content card: `bg.content`, a hairline border and a rounded
     /// top-left corner where it meets the title bar and the navigation list.
     ContentCard,
@@ -70,7 +73,7 @@ pub fn surface(surface: Surface, theme: Theme) -> Div {
         Surface::Chrome => base
             .bg(gpui_color(colors.bg.chrome))
             .text_color(gpui_color(colors.fg.on_chrome)),
-        Surface::HeaderBar => base
+        Surface::HeaderBar | Surface::PaneHeader => base
             .bg(gpui_color(colors.bg.panel_tint))
             .border_b_1()
             .border_color(gpui_color(colors.border.normal)),
@@ -160,4 +163,39 @@ pub fn title_block(
         .min_w_0()
         .child(text(TextRole::Title, theme, title))
         .children(subtitle.map(|subtitle| text(TextRole::Subtitle, theme, subtitle)))
+}
+
+/// The content of a pane header: the state icon and the title, in `fg.text`
+/// and medium weight on the focused pane and muted on the others. The caller
+/// adds the id, the handlers and the accessible names.
+#[must_use]
+pub fn pane_header(
+    theme: Theme,
+    focused: bool,
+    state: super::IconName,
+    state_color: crate::tokens::Color,
+    title: SharedString,
+) -> Div {
+    let colors = theme.colors;
+    surface(Surface::PaneHeader, theme)
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .gap(px(f32::from(theme.spacing.space_2)))
+        .h(px(f32::from(theme.spacing.space_5)))
+        .px(px(f32::from(theme.spacing.space_2)))
+        .text_size(px(f32::from(theme.typography.caption)))
+        .text_color(gpui_color(if focused {
+            colors.fg.text
+        } else {
+            colors.fg.muted
+        }))
+        .when(focused, |header| header.font_weight(FontWeight::MEDIUM))
+        .child(super::Icon::new(
+            state,
+            super::icon::icon_size(theme.typography.caption),
+            gpui_color(state_color),
+        ))
+        .child(div().flex_1().min_w_0().truncate().child(title))
 }

@@ -1,15 +1,16 @@
 //! Data-driven tab list with state glyphs, closing, and overflow.
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels,
-    Render, Role, SharedString, Window, canvas, div, prelude::*, px, size,
+    AnyElement, App, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, Render, Role, SharedString, Window, canvas, div,
+    prelude::*, px, size,
 };
 
 use crate::tokens::{Color, Skin, Theme};
 use crate::widgets::icon::icon_size;
 use crate::widgets::{
-    Button, ButtonVariant, Icon, IconName, Popover, PopoverItem, PopoverKind, Tooltip, gpui_color,
-    gpui_focus_ring,
+    Button, ButtonVariant, DragPreview, Icon, IconName, Popover, PopoverItem, PopoverKind, Tooltip,
+    drop_line, gpui_color, gpui_focus_ring,
 };
 
 /// How many tabs show before the strip has measured its width.
@@ -104,6 +105,40 @@ pub enum TabStripEvent {
     Closed(u64),
     /// The final tab was removed; the shell closes its window.
     LastTabClosed,
+    /// A tab moved to position `index` of the strip (a drag, or the shell).
+    Moved {
+        /// The tab.
+        id: u64,
+        /// Where it is now.
+        index: usize,
+    },
+    /// A tab was right-clicked, and is now the selected one. The shell opens
+    /// the tab menu at `position`.
+    ContextMenu {
+        /// The tab.
+        id: u64,
+        /// Where the pointer was.
+        position: Point<Pixels>,
+    },
+}
+
+/// What a tab carries while it is dragged: the shell reads it to split by a
+/// drop on the terminal area, and the strip to reorder.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TabDrag {
+    /// The dragged tab.
+    pub id: u64,
+    /// Its title, for the preview that follows the pointer.
+    pub title: SharedString,
+}
+
+/// Where a dragged tab would land in the strip: before or after tab `target`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TabDrop {
+    /// The tab the pointer is over.
+    target: u64,
+    /// Whether the tab lands after it (the pointer is on its right half).
+    after: bool,
 }
 
 /// Accessibility projection for one tab.
@@ -121,6 +156,9 @@ pub struct TabAccessibility {
     pub state_icon: IconName,
     /// Accessible name of the tab's close button.
     pub close_label: SharedString,
+    /// What assistive technology reads for the tab's drag handle: the tab
+    /// can be dragged to reorder it or to split the terminal area.
+    pub drag_label: SharedString,
     /// Whether the close button shows: on the active tab and the tab under the pointer.
     pub close_shown: bool,
 }
@@ -144,6 +182,8 @@ pub struct TabStrip {
     active: Option<u64>,
     /// The tab under the pointer, which shows its close button.
     hovered: Option<u64>,
+    /// Where the tab being dragged would land, while one is over the strip.
+    drop: Option<TabDrop>,
     focus: FocusHandle,
     overflow: Entity<Popover>,
     capacity: usize,
@@ -170,6 +210,7 @@ impl TabStrip {
             tabs: Vec::new(),
             active: None,
             hovered: None,
+            drop: None,
             focus: cx.focus_handle().tab_stop(true),
             overflow,
             capacity: UNMEASURED_CAPACITY,
@@ -180,6 +221,12 @@ impl TabStrip {
     #[must_use]
     pub fn tabs(&self) -> &[TabData] {
         &self.tabs
+    }
+
+    /// The menu of the tabs that did not fit in the strip.
+    #[must_use]
+    pub fn overflow_menu(&self) -> Entity<Popover> {
+        self.overflow.clone()
     }
 
     /// How many tabs did not fit in the strip at the last render and are in
@@ -276,6 +323,95 @@ impl TabStrip {
         cx.notify();
     }
 
+    /// Put a tab at `index` (the end when it is past it) without selecting it,
+    /// for a tab that came out of a split.
+    pub fn insert(&mut self, tab: TabData, index: usize, cx: &mut Context<Self>) {
+        let index = index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.rebuild_overflow(cx);
+        cx.notify();
+    }
+
+    /// Move tab `id` so it is at position `index` of the strip, and emit
+    /// [`TabStripEvent::Moved`] when that changes anything.
+    pub fn move_to(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let to = index.min(self.tabs.len() - 1);
+        if from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.rebuild_overflow(cx);
+        cx.emit(TabStripEvent::Moved { id, index: to });
+        cx.notify();
+    }
+
+    /// Whether a drop indicator shows between tabs now.
+    #[must_use]
+    pub const fn drop_indicator_shown(&self) -> bool {
+        self.drop.is_some()
+    }
+
+    /// Select tab `id`, as a right-click does, and ask the shell to open its
+    /// menu at `position`.
+    pub fn open_menu(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.tabs.iter().any(|tab| tab.id == id) {
+            return;
+        }
+        self.select(id, cx);
+        cx.emit(TabStripEvent::ContextMenu { id, position });
+    }
+
+    /// The pointer moved with tab `dragged` over tab `target`'s `bounds`: show
+    /// where the drop would land, or nothing when the pointer left the tab or
+    /// the drop would not move it.
+    fn note_drag_over(
+        &mut self,
+        target: u64,
+        event: &DragMoveEvent<TabDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        let dragged = event.drag(cx).id;
+        let over = event.bounds.contains(&event.event.position) && dragged != target;
+        let now = over.then(|| TabDrop {
+            target,
+            after: event.event.position.x > event.bounds.center().x,
+        });
+        if now.is_some() {
+            if now != self.drop {
+                self.drop = now;
+                cx.notify();
+            }
+        } else if self.drop.is_some_and(|drop| drop.target == target) {
+            self.drop = None;
+            cx.notify();
+        }
+    }
+
+    /// Tab `dragged` was dropped on tab `target`: it takes the place the
+    /// indicator showed.
+    fn drop_on(&mut self, target: u64, dragged: u64, cx: &mut Context<Self>) {
+        let after = self
+            .drop
+            .take()
+            .is_some_and(|drop| drop.target == target && drop.after);
+        let (Some(from), Some(over)) = (
+            self.tabs.iter().position(|tab| tab.id == dragged),
+            self.tabs.iter().position(|tab| tab.id == target),
+        ) else {
+            return;
+        };
+        let mut to = over + usize::from(after);
+        if from < to {
+            to -= 1;
+        }
+        self.move_to(dragged, to, cx);
+        cx.notify();
+    }
+
     /// Select the next tab, wrapping at the end.
     pub fn next(&mut self, cx: &mut Context<Self>) {
         self.step(1, cx);
@@ -346,6 +482,10 @@ impl TabStrip {
                     selected: self.active == Some(tab.id),
                     state_icon: tab.state.icon(),
                     close_label: SharedString::from(format!("Close {}", tab.title)),
+                    drag_label: SharedString::from(format!(
+                        "Drag {} to reorder or split",
+                        tab.title
+                    )),
                     close_shown: self.shows_close(tab.id),
                 })
                 .collect(),
@@ -445,10 +585,17 @@ impl TabStrip {
             .with_anchor_text(format!("+{count}"))
             .with_anchor_variant(ButtonVariant::Quiet)
             .with_items(hidden.into_iter().map(|tab| {
+                let id = tab.id;
                 PopoverItem::new(tab.title.clone(), popover_cx, {
                     let this = this.clone();
                     move |_window, cx| {
-                        let _ = this.update(cx, |tabs, cx| tabs.select(tab.id, cx));
+                        let _ = this.update(cx, |tabs, cx| tabs.select(id, cx));
+                    }
+                })
+                .with_secondary_click({
+                    let this = this.clone();
+                    move |position, _window, cx| {
+                        let _ = this.update(cx, |tabs, cx| tabs.open_menu(id, position, cx));
                     }
                 })
             }))
@@ -480,6 +627,7 @@ impl TabStrip {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn tab_element(&self, tab: &TabData, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let colors = theme.colors;
@@ -505,6 +653,12 @@ impl TabStrip {
             Skin::MacOs => theme.radius.capsule,
             Skin::Windows11 | Skin::Gnome => theme.radius.control,
         };
+        let drag = TabDrag {
+            id,
+            title: tab.title.clone(),
+        };
+        let drag_title = tab.title.clone();
+        let drop = self.drop.filter(|drop| drop.target == id);
         let close_side = px(f32::from(height.saturating_sub(8).max(16)));
         let glyph = icon_size(theme.typography.caption);
         div()
@@ -512,6 +666,7 @@ impl TabStrip {
             .debug_selector(move || format!("terminal-tab-{id}"))
             .role(Role::Tab)
             .aria_label(format!("{}, {}", tab.title, tab.state.label()))
+            .aria_description("Drag to reorder, or onto the terminal area to split")
             .aria_selected(selected)
             .when(selected, StatefulInteractiveElement::aria_active_descendant)
             .tooltip(move |_window, cx| Tooltip::view(tooltip.clone(), theme, cx))
@@ -544,10 +699,29 @@ impl TabStrip {
                 })
                 .active(move |style| style.bg(gpui_color(colors.bg.active)))
             })
+            .relative()
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                 this.note_hover(id, *hovered, cx);
             }))
+            .on_drag(drag, move |_drag, _offset, _window, cx| {
+                cx.new(|_| DragPreview::new(drag_title.clone(), theme))
+            })
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<TabDrag>, _window, cx| {
+                    this.note_drag_over(id, event, cx);
+                }),
+            )
+            .on_drop(cx.listener(move |this, dragged: &TabDrag, _window, cx| {
+                this.drop_on(id, dragged.id, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(id, event.position, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, _event, window, cx| {
                 window.focus(&focus, cx);
                 this.select(id, cx);
@@ -576,6 +750,15 @@ impl TabStrip {
             )
             .child(div().flex_1().min_w_0().truncate().child(title))
             .child(self.close_slot(id, close_label, close_side, cx))
+            .children(drop.map(|drop| {
+                let line =
+                    drop_line(theme, true).debug_selector(|| "tab-drop-indicator".to_owned());
+                if drop.after {
+                    line.right(px(-3.))
+                } else {
+                    line.left(px(-3.))
+                }
+            }))
             .into_any_element()
     }
 
@@ -704,7 +887,7 @@ impl Render for TabStrip {
             .min_w_0()
             .when(self.skin == Skin::MacOs, gpui::Styled::justify_center)
             .rounded(px(f32::from(theme.radius.control)))
-            .focus(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
             .text_size(px(f32::from(theme.typography.body)))
             .child(measure)
             .child(list)

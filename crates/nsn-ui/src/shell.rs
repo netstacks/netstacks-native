@@ -36,7 +36,7 @@ use crate::dialogs::{
 use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
 use crate::palette;
-use crate::panes::{Direction, PaneLayout};
+use crate::panes::{Direction, Edge, PaneLayout};
 use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::settings_source::SettingsSource;
 use crate::skin::actions;
@@ -61,10 +61,12 @@ use crate::widgets::{
 };
 use nsn_core::HostKeyRecord;
 
+mod arrange;
 mod details;
 mod groups;
 mod snippets;
 
+pub use arrange::PaneHeaderAccessibility;
 pub use groups::{MovedTab, WindowSeed, WindowSpawner};
 
 /// Events emitted by the application shell.
@@ -204,6 +206,29 @@ struct ClosedTab {
     panes: Vec<(ConnectTarget, String, Option<Shell>)>,
 }
 
+/// What a drag over a pane of the selected tab would do if it were dropped now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PaneDrop {
+    /// A dragged tab joins the split on `edge` of the pane in `slot`.
+    Split {
+        /// The pane the pointer is over.
+        slot: usize,
+        /// The side of it the new pane takes.
+        edge: Edge,
+    },
+    /// A dragged pane takes the place of the pane in `slot`, and that one its place.
+    Swap {
+        /// The pane the pointer is over.
+        slot: usize,
+    },
+}
+
+/// What a pane header carries while it is dragged to reorder the panes.
+#[derive(Clone, Debug)]
+struct PaneDrag {
+    pane: u64,
+}
+
 /// The most recently closed tabs of every window, newest first.
 #[derive(Default)]
 struct ClosedTabs(VecDeque<ClosedTab>);
@@ -239,6 +264,30 @@ const TERMINAL_MENU: [&[ChromeAction]; 3] = [
         ChromeAction::ScrollToBottom,
     ],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
+];
+
+/// The tab context menu, in sections (`docs/00` §16.5). Choosing the tab's
+/// right-click selects it first, so every item acts on it.
+const TAB_MENU: [&[ChromeAction]; 5] = [
+    &[ChromeAction::DuplicateTab],
+    &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
+    &[ChromeAction::PopOutTab],
+    &[
+        ChromeAction::CloseTab,
+        ChromeAction::CloseOtherTabs,
+        ChromeAction::CloseTabsToRight,
+        ChromeAction::CloseAllTabs,
+    ],
+    &[ChromeAction::ReopenClosedTab],
+];
+
+/// The pane header's context menu (`docs/00` §16.6): Remove from Split, the
+/// Add Tab to Split submenu, Close Pane, then the exits. The Move items come
+/// first, only in the directions that have a pane to swap with.
+const PANE_MENU: [&[ChromeAction]; 3] = [
+    &[ChromeAction::RemoveFromSplit],
+    &[ChromeAction::ClosePane],
+    &[ChromeAction::ExitSplitView, ChromeAction::CloseAllAndExit],
 ];
 
 const INITIAL_SIZE: WindowSize = WindowSize {
@@ -470,6 +519,9 @@ pub struct ShellView {
     /// The link the terminal's context menu was opened over, for Copy Link and
     /// Open Link, until the menu has done its work.
     context_link: Option<Link>,
+    /// What the tab or pane being dragged over the selected tab's panes would
+    /// do if dropped now, with the pane the pointer is over.
+    pane_drop: Option<(u64, PaneDrop)>,
     /// The terminal-area settings every pane follows.
     terminal_settings: TerminalSettings,
     settings_source: Option<Rc<dyn SettingsSource>>,
@@ -596,6 +648,7 @@ impl ShellView {
             menu_state: ActionState::default(),
             context_menu,
             context_target: None,
+            pane_drop: None,
             context_link: None,
             terminal_settings: TerminalSettings::default(),
             settings_source: None,
@@ -933,7 +986,7 @@ impl ShellView {
             ChromeAction::NewTab => {
                 self.new_local_tab(None, window, cx);
             }
-            ChromeAction::CloseTab => {
+            ChromeAction::CloseTab | ChromeAction::CloseAllAndExit => {
                 if let Some(active) = self.tab_strip.read(cx).active_id() {
                     self.tab_strip
                         .update(cx, |strip, cx| strip.close(active, cx));
@@ -966,6 +1019,14 @@ impl ShellView {
                 self.tab_strip.update(cx, TabStrip::go_to_last);
             }
             ChromeAction::NewWindow => self.open_new_window(window, cx),
+            ChromeAction::DuplicateTab => self.duplicate_tab(window, cx),
+            ChromeAction::CloseOtherTabs => self.close_other_tabs(cx),
+            ChromeAction::MovePaneUp => self.move_pane(Direction::Up, window, cx),
+            ChromeAction::MovePaneDown => self.move_pane(Direction::Down, window, cx),
+            ChromeAction::MovePaneLeft => self.move_pane(Direction::Left, window, cx),
+            ChromeAction::MovePaneRight => self.move_pane(Direction::Right, window, cx),
+            ChromeAction::RemoveFromSplit => self.remove_from_split(window, cx),
+            ChromeAction::ExitSplitView => self.exit_split_view(window, cx),
             ChromeAction::CloseAllTabs => self.close_tabs(false, cx),
             ChromeAction::CloseTabsToRight => self.close_tabs(true, cx),
             ChromeAction::ReopenClosedTab => self.reopen_closed_tab(window, cx),
@@ -1372,11 +1433,22 @@ impl ShellView {
             ChromeAction::SplitVertical => self.can_split(PaneLayout::Vertical, cx),
             ChromeAction::SplitTwoPlusOne => self.can_split(PaneLayout::TwoPlusOne, cx),
             ChromeAction::SplitOnePlusTwo => self.can_split(PaneLayout::OnePlusTwo, cx),
-            ChromeAction::ClosePane => panes > 1,
-            ChromeAction::FocusPaneLeft => self.neighbor_slot(Direction::Left, cx).is_some(),
-            ChromeAction::FocusPaneRight => self.neighbor_slot(Direction::Right, cx).is_some(),
-            ChromeAction::FocusPaneUp => self.neighbor_slot(Direction::Up, cx).is_some(),
-            ChromeAction::FocusPaneDown => self.neighbor_slot(Direction::Down, cx).is_some(),
+            ChromeAction::ClosePane
+            | ChromeAction::RemoveFromSplit
+            | ChromeAction::ExitSplitView
+            | ChromeAction::CloseAllAndExit => panes > 1,
+            ChromeAction::FocusPaneLeft | ChromeAction::MovePaneLeft => {
+                self.neighbor_slot(Direction::Left, cx).is_some()
+            }
+            ChromeAction::FocusPaneRight | ChromeAction::MovePaneRight => {
+                self.neighbor_slot(Direction::Right, cx).is_some()
+            }
+            ChromeAction::FocusPaneUp | ChromeAction::MovePaneUp => {
+                self.neighbor_slot(Direction::Up, cx).is_some()
+            }
+            ChromeAction::FocusPaneDown | ChromeAction::MovePaneDown => {
+                self.neighbor_slot(Direction::Down, cx).is_some()
+            }
             ChromeAction::PopOutTab => self.can_pop_out(cx),
             ChromeAction::Copy => self
                 .active_terminal(cx)
@@ -1431,11 +1503,14 @@ impl ShellView {
                     .is_some_and(|info| info.state.unlocked);
                 unlocked == (action == ChromeAction::LockVault)
             }
-            ChromeAction::NextTab | ChromeAction::PreviousTab => tabs > 1,
-            ChromeAction::GoToTab(number) => usize::from(number) <= tabs,
-            ChromeAction::CloseTab | ChromeAction::CloseAllTabs | ChromeAction::GoToLastTab => {
-                tabs > 0
+            ChromeAction::NextTab | ChromeAction::PreviousTab | ChromeAction::CloseOtherTabs => {
+                tabs > 1
             }
+            ChromeAction::GoToTab(number) => usize::from(number) <= tabs,
+            ChromeAction::CloseTab
+            | ChromeAction::CloseAllTabs
+            | ChromeAction::DuplicateTab
+            | ChromeAction::GoToLastTab => tabs > 0,
             ChromeAction::CloseTabsToRight => active_index.is_some_and(|index| index + 1 < tabs),
             ChromeAction::ReopenClosedTab => cx
                 .try_global::<ClosedTabs>()
@@ -1641,8 +1716,9 @@ impl ShellView {
         }
     }
 
-    /// Keep a tab that is closing, newest first, for Reopen Closed Tab.
-    fn remember_closed(&self, group: &TabGroup, cx: &mut App) {
+    /// What it takes to open `group` again: each pane's target, name and
+    /// program, and the layout.
+    fn recipe_of(&self, group: &TabGroup) -> Option<ClosedTab> {
         let panes = group
             .panes
             .iter()
@@ -1655,34 +1731,45 @@ impl ShellView {
                 )
             })
             .collect::<Vec<_>>();
-        if panes.is_empty() {
-            return;
-        }
-        let closed = &mut cx.default_global::<ClosedTabs>().0;
-        closed.push_front(ClosedTab {
+        (!panes.is_empty()).then_some(ClosedTab {
             layout: group.layout,
             focused: group.focused,
             panes,
-        });
-        closed.truncate(CLOSED_TAB_LIMIT);
+        })
     }
 
-    /// Open the most recently closed tab again, with its panes in their layout,
-    /// each on a fresh session to the same target.
+    /// Keep a tab that is closing, newest first, for Reopen Closed Tab.
+    fn remember_closed(&self, group: &TabGroup, cx: &mut App) {
+        if let Some(recipe) = self.recipe_of(group) {
+            let closed = &mut cx.default_global::<ClosedTabs>().0;
+            closed.push_front(recipe);
+            closed.truncate(CLOSED_TAB_LIMIT);
+        }
+    }
+
+    /// Open the most recently closed tab again.
     fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(closed) = cx.default_global::<ClosedTabs>().0.pop_front() else {
-            return;
-        };
+        if let Some(recipe) = cx.default_global::<ClosedTabs>().0.pop_front() {
+            self.open_recipe(recipe, window, cx);
+        }
+    }
+
+    /// Open a tab from its recipe, with its panes in their layout, each on a
+    /// fresh session to the same target, and select it. Returns the tab's id.
+    fn open_recipe(
+        &mut self,
+        recipe: ClosedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
         let mut created = Vec::new();
-        for (target, title, program) in closed.panes {
+        for (target, title, program) in recipe.panes {
             created.push(self.create_pane(target, title, program, window, cx));
         }
         let ids = created.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        let Some(group_id) = ids.first().copied() else {
-            return;
-        };
-        let focused = closed.focused.min(ids.len() - 1);
-        self.add_group(group_id, closed.layout, ids, focused, cx);
+        let group_id = ids.first().copied()?;
+        let focused = recipe.focused.min(ids.len() - 1);
+        self.add_group(group_id, recipe.layout, ids, focused, cx);
         for (id, model) in created {
             self.start_session(id, model, window, cx);
         }
@@ -1690,6 +1777,7 @@ impl ShellView {
         self.refresh_actions(window, cx);
         cx.emit(ShellEvent::LayoutChanged);
         cx.notify();
+        Some(group_id)
     }
 
     // ----- prompts and modals -------------------------------------------------
@@ -2714,6 +2802,10 @@ impl ShellView {
                 cx.emit(ShellEvent::LayoutChanged);
                 cx.notify();
             }
+            TabStripEvent::Moved { id, index } => self.on_group_moved(id, index, cx),
+            TabStripEvent::ContextMenu { position, .. } => {
+                self.open_tab_menu(position, window, cx);
+            }
             TabStripEvent::LastTabClosed => {
                 cx.emit(ShellEvent::WindowCloseRequested);
                 window.remove_window();
@@ -3243,7 +3335,7 @@ impl ShellView {
             .into_any_element()
     }
 
-    fn terminal_content(&self, cx: &App) -> AnyElement {
+    fn terminal_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(group) = self
             .tab_strip
             .read(cx)
@@ -3266,13 +3358,15 @@ impl ShellView {
                     .min_w_0()
                     .children(
                         row.iter()
-                            .map(|slot| self.pane_cell(group, *slot, multi))
+                            .map(|slot| self.pane_cell(group, *slot, multi, cx))
                             .collect::<Vec<_>>(),
                     )
                     .into_any_element()
             })
             .collect::<Vec<_>>();
+        let zone = self.drop_indicator(group, cx);
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -3280,13 +3374,20 @@ impl ShellView {
             .min_w_0()
             .size_full()
             .children(rows)
+            .children(zone)
             .into_any_element()
     }
 
     /// One pane: its find bar and terminal, and while the tab is split a frame
     /// around it. The strip under the tab (Reconnect and the rest) belongs to
     /// the focused pane.
-    fn pane_cell(&self, group: &TabGroup, slot: usize, multi: bool) -> AnyElement {
+    fn pane_cell(
+        &self,
+        group: &TabGroup,
+        slot: usize,
+        multi: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(tab) = group
             .panes
             .get(slot)
@@ -3299,7 +3400,12 @@ impl ShellView {
         } else {
             div()
         };
-        cell.id(("pane", tab.id))
+        let pane = tab.id;
+        let header = multi.then(|| self.pane_header(group, slot, tab, cx));
+        let cell = cell
+            .id(("pane", pane))
+            .debug_selector(move || format!("pane-{pane}"));
+        Self::droppable_pane(cell, pane, cx)
             .when(multi, |cell| {
                 cell.role(Role::Group).aria_label(format!(
                     "Pane {} of {}, {}",
@@ -3314,6 +3420,7 @@ impl ShellView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
+            .children(header)
             .child(tab.find.clone())
             .child(
                 div()

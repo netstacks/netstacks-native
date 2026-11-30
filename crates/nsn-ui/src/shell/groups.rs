@@ -8,7 +8,7 @@ use nsn_core::ConnectTarget;
 
 use super::{LocalTab, ShellEvent, ShellView, TabGroup};
 use crate::layout::{SavedBounds, SavedPane, SavedTab, SavedTarget, SavedWindow};
-use crate::panes::{Direction, PaneLayout};
+use crate::panes::{Direction, Edge, PaneLayout};
 use crate::skin::{TabConnectionState, TabData};
 use crate::titles;
 
@@ -89,7 +89,7 @@ impl ShellView {
     // ----- lookups ------------------------------------------------------------
 
     /// The group of the selected tab.
-    fn active_group(&self, cx: &App) -> Option<&TabGroup> {
+    pub(super) fn active_group(&self, cx: &App) -> Option<&TabGroup> {
         let active = self.tab_strip.read(cx).active_id()?;
         self.groups.iter().find(|group| group.id == active)
     }
@@ -246,6 +246,43 @@ impl ShellView {
         sidebar.update(cx, |sidebar, cx| sidebar.set_states(states, cx));
     }
 
+    /// What the strip shows for a tab of `panes`: the focused pane's title and state.
+    fn tab_data_of(&self, id: u64, panes: &[u64], focused: usize) -> Option<TabData> {
+        let tab = panes
+            .get(focused)
+            .and_then(|pane| self.tabs.iter().find(|tab| tab.id == *pane))?;
+        Some(TabData {
+            detail: tab.detail.clone(),
+            ..TabData::new(id, tab.title.clone(), tab.state)
+        })
+    }
+
+    /// A tab id that no tab or pane of this window has.
+    fn fresh_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id = self.next_tab_id.saturating_add(1);
+        id
+    }
+
+    /// Add a one-pane tab for `pane` at `index`, leaving the selection alone.
+    fn insert_group(&mut self, index: usize, id: u64, pane: u64, cx: &mut Context<Self>) {
+        let Some(data) = self.tab_data_of(id, &[pane], 0) else {
+            return;
+        };
+        let index = index.min(self.groups.len());
+        self.groups.insert(
+            index,
+            TabGroup {
+                id,
+                layout: PaneLayout::Single,
+                panes: vec![pane],
+                focused: 0,
+            },
+        );
+        self.tab_strip
+            .update(cx, |strip, cx| strip.insert(data, index, cx));
+    }
+
     /// Add a tab for already-made panes and select it.
     pub(super) fn add_group(
         &mut self,
@@ -255,16 +292,8 @@ impl ShellView {
         focused: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = panes
-            .get(focused)
-            .and_then(|pane| self.tabs.iter().find(|tab| tab.id == *pane))
-        else {
+        let Some(data) = self.tab_data_of(id, &panes, focused) else {
             return;
-        };
-        let data = TabData::new(id, tab.title.clone(), tab.state);
-        let data = TabData {
-            detail: tab.detail.clone(),
-            ..data
         };
         self.groups.push(TabGroup {
             id,
@@ -425,6 +454,239 @@ impl ShellView {
         self.refresh_actions(window, cx);
         cx.emit(ShellEvent::LayoutChanged);
         cx.notify();
+    }
+
+    // ----- arranging tabs and panes ---------------------------------------------
+
+    /// The index in [`Self::groups`] of the selected tab.
+    fn active_index(&self, cx: &App) -> Option<usize> {
+        let active = self.tab_strip.read(cx).active_id()?;
+        self.groups.iter().position(|group| group.id == active)
+    }
+
+    /// Show the arrangement's result: the strip, the keyboard, the menus and
+    /// the saved layout.
+    fn arranged(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_strip(index, cx);
+        self.sync_titles(cx);
+        self.sync_sidebar_states(cx);
+        self.focus_active_terminal_unchecked(window, cx);
+        self.refresh_actions(window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// The strip moved a tab: put its panes in the same place.
+    pub(super) fn on_group_moved(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.groups.iter().position(|group| group.id == id) else {
+            return;
+        };
+        let group = self.groups.remove(from);
+        self.groups.insert(index.min(self.groups.len()), group);
+        cx.emit(ShellEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// Open another tab to the same targets as the selected one, next to it,
+    /// each pane on a fresh session.
+    pub(super) fn duplicate_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.active_index(cx) else {
+            return;
+        };
+        let Some(recipe) = self.recipe_of(&self.groups[index]) else {
+            return;
+        };
+        if let Some(id) = self.open_recipe(recipe, window, cx) {
+            self.tab_strip
+                .update(cx, |strip, cx| strip.move_to(id, index + 1, cx));
+        }
+    }
+
+    /// Close every tab but the selected one.
+    pub(super) fn close_other_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.tab_strip.read(cx).active_id() else {
+            return;
+        };
+        let others = self
+            .tab_strip
+            .read(cx)
+            .tabs()
+            .iter()
+            .map(|tab| tab.id)
+            .filter(|id| *id != active)
+            .collect::<Vec<_>>();
+        for id in others.into_iter().rev() {
+            self.tab_strip.update(cx, |strip, cx| strip.close(id, cx));
+        }
+    }
+
+    /// Swap the focused pane with its neighbour in `direction`; the keyboard
+    /// stays with the pane that moved.
+    pub(super) fn move_pane(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(index), Some(other)) = (self.active_index(cx), self.neighbor_slot(direction, cx))
+        else {
+            return;
+        };
+        let group = &mut self.groups[index];
+        group.panes.swap(group.focused, other);
+        group.focused = other;
+        self.arranged(index, window, cx);
+    }
+
+    /// Swap two panes of the selected tab; the focused pane stays focused.
+    pub(super) fn swap_panes(
+        &mut self,
+        first: u64,
+        second: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.active_index(cx) else {
+            return;
+        };
+        let group = &mut self.groups[index];
+        let (Some(a), Some(b)) = (
+            group.panes.iter().position(|pane| *pane == first),
+            group.panes.iter().position(|pane| *pane == second),
+        ) else {
+            return;
+        };
+        let focused = group.panes[group.focused];
+        group.panes.swap(a, b);
+        group.focused = group
+            .panes
+            .iter()
+            .position(|pane| *pane == focused)
+            .unwrap_or(0);
+        self.arranged(index, window, cx);
+    }
+
+    /// Take the focused pane out of the split into a tab of its own, which
+    /// opens next to the split and leaves the selection where it is.
+    pub(super) fn remove_from_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.active_index(cx) else {
+            return;
+        };
+        if self.groups[index].panes.len() < 2 {
+            return;
+        }
+        let slot = self.groups[index].focused;
+        let pane = self.groups[index].panes.remove(slot);
+        self.groups[index].layout = self.groups[index].layout.after_close(slot);
+        self.groups[index].focused = slot.min(self.groups[index].panes.len() - 1);
+        let id = self.fresh_id();
+        self.insert_group(index + 1, id, pane, cx);
+        self.arranged(index, window, cx);
+    }
+
+    /// Turn every pane of the selected split into a tab of its own. The
+    /// focused pane keeps the selected tab; the others follow it in order.
+    pub(super) fn exit_split_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.active_index(cx) else {
+            return;
+        };
+        if self.groups[index].panes.len() < 2 {
+            return;
+        }
+        let group = &mut self.groups[index];
+        let kept = group.panes.remove(group.focused);
+        let others = std::mem::replace(&mut group.panes, vec![kept]);
+        group.layout = PaneLayout::Single;
+        group.focused = 0;
+        for (offset, pane) in others.into_iter().enumerate() {
+            let id = self.fresh_id();
+            self.insert_group(index + 1 + offset, id, pane, cx);
+        }
+        self.arranged(index, window, cx);
+    }
+
+    /// Whether tab `source` can join the selected tab's split as one more
+    /// pane: it is another tab with one pane, and the split has room.
+    pub(super) fn can_add_to_split(&self, source: u64, cx: &App) -> bool {
+        let Some(active) = self.active_group(cx) else {
+            return false;
+        };
+        active.id != source
+            && active.layout.slots() < 3
+            && self
+                .groups
+                .iter()
+                .any(|group| group.id == source && group.panes.len() == 1)
+    }
+
+    /// Add tab `source` to the selected split, after its last pane.
+    pub(super) fn add_tab_to_split(
+        &mut self,
+        source: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(placement) = self
+            .active_group(cx)
+            .and_then(|group| group.layout.append())
+        else {
+            return;
+        };
+        self.join_tab(source, placement, window, cx);
+    }
+
+    /// Add tab `source` to the selected tab on `edge` of the pane in `slot`.
+    pub(super) fn drop_tab(
+        &mut self,
+        source: u64,
+        slot: usize,
+        edge: Edge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(placement) = self
+            .active_group(cx)
+            .and_then(|group| group.layout.insert(slot, edge))
+        else {
+            return;
+        };
+        self.join_tab(source, placement, window, cx);
+    }
+
+    /// Move the one pane of tab `source` into the selected tab, which takes
+    /// `placement`'s layout with the pane at its position. The new pane takes
+    /// the keyboard; its session keeps running.
+    fn join_tab(
+        &mut self,
+        source: u64,
+        placement: (PaneLayout, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_add_to_split(source, cx) {
+            return;
+        }
+        let Some(active) = self.tab_strip.read(cx).active_id() else {
+            return;
+        };
+        let Some(from) = self.groups.iter().position(|group| group.id == source) else {
+            return;
+        };
+        let moved = self.groups.remove(from);
+        self.tab_strip.update(cx, |strip, cx| {
+            strip.detach(source, cx);
+            strip.select(active, cx);
+        });
+        let Some(index) = self.groups.iter().position(|group| group.id == active) else {
+            return;
+        };
+        let (layout, position) = placement;
+        let group = &mut self.groups[index];
+        let position = position.min(group.panes.len());
+        group.panes.splice(position..position, moved.panes);
+        group.layout = layout;
+        group.focused = position;
+        self.arranged(index, window, cx);
     }
 
     // ----- moving a tab to a window of its own ---------------------------------

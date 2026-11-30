@@ -720,7 +720,8 @@ fn a_missing_feature_is_hidden_and_a_temporary_one_is_disabled() {
         "ctrl-shift-alt-t"
     );
     // A separator divides the Window menu's sections.
-    assert!(right.separated);
+    assert!(entry(ChromeAction::CloseOtherTabs).is_some_and(|other| other.separated));
+    assert!(!right.separated);
 }
 
 // ----- the shell ----------------------------------------------------------------

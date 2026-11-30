@@ -15,6 +15,7 @@ pub use sidebar::{
     SidebarSection,
 };
 pub use tabs::{
-    TabAccessibility, TabConnectionState, TabData, TabStrip, TabStripAccessibility, TabStripEvent,
+    TabAccessibility, TabConnectionState, TabData, TabDrag, TabStrip, TabStripAccessibility,
+    TabStripEvent,
 };
 pub use window::window_options;

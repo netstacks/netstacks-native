@@ -549,18 +549,18 @@ Tab strip is a div row in `App.tsx` (no TabStrip component). Overflow is a hidde
 | Tab: multi-send indicator | Link icon when multi-send enabled | Keep | M2 | `App.tsx:7702` |
 | Tab: share indicator and viewer count | Click manages sharing; badge shows viewers | Change (controller brokered) | M5 | `App.tsx:7710` |
 | Tab: close button (x) | Always shown, tooltip with Close Tab chord | Keep (hover close) | M1-done | `App.tsx:7734` |
-| Tab: middle-click close | Not present in old app | Keep (add) | M1.5 | `App.tsx:7630` |
+| Tab: middle-click close | Not present in old app | Keep (add) | M1.5-done | `App.tsx:7630` |
 | Tab: double-click | Not present (no rename) | Drop | Dropped | `App.tsx:7630` |
-| Tab: drag to reorder | Pointer drag in the bar; before/after drop marker | Keep | M1.5 | `App.tsx:4372` |
-| Tab: drag to window edge to split | Drag into 60 px edge zone of terminal area splits with active tab; left/top puts dragged first | Keep | M1.5 | `App.tsx:4510` |
-| Tab: drag out to new window | Not present; only context menu Pop Out | Keep (docs/00: drag out) | M1.5 | `App.tsx:4372` |
+| Tab: drag to reorder | Pointer drag in the bar; before/after drop marker | Keep | M1.5-done | `App.tsx:4372` |
+| Tab: drag to window edge to split | Drag into 60 px edge zone of terminal area splits with active tab; left/top puts dragged first | Keep | M1.5-done | `App.tsx:4510` |
+| Tab: drag out to new window | Not present; only context menu Pop Out | Change (stays the menu action Move Tab to New Window: GPUI cannot drag out of the window, `docs/02` §7) | M1-done | `App.tsx:4372` |
 | New tab button (+) | Opens new local terminal; no menu | Change (menu with local shell and Quick Connect) | M1-done | `App.tsx:7747` |
 | Tab context menu: Reconnect | Reconnects the terminal | Keep | M1-done | `components/TabContextMenu.tsx:246` |
-| Tab context menu: Duplicate Tab | Opens another tab to same session | Keep | M1.5 | `components/TabContextMenu.tsx:247` |
+| Tab context menu: Duplicate Tab | Opens another tab to same session | Keep | M1.5-done | `components/TabContextMenu.tsx:247` |
 | Tab context menu: Pop Out Terminal | Terminal tabs; not for enterprise local shells | Keep | M1-done | `components/TabContextMenu.tsx:249` |
 | Tab context menu: Group Selected Tabs (n) (Cmd/Ctrl+G) | Only with 2 or more selected tabs; makes a tab group | Drop (groups fold into folders) | Dropped | `components/TabContextMenu.tsx:252` |
-| Tab context menu: Split Right | Splits with active terminal tab or a new local shell, horizontal | Keep | M1.5 | `components/TabContextMenu.tsx:256` |
-| Tab context menu: Split Down | Same, vertical | Keep | M1.5 | `components/TabContextMenu.tsx:257` |
+| Tab context menu: Split Right | Splits with active terminal tab or a new local shell, horizontal | Keep | M1.5-done | `components/TabContextMenu.tsx:256` |
+| Tab context menu: Split Down | Same, vertical | Keep | M1.5-done | `components/TabContextMenu.tsx:257` |
 | Tab context menu: Session Settings | Only for saved sessions; opens settings dialog | Change (Edit session modal) | M1.5 | `components/TabContextMenu.tsx:259` |
 | Tab context menu: Open Console | Saved session, not already console; opens out-of-band console | Keep | M2 | `components/TabContextMenu.tsx:260` |
 | Tab context menu: Device Details | Opens device details tab | Change (Session details popover) | M1-done | `components/TabContextMenu.tsx:261` |
@@ -573,10 +573,10 @@ Tab strip is a div row in `App.tsx` (no TabStrip component). Overflow is a hidde
 | Tab context menu: Group Tabs... > Move to (group) / Remove from Group | Lists other groups; remove if in group | Drop | Dropped | `components/TabContextMenu.tsx:240` |
 | Tab context menu: Discover Topology | Only when tab is in a group; discovery over group tabs | Change (discovery launch) | M3 | `components/TabContextMenu.tsx:276` |
 | Tab context menu: Close Tab | Danger styling | Keep | M1-done | `components/TabContextMenu.tsx:280` |
-| Tab context menu: Close Other Tabs | Closes all but this | Keep | M1.5 | `components/TabContextMenu.tsx:281` |
-| Tab context menu: Close Tabs to the Right | Closes tabs after this in strip order | Keep | M1.5 | `components/TabContextMenu.tsx:283` |
-| Tab context menu: Close All Tabs (Cmd/Ctrl+Shift+W) | Closes every tab | Keep | M1.5 | `components/TabContextMenu.tsx:284` |
-| Tab context menu: Reopen Closed Tab (Cmd/Ctrl+Shift+T) | Disabled when ring buffer empty | Keep | M1.5 | `components/TabContextMenu.tsx:285` |
+| Tab context menu: Close Other Tabs | Closes all but this | Keep | M1.5-done | `components/TabContextMenu.tsx:281` |
+| Tab context menu: Close Tabs to the Right | Closes tabs after this in strip order | Keep | M1.5-done | `components/TabContextMenu.tsx:283` |
+| Tab context menu: Close All Tabs (Cmd/Ctrl+Shift+W) | Closes every tab | Keep | M1.5-done | `components/TabContextMenu.tsx:284` |
+| Tab context menu: Reopen Closed Tab (Cmd/Ctrl+Shift+T) | Disabled when ring buffer empty | Keep | M1.5-done | `components/TabContextMenu.tsx:285` |
 | Show Next / Previous Tab (Cmd/Ctrl+Shift+] and [) | Cycles tabs with wrap | Keep | M1-done | `App.tsx:6368` |
 | Go to Tab 1 to 8, last tab (Cmd/Ctrl+1 to 9) | 9 jumps to last tab | Keep | M1-done | `App.tsx:6533` |
 | Tab restore on relaunch | Tabs saved and reopened disconnected | Keep | M1-done | `lib/tabRestore.ts:1` |
@@ -591,19 +591,19 @@ Split view is fluid state in `App.tsx` (up to 4 terminal tabs, 4 layouts); a pan
 | Layouts: horizontal, vertical, 2 top 1 bottom, 1 top 2 bottom | Four layouts; 4 tabs make a 2x2 grid | Keep | M1-done | `App.tsx:1157` |
 | Split pane header: layout toggle | First pane only; cycles layouts by tab count (2: toggle H/V; 3: cycle all four) | Keep (Panes menu) | M1-done | `App.tsx:7878` |
 | Split pane header: Remove from split view (x) | Returns tab to the strip | Keep (Close pane) | M1-done | `App.tsx:7906` |
-| Split pane: drag header to reorder | Drop on another pane swaps order; drop outside area removes from split | Keep | M1.5 | `App.tsx:4286` |
+| Split pane: drag header to reorder | Drop on another pane swaps order; drop outside area removes from split | Keep | M1.5-done | `App.tsx:4286` |
 | Split pane resize handles | Drag between panes; min 15 percent; sizes remembered per layout and count | Keep | M1-done | `App.tsx:4145` |
-| Split pane header right-click: Move Up / Move Down | Reorders pane (when not first or last) | Keep | M1.5 | `App.tsx:7293` |
-| Split pane menu: Remove from Split | Takes pane out of split | Keep | M1.5 | `App.tsx:7296` |
-| Split pane menu: Close Tab | Closes the pane's tab | Keep | M1.5 | `App.tsx:7297` |
-| Split pane menu: Add Tab to Split > (tab) | Submenu of other terminal tabs; only below 4 panes | Keep | M1.5 | `App.tsx:7303` |
+| Split pane header right-click: Move Up / Move Down | Reorders pane (when not first or last) | Keep | M1.5-done | `App.tsx:7293` |
+| Split pane menu: Remove from Split | Takes pane out of split | Keep | M1.5-done | `App.tsx:7296` |
+| Split pane menu: Close Tab | Closes the pane's tab | Keep (Close Pane: a pane is a tab) | M1.5-done | `App.tsx:7297` |
+| Split pane menu: Add Tab to Split > (tab) | Submenu of other terminal tabs; only below 4 panes | Keep | M1.5-done | `App.tsx:7303` |
 | Split pane menu: Save as Layout | Standalone only; saves window layout | Keep (saved layouts stay) | M2 | `App.tsx:7315` |
 | Split pane menu: Create Group from Split | Makes tab group of split tabs | Drop (groups dropped) | Dropped | `App.tsx:7317` |
 | Split pane menu: Create Group & Discover Topology | Standalone only | Change (discovery launch) | M3 | `App.tsx:7319` |
 | Split pane menu: Enable / Disable Multi-Send on All | Toggles multi-send for all panes | Keep | M2 | `App.tsx:7324` |
-| Split pane menu: Exit Split View | Danger; back to tabs | Keep | M1.5 | `App.tsx:7329` |
-| Split pane menu: Close All & Exit | Danger; closes every split tab | Keep | M1.5 | `App.tsx:7330` |
-| Drag tab to edge: add to existing split | Up to 4; third pane picks asymmetric layout by edge | Keep | M1.5 | `App.tsx:4380` |
+| Split pane menu: Exit Split View | Danger; back to tabs | Keep | M1.5-done | `App.tsx:7329` |
+| Split pane menu: Close All & Exit | Danger; closes every split tab | Keep | M1.5-done | `App.tsx:7330` |
+| Drag tab to edge: add to existing split | Up to 4; third pane picks asymmetric layout by edge | Keep | M1.5-done | `App.tsx:4380` |
 | Popout window (PopoutTerminal) | Separate window with its own Terminal for the session; title is session name; toasts container | Keep (native multi-window) | M1-done | `components/PopoutTerminal.tsx:60` |
 | Popout title bar: status dot | Colour by connection state | Keep | M1-done | `components/PopoutTerminal.tsx:61` |
 | Popout title bar: Pop back into main window | Emits pop-back-in snapshot, tab re-created in main window, popout closes | Keep | M1-done | `components/PopoutTerminal.tsx:63` |

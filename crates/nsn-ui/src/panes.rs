@@ -32,17 +32,40 @@ pub enum Direction {
     Down,
 }
 
-/// A slot's rectangle in the unit square.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Slot {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
+/// A side of a pane: where a dragged tab is dropped to join the split.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Edge {
+    /// The left half.
+    Left,
+    /// The right half.
+    Right,
+    /// The top half.
+    Top,
+    /// The bottom half.
+    Bottom,
 }
 
-const fn slot(x: f32, y: f32, width: f32, height: f32) -> Slot {
-    Slot {
+impl Edge {
+    /// Every edge.
+    pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+}
+
+/// A slot's rectangle in the unit square: the origin and size, each a
+/// fraction of the tab's area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneRect {
+    /// Left edge.
+    pub x: f32,
+    /// Top edge.
+    pub y: f32,
+    /// Width.
+    pub width: f32,
+    /// Height.
+    pub height: f32,
+}
+
+const fn slot(x: f32, y: f32, width: f32, height: f32) -> PaneRect {
+    PaneRect {
         x,
         y,
         width,
@@ -91,16 +114,57 @@ impl PaneLayout {
         Self::ALL.into_iter().find(|layout| layout.name() == name)
     }
 
-    fn rects(self) -> &'static [Slot] {
-        const SINGLE: [Slot; 1] = [slot(0., 0., 1., 1.)];
-        const HORIZONTAL: [Slot; 2] = [slot(0., 0., 0.5, 1.), slot(0.5, 0., 0.5, 1.)];
-        const VERTICAL: [Slot; 2] = [slot(0., 0., 1., 0.5), slot(0., 0.5, 1., 0.5)];
-        const TWO_PLUS_ONE: [Slot; 3] = [
+    /// The rectangle of `slot` in the unit square, if the layout has it.
+    #[must_use]
+    pub fn rect(self, slot: usize) -> Option<PaneRect> {
+        self.rects().get(slot).copied()
+    }
+
+    /// The layout a tab gets when a new pane is dropped on `edge` of the pane
+    /// in `slot`, and the position the new pane takes in the panes' order.
+    ///
+    /// Only layouts that exist can result, so a split of two side by side takes
+    /// a third above or below, and one of two stacked takes it in a row beside
+    /// either. A full layout takes no more panes.
+    #[must_use]
+    pub const fn insert(self, slot: usize, edge: Edge) -> Option<(Self, usize)> {
+        match (self, slot, edge) {
+            (Self::Single, 0, Edge::Left) => Some((Self::Horizontal, 0)),
+            (Self::Single, 0, Edge::Right) => Some((Self::Horizontal, 1)),
+            (Self::Single, 0, Edge::Top) => Some((Self::Vertical, 0)),
+            (Self::Single, 0, Edge::Bottom) => Some((Self::Vertical, 1)),
+            (Self::Horizontal, 0 | 1, Edge::Top) => Some((Self::OnePlusTwo, 0)),
+            (Self::Horizontal, 0 | 1, Edge::Bottom) => Some((Self::TwoPlusOne, 2)),
+            (Self::Vertical, 0, Edge::Left) => Some((Self::TwoPlusOne, 0)),
+            (Self::Vertical, 0, Edge::Right) => Some((Self::TwoPlusOne, 1)),
+            (Self::Vertical, 1, Edge::Left) => Some((Self::OnePlusTwo, 1)),
+            (Self::Vertical, 1, Edge::Right) => Some((Self::OnePlusTwo, 2)),
+            _ => None,
+        }
+    }
+
+    /// The layout and position a pane added without a chosen edge takes: after
+    /// the last pane, in the row or column that has room.
+    #[must_use]
+    pub const fn append(self) -> Option<(Self, usize)> {
+        match self {
+            Self::Single => Some((Self::Horizontal, 1)),
+            Self::Horizontal => Some((Self::TwoPlusOne, 2)),
+            Self::Vertical => Some((Self::OnePlusTwo, 2)),
+            Self::TwoPlusOne | Self::OnePlusTwo => None,
+        }
+    }
+
+    fn rects(self) -> &'static [PaneRect] {
+        const SINGLE: [PaneRect; 1] = [slot(0., 0., 1., 1.)];
+        const HORIZONTAL: [PaneRect; 2] = [slot(0., 0., 0.5, 1.), slot(0.5, 0., 0.5, 1.)];
+        const VERTICAL: [PaneRect; 2] = [slot(0., 0., 1., 0.5), slot(0., 0.5, 1., 0.5)];
+        const TWO_PLUS_ONE: [PaneRect; 3] = [
             slot(0., 0., 0.5, 0.5),
             slot(0.5, 0., 0.5, 0.5),
             slot(0., 0.5, 1., 0.5),
         ];
-        const ONE_PLUS_TWO: [Slot; 3] = [
+        const ONE_PLUS_TWO: [PaneRect; 3] = [
             slot(0., 0., 1., 0.5),
             slot(0., 0.5, 0.5, 0.5),
             slot(0.5, 0.5, 0.5, 0.5),
@@ -303,5 +367,50 @@ mod tests {
         assert_eq!(OnePlusTwo.after_close(0), Horizontal);
         assert_eq!(OnePlusTwo.after_close(1), Vertical);
         assert_eq!(OnePlusTwo.after_close(2), Vertical);
+    }
+
+    #[test]
+    fn a_dropped_pane_takes_only_layouts_that_exist() {
+        use PaneLayout::{Horizontal, OnePlusTwo, Single, TwoPlusOne, Vertical};
+        assert_eq!(Single.insert(0, Edge::Right), Some((Horizontal, 1)));
+        assert_eq!(Single.insert(0, Edge::Left), Some((Horizontal, 0)));
+        assert_eq!(Single.insert(0, Edge::Bottom), Some((Vertical, 1)));
+        assert_eq!(Single.insert(0, Edge::Top), Some((Vertical, 0)));
+        assert_eq!(Horizontal.insert(1, Edge::Bottom), Some((TwoPlusOne, 2)));
+        assert_eq!(Horizontal.insert(0, Edge::Top), Some((OnePlusTwo, 0)));
+        assert_eq!(Horizontal.insert(0, Edge::Left), None, "no three columns");
+        assert_eq!(Vertical.insert(0, Edge::Right), Some((TwoPlusOne, 1)));
+        assert_eq!(Vertical.insert(1, Edge::Left), Some((OnePlusTwo, 1)));
+        assert_eq!(Vertical.insert(1, Edge::Bottom), None, "no three rows");
+        for full in [TwoPlusOne, OnePlusTwo] {
+            for slot in 0..3 {
+                for edge in Edge::ALL {
+                    assert_eq!(full.insert(slot, edge), None);
+                }
+            }
+            assert_eq!(full.append(), None);
+        }
+        assert_eq!(Single.append(), Some((Horizontal, 1)));
+        assert_eq!(Horizontal.append(), Some((TwoPlusOne, 2)));
+        assert_eq!(Vertical.append(), Some((OnePlusTwo, 2)));
+    }
+
+    #[test]
+    fn every_insertion_makes_a_layout_with_one_more_pane_and_a_slot_for_it() {
+        for layout in PaneLayout::ALL {
+            for slot in 0..layout.slots() {
+                for edge in Edge::ALL {
+                    if let Some((made, index)) = layout.insert(slot, edge) {
+                        assert_eq!(made.slots(), layout.slots() + 1);
+                        assert!(made.rect(index).is_some());
+                    }
+                }
+            }
+            if let Some((made, index)) = layout.append() {
+                assert_eq!(made.slots(), layout.slots() + 1);
+                assert!(index < made.slots());
+            }
+        }
+        assert_eq!(PaneLayout::Single.rect(1), None);
     }
 }

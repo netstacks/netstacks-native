@@ -4,6 +4,7 @@
 pub mod bar;
 pub mod button;
 pub mod context_menu;
+pub mod drop;
 pub mod empty_state;
 pub mod form;
 pub mod icon;
@@ -28,6 +29,7 @@ pub use context_menu::{
     ContextMenu, ContextMenuAccessibility, ContextMenuEvent, ContextMenuItem,
     MenuItemAccessibility, MenuPlacement,
 };
+pub use drop::{DragPreview, drop_line, drop_zone};
 pub use empty_state::EmptyState;
 pub use form::{Checkbox, Code, Control, Field, Form, ListBox, ListRow, Tone};
 pub use icon::{Assets, Icon, IconName};
@@ -35,7 +37,7 @@ pub use info_popover::{InfoContent, InfoPopover, InfoRow, InfoSpec};
 pub use modal::{Modal, ModalAccessibility, ModalEvent, ModalLayout, ModalSize};
 pub use picker::{Picker, PickerEvent, PickerOption};
 pub use popover::{Popover, PopoverAccessibility, PopoverItem, PopoverKind};
-pub use surface::{Surface, TextRole, surface, text, title_block};
+pub use surface::{Surface, TextRole, pane_header, surface, text, title_block};
 pub use text_field::{TextField, TextFieldEvent};
 pub use tooltip::Tooltip;
 

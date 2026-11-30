@@ -75,6 +75,10 @@ actions!(
         NewWindow,
         /// Close every tab of the window.
         CloseAllTabs,
+        /// Close every tab but the selected one.
+        CloseOtherTabs,
+        /// Open another tab to the same target as the selected one.
+        DuplicateTab,
         /// Close the tabs to the right of the selected one.
         CloseTabsToRight,
         /// Open the most recently closed tab again.
@@ -121,6 +125,20 @@ actions!(
         FocusPaneUp,
         /// Move focus to the pane below.
         FocusPaneDown,
+        /// Swap the focused pane with the one above it.
+        MovePaneUp,
+        /// Swap the focused pane with the one below it.
+        MovePaneDown,
+        /// Swap the focused pane with the one on its left.
+        MovePaneLeft,
+        /// Swap the focused pane with the one on its right.
+        MovePaneRight,
+        /// Take the focused pane out of the split, into a tab of its own.
+        RemoveFromSplit,
+        /// Turn every pane of the split into a tab of its own.
+        ExitSplitView,
+        /// Close the split tab with every pane in it.
+        CloseAllAndExit,
         /// Move the active tab to a new window.
         PopOutTab,
         /// Open the Session details popover.
@@ -206,6 +224,10 @@ pub enum ChromeAction {
     NewWindow,
     /// Close every tab of the window (menu only, no chord: owner, `docs/00` §16).
     CloseAllTabs,
+    /// Close every tab but the active one.
+    CloseOtherTabs,
+    /// Open another tab to the same target as the active one.
+    DuplicateTab,
     /// Close the tabs to the right of the active one.
     CloseTabsToRight,
     /// Open the most recently closed tab again.
@@ -252,6 +274,20 @@ pub enum ChromeAction {
     FocusPaneUp,
     /// Move focus to the pane below.
     FocusPaneDown,
+    /// Swap the focused pane with the one above it.
+    MovePaneUp,
+    /// Swap the focused pane with the one below it.
+    MovePaneDown,
+    /// Swap the focused pane with the one on its left.
+    MovePaneLeft,
+    /// Swap the focused pane with the one on its right.
+    MovePaneRight,
+    /// Take the focused pane out of the split, into a tab of its own.
+    RemoveFromSplit,
+    /// Turn every pane of the split into a tab of its own.
+    ExitSplitView,
+    /// Close the split tab with every pane in it.
+    CloseAllAndExit,
     /// Move the active tab to a new window.
     PopOutTab,
     /// Show the active session's details.
@@ -315,6 +351,8 @@ impl ChromeAction {
             Self::CloseWindow => "Close Window",
             Self::NewWindow => "New Window",
             Self::CloseAllTabs => "Close All Tabs",
+            Self::CloseOtherTabs => "Close Other Tabs",
+            Self::DuplicateTab => "Duplicate Tab",
             Self::CloseTabsToRight => "Close Tabs to the Right",
             Self::ReopenClosedTab => "Reopen Closed Tab",
             Self::Quit => "Quit NetStacks",
@@ -338,6 +376,13 @@ impl ChromeAction {
             Self::FocusPaneRight => "Focus Pane Right",
             Self::FocusPaneUp => "Focus Pane Up",
             Self::FocusPaneDown => "Focus Pane Down",
+            Self::MovePaneUp => "Move Pane Up",
+            Self::MovePaneDown => "Move Pane Down",
+            Self::MovePaneLeft => "Move Pane Left",
+            Self::MovePaneRight => "Move Pane Right",
+            Self::RemoveFromSplit => "Remove from Split",
+            Self::ExitSplitView => "Exit Split View",
+            Self::CloseAllAndExit => "Close All and Exit",
             Self::PopOutTab => "Move Tab to New Window",
             Self::ShowSessionDetails => "Session Details",
             Self::ShowHostKey => "Host Key",
@@ -383,6 +428,8 @@ impl ChromeAction {
             Self::CloseWindow,
             Self::NewWindow,
             Self::CloseAllTabs,
+            Self::CloseOtherTabs,
+            Self::DuplicateTab,
             Self::CloseTabsToRight,
             Self::ReopenClosedTab,
             Self::Quit,
@@ -406,6 +453,13 @@ impl ChromeAction {
             Self::FocusPaneRight,
             Self::FocusPaneUp,
             Self::FocusPaneDown,
+            Self::MovePaneUp,
+            Self::MovePaneDown,
+            Self::MovePaneLeft,
+            Self::MovePaneRight,
+            Self::RemoveFromSplit,
+            Self::ExitSplitView,
+            Self::CloseAllAndExit,
             Self::PopOutTab,
             Self::ShowSessionDetails,
             Self::ShowHostKey,
@@ -481,6 +535,8 @@ impl ChromeAction {
             Self::CloseWindow => Box::new(CloseWindow),
             Self::NewWindow => Box::new(NewWindow),
             Self::CloseAllTabs => Box::new(CloseAllTabs),
+            Self::CloseOtherTabs => Box::new(CloseOtherTabs),
+            Self::DuplicateTab => Box::new(DuplicateTab),
             Self::CloseTabsToRight => Box::new(CloseTabsToRight),
             Self::ReopenClosedTab => Box::new(ReopenClosedTab),
             Self::Quit => Box::new(Quit),
@@ -504,6 +560,13 @@ impl ChromeAction {
             Self::FocusPaneRight => Box::new(FocusPaneRight),
             Self::FocusPaneUp => Box::new(FocusPaneUp),
             Self::FocusPaneDown => Box::new(FocusPaneDown),
+            Self::MovePaneUp => Box::new(MovePaneUp),
+            Self::MovePaneDown => Box::new(MovePaneDown),
+            Self::MovePaneLeft => Box::new(MovePaneLeft),
+            Self::MovePaneRight => Box::new(MovePaneRight),
+            Self::RemoveFromSplit => Box::new(RemoveFromSplit),
+            Self::ExitSplitView => Box::new(ExitSplitView),
+            Self::CloseAllAndExit => Box::new(CloseAllAndExit),
             Self::PopOutTab => Box::new(PopOutTab),
             Self::ShowSessionDetails => Box::new(ShowSessionDetails),
             Self::ShowHostKey => Box::new(ShowHostKey),
@@ -556,6 +619,8 @@ impl ActionSet {
             ChromeAction::Maximize,
             ChromeAction::CloseWindow,
             ChromeAction::CloseAllTabs,
+            ChromeAction::CloseOtherTabs,
+            ChromeAction::DuplicateTab,
             ChromeAction::CloseTabsToRight,
             ChromeAction::ReopenClosedTab,
             ChromeAction::Quit,
@@ -569,6 +634,13 @@ impl ActionSet {
             ChromeAction::FocusPaneRight,
             ChromeAction::FocusPaneUp,
             ChromeAction::FocusPaneDown,
+            ChromeAction::MovePaneUp,
+            ChromeAction::MovePaneDown,
+            ChromeAction::MovePaneLeft,
+            ChromeAction::MovePaneRight,
+            ChromeAction::RemoveFromSplit,
+            ChromeAction::ExitSplitView,
+            ChromeAction::CloseAllAndExit,
             ChromeAction::ShowSessionDetails,
             ChromeAction::Redraw,
             ChromeAction::ZoomIn,
@@ -1107,7 +1179,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::QuickConnect,
                     ChromeAction::NewSession,
                 ],
-                vec![ChromeAction::Reconnect],
+                vec![ChromeAction::Reconnect, ChromeAction::DuplicateTab],
                 vec![ChromeAction::CloseTab],
             ],
         ),
@@ -1162,13 +1234,20 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::SplitTwoPlusOne,
                     ChromeAction::SplitOnePlusTwo,
                 ],
-                vec![ChromeAction::ClosePane],
+                vec![ChromeAction::ClosePane, ChromeAction::RemoveFromSplit],
                 vec![
                     ChromeAction::FocusPaneLeft,
                     ChromeAction::FocusPaneRight,
                     ChromeAction::FocusPaneUp,
                     ChromeAction::FocusPaneDown,
                 ],
+                vec![
+                    ChromeAction::MovePaneUp,
+                    ChromeAction::MovePaneDown,
+                    ChromeAction::MovePaneLeft,
+                    ChromeAction::MovePaneRight,
+                ],
+                vec![ChromeAction::ExitSplitView, ChromeAction::CloseAllAndExit],
             ],
         ),
         (
@@ -1192,6 +1271,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 vec![ChromeAction::NewWindow],
                 tabs,
                 vec![
+                    ChromeAction::CloseOtherTabs,
                     ChromeAction::CloseTabsToRight,
                     ChromeAction::CloseAllTabs,
                     ChromeAction::ReopenClosedTab,
