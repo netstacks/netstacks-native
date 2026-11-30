@@ -99,3 +99,18 @@ workspace = true
 
 [profile.release]
 panic = "unwind"
+
+# Used by ./terminal-dev.sh: dependencies optimized so the app runs at a usable
+# speed, our crates in plain debug so a change rebuilds quickly.
+[profile.dev-app]
+inherits = "dev"
+debug = "line-tables-only"
+
+[profile.dev-app.package."*"]
+opt-level = 2
+
+[features]
+# Compile GPUI's Metal shaders at run time instead of with `xcrun metal` at build
+# time, so a Mac with only the Xcode command-line tools can build (Zed's dev
+# builds do the same). ./terminal-dev.sh enables it when no Metal compiler exists.
+runtime-shaders = ["nsn-ui/runtime-shaders"]

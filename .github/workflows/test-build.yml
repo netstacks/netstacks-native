@@ -1,7 +1,8 @@
 name: Test build
 
-# Unsigned release builds for the owner to try (docs/09 M1-T9). Signing,
-# notarization and installers are M4 (cargo-packager).
+# Unsigned macOS arm64 build for the owner to try (docs/09 M1-T9). The owner
+# asked for macOS arm64 only; CI still checks Linux, macOS and Windows.
+# Signing, notarization and installers are M4 (cargo-packager).
 on:
   workflow_dispatch:
   push:
@@ -18,21 +19,8 @@ jobs:
         include:
           - name: macos-arm64
             os: macos-latest
-          - name: windows-x86_64
-            os: windows-latest
-          - name: linux-x86_64
-            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends \
-            build-essential pkg-config clang cmake libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev \
-            libfreetype-dev libasound2-dev libx11-xcb-dev libvulkan1 \
-            libgl1-mesa-dev libegl1-mesa-dev
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -64,20 +52,6 @@ jobs:
           chmod +x "$app/Contents/MacOS/netstacks-native"
           tar -C dist -czf netstacks-native-macos-arm64.tar.gz "NetStacks Native.app"
           rm -rf dist && mkdir dist && mv netstacks-native-macos-arm64.tar.gz dist/
-          cp .github/test-build/TRY-ME.txt dist/
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          mkdir -p dist
-          cp target/release/netstacks-native.exe dist/
-          cp .github/test-build/TRY-ME.txt dist/
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p dist
-          chmod +x target/release/netstacks-native
-          tar -C target/release -czf dist/netstacks-native-linux-x86_64.tar.gz netstacks-native
           cp .github/test-build/TRY-ME.txt dist/
       - name: Upload
         uses: actions/upload-artifact@v4
