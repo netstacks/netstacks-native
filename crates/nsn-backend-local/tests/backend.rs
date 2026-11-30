@@ -3,6 +3,7 @@
 
 mod fixture;
 
+#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -56,6 +57,7 @@ impl Keychain for NoKeychain {
 struct Harness {
     backend: LocalBackend,
     store: SharedStore,
+    #[cfg(unix)]
     wake: Arc<WakeHub>,
 }
 
@@ -75,6 +77,7 @@ fn harness_with_shell(shell: Option<Shell>) -> Harness {
     Harness {
         backend,
         store,
+        #[cfg(unix)]
         wake,
     }
 }
