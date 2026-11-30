@@ -1,0 +1,194 @@
+# 09. M1 work packet: Connect
+
+> Status: 2026-11-30. M0 (`docs/08`) is complete on `main`. This packet turns M1 of `docs/05` §1 into tasks. The goal is that **a user can do a day's work on SSH devices**. Each task is one branch, verified against this packet, the binding docs and the four gates, then fast-forwarded into `main` and pushed. That is the owner's rule for now; there are no pull requests.
+
+## Stop line
+
+**Stop after M1-T9 is on `main`.** Do not start M2 (`docs/05` §1): jump chains, forwards, SFTP, Telnet, serial, recordings, importers and the settings window. If a task seems to need one of them, record the need in the task's commit message and here, and stop.
+
+## Ground rules for every task
+
+- `CLAUDE.md` and the binding docs apply. In particular: `#![forbid(unsafe_code)]`; no dead code, placeholders or stubbed features; `Secret<T>` for every secret; nothing secret on the UI thread except user input; nothing secret in a log.
+- **Visibility rule from T8 (`docs/06` §10):** an action, menu item or panel appears only when it works. It does not appear disabled while it waits for a later task.
+- **Parallel builds:** every task uses its own `CARGO_TARGET_DIR`, so parallel worktrees never thrash each other. Pass `-j3` to every cargo command.
+- **Tests:**
+  - SSH tests run against an in-process `russh` server fixture (`docs/01` §10). M1-T9 also runs against a real OpenSSH `sshd` started as the user on a high port.
+  - UI tests use `#[gpui::test]`.
+  - A visual check under `xvfb-run` with `LIBGL_ALWAYS_SOFTWARE=1` is required for every task that changes what the window shows.
+- **New dependencies:** the ones listed per task are approved here and recorded in `docs/01` §6. Any other new dependency needs a written reason in the task's commit and an entry in `docs/01` §6.
+
+## Dependency decisions for M1
+
+| Need | Crate | Why |
+|---|---|---|
+| SSH client and test server | `russh` 0.65 (`ring`) | `docs/01` §6.2. |
+| Key parsing, fingerprints, `known_hosts` lines | `ssh-key` | `docs/01` §6.2. |
+| Vault primitives | `argon2` 0.6, `chacha20poly1305` 0.11, `hkdf`, `sha2`, `rand_core` (OS RNG) | `docs/03` §2.1. |
+| Vault envelope (CBOR, versioned) | `ciborium` | `docs/03` §2.3 specifies CBOR and names no crate. `ciborium` is the maintained serde CBOR crate, Apache-2.0, pure Rust. |
+| Keychain | `keyring-core` 0.5 line plus `apple-native-keyring-store`, `windows-native-keyring-store`, `zbus-secret-service-keyring-store` | `docs/01` §6.7. |
+| Logging | `tracing`, `tracing-subscriber`, `tracing-appender` | `docs/03` §3. |
+| Runtime | `tokio` (rt-multi-thread, net, time, sync, macros) | `docs/01` §5. |
+
+The clipboard uses GPUI's own clipboard API, so no clipboard crate is added.
+
+## Order
+
+```
+Wave A (parallel):  T1 vault    T2 ssh    T3 terminal find/copy/paste
+Wave B:             T4 local backend + runtime        (needs T1, T2)
+Wave C (parallel):  T5 connect flow UI   T6 sessions UI   T7 logs, canary, clipboard history   (need T4)
+Wave D:             T8 panes, windows, restore, popovers   (needs T5, T6)
+                    T9 exit evidence                        (needs all)
+```
+
+## M1-T1. `nsn-vault` v1
+
+Implement `docs/03` §2.1 to §2.4 over the existing `nsn-store` vault repositories:
+
+- Key hierarchy: KEK_pw from Argon2id with stored parameters, an optional KEK_dev from a 32-byte device key in the OS keychain, the VDK wrapped by either, and per-record keys from HKDF.
+- Envelope exactly as §2.3, including the `check` value.
+- Lifecycle:
+  - Create, with a 12-character minimum and the common-password list. Derive the list from the controller's list in `~/netstacks-enterprise` (read only) and embed it with its source recorded.
+  - Unlock, with five failures then a cooldown of 60 s that doubles up to 15 minutes.
+  - Lock, which zeroizes the VDK and every cached secret.
+  - Change password, which re-wraps the VDK only.
+  - Re-encrypt, which rotates the VDK and rewrites every record in one transaction.
+  - Wipe.
+  - Remember on this device. It is unavailable, with a reason, when there is no Secret Service.
+- Typed record API for the kinds in §2.3: put, get, list, delete, with AAD `kind || record_id || revision`.
+- Argon2 runs on the blocking pool. The API is async and never blocks the caller's executor.
+
+Out of scope: the old-format importer (§2.6, M2), and backups and seeds (§2.5, M2).
+
+Tests, from the `docs/03` §8 vault list:
+- a wrong password fails at `check`;
+- AAD mismatch, and moving a blob to another row, both fail;
+- nonce uniqueness over 10⁶ writes, release-only like the throughput test;
+- lock zeroizes, asserted on the type that owns the key;
+- the device-key path needs both the keychain item and the file, using a keychain fake;
+- the cooldown schedule, under paused time;
+- re-encrypt is atomic;
+- the common-password rejection.
+
+## M1-T2. `nsn-ssh` client core
+
+A `russh` 0.65 client (`docs/01` §6.2, `docs/00` §4):
+
+- **Connect:** TCP with a timeout.
+- **Algorithms:** modern defaults, plus a per-session **Legacy algorithms** switch that adds SHA-1, CBC and group1/14-sha1. Using the switch is logged on the session.
+- **Host-key check:** `check_server_key` calls a caller-supplied async decision hook. That hook is the `HostKeyStore::decide` shape from T6. The handshake waits on it, and the 120 s bound is enforced here.
+- **Authentication chain:**
+  - password;
+  - a private key from bytes held as `Secret`, with passphrase;
+  - keyboard-interactive, with prompts surfaced through a callback;
+  - agent signing over `SSH_AUTH_SOCK`, or Pageant on Windows.
+  Each user-supplied secret comes from a callback that returns `Secret<String>`.
+- **Session:** PTY request with a terminal type and size; shell; data in and out as a byte stream; window-change on resize; keepalive every 30 s, closing after 3 misses (per profile); clean close with a typed reason.
+- **Errors:** `nsn_core` error types with stable codes, such as `ssh.auth.rejected`, `ssh.hostkey.rejected` and `ssh.timeout`.
+
+Out of scope: jump chains and forwards (M2), SFTP (M2), agent forwarding (M2).
+
+Tests run against an in-process `russh` server fixture:
+- each authentication method succeeds, and each fails with its code;
+- an unknown host key that is rejected aborts before authentication;
+- an unanswered host-key prompt times out at 120 s, under paused time;
+- resize reaches the server as window-change;
+- keepalive closes a silent peer after 3 misses;
+- a legacy-only server fails without the switch and works with it;
+- no secret appears in any error `Display` or `Debug`.
+
+## M1-T3. Terminal find, copy and paste
+
+In `nsn-ui` and `nsn-term`. No backend work.
+
+- **Find bar** (`⌘F` / `Ctrl+F` / `Ctrl+Shift+F` per skin): case and regex toggles, next and previous, match count, Escape returns focus to the terminal. It uses the model's search, which is already built.
+- **Copy:** `⌘C`, or `Ctrl+Shift+C` on Windows and GNOME, as plain text. Copy with attributes stays out until something consumes it.
+- **Paste:**
+  - Paste goes through `encode_paste`.
+  - Two or more lines open the **paste review** modal (`docs/03` §7, `docs/06` §6), built on T7's `Modal`. It shows the line count and the text, and offers trim and strip-trailing-newline as the paste-hygiene presets that exist today.
+  - Raw paste (`⌘⇧V` / `Ctrl+Shift+V` where it is not ordinary paste; follow `docs/06` §4) skips hygiene but not the modal.
+- Shortcuts go in T8's table, and menu items appear because they work.
+
+Tests: find navigation and the count; Escape focus; copy text; a single line pastes without the modal; two lines open the modal with Cancel focused; confirm sends the encoded bytes.
+
+## M1-T4. `nsn-backend-local` and the runtime
+
+**Runtime.** `main` builds the tokio runtime, opens the store in the platform data directory and hands off to GPUI (`docs/01` §9). `AppCore` carries the backend and a UI wake handle (`docs/01` §4 and §5).
+
+**`impl Backend for LocalBackend`:**
+- `SessionCatalog` over `nsn-store`: saved sessions, folders and recents, with the `Patch` updates.
+- `CredentialSource` over `nsn-vault`. `resolve` runs inside the session task, and the vault being locked is a typed error that the UI turns into the Unlock modal.
+- `HostKeyStore` over the `host_keys` table, with `decide` returning `Known`, `Prompt(Unknown)` or `Prompt(Changed)` per `docs/03` §5.2. Trust writes `first-use`. Unpin deletes.
+- `TerminalService::open` for SSH, through `nsn-ssh` and the two-phase open from T6, and for the local shell, moving T8's worker behind the trait.
+- `capabilities()` derived from configuration: `LocalShell` always; `HostKeyPin` and `CredentialReveal` per `docs/01` §3. Everything else is absent until its milestone.
+- `events()` for vault lock and unlock.
+
+Out of scope: `FileService`, `TopologyService`, `Assistant` and `RecordingStore`. They return `None` and their UI stays hidden.
+
+Tests:
+- open SSH against the fixture through the trait, with the host-key prompt answered through `SessionEvent`;
+- a locked vault gives the typed error;
+- catalogue CRUD round trips;
+- `decide` covers all three outcomes;
+- capability derivation.
+
+## M1-T5. Connect flow UI
+
+The shell opens every tab through `AppCore` and the `Backend`, never directly. The modals are built on T7's widgets.
+
+- **Host-key modals:**
+  - **Unknown host key:** endpoint, key type, SHA256 fingerprint and randomart. Cancel is focused, and Enter activates only the focused button.
+  - **Host key changed:** red; old and new fingerprints side by side; typed confirmation of the first four characters of the new fingerprint.
+- **Password or passphrase prompt:** `Secret<String>`, cleared on close.
+- **Keyboard-interactive prompt:** one field per prompt, with echo flags honoured.
+- **Vault create and unlock:** Remember on this device, cooldown feedback, and progress while Argon2 runs.
+- **Tab state:** a state dot with a glyph, and the status line driven by `SessionEvent`, covering Connecting, Prompting, Connected and Closed with a reason.
+- **Reconnect** on a closed tab.
+- **Errors:** shown through `UserFacing` (title, detail, next action) in the status line, or in the tab when it is closed.
+
+Tests:
+- each modal's focus rules;
+- an Enter typed into the terminal just before the host-key modal opens cancels it, per `docs/03` §8;
+- changed-key typed prefix;
+- password fields clear;
+- tab states follow events;
+- the visual check, with screenshots of the unknown and changed host-key modals against the fixture server.
+
+## M1-T6. Sessions UI
+
+- **Sidebar:** the T8 sidebar fed from `SessionCatalog`, with folders as disclosure rows, saved sessions, and recents. It appears now because it has a source. Open on Enter or double-click.
+- **Quick connect modal:** host, port, user, and authentication (password prompt, a key from the vault, or agent).
+- **New or edit session modal:** the fields from `docs/00` §2 that M1 can use: name, folder, host, port, user, authentication method or credential profile, legacy algorithms, keepalive and theme. Jump, console and SFTP fields wait for M2.
+- **Delete confirm and folder picker:** a delete confirm modal (alert) and a folder picker popover.
+- **Credential profiles:** create and edit, with secrets in the vault and references in the store.
+- **Sidebar collapse:** with `⌘B` / `Ctrl+B` per skin.
+
+Tests: CRUD through the UI against a fake backend; tree accessibility; Quick connect validation; the visual check with seeded sessions.
+
+## M1-T7. Logs, canary and clipboard history
+
+- **Logging:** `tracing` to a rotating file in the data directory's `logs/`, at `info`. A `LogField` newtype makes a field name matching `password|secret|token|key|passphrase|cookie|authorization` a compile error (`docs/03` §3). Spans carry ids only.
+- **Clipboard history:** in `store.db` `clips`, with provenance, retention and pinning. Entries are scrubbed before storage by a **credentials-only** scrubber. Build that as the first slice of the `nsn-ai` sanitizer, limited to the credential forms in `docs/03` §4.3 and tested against the corpus forms it covers. The **Clipboard history** popover (`⌘⇧H` / `Ctrl+Shift+H`) inserts the chosen entry through the paste path, so hygiene still applies.
+- **Canary test (`docs/03` §3):**
+  1. Inject unique markers into a password, a key passphrase and device output.
+  2. Run sessions against the fixture.
+  3. Scan the log files, `clips`, the vault file and the raw SQLite pages.
+  4. Assert each marker is absent everywhere except as vault ciphertext.
+
+## M1-T8. Panes, windows, restore and popovers
+
+- **Split panes:** horizontal, vertical, 2+1 and 1+2 (`docs/00` §2). Focus moves between panes by keyboard.
+- **Popout windows:** a tab moves to its own window from the menu, and by drag where GPUI supports it. Native multi-window.
+- **Window and tab restore** through the `window_layouts` repository: restored terminal tabs come back disconnected and reconnect only on user action.
+- **Session details popover:** host, protocol, user, cipher and kex, uptime, bytes. Actions are Reconnect, Copy details and Edit session. Jump, recording and log rows wait for M2.
+- **Host key popover:** trusted keys with fingerprints and first-seen dates, and Unpin.
+
+Tests: pane layout and focus; restore round trip; each popover's content and keyboard rules; the visual check.
+
+## M1-T9. Exit evidence
+
+- **vttest:** install `vttest` with apt. Run menus 1 (cursor), 2 (screen), 3 (character sets), 8 (mouse) and the colour tests in a local-shell tab under Xvfb. Capture each screen, compare against alacritty's behaviour, and record the results in `docs/01` §6.1.
+- **Real OpenSSH:** a smoke run against `sshd` started as the user on a high port with a temporary host key. Cover password, key and agent authentication, the unknown host-key prompt, resize, keepalive and reconnect.
+- **Canary:** green.
+- **Record:** M1's exit evidence goes in `docs/05` §1.
+- **Not testable here:** anything that cannot run on this headless Linux host, such as macOS and Windows keychains and native menus. Record it as owed, with how to check it.

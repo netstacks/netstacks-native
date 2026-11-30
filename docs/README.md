@@ -1,3 +1,5 @@
+| [08 M0 packet](08-m0-packet.md) | The M0 foundation tasks T1 to T8 and their reviews (complete) |
+| [09 M1 packet](09-m1-packet.md) | The M1 Connect tasks, their order, dependency decisions and stop line (current) |
 # Design documents
 
 | Document | What it decides |

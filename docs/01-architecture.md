@@ -266,7 +266,7 @@ Single-user, single-process, local: synchronous `rusqlite` on the blocking pool 
 
 ### 6.8 Crypto: RustCrypto
 
-`chacha20poly1305` 0.11 (XChaCha20-Poly1305), `argon2` 0.6, `hkdf`, `sha2`, `zeroize` 1.9, `secrecy` 0.10, `rand_core` with the OS RNG. Same primitives the controller specifies in spec 04 §1.
+`chacha20poly1305` 0.11 (XChaCha20-Poly1305), `argon2` 0.6, `hkdf`, `sha2`, `zeroize` 1.9, `secrecy` 0.10, `rand_core` with the OS RNG. Same primitives the controller specifies in spec 04 §1. The vault envelope's CBOR (`docs/03` §2.3) is encoded with `ciborium` (Apache-2.0, pure Rust, serde-based), decided in `docs/09`.
 
 ## 7. Errors
 

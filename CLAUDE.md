@@ -11,7 +11,7 @@ binding; the spikes in `spikes/` are throwaway and are not product code.
 - `docs/02-toolkit-decision.md`: GPUI, pinned to a Zed revision; only `nsn-ui` imports it.
 - `docs/03-security.md`: vault, secrets in memory and logs, sanitizer, host keys.
 - `docs/06-ui.md`: tokens, skins, modal and popover rules.
-- `docs/08-m0-packet.md`: the current work packet, with its stop line.
+- `docs/09-m1-packet.md`: the current work packet, with its stop line (`docs/08` is the completed M0 packet).
 
 ## Hard rules
 
@@ -28,7 +28,8 @@ binding; the spikes in `spikes/` are throwaway and are not product code.
 
 ## Working on a packet
 
-Take tasks from `docs/08-m0-packet.md` in order, one task per branch and pull
-request, with the task's acceptance checks passing locally before the PR.
-Stop at the packet's stop line. If a task cannot be done as specified, open
-the PR with what is done, state what is blocked and why, and stop.
+Take tasks from `docs/09-m1-packet.md` in its wave order, one task per branch.
+For now the owner wants no pull requests: when a task's acceptance checks
+pass locally, fast-forward it into `main` and push. Stop at the packet's stop
+line. If a task cannot be done as specified, merge what is done, record what
+is blocked and why in the packet, and stop.
