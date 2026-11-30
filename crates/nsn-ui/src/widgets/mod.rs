@@ -1,5 +1,6 @@
 //! Shared modal and popover widgets.
 
+pub mod info_popover;
 pub mod modal;
 pub mod picker;
 pub mod popover;
@@ -9,6 +10,7 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, BoxShadow, FocusHandle, Hsla, Window, px};
 
+pub use info_popover::{InfoContent, InfoPopover, InfoRow, InfoSpec};
 pub use modal::{Modal, ModalAccessibility, ModalEvent, ModalSize};
 pub use picker::{Picker, PickerEvent, PickerOption};
 pub use popover::{Popover, PopoverAccessibility, PopoverItem, PopoverKind};

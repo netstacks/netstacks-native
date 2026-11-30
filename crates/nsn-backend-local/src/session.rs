@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nsn_backend::{SessionEvent, TermInput, TerminalHandle, WakeHub};
+use nsn_backend::{SessionEvent, SessionStats, TermInput, TerminalHandle, WakeHub};
 use nsn_core::{ConnectError, SessionId, TermSize};
 use nsn_term::{ClipboardType, FairMutex, Osc52Policy, TerminalEvent, TerminalModel, WindowSize};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -24,6 +24,7 @@ pub(crate) struct SessionTask {
     pub(crate) model: Arc<FairMutex<TerminalModel>>,
     pub(crate) input: mpsc::Receiver<TermInput>,
     pub(crate) events: broadcast::Sender<SessionEvent>,
+    pub(crate) stats: Arc<SessionStats>,
     completion: Option<oneshot::Sender<Result<(), ConnectError>>>,
     pub(crate) wake: Arc<WakeHub>,
 }
@@ -46,18 +47,21 @@ impl SessionTask {
         let (input_tx, input_rx) = mpsc::channel(INPUT_BUFFER);
         let (events, event_rx) = broadcast::channel(EVENT_BUFFER);
         let (completion_tx, completion_rx) = oneshot::channel();
+        let stats = Arc::new(SessionStats::default());
         let handle = TerminalHandle {
             id: id.clone(),
             input: input_tx,
             model: Arc::clone(&model),
             events: event_rx,
             completion: completion_rx,
+            stats: Arc::clone(&stats),
         };
         let task = Self {
             id,
             model,
             input: input_rx,
             events,
+            stats,
             completion: Some(completion_tx),
             wake,
         };
@@ -69,6 +73,7 @@ impl SessionTask {
     /// Returns what the model wants written back to the device (answers to
     /// terminal queries) and whether the terminal asked for the session to end.
     pub(crate) fn feed(&self, bytes: &[u8], size: WindowSize) -> Feed {
+        self.stats.record_received(bytes.len());
         let drained = {
             let mut model = self.model.lock();
             model.feed(bytes);

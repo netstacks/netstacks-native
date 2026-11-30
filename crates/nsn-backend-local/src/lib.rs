@@ -14,6 +14,7 @@ mod clips;
 mod credentials;
 mod db;
 mod host_keys;
+mod layouts;
 mod local_shell;
 mod session;
 mod ssh;

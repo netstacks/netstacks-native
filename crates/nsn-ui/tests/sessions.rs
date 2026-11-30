@@ -1521,3 +1521,60 @@ fn the_session_menu_items_exist_only_for_a_window_with_a_catalogue() {
         ["New Folder…", "New Credential Profile…", "Edit…", "Delete…"]
     );
 }
+
+// ----- the tab's own saved session -------------------------------------------
+
+#[gpui::test]
+fn a_tab_opened_from_a_saved_session_can_edit_it_and_names_its_host(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    assert!(
+        !h.available(cx).contains(ChromeAction::EditSession),
+        "a local shell has no saved session to edit"
+    );
+    h.shell.update_in(cx, |shell, window, cx| {
+        shell.open_target(
+            ConnectTarget::Saved {
+                backend: BackendIdentity::Local,
+                id: "s1".to_owned(),
+            },
+            "core-rtr-01",
+            window,
+            cx,
+        );
+    });
+    flush(cx);
+    assert!(h.available(cx).contains(ChromeAction::EditSession));
+
+    // Session details name the saved session's host and port.
+    h.perform(ChromeAction::ShowSessionDetails, cx);
+    let content = h.shell.read_with(cx, |shell, _| shell.session_details());
+    let value = |label: &str| {
+        content
+            .rows
+            .iter()
+            .find(|row| row.label.as_ref() == label)
+            .map(|row| row.value.to_string())
+    };
+    assert_eq!(value("Host").as_deref(), Some("core.example.net:22"));
+    assert_eq!(value("Protocol").as_deref(), Some("SSH"));
+
+    // Edit session opens the form on that session, from the popover.
+    let popover = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_details_popover());
+    cx.update(|window, app| {
+        let focused = popover.read(app).focused_item(window);
+        assert_eq!(focused, Some(0), "Reconnect is absent, so Copy is first");
+    });
+    // A details popover is not a list: Tab, not the arrows, reaches the next action.
+    press("tab", cx);
+    press("enter", cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("the form opened");
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.editing().map(str::to_owned)),
+        Some("s1".to_owned())
+    );
+}

@@ -79,6 +79,32 @@ actions!(
         EditSelection,
         /// Delete the session, folder or profile selected in the sidebar.
         DeleteSelection,
+        /// Split the tab's area into two panes side by side.
+        SplitHorizontal,
+        /// Split the tab's area into two stacked panes.
+        SplitVertical,
+        /// Split the tab's area into two panes above one.
+        SplitTwoPlusOne,
+        /// Split the tab's area into one pane above two.
+        SplitOnePlusTwo,
+        /// Close the focused pane.
+        ClosePane,
+        /// Move focus to the pane on the left.
+        FocusPaneLeft,
+        /// Move focus to the pane on the right.
+        FocusPaneRight,
+        /// Move focus to the pane above.
+        FocusPaneUp,
+        /// Move focus to the pane below.
+        FocusPaneDown,
+        /// Move the active tab to a new window.
+        PopOutTab,
+        /// Open the Session details popover.
+        ShowSessionDetails,
+        /// Open the Host key popover.
+        ShowHostKey,
+        /// Edit the saved session the active tab was opened from.
+        EditSession,
     ]
 );
 
@@ -139,6 +165,32 @@ pub enum ChromeAction {
     EditSelection,
     /// Delete the selected sidebar row, after a confirmation.
     DeleteSelection,
+    /// Split the active tab into two panes side by side.
+    SplitHorizontal,
+    /// Split the active tab into two stacked panes.
+    SplitVertical,
+    /// Split the active tab into two panes above one.
+    SplitTwoPlusOne,
+    /// Split the active tab into one pane above two.
+    SplitOnePlusTwo,
+    /// Close the focused pane of the active tab.
+    ClosePane,
+    /// Move focus to the pane on the left.
+    FocusPaneLeft,
+    /// Move focus to the pane on the right.
+    FocusPaneRight,
+    /// Move focus to the pane above.
+    FocusPaneUp,
+    /// Move focus to the pane below.
+    FocusPaneDown,
+    /// Move the active tab to a new window.
+    PopOutTab,
+    /// Show the active session's details.
+    ShowSessionDetails,
+    /// Show the trusted host keys of the active tab's endpoint.
+    ShowHostKey,
+    /// Edit the saved session the active tab was opened from.
+    EditSession,
 }
 
 impl ChromeAction {
@@ -173,7 +225,70 @@ impl ChromeAction {
             Self::NewProfile => "New Credential Profile…",
             Self::EditSelection => "Edit…",
             Self::DeleteSelection => "Delete…",
+            Self::SplitHorizontal => "Split Horizontally",
+            Self::SplitVertical => "Split Vertically",
+            Self::SplitTwoPlusOne => "Split 2 + 1",
+            Self::SplitOnePlusTwo => "Split 1 + 2",
+            Self::ClosePane => "Close Pane",
+            Self::FocusPaneLeft => "Focus Pane Left",
+            Self::FocusPaneRight => "Focus Pane Right",
+            Self::FocusPaneUp => "Focus Pane Up",
+            Self::FocusPaneDown => "Focus Pane Down",
+            Self::PopOutTab => "Move Tab to New Window",
+            Self::ShowSessionDetails => "Session Details",
+            Self::ShowHostKey => "Host Key",
+            Self::EditSession => "Edit Session…",
         }
+    }
+
+    /// Every action, with each tab number from 1 through 9.
+    #[must_use]
+    pub fn every() -> Vec<Self> {
+        let mut every = vec![
+            Self::NewTab,
+            Self::CloseTab,
+            Self::NextTab,
+            Self::PreviousTab,
+        ];
+        every.extend((1..=9).map(Self::GoToTab));
+        every.extend([
+            Self::Copy,
+            Self::Paste,
+            Self::PasteRaw,
+            Self::ClipboardHistory,
+            Self::Find,
+            Self::ToggleSidebar,
+            Self::FullScreen,
+            Self::Minimize,
+            Self::Maximize,
+            Self::CloseWindow,
+            Self::Quit,
+            Self::OpenMenu,
+            Self::Reconnect,
+            Self::CreateVault,
+            Self::UnlockVault,
+            Self::LockVault,
+            Self::QuickConnect,
+            Self::NewSession,
+            Self::NewFolder,
+            Self::NewProfile,
+            Self::EditSelection,
+            Self::DeleteSelection,
+            Self::SplitHorizontal,
+            Self::SplitVertical,
+            Self::SplitTwoPlusOne,
+            Self::SplitOnePlusTwo,
+            Self::ClosePane,
+            Self::FocusPaneLeft,
+            Self::FocusPaneRight,
+            Self::FocusPaneUp,
+            Self::FocusPaneDown,
+            Self::PopOutTab,
+            Self::ShowSessionDetails,
+            Self::ShowHostKey,
+            Self::EditSession,
+        ]);
+        every
     }
 
     fn menu_label(self) -> SharedString {
@@ -224,6 +339,19 @@ impl ChromeAction {
             Self::NewProfile => Some(Box::new(NewProfile)),
             Self::EditSelection => Some(Box::new(EditSelection)),
             Self::DeleteSelection => Some(Box::new(DeleteSelection)),
+            Self::SplitHorizontal => Some(Box::new(SplitHorizontal)),
+            Self::SplitVertical => Some(Box::new(SplitVertical)),
+            Self::SplitTwoPlusOne => Some(Box::new(SplitTwoPlusOne)),
+            Self::SplitOnePlusTwo => Some(Box::new(SplitOnePlusTwo)),
+            Self::ClosePane => Some(Box::new(ClosePane)),
+            Self::FocusPaneLeft => Some(Box::new(FocusPaneLeft)),
+            Self::FocusPaneRight => Some(Box::new(FocusPaneRight)),
+            Self::FocusPaneUp => Some(Box::new(FocusPaneUp)),
+            Self::FocusPaneDown => Some(Box::new(FocusPaneDown)),
+            Self::PopOutTab => Some(Box::new(PopOutTab)),
+            Self::ShowSessionDetails => Some(Box::new(ShowSessionDetails)),
+            Self::ShowHostKey => Some(Box::new(ShowHostKey)),
+            Self::EditSession => Some(Box::new(EditSession)),
             Self::GoToTab(_) => None,
         }
     }
@@ -254,6 +382,16 @@ impl ActionSet {
             ChromeAction::CloseWindow,
             ChromeAction::Quit,
             ChromeAction::Reconnect,
+            ChromeAction::SplitHorizontal,
+            ChromeAction::SplitVertical,
+            ChromeAction::SplitTwoPlusOne,
+            ChromeAction::SplitOnePlusTwo,
+            ChromeAction::ClosePane,
+            ChromeAction::FocusPaneLeft,
+            ChromeAction::FocusPaneRight,
+            ChromeAction::FocusPaneUp,
+            ChromeAction::FocusPaneDown,
+            ChromeAction::ShowSessionDetails,
         ]);
         actions.extend((1..=9).map(ChromeAction::GoToTab));
         if sidebar_has_rows {
@@ -286,7 +424,23 @@ impl ActionSet {
             ChromeAction::EditSelection,
             ChromeAction::DeleteSelection,
             ChromeAction::ToggleSidebar,
+            ChromeAction::EditSession,
         ]);
+        self
+    }
+
+    /// Add the Host key action, for a backend that serves host-key pinning.
+    #[must_use]
+    pub fn with_host_keys(mut self) -> Self {
+        self.actions.insert(ChromeAction::ShowHostKey);
+        self
+    }
+
+    /// Add the action that moves a tab to a new window, for a host that can
+    /// open one.
+    #[must_use]
+    pub fn with_windows(mut self) -> Self {
+        self.actions.insert(ChromeAction::PopOutTab);
         self
     }
 
@@ -446,6 +600,52 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::Quit, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-q", "Ctrl+Q")),
         (ChromeAction::OpenMenu, Skin::Windows11) => Some(chord("alt", "Alt")),
         (ChromeAction::OpenMenu, Skin::Gnome) => Some(chord("f10", "F10")),
+        _ => pane_shortcut(action, skin),
+    }
+}
+
+/// The chords of the split-pane actions.
+fn pane_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
+    match (action, skin) {
+        (ChromeAction::SplitHorizontal, Skin::MacOs) => Some(chord("cmd-d", "⌘D")),
+        (ChromeAction::SplitVertical, Skin::MacOs) => Some(chord("cmd-shift-d", "⌘⇧D")),
+        (ChromeAction::SplitHorizontal, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-d", "Ctrl+Shift+D"))
+        }
+        (ChromeAction::SplitVertical, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-e", "Ctrl+Shift+E"))
+        }
+        (ChromeAction::ClosePane, Skin::MacOs) => Some(chord("cmd-alt-w", "⌘⌥W")),
+        (ChromeAction::ClosePane, Skin::Windows11) => Some(chord("ctrl-alt-w", "Ctrl+Alt+W")),
+        (ChromeAction::ClosePane, Skin::Gnome) => {
+            Some(chord("ctrl-shift-alt-w", "Ctrl+Shift+Alt+W"))
+        }
+        (ChromeAction::FocusPaneLeft, Skin::MacOs) => Some(chord("cmd-alt-left", "⌘⌥←")),
+        (ChromeAction::FocusPaneRight, Skin::MacOs) => Some(chord("cmd-alt-right", "⌘⌥→")),
+        (ChromeAction::FocusPaneUp, Skin::MacOs) => Some(chord("cmd-alt-up", "⌘⌥↑")),
+        (ChromeAction::FocusPaneDown, Skin::MacOs) => Some(chord("cmd-alt-down", "⌘⌥↓")),
+        (ChromeAction::FocusPaneLeft, Skin::Windows11) => {
+            Some(chord("ctrl-alt-left", "Ctrl+Alt+←"))
+        }
+        (ChromeAction::FocusPaneRight, Skin::Windows11) => {
+            Some(chord("ctrl-alt-right", "Ctrl+Alt+→"))
+        }
+        (ChromeAction::FocusPaneUp, Skin::Windows11) => Some(chord("ctrl-alt-up", "Ctrl+Alt+↑")),
+        (ChromeAction::FocusPaneDown, Skin::Windows11) => {
+            Some(chord("ctrl-alt-down", "Ctrl+Alt+↓"))
+        }
+        (ChromeAction::FocusPaneLeft, Skin::Gnome) => {
+            Some(chord("ctrl-shift-alt-left", "Ctrl+Shift+Alt+←"))
+        }
+        (ChromeAction::FocusPaneRight, Skin::Gnome) => {
+            Some(chord("ctrl-shift-alt-right", "Ctrl+Shift+Alt+→"))
+        }
+        (ChromeAction::FocusPaneUp, Skin::Gnome) => {
+            Some(chord("ctrl-shift-alt-up", "Ctrl+Shift+Alt+↑"))
+        }
+        (ChromeAction::FocusPaneDown, Skin::Gnome) => {
+            Some(chord("ctrl-shift-alt-down", "Ctrl+Shift+Alt+↓"))
+        }
         _ => None,
     }
 }
@@ -477,6 +677,7 @@ pub fn menu_tree(actions: &ActionSet, skin: Skin) -> Vec<MenuGroup> {
     let mut window = vec![ChromeAction::NextTab, ChromeAction::PreviousTab];
     window.extend(go_to);
     window.extend([
+        ChromeAction::PopOutTab,
         ChromeAction::Minimize,
         ChromeAction::Maximize,
         ChromeAction::CloseWindow,
@@ -493,6 +694,32 @@ pub fn menu_tree(actions: &ActionSet, skin: Skin) -> Vec<MenuGroup> {
                 ChromeAction::NewSession,
                 ChromeAction::Reconnect,
                 ChromeAction::CloseTab,
+            ],
+        ),
+        menu_group(
+            "Session",
+            actions,
+            skin,
+            &[
+                ChromeAction::ShowSessionDetails,
+                ChromeAction::ShowHostKey,
+                ChromeAction::EditSession,
+            ],
+        ),
+        menu_group(
+            "Panes",
+            actions,
+            skin,
+            &[
+                ChromeAction::SplitHorizontal,
+                ChromeAction::SplitVertical,
+                ChromeAction::SplitTwoPlusOne,
+                ChromeAction::SplitOnePlusTwo,
+                ChromeAction::ClosePane,
+                ChromeAction::FocusPaneLeft,
+                ChromeAction::FocusPaneRight,
+                ChromeAction::FocusPaneUp,
+                ChromeAction::FocusPaneDown,
             ],
         ),
         menu_group(

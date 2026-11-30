@@ -1,0 +1,609 @@
+//! Tabs as groups of panes: splitting, closing, focus between panes, moving a
+//! tab to its own window, and saving and restoring the window's tabs.
+
+use gpui::{App, Context, Focusable, Pixels, SharedString, Window, WindowBounds};
+
+use super::{LocalTab, ShellEvent, ShellView, TabGroup};
+use crate::layout::{SavedBounds, SavedPane, SavedTab, SavedTarget, SavedWindow};
+use crate::panes::{Direction, PaneLayout};
+use crate::skin::{TabConnectionState, TabData};
+
+/// Which way a new window's top-left corner moves from the window it came from.
+const CASCADE: f32 = 32.0;
+
+/// A tab taken out of one window to be shown in another, with its sessions
+/// still running.
+pub struct MovedTab {
+    layout: PaneLayout,
+    focused: usize,
+    panes: Vec<LocalTab>,
+}
+
+impl MovedTab {
+    /// The layout the tab had.
+    #[must_use]
+    pub const fn layout(&self) -> PaneLayout {
+        self.layout
+    }
+
+    /// How many panes the tab has.
+    #[must_use]
+    pub fn pane_count(&self) -> usize {
+        self.panes.len()
+    }
+}
+
+/// What a new window starts with.
+pub enum WindowSeed {
+    /// One new local-shell tab.
+    Fresh,
+    /// A tab moved from another window, and where the new window goes.
+    Moved {
+        /// The tab and its sessions.
+        tab: MovedTab,
+        /// The bounds for the new window.
+        bounds: Option<SavedBounds>,
+    },
+    /// Tabs restored from the last run.
+    Restored(SavedWindow),
+}
+
+impl WindowSeed {
+    /// The bounds the new window should open with, when the seed knows them.
+    #[must_use]
+    pub const fn bounds(&self) -> Option<SavedBounds> {
+        match self {
+            Self::Fresh => None,
+            Self::Moved { bounds, .. } => *bounds,
+            Self::Restored(window) => window.bounds,
+        }
+    }
+}
+
+/// Opens windows for the shell: a tab moved out of a window needs a new one.
+pub trait WindowSpawner {
+    /// Open a window and fill it from `seed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the seed when no window could be opened, so a moved tab goes
+    /// back to the window it came from instead of being lost.
+    fn open_window(&self, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed>;
+}
+
+impl ShellView {
+    /// Let the window move tabs into windows of their own.
+    ///
+    /// Call it once, right after [`ShellView::new`], only when the host can open
+    /// windows, and build the action set with [`ActionSet::with_windows`].
+    ///
+    /// [`ActionSet::with_windows`]: crate::skin::ActionSet::with_windows
+    pub fn set_window_spawner(&mut self, spawner: std::rc::Rc<dyn WindowSpawner>) {
+        self.spawner = Some(spawner);
+    }
+
+    // ----- lookups ------------------------------------------------------------
+
+    /// The group of the selected tab.
+    fn active_group(&self, cx: &App) -> Option<&TabGroup> {
+        let active = self.tab_strip.read(cx).active_id()?;
+        self.groups.iter().find(|group| group.id == active)
+    }
+
+    /// The id of the focused pane of the selected tab.
+    pub(super) fn active_pane_id(&self, cx: &App) -> Option<u64> {
+        let group = self.active_group(cx)?;
+        group.panes.get(group.focused).copied()
+    }
+
+    /// The layout of the selected tab.
+    #[must_use]
+    pub fn active_layout(&self, cx: &App) -> Option<PaneLayout> {
+        self.active_group(cx).map(|group| group.layout)
+    }
+
+    /// How many panes the selected tab has.
+    #[must_use]
+    pub fn active_pane_count(&self, cx: &App) -> usize {
+        self.active_group(cx).map_or(0, |group| group.panes.len())
+    }
+
+    /// The slot of the focused pane of the selected tab.
+    #[must_use]
+    pub fn focused_slot(&self, cx: &App) -> Option<usize> {
+        self.active_group(cx).map(|group| group.focused)
+    }
+
+    /// The terminal of every pane of the selected tab, in slot order.
+    #[must_use]
+    pub fn active_pane_terminals(&self, cx: &App) -> Vec<gpui::Entity<crate::views::TerminalView>> {
+        self.active_group(cx).map_or_else(Vec::new, |group| {
+            group
+                .panes
+                .iter()
+                .filter_map(|pane| self.terminal(*pane))
+                .collect()
+        })
+    }
+
+    /// The connection state of every pane of the selected tab, in slot order.
+    #[must_use]
+    pub fn active_pane_states(&self, cx: &App) -> Vec<TabConnectionState> {
+        self.active_group(cx).map_or_else(Vec::new, |group| {
+            group
+                .panes
+                .iter()
+                .filter_map(|pane| self.tab_state(*pane))
+                .collect()
+        })
+    }
+
+    /// The number of tabs in the window.
+    #[must_use]
+    pub fn tab_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    pub(super) fn group_index_of_pane(&self, pane: u64) -> Option<usize> {
+        self.groups
+            .iter()
+            .position(|group| group.panes.contains(&pane))
+    }
+
+    /// Whether the keyboard is in the pane's terminal or its find bar.
+    pub(super) fn pane_owns_focus(&self, pane: u64, window: &Window, cx: &App) -> bool {
+        self.tabs.iter().any(|tab| {
+            let terminal_focus = tab.terminal.read(cx).focus_handle(cx);
+            tab.id == pane
+                && (window.focused(cx).is_some_and(|focused| {
+                    focused == terminal_focus || terminal_focus.contains(&focused, window)
+                }) || tab.find.read(cx).owns_focus(window, cx))
+        })
+    }
+
+    // ----- the strip mirrors the focused pane ----------------------------------
+
+    /// Show the focused pane's title and state on the tab that holds `pane`.
+    pub(super) fn sync_strip_for_pane(&mut self, pane: u64, cx: &mut Context<Self>) {
+        if let Some(index) = self.group_index_of_pane(pane) {
+            self.sync_strip(index, cx);
+        }
+    }
+
+    fn sync_strip(&mut self, group_index: usize, cx: &mut Context<Self>) {
+        let Some(group) = self.groups.get(group_index) else {
+            return;
+        };
+        let id = group.id;
+        let Some(tab) = group
+            .panes
+            .get(group.focused)
+            .and_then(|pane| self.tabs.iter().find(|tab| tab.id == *pane))
+        else {
+            return;
+        };
+        let (title, state, detail) = (tab.title.clone(), tab.state, tab.detail.clone());
+        self.tab_strip.update(cx, |strip, cx| {
+            strip.set_title(id, title, cx);
+            strip.set_state(id, state, detail, cx);
+        });
+    }
+
+    /// Add a tab for already-made panes and select it.
+    pub(super) fn add_group(
+        &mut self,
+        id: u64,
+        layout: PaneLayout,
+        panes: Vec<u64>,
+        focused: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = panes
+            .get(focused)
+            .and_then(|pane| self.tabs.iter().find(|tab| tab.id == *pane))
+        else {
+            return;
+        };
+        let data = TabData::new(id, tab.title.clone(), tab.state);
+        let data = TabData {
+            detail: tab.detail.clone(),
+            ..data
+        };
+        self.groups.push(TabGroup {
+            id,
+            layout,
+            panes,
+            focused,
+        });
+        self.tab_strip.update(cx, |strip, cx| strip.add(data, cx));
+    }
+
+    // ----- focus between panes -------------------------------------------------
+
+    /// A pane's terminal took the keyboard: it is the tab's focused pane now.
+    pub(super) fn note_pane_focused(
+        &mut self,
+        pane: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.group_index_of_pane(pane) else {
+            return;
+        };
+        let Some(slot) = self.groups[index].panes.iter().position(|id| *id == pane) else {
+            return;
+        };
+        if self.groups[index].focused != slot {
+            self.groups[index].focused = slot;
+            self.sync_strip(index, cx);
+            self.refresh_actions(window, cx);
+            cx.emit(ShellEvent::LayoutChanged);
+            cx.notify();
+        }
+    }
+
+    /// Give the keyboard to the pane in `slot` of the selected tab.
+    pub fn focus_slot(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.tab_strip.read(cx).active_id() else {
+            return;
+        };
+        let Some(index) = self.groups.iter().position(|group| group.id == active) else {
+            return;
+        };
+        if slot >= self.groups[index].panes.len() {
+            return;
+        }
+        self.groups[index].focused = slot;
+        self.sync_strip(index, cx);
+        self.focus_active_terminal_unchecked(window, cx);
+        self.refresh_actions(window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    pub(super) fn focus_neighbor(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(slot) = self.neighbor_slot(direction, cx) {
+            self.focus_slot(slot, window, cx);
+        }
+    }
+
+    /// The slot next to the focused pane in `direction`.
+    pub(super) fn neighbor_slot(&self, direction: Direction, cx: &App) -> Option<usize> {
+        let group = self.active_group(cx)?;
+        group.layout.neighbor(group.focused, direction)
+    }
+
+    // ----- splitting and closing ----------------------------------------------
+
+    /// Whether the selected tab can become `layout` without closing a pane.
+    pub(super) fn can_split(&self, layout: PaneLayout, cx: &App) -> bool {
+        self.active_group(cx)
+            .is_some_and(|group| group.layout.can_become(group.panes.len(), layout))
+    }
+
+    /// Rearrange the selected tab into `layout`, opening a pane for each new
+    /// slot. A new pane opens the same target as the focused one, in a fresh
+    /// session, and takes the keyboard.
+    pub(super) fn split(
+        &mut self,
+        layout: PaneLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_split(layout, cx) {
+            return;
+        }
+        let Some(active) = self.tab_strip.read(cx).active_id() else {
+            return;
+        };
+        let Some(index) = self.groups.iter().position(|group| group.id == active) else {
+            return;
+        };
+        let Some(source) = self
+            .active_pane_id(cx)
+            .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
+        else {
+            return;
+        };
+        let (target, title, program) = (
+            source.target.clone(),
+            source.default_title.clone(),
+            source.program.clone(),
+        );
+        let wanted = layout
+            .slots()
+            .saturating_sub(self.groups[index].panes.len());
+        let mut created = Vec::new();
+        for _ in 0..wanted {
+            let (id, model) =
+                self.create_pane(target.clone(), title.clone(), program.clone(), window, cx);
+            created.push((id, model));
+        }
+        let newest = created.last().map(|(id, _)| *id);
+        self.groups[index]
+            .panes
+            .extend(created.iter().map(|(id, _)| *id));
+        self.groups[index].layout = layout;
+        if let Some(slot) =
+            newest.and_then(|id| self.groups[index].panes.iter().position(|pane| *pane == id))
+        {
+            self.groups[index].focused = slot;
+        }
+        for (id, model) in created {
+            self.start_session(id, model, window, cx);
+        }
+        self.sync_strip(index, cx);
+        self.focus_active_terminal_unchecked(window, cx);
+        self.refresh_actions(window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// Close the focused pane of the selected tab, which has at least two.
+    pub(super) fn close_focused_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.tab_strip.read(cx).active_id() else {
+            return;
+        };
+        let Some(index) = self.groups.iter().position(|group| group.id == active) else {
+            return;
+        };
+        if self.groups[index].panes.len() < 2 {
+            return;
+        }
+        let slot = self.groups[index].focused;
+        let pane = self.groups[index].panes.remove(slot);
+        self.groups[index].layout = self.groups[index].layout.after_close(slot);
+        self.groups[index].focused = slot.min(self.groups[index].panes.len() - 1);
+        self.drop_prompts_of(pane, window, cx);
+        self.tabs.retain(|tab| tab.id != pane);
+        self.sync_strip(index, cx);
+        self.focus_active_terminal_unchecked(window, cx);
+        self.refresh_actions(window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    // ----- moving a tab to a window of its own ---------------------------------
+
+    /// Whether the selected tab can move to a new window: the host can open one,
+    /// another tab stays behind, and nothing waits for an answer from the tab.
+    pub(super) fn can_pop_out(&self, cx: &App) -> bool {
+        self.spawner.is_some()
+            && self.groups.len() > 1
+            && self.dialog.is_none()
+            && !self.paste_modal.read(cx).is_open()
+            && self.active_group(cx).is_some_and(|group| {
+                group
+                    .panes
+                    .iter()
+                    .all(|pane| self.tab_state(*pane) != Some(TabConnectionState::Prompting))
+            })
+    }
+
+    /// Move the selected tab, with its panes and their running sessions, to a
+    /// new window.
+    pub(super) fn pop_out_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_pop_out(cx) {
+            return;
+        }
+        let (Some(spawner), Some(active)) =
+            (self.spawner.clone(), self.tab_strip.read(cx).active_id())
+        else {
+            return;
+        };
+        let bounds = Some(Self::cascaded_bounds(window));
+        let Some(moved) = self.detach_group(active, window, cx) else {
+            return;
+        };
+        let seed = WindowSeed::Moved { tab: moved, bounds };
+        if let Err(seed) = spawner.open_window(seed, cx)
+            && let WindowSeed::Moved { tab, .. } = seed
+        {
+            self.adopt(tab, window, cx);
+            // Selecting the tab again clears the note, so it is set after that.
+            cx.defer_in(window, |shell, _window, cx| {
+                shell.note = Some(SharedString::new_static(
+                    "The new window could not be opened",
+                ));
+                cx.notify();
+            });
+        }
+        self.refresh_actions(window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// Take a tab out of this window without ending its sessions.
+    fn detach_group(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<MovedTab> {
+        let position = self.groups.iter().position(|group| group.id == id)?;
+        let group = self.groups.remove(position);
+        let had_focus = group
+            .panes
+            .iter()
+            .any(|pane| self.pane_owns_focus(*pane, window, cx));
+        let mut panes = Vec::new();
+        for id in &group.panes {
+            if let Some(index) = self.tabs.iter().position(|tab| tab.id == *id) {
+                let mut pane = self.tabs.remove(index);
+                // The new window listens for this pane; this window stops.
+                pane.subscriptions.clear();
+                *pane.route.borrow_mut() = None;
+                panes.push(pane);
+            }
+        }
+        self.tab_strip.update(cx, |strip, cx| strip.detach(id, cx));
+        if had_focus {
+            self.focus_active_terminal_unchecked(window, cx);
+        }
+        Some(MovedTab {
+            layout: group.layout,
+            focused: group.focused,
+            panes,
+        })
+    }
+
+    /// Show a tab taken from another window, or put one back, and select it.
+    ///
+    /// The tab's panes get ids of this window, and their sessions report here
+    /// from now on.
+    pub fn adopt(&mut self, moved: MovedTab, window: &mut Window, cx: &mut Context<Self>) {
+        let MovedTab {
+            layout,
+            focused,
+            panes,
+        } = moved;
+        let mut ids = Vec::new();
+        for mut pane in panes {
+            let id = self.next_tab_id;
+            self.next_tab_id = self.next_tab_id.saturating_add(1);
+            pane.id = id;
+            pane.subscriptions = Self::wire_pane(id, &pane.terminal, &pane.find, window, cx);
+            *pane.route.borrow_mut() = window
+                .window_handle()
+                .downcast::<Self>()
+                .map(|handle| (handle, id));
+            ids.push(id);
+            self.tabs.push(pane);
+        }
+        let group_id = ids.first().copied().unwrap_or(self.next_tab_id);
+        let focused = focused.min(ids.len().saturating_sub(1));
+        self.add_group(group_id, layout, ids, focused, cx);
+        self.focus_active_terminal_unchecked(window, cx);
+        self.refresh_actions(window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    fn cascaded_bounds(window: &Window) -> SavedBounds {
+        let bounds = window_bounds(window);
+        SavedBounds {
+            x: bounds.x + CASCADE,
+            y: bounds.y + CASCADE,
+            maximized: false,
+            ..bounds
+        }
+    }
+
+    // ----- saving and restoring ------------------------------------------------
+
+    /// The window's tabs and bounds as they are now, for the layout kept
+    /// between runs. A tab whose panes cannot all be reopened is left out.
+    #[must_use]
+    pub fn layout_snapshot(&self, window: &Window, cx: &App) -> SavedWindow {
+        let active = self.tab_strip.read(cx).active_id();
+        let mut tabs = Vec::new();
+        let mut selected = 0;
+        for group in &self.groups {
+            let panes = group
+                .panes
+                .iter()
+                .filter_map(|id| self.tabs.iter().find(|tab| tab.id == *id))
+                .map(|tab| {
+                    SavedTarget::from_target(&tab.target).map(|target| SavedPane {
+                        title: tab.title.to_string(),
+                        target,
+                    })
+                })
+                .collect::<Option<Vec<_>>>();
+            let Some(panes) = panes.filter(|panes| panes.len() == group.panes.len()) else {
+                continue;
+            };
+            if Some(group.id) == active {
+                selected = tabs.len();
+            }
+            tabs.push(SavedTab {
+                layout: group.layout.name().to_owned(),
+                focused: group.focused,
+                panes,
+            });
+        }
+        SavedWindow {
+            bounds: Some(window_bounds(window)),
+            active: selected,
+            tabs,
+        }
+    }
+
+    /// Open the saved tabs, every pane disconnected.
+    ///
+    /// Nothing connects until the user chooses **Reconnect** on a pane, and a
+    /// local shell comes back as a closed tab like the others.
+    pub fn restore(&mut self, saved: &SavedWindow, window: &mut Window, cx: &mut Context<Self>) {
+        let mut selected = None;
+        for (position, tab) in saved.tabs.iter().enumerate() {
+            let Some(layout) = tab.pane_layout() else {
+                continue;
+            };
+            let mut ids = Vec::new();
+            for pane in &tab.panes {
+                let (id, _model) = self.create_pane(
+                    pane.target.to_target(),
+                    pane.title.clone(),
+                    None,
+                    window,
+                    cx,
+                );
+                if let Some(restored) = self.tabs.iter_mut().find(|candidate| candidate.id == id) {
+                    restored.state = TabConnectionState::Closed;
+                    restored.detail = Some(RESTORED_DETAIL.into());
+                }
+                ids.push(id);
+            }
+            let group_id = ids.first().copied().unwrap_or(self.next_tab_id);
+            self.add_group(group_id, layout, ids, tab.focused, cx);
+            if position == saved.active {
+                selected = Some(group_id);
+            }
+        }
+        if let Some(id) = selected {
+            self.tab_strip.update(cx, |strip, cx| strip.select(id, cx));
+        }
+        self.refresh_actions(window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// Fill an empty window from `seed`.
+    pub fn populate(&mut self, seed: WindowSeed, window: &mut Window, cx: &mut Context<Self>) {
+        match seed {
+            WindowSeed::Fresh => {
+                self.new_local_tab(None, window, cx);
+            }
+            WindowSeed::Moved { tab, .. } => self.adopt(tab, window, cx),
+            WindowSeed::Restored(saved) => self.restore(&saved, window, cx),
+        }
+        self.refresh_actions(window, cx);
+    }
+}
+
+/// What a pane's banner says before the user reconnects it.
+const RESTORED_DETAIL: &str = "Not connected. Restored from your last session";
+
+/// The window's bounds as the layout saves them, in logical pixels.
+fn window_bounds(window: &Window) -> SavedBounds {
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) | WindowBounds::Fullscreen(bounds) => (bounds, false),
+        WindowBounds::Maximized(bounds) => (bounds, true),
+    };
+    SavedBounds {
+        x: pixels(bounds.origin.x),
+        y: pixels(bounds.origin.y),
+        width: pixels(bounds.size.width),
+        height: pixels(bounds.size.height),
+        maximized,
+    }
+}
+
+fn pixels(value: Pixels) -> f32 {
+    f32::from(value)
+}

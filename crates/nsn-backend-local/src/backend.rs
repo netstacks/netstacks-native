@@ -5,8 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use nsn_backend::{
     Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, FileService,
-    HostKeyStore, RecordingStore, SessionCatalog, TerminalService, TopologyService, VaultService,
-    WakeHub,
+    HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, TerminalService, TopologyService,
+    VaultService, WakeHub,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -18,6 +18,7 @@ use crate::clips::LocalClips;
 use crate::credentials::LocalCredentials;
 use crate::db::Db;
 use crate::host_keys::LocalHostKeys;
+use crate::layouts::LocalLayouts;
 use crate::terminals::LocalTerminals;
 use crate::vault_service::LocalVault;
 
@@ -44,6 +45,7 @@ pub struct LocalBackend {
     clips: LocalClips,
     credentials: LocalCredentials,
     host_keys: LocalHostKeys,
+    layouts: LocalLayouts,
     terminals: LocalTerminals,
     events: broadcast::Sender<BackendEvent>,
 }
@@ -68,6 +70,7 @@ impl LocalBackend {
     ) -> Self {
         let db = Db::new(store);
         let clips = LocalClips::new(db.clone());
+        let layouts = LocalLayouts::new(db.clone());
         let catalog = LocalCatalog::new(db.clone());
         let credentials = LocalCredentials::new(db.clone(), vault.clone());
         let host_keys = LocalHostKeys::new(db.clone());
@@ -86,6 +89,7 @@ impl LocalBackend {
             clips,
             credentials,
             host_keys,
+            layouts,
             terminals,
             events,
         }
@@ -140,6 +144,10 @@ impl Backend for LocalBackend {
 
     fn clips(&self) -> Option<&dyn ClipboardHistory> {
         Some(&self.clips)
+    }
+
+    fn layouts(&self) -> Option<&dyn LayoutStore> {
+        Some(&self.layouts)
     }
 
     fn events(&self) -> broadcast::Receiver<BackendEvent> {

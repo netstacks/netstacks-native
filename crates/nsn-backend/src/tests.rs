@@ -467,6 +467,7 @@ impl TerminalService for FakeBackend {
             model,
             events,
             completion,
+            stats: Arc::default(),
         })
     }
 }
@@ -643,6 +644,7 @@ async fn host_key_decision_publishes_prompt_and_trust_answer_completes_open() {
         model,
         mut events,
         completion,
+        stats: _,
     } = handle;
     let SessionEvent::Prompt(SessionPrompt::HostKey(prompt)) = events.recv().await.unwrap() else {
         panic!("first event must be the host-key prompt");
@@ -777,4 +779,27 @@ async fn the_fake_saves_and_deletes_profiles() {
             .unwrap()
     );
     assert!(!backend.credentials().delete_profile("other").await.unwrap());
+}
+
+#[test]
+fn session_stats_count_bytes_and_keep_what_was_negotiated() {
+    let stats = SessionStats::default();
+    assert_eq!((stats.received(), stats.sent()), (0, 0));
+    assert_eq!(stats.connection(), None);
+    stats.record_received(1_000);
+    stats.record_received(24);
+    stats.record_sent(7);
+    assert_eq!((stats.received(), stats.sent()), (1_024, 7));
+    let connection = SessionConnection {
+        user: "admin".to_owned(),
+        cipher: "chacha20-poly1305@openssh.com".to_owned(),
+        kex: "curve25519-sha256".to_owned(),
+    };
+    stats.set_connection(connection.clone());
+    assert_eq!(stats.connection(), Some(connection));
+}
+
+#[test]
+fn a_backend_keeps_no_layout_unless_it_says_so() {
+    assert!(FakeBackend::new().layouts().is_none());
 }

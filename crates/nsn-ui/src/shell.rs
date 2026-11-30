@@ -9,14 +9,17 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::time::Instant;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
     KeyDownEvent, MouseButton, MouseDownEvent, Render, Role, SharedString, Subscription,
-    WeakEntity, Window, WindowButton, WindowButtonLayout, WindowControlArea, div, prelude::*, px,
-    size,
+    WeakEntity, Window, WindowButton, WindowButtonLayout, WindowControlArea, WindowHandle, div,
+    prelude::*, px, size,
 };
-use nsn_backend::{ClipCopy, ClipOrigin, HostKeyPromptKind, SessionPrompt, VaultFailure};
+use nsn_backend::{
+    ClipCopy, ClipOrigin, HostKeyPromptKind, SessionPrompt, SessionStats, VaultFailure,
+};
 use nsn_core::{BackendIdentity, ConnectTarget, NextAction, UserFacing};
 use nsn_term::{
     FairMutex, PasteHygiene, Shell, TerminalModel, TerminalTheme, WindowSize, paste_line_count,
@@ -27,14 +30,16 @@ use crate::catalog_tree::{RowRef, build_sections, folder_row};
 use crate::clip_source::ClipSource;
 use crate::dialogs::{
     DeleteDialog, DeleteTarget, DialogEvent, FolderDialog, HostKeyDialog, ProfileDialog,
-    QuickConnectDialog, SecretDialog, SessionDialog, VaultDialog, VaultDialogKind,
+    QuickConnectDialog, SecretDialog, SessionDialog, UnpinDialog, VaultDialog, VaultDialogKind,
 };
+use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
+use crate::panes::{Direction, PaneLayout};
 use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::skin::actions;
 use crate::skin::{
-    ActionSet, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState, TabData,
-    TabStrip, TabStripEvent, install_menus, menu_tree, shortcut,
+    ActionSet, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState, TabStrip,
+    TabStripEvent, install_menus, menu_tree, shortcut,
 };
 use crate::tokens::{Skin, Theme};
 use crate::vault_source::{VaultInfo, VaultSource};
@@ -42,31 +47,68 @@ use crate::views::{
     ClipHistoryView, FindBar, FindBarEvent, TerminalView, TerminalViewEvent, resolve_font_family,
 };
 use crate::widgets::{
-    Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind, gpui_color, gpui_shadow,
+    InfoPopover, InfoSpec, Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind,
+    gpui_color, gpui_shadow,
 };
+use nsn_core::HostKeyRecord;
+
+mod details;
+mod groups;
+
+pub use groups::{MovedTab, WindowSeed, WindowSpawner};
 
 /// Events emitted by the application shell.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellEvent {
     /// The last tab closed and the window was asked to close.
     WindowCloseRequested,
+    /// The window's tabs, panes or selected tab changed, so the layout kept
+    /// between runs is out of date.
+    LayoutChanged,
 }
 
+/// Where a pane's session events are delivered: the window that shows the pane
+/// now and the pane's id there. A tab moved to another window changes it, so
+/// the session keeps reporting to whoever shows it.
+type Route = Rc<RefCell<Option<(WindowHandle<ShellView>, u64)>>>;
+
+/// One pane: a terminal with its session. A tab holds one pane, or several when
+/// it is split (see [`TabGroup`]).
 struct LocalTab {
     id: u64,
-    /// Counts the sessions this tab has opened; events of an older one are stale.
+    /// Counts the sessions this pane has opened; events of an older one are stale.
     generation: u64,
     target: ConnectTarget,
     program: Option<Shell>,
-    /// The colour theme of the saved session this tab opened, if it names one.
+    /// The colour theme of the saved session this pane opened, if it names one.
     theme: Option<TerminalTheme>,
     default_title: String,
+    /// The title the pane shows: the device's, or the default.
+    title: SharedString,
+    state: TabConnectionState,
+    detail: Option<SharedString>,
     failure: Option<TabFailure>,
     terminal: Entity<TerminalView>,
     find: Entity<FindBar>,
     input: mpsc::Sender<TabCommand>,
-    _subscription: Subscription,
-    _find_subscription: Subscription,
+    /// Byte counts and negotiated algorithms of the open session.
+    stats: Option<Arc<SessionStats>>,
+    /// When the open session came up.
+    connected_at: Option<Instant>,
+    route: Route,
+    /// Listeners of the window that shows the pane; replaced when it moves.
+    subscriptions: Vec<Subscription>,
+}
+
+/// One tab: its panes in slot order, how they are laid out and which has focus.
+struct TabGroup {
+    /// The tab's id in the strip.
+    id: u64,
+    layout: PaneLayout,
+    /// Pane ids, one per slot of `layout`.
+    panes: Vec<u64>,
+    /// The slot of the focused pane.
+    focused: usize,
 }
 
 /// A prompt that waits for its modal, with the session it came from.
@@ -85,6 +127,7 @@ enum DialogKind {
     Folder(Entity<FolderDialog>),
     Profile(Entity<ProfileDialog>),
     Delete(Entity<DeleteDialog>),
+    Unpin(Entity<UnpinDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -95,6 +138,12 @@ struct ActiveDialog {
     /// Whether the sidebar had the keyboard when the modal opened, so it gets it back.
     from_sidebar: bool,
     _subscription: Subscription,
+}
+
+/// The trust store behind the Host key popover and the keys it lists.
+struct HostKeysUi {
+    source: Rc<dyn HostKeySource>,
+    keys: Vec<HostKeyRecord>,
 }
 
 struct VaultUi {
@@ -166,6 +215,8 @@ pub enum TabEvent {
     Running,
     /// The session's terminal model exists now; show it in place of the placeholder.
     Attached(AttachedModel),
+    /// The session's byte counts and negotiated algorithms, for its details.
+    Stats(Arc<SessionStats>),
     /// The terminal model changed and needs a redraw.
     Output,
     /// The session needs the user: a host key, a password, a passphrase or an answer.
@@ -286,13 +337,27 @@ pub struct ShellView {
     skin: Skin,
     theme: Theme,
     actions: ActionSet,
+    weak_self: WeakEntity<Self>,
     source: Rc<dyn TabSource>,
+    /// Every pane of the window, in the order they were opened.
     tabs: Vec<LocalTab>,
+    /// The window's tabs, in strip order, each with its panes' ids.
+    groups: Vec<TabGroup>,
     next_tab_id: u64,
     tab_strip: Entity<TabStrip>,
     sessions: Option<SessionsUi>,
     sidebar_visible: bool,
     menu_popover: Entity<Popover>,
+    /// The Split menu of the chrome: the layouts and Close Pane that work now.
+    split_menu: Entity<Popover>,
+    /// The Session details popover.
+    details: InfoPopover,
+    /// The Host key popover.
+    host_key_popover: InfoPopover,
+    /// The trusted keys the Host key popover shows, for its Unpin actions.
+    host_keys: Option<HostKeysUi>,
+    /// Opens windows for moved tabs, when the host can.
+    spawner: Option<Rc<dyn WindowSpawner>>,
     clip_history: Option<Entity<ClipHistoryView>>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
@@ -322,6 +387,24 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut shell = Self::new_empty(skin, theme, actions, source, window, cx);
+        shell.new_local_tab(initial_shell, window, cx);
+        shell.refresh_actions(window, cx);
+        shell
+    }
+
+    /// Create a shell with no tab. The caller fills it: with a tab of its own,
+    /// with tabs restored from the last run (see [`ShellView::restore`]) or with
+    /// a tab moved from another window (see [`ShellView::adopt`]).
+    #[must_use]
+    pub fn new_empty(
+        skin: Skin,
+        theme: Theme,
+        actions: ActionSet,
+        source: Rc<dyn TabSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tab_strip = cx.new(|tab_cx| TabStrip::new(skin, theme, tab_cx));
         let tab_strip_subscription =
             cx.subscribe_in(&tab_strip, window, |this, _strip, event, window, cx| {
@@ -329,6 +412,8 @@ impl ShellView {
             });
         let weak_shell = cx.weak_entity();
         let menu_popover = build_menu_popover(skin, theme, &actions, &weak_shell, cx);
+        let split_menu = build_split_menu(skin, theme, cx);
+        let (details, host_key_popover) = build_info_popovers(skin, theme, &weak_shell, cx);
         let action_focus = actions
             .iter()
             .map(|action| (action, cx.focus_handle().tab_stop(true)))
@@ -349,13 +434,20 @@ impl ShellView {
             skin,
             theme,
             actions,
+            weak_self: weak_shell,
             source,
             tabs: Vec::new(),
+            groups: Vec::new(),
             next_tab_id: 1,
             tab_strip,
             sessions: None,
             sidebar_visible: true,
             menu_popover,
+            split_menu,
+            details,
+            host_key_popover,
+            host_keys: None,
+            spawner: None,
             clip_history: None,
             paste_modal,
             paste_review,
@@ -371,7 +463,6 @@ impl ShellView {
             _tab_strip_subscription: tab_strip_subscription,
             _paste_modal_subscription: paste_modal_subscription,
         };
-        shell.new_local_tab(initial_shell, window, cx);
         shell.refresh_actions(window, cx);
         shell
     }
@@ -431,6 +522,23 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
+        let (id, model) = self.create_pane(target, title, program, window, cx);
+        self.add_group(id, PaneLayout::Single, vec![id], 0, cx);
+        self.start_session(id, model, window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
+        id
+    }
+
+    /// Make a pane: its terminal, find bar and listeners, with no session and
+    /// no place in a tab yet. Returns its id and the model its session feeds.
+    fn create_pane(
+        &mut self,
+        target: ConnectTarget,
+        title: String,
+        program: Option<Shell>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (u64, Arc<FairMutex<TerminalModel>>) {
         let id = self.next_tab_id;
         self.next_tab_id = self.next_tab_id.saturating_add(1);
         let theme = self.saved_theme(&target);
@@ -440,17 +548,8 @@ impl ShellView {
         }
         let terminal =
             cx.new(|terminal_cx| TerminalView::from_shared(model.clone(), self.theme, terminal_cx));
-        let subscription = cx.subscribe(&terminal, move |this, terminal, event, cx| {
-            this.on_terminal_event(id, &terminal, event, cx);
-        });
         let find = cx.new(|find_cx| FindBar::new(terminal.clone(), self.theme, find_cx));
-        let find_subscription =
-            cx.subscribe_in(&find, window, move |this, _find, event, window, cx| {
-                let FindBarEvent::Closed = event;
-                if this.tab_strip.read(cx).active_id() == Some(id) {
-                    this.focus_active_terminal_unchecked(window, cx);
-                }
-            });
+        let subscriptions = Self::wire_pane(id, &terminal, &find, window, cx);
         self.tabs.push(LocalTab {
             id,
             generation: 0,
@@ -458,18 +557,48 @@ impl ShellView {
             program,
             theme,
             default_title: title.clone(),
+            title: SharedString::from(title),
+            state: TabConnectionState::Connecting,
+            detail: None,
             failure: None,
-            terminal: terminal.clone(),
+            terminal,
             find,
             input: mpsc::channel().0,
-            _subscription: subscription,
-            _find_subscription: find_subscription,
+            stats: None,
+            connected_at: None,
+            route: Rc::new(RefCell::new(
+                window
+                    .window_handle()
+                    .downcast::<Self>()
+                    .map(|handle| (handle, id)),
+            )),
+            subscriptions,
         });
-        self.tab_strip.update(cx, |strip, cx| {
-            strip.add(TabData::new(id, title, TabConnectionState::Connecting), cx);
+        (id, model)
+    }
+
+    /// The listeners that tie a pane's terminal and find bar to this window.
+    fn wire_pane(
+        id: u64,
+        terminal: &Entity<TerminalView>,
+        find: &Entity<FindBar>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let terminal_events = cx.subscribe(terminal, move |this, terminal, event, cx| {
+            this.on_terminal_event(id, &terminal, event, cx);
         });
-        self.start_session(id, model, window, cx);
-        id
+        let find_events = cx.subscribe_in(find, window, move |this, _find, event, window, cx| {
+            let FindBarEvent::Closed = event;
+            if this.active_pane_id(cx) == Some(id) {
+                this.focus_active_terminal_unchecked(window, cx);
+            }
+        });
+        let focus = terminal.read(cx).focus_handle(cx);
+        let focused = cx.on_focus_in(&focus, window, move |this, window, cx| {
+            this.note_pane_focused(id, window, cx);
+        });
+        vec![terminal_events, find_events, focused]
     }
 
     /// Open the tab's session on a fresh terminal model and watch its events.
@@ -485,7 +614,10 @@ impl ShellView {
         };
         tab.generation = tab.generation.saturating_add(1);
         tab.failure = None;
+        tab.stats = None;
+        tab.connected_at = None;
         let generation = tab.generation;
+        let route = Rc::clone(&tab.route);
         let (events, event_queue) = event_channel();
         let request = TabRequest {
             id,
@@ -498,7 +630,7 @@ impl ShellView {
         match self.source.open(request, events) {
             Ok(input) => {
                 tab.input = input;
-                Self::spawn_event_bridge(id, generation, event_queue, window, cx);
+                Self::spawn_event_bridge(generation, event_queue, route, cx);
             }
             Err(error) => {
                 tab.input = mpsc::channel().0;
@@ -517,11 +649,8 @@ impl ShellView {
     /// The active terminal entity, if a tab remains.
     #[must_use]
     pub fn active_terminal(&self, cx: &App) -> Option<Entity<TerminalView>> {
-        let active = self.tab_strip.read(cx).active_id();
-        self.tabs
-            .iter()
-            .find(|tab| Some(tab.id) == active)
-            .map(|tab| tab.terminal.clone())
+        let active = self.active_pane_id(cx)?;
+        self.terminal(active)
     }
 
     fn focus_active_terminal(&self, window: &mut Window, cx: &mut App) {
@@ -589,6 +718,19 @@ impl ShellView {
                         .update(cx, |strip, cx| strip.close(active, cx));
                 }
             }
+            ChromeAction::SplitHorizontal => self.split(PaneLayout::Horizontal, window, cx),
+            ChromeAction::SplitVertical => self.split(PaneLayout::Vertical, window, cx),
+            ChromeAction::SplitTwoPlusOne => self.split(PaneLayout::TwoPlusOne, window, cx),
+            ChromeAction::SplitOnePlusTwo => self.split(PaneLayout::OnePlusTwo, window, cx),
+            ChromeAction::ClosePane => self.close_focused_pane(window, cx),
+            ChromeAction::FocusPaneLeft => self.focus_neighbor(Direction::Left, window, cx),
+            ChromeAction::FocusPaneRight => self.focus_neighbor(Direction::Right, window, cx),
+            ChromeAction::FocusPaneUp => self.focus_neighbor(Direction::Up, window, cx),
+            ChromeAction::FocusPaneDown => self.focus_neighbor(Direction::Down, window, cx),
+            ChromeAction::PopOutTab => self.pop_out_active_tab(window, cx),
+            ChromeAction::ShowSessionDetails => self.show_session_details(window, cx),
+            ChromeAction::ShowHostKey => self.show_host_keys(window, cx),
+            ChromeAction::EditSession => self.edit_tab_session(window, cx),
             ChromeAction::NextTab => {
                 self.tab_strip.update(cx, TabStrip::next);
             }
@@ -608,7 +750,7 @@ impl ShellView {
                 }
             }
             ChromeAction::Find => {
-                if let Some(active) = self.tab_strip.read(cx).active_id()
+                if let Some(active) = self.active_pane_id(cx)
                     && let Some(find) = self.tabs.iter().find(|tab| tab.id == active)
                 {
                     find.find.update(cx, |find, cx| find.open(window, cx));
@@ -635,7 +777,7 @@ impl ShellView {
             ChromeAction::Quit => cx.quit(),
             ChromeAction::Reconnect => {
                 self.note = None;
-                if let Some(active) = self.tab_strip.read(cx).active_id() {
+                if let Some(active) = self.active_pane_id(cx) {
                     self.reconnect(active, window, cx);
                 }
             }
@@ -660,17 +802,23 @@ impl ShellView {
         }
     }
 
+    /// Deliver a session's events to the window that shows its pane.
+    ///
+    /// The route changes when the pane moves to another window, so the task
+    /// belongs to the application, not to a window.
     fn spawn_event_bridge(
-        id: u64,
         generation: u64,
         queue: Rc<EventQueue<TabEvent>>,
-        window: &Window,
+        route: Route,
         cx: &mut Context<Self>,
     ) {
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |_this, cx| {
             while let Ok(event) = queue.next().await {
-                if this
-                    .update_in(cx, |shell, window, cx| {
+                let Some((handle, id)) = *route.borrow() else {
+                    return;
+                };
+                if handle
+                    .update(cx, |shell, window, cx| {
                         shell.on_tab_event(id, generation, event, window, cx);
                     })
                     .is_err()
@@ -679,7 +827,10 @@ impl ShellView {
                 }
             }
             // Every sender is gone: the session task has ended.
-            let _ = this.update_in(cx, |shell, window, cx| {
+            let Some((handle, id)) = *route.borrow() else {
+                return;
+            };
+            let _ = handle.update(cx, |shell, window, cx| {
                 shell.on_session_gone(id, generation, window, cx);
             });
         })
@@ -692,10 +843,8 @@ impl ShellView {
             .any(|tab| tab.id == id && tab.generation == generation)
     }
 
-    fn tab_state(&self, id: u64, cx: &App) -> Option<TabConnectionState> {
-        self.tab_strip
-            .read(cx)
-            .tabs()
+    fn tab_state(&self, id: u64) -> Option<TabConnectionState> {
+        self.tabs
             .iter()
             .find(|tab| tab.id == id)
             .map(|tab| tab.state)
@@ -711,7 +860,7 @@ impl ShellView {
     ) {
         if self.tab_is_current(id, generation)
             && matches!(
-                self.tab_state(id, cx),
+                self.tab_state(id),
                 Some(
                     TabConnectionState::Connecting
                         | TabConnectionState::Prompting
@@ -744,7 +893,16 @@ impl ShellView {
         let mut state_changed = true;
         match event {
             TabEvent::Running => {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.connected_at = Some(Instant::now());
+                }
                 self.set_connection_state(id, TabConnectionState::Connected, None, cx);
+            }
+            TabEvent::Stats(stats) => {
+                state_changed = false;
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.stats = Some(stats);
+                }
             }
             TabEvent::Attached(AttachedModel(model)) => {
                 state_changed = false;
@@ -786,9 +944,7 @@ impl ShellView {
             ),
             TabEvent::Title(title) => {
                 state_changed = false;
-                self.tab_strip.update(cx, |strip, cx| {
-                    strip.set_title(id, SharedString::from(title), cx);
-                });
+                self.set_pane_title(id, SharedString::from(title), cx);
             }
             TabEvent::ResetTitle => {
                 state_changed = false;
@@ -797,9 +953,7 @@ impl ShellView {
                     .iter()
                     .find(|tab| tab.id == id)
                     .map_or_else(String::new, |tab| tab.default_title.clone());
-                self.tab_strip.update(cx, |strip, cx| {
-                    strip.set_title(id, SharedString::from(title), cx);
-                });
+                self.set_pane_title(id, SharedString::from(title), cx);
             }
             TabEvent::Clipboard(text) => {
                 state_changed = false;
@@ -820,9 +974,22 @@ impl ShellView {
         detail: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        self.tab_strip.update(cx, |strip, cx| {
-            strip.set_state(id, state, detail, cx);
-        });
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.state = state;
+            tab.detail = detail;
+        }
+        self.sync_strip_for_pane(id, cx);
+    }
+
+    /// Change the title a pane shows; an empty one is ignored.
+    fn set_pane_title(&mut self, id: u64, title: SharedString, cx: &mut Context<Self>) {
+        if title.is_empty() {
+            return;
+        }
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.title = title;
+        }
+        self.sync_strip_for_pane(id, cx);
     }
 
     /// Show `failure` in the tab and keep it for the next-action buttons.
@@ -837,7 +1004,7 @@ impl ShellView {
     /// Open the tab's target again, on a fresh terminal. Only a closed or failed tab reconnects.
     fn reconnect(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(
-            self.tab_state(id, cx),
+            self.tab_state(id),
             Some(TabConnectionState::Closed | TabConnectionState::Failed)
         ) {
             return;
@@ -852,10 +1019,8 @@ impl ShellView {
         let title = SharedString::from(tab.default_title.clone());
         tab.terminal
             .update(cx, |terminal, cx| terminal.attach_model(model.clone(), cx));
-        self.tab_strip.update(cx, |strip, cx| {
-            strip.set_title(id, title, cx);
-            strip.set_state(id, TabConnectionState::Connecting, None, cx);
-        });
+        self.set_pane_title(id, title, cx);
+        self.set_connection_state(id, TabConnectionState::Connecting, None, cx);
         self.start_session(id, model, window, cx);
         self.refresh_actions(window, cx);
         cx.notify();
@@ -902,7 +1067,25 @@ impl ShellView {
             });
         let deletable = selected.as_deref().and_then(RowRef::parse).is_some();
         let sidebar_rows = self.sidebar_has_rows(cx);
+        let panes = self.active_pane_count(cx);
         self.actions.filtered(|action| match action {
+            ChromeAction::SplitHorizontal => self.can_split(PaneLayout::Horizontal, cx),
+            ChromeAction::SplitVertical => self.can_split(PaneLayout::Vertical, cx),
+            ChromeAction::SplitTwoPlusOne => self.can_split(PaneLayout::TwoPlusOne, cx),
+            ChromeAction::SplitOnePlusTwo => self.can_split(PaneLayout::OnePlusTwo, cx),
+            ChromeAction::ClosePane => panes > 1,
+            ChromeAction::FocusPaneLeft => self.neighbor_slot(Direction::Left, cx).is_some(),
+            ChromeAction::FocusPaneRight => self.neighbor_slot(Direction::Right, cx).is_some(),
+            ChromeAction::FocusPaneUp => self.neighbor_slot(Direction::Up, cx).is_some(),
+            ChromeAction::FocusPaneDown => self.neighbor_slot(Direction::Down, cx).is_some(),
+            ChromeAction::PopOutTab => self.can_pop_out(cx),
+            ChromeAction::ShowSessionDetails => panes > 0,
+            ChromeAction::ShowHostKey => {
+                self.host_keys.is_some() && self.active_host_key_endpoint(cx).is_some()
+            }
+            ChromeAction::EditSession => {
+                self.sessions.is_some() && self.active_saved_session(cx).is_some()
+            }
             ChromeAction::ToggleSidebar => sidebar_rows,
             ChromeAction::QuickConnect
             | ChromeAction::NewSession
@@ -934,6 +1117,10 @@ impl ShellView {
         self.menu_popover.update(cx, |popover, popover_cx| {
             let items = menu_items(tree, &weak, popover_cx);
             popover.set_items(items, window, popover_cx);
+        });
+        let split_items = split_items(&available, self.skin, &weak, cx);
+        self.split_menu.update(cx, |popover, popover_cx| {
+            popover.set_items(split_items, window, popover_cx);
         });
         install_menus(cx, self.skin, &available);
         cx.notify();
@@ -1057,7 +1244,7 @@ impl ShellView {
         match (&finished.kind, event) {
             (DialogKind::HostKey(_) | DialogKind::Secret(_), DialogEvent::Answered { .. }) => {
                 if let Some(tab) = finished.tab
-                    && self.tab_state(tab, cx) == Some(TabConnectionState::Prompting)
+                    && self.tab_state(tab) == Some(TabConnectionState::Prompting)
                 {
                     self.set_connection_state(tab, TabConnectionState::Connecting, None, cx);
                 }
@@ -1096,6 +1283,9 @@ impl ShellView {
             ) => {
                 self.note = note.clone().map(SharedString::from);
                 self.reload_sessions(window, cx);
+            }
+            (DialogKind::Unpin(_), DialogEvent::Answered { note }) => {
+                self.note = note.clone().map(SharedString::from);
             }
             _ => {}
         }
@@ -1157,6 +1347,7 @@ impl ShellView {
             Some(DialogKind::Folder(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Profile(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Delete(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Unpin(dialog)) => dialog.read(cx).modal(),
             None => self.paste_modal.clone(),
         }
     }
@@ -1172,6 +1363,7 @@ impl ShellView {
             Some(DialogKind::Folder(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Profile(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Delete(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Unpin(dialog)) => dialog.clone().into_any_element(),
             None => gpui::Empty.into_any_element(),
         }
     }
@@ -1299,9 +1491,7 @@ impl ShellView {
         let source = Rc::clone(&vault.source);
         let theme = self.theme;
         let opener = self
-            .tab_strip
-            .read(cx)
-            .active_id()
+            .active_pane_id(cx)
             .map_or_else(|| self.root_focus.clone(), |id| self.opener_for(id, cx));
         let dialog =
             cx.new(|dialog_cx| VaultDialog::new(kind, &info, source, theme, window, dialog_cx));
@@ -1608,9 +1798,7 @@ impl ShellView {
         {
             return sidebar.read(cx).focus_handle();
         }
-        self.tab_strip
-            .read(cx)
-            .active_id()
+        self.active_pane_id(cx)
             .map_or_else(|| self.root_focus.clone(), |id| self.opener_for(id, cx))
     }
 
@@ -1667,9 +1855,6 @@ impl ShellView {
     }
 
     fn open_session_dialog(&mut self, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_open_dialog(cx) {
-            return;
-        }
         let selected = self.selected_row(cx);
         let editing = if edit {
             match selected.as_deref().and_then(RowRef::parse) {
@@ -1680,21 +1865,28 @@ impl ShellView {
             None
         };
         let folder = self.context_folder(cx);
+        self.open_session_form(editing.as_ref(), folder.as_deref(), window, cx);
+    }
+
+    /// Show the New or Edit session form: `editing` is the session to change, or
+    /// none for a new one that starts in `folder`.
+    fn open_session_form(
+        &mut self,
+        editing: Option<&nsn_core::SavedSession>,
+        folder: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_open_dialog(cx) {
+            return;
+        }
         let (Some(data), Some(sessions)) = (self.catalog().cloned(), &self.sessions) else {
             return;
         };
         let (source, theme) = (Rc::clone(&sessions.source), self.theme);
         let opener = self.dialog_opener(window, cx);
         let dialog = cx.new(|dialog_cx| {
-            SessionDialog::new(
-                editing.as_ref(),
-                folder.as_deref(),
-                &data,
-                source,
-                theme,
-                window,
-                dialog_cx,
-            )
+            SessionDialog::new(editing, folder, &data, source, theme, window, dialog_cx)
         });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {
@@ -1835,7 +2027,7 @@ impl ShellView {
     fn terminal(&self, id: u64) -> Option<Entity<TerminalView>> {
         self.tabs
             .iter()
-            .find(|tab| tab_terminal_id(tab) == id)
+            .find(|tab| tab.id == id)
             .map(|tab| tab.terminal.clone())
     }
 
@@ -1850,22 +2042,25 @@ impl ShellView {
                 self.note = None;
                 self.focus_active_terminal(window, cx);
                 self.refresh_actions(window, cx);
+                cx.emit(ShellEvent::LayoutChanged);
                 cx.notify();
             }
             TabStripEvent::Closed(id) => {
-                self.drop_prompts_of(id, window, cx);
-                let closed_terminal_had_focus = self.tabs.iter().any(|tab| {
-                    let terminal_focus = tab.terminal.read(cx).focus_handle(cx);
-                    tab.id == id
-                        && (window.focused(cx).is_some_and(|focused| {
-                            focused == terminal_focus || terminal_focus.contains(&focused, window)
-                        }) || tab.find.read(cx).owns_focus(window, cx))
-                });
-                self.tabs.retain(|tab| tab_terminal_id(tab) != id);
-                if closed_terminal_had_focus {
+                let Some(position) = self.groups.iter().position(|group| group.id == id) else {
+                    return;
+                };
+                let group = self.groups.remove(position);
+                let mut had_focus = false;
+                for pane in &group.panes {
+                    self.drop_prompts_of(*pane, window, cx);
+                    had_focus |= self.pane_owns_focus(*pane, window, cx);
+                }
+                self.tabs.retain(|tab| !group.panes.contains(&tab.id));
+                if had_focus {
                     self.focus_active_terminal_unchecked(window, cx);
                 }
                 self.refresh_actions(window, cx);
+                cx.emit(ShellEvent::LayoutChanged);
                 cx.notify();
             }
             TabStripEvent::LastTabClosed => {
@@ -1882,7 +2077,7 @@ impl ShellView {
         event: &TerminalViewEvent,
         _cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.iter().find(|tab| tab_terminal_id(tab) == id) else {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
         let command = match event {
@@ -1905,7 +2100,7 @@ impl ShellView {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.tab_strip.read(cx).active_id() else {
+        let Some(active) = self.active_pane_id(cx) else {
             return;
         };
         let selection = self
@@ -1923,9 +2118,7 @@ impl ShellView {
             return;
         };
         let tab = self
-            .tab_strip
-            .read(cx)
-            .tabs()
+            .tabs
             .iter()
             .find(|tab| tab.id == tab_id)
             .map_or_else(String::new, |tab| tab.title.to_string());
@@ -1968,7 +2161,7 @@ impl ShellView {
     /// model's paste encoding. Text with a line break opens the paste review;
     /// `raw` starts it with both hygiene presets off.
     fn paste_text(&mut self, text: String, raw: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active) = self.tab_strip.read(cx).active_id() else {
+        let Some(active) = self.active_pane_id(cx) else {
             return;
         };
         if text.is_empty() || self.paste_modal.read(cx).is_open() || self.dialog.is_some() {
@@ -2038,7 +2231,7 @@ impl ShellView {
     /// The find bar of the active tab, if a tab remains.
     #[must_use]
     pub fn active_find_bar(&self, cx: &App) -> Option<Entity<FindBar>> {
-        let active = self.tab_strip.read(cx).active_id();
+        let active = self.active_pane_id(cx);
         self.tabs
             .iter()
             .find(|tab| Some(tab.id) == active)
@@ -2182,9 +2375,8 @@ impl ShellView {
         }
         let available = self.available_actions(cx);
         let wants_unlock = self
-            .tabs
-            .iter()
-            .find(|candidate| candidate.id == tab.id)
+            .active_pane_id(cx)
+            .and_then(|id| self.tabs.iter().find(|candidate| candidate.id == id))
             .and_then(|candidate| candidate.failure.as_ref())
             .is_some_and(|failure| failure.next == Some(NextAction::UnlockVault));
         [
@@ -2279,31 +2471,110 @@ impl ShellView {
     }
 
     fn terminal_content(&self, cx: &App) -> AnyElement {
-        self.tab_strip.read(cx).active_id().map_or_else(
-            || gpui::Empty.into_any_element(),
-            |id| {
-                self.terminal(id).map_or_else(
-                    || gpui::Empty.into_any_element(),
-                    |terminal| {
-                        let find = self
-                            .tabs
-                            .iter()
-                            .find(|tab| tab.id == id)
-                            .map(|tab| tab.find.clone());
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .size_full()
-                            .children(find)
-                            .child(div().flex_1().min_h_0().min_w_0().child(terminal))
-                            .into_any_element()
-                    },
-                )
-            },
-        )
+        let Some(group) = self
+            .tab_strip
+            .read(cx)
+            .active_id()
+            .and_then(|active| self.groups.iter().find(|group| group.id == active))
+        else {
+            return gpui::Empty.into_any_element();
+        };
+        let multi = group.panes.len() > 1;
+        let rows = group
+            .layout
+            .rows()
+            .iter()
+            .map(|row| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .children(
+                        row.iter()
+                            .map(|slot| self.pane_cell(group, *slot, multi))
+                            .collect::<Vec<_>>(),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .size_full()
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// One pane: its find bar and terminal, and while the tab is split a frame
+    /// around it. The strip under the tab (Reconnect and the rest) belongs to
+    /// the focused pane.
+    fn pane_cell(&self, group: &TabGroup, slot: usize, multi: bool) -> AnyElement {
+        let Some(tab) = group
+            .panes
+            .get(slot)
+            .and_then(|pane| self.tabs.iter().find(|tab| tab.id == *pane))
+        else {
+            return gpui::Empty.into_any_element();
+        };
+        // The terminal draws its own focus ring; the frame only separates panes.
+        let frame = self.theme.colors.border.normal;
+        div()
+            .id(("pane", tab.id))
+            .when(multi, |cell| {
+                cell.role(Role::Group)
+                    .aria_label(format!(
+                        "Pane {} of {}, {}",
+                        slot + 1,
+                        group.panes.len(),
+                        tab.state.label()
+                    ))
+                    .border_1()
+                    .border_color(gpui_color(frame))
+            })
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(tab.find.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(tab.terminal.clone()),
+            )
+            .into_any_element()
+    }
+
+    /// The Session details, Host key and Split controls that work now, for the
+    /// skin's chrome to place.
+    fn pane_controls(&self) -> Vec<AnyElement> {
+        let shown = &self.shown_actions;
+        let mut controls = Vec::new();
+        if shown.contains(ChromeAction::ShowSessionDetails) {
+            controls.push(self.details.popover().into_any_element());
+        }
+        if shown.contains(ChromeAction::ShowHostKey) {
+            controls.push(self.host_key_popover.popover().into_any_element());
+        }
+        if self.has_split_menu() {
+            controls.push(self.split_menu.clone().into_any_element());
+        }
+        controls
+    }
+
+    /// Whether any entry of the Split menu works.
+    fn has_split_menu(&self) -> bool {
+        SPLIT_MENU
+            .iter()
+            .any(|action| self.shown_actions.contains(*action))
     }
 
     fn sidebar_content(&self, floating: bool) -> AnyElement {
@@ -2350,12 +2621,22 @@ impl ShellView {
                     .child(self.action_button(ChromeAction::NewTab, "+", false, false, cx))
                     .children(self.clip_history.clone()),
             );
+        let controls = div()
+            .absolute()
+            .top(px(8.))
+            .right(px(12.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(f32::from(self.theme.spacing.space_1)))
+            .children(self.pane_controls());
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .child(self.terminal_content(cx))
             .child(capsule)
+            .child(controls)
             .when(sidebar_shown, |root| root.child(self.sidebar_content(true)))
             .into_any_element()
     }
@@ -2399,6 +2680,7 @@ impl ShellView {
             .child(self.action_button(ChromeAction::Paste, "▣", true, false, cx))
             .children(self.clip_history.clone())
             .child(self.action_button(ChromeAction::Find, "⌕", true, false, cx))
+            .children(self.pane_controls())
             .child(self.action_button(ChromeAction::FullScreen, "⛶", true, false, cx))
             .child(self.menu_popover.clone());
         let content = div()
@@ -2486,6 +2768,7 @@ impl ShellView {
             .child(self.action_button(ChromeAction::NewTab, "+", true, on_chrome, cx))
             .child(div().flex_1().min_w_0().child(self.tab_strip.clone()))
             .children(self.clip_history.clone())
+            .children(self.pane_controls())
             .child(self.menu_popover.clone())
             .children(right_controls.map(|button| self.gnome_control(button, on_chrome, cx)));
         div()
@@ -2581,6 +2864,19 @@ impl Render for ShellView {
         register!(NewProfile, ChromeAction::NewProfile);
         register!(EditSelection, ChromeAction::EditSelection);
         register!(DeleteSelection, ChromeAction::DeleteSelection);
+        register!(SplitHorizontal, ChromeAction::SplitHorizontal);
+        register!(SplitVertical, ChromeAction::SplitVertical);
+        register!(SplitTwoPlusOne, ChromeAction::SplitTwoPlusOne);
+        register!(SplitOnePlusTwo, ChromeAction::SplitOnePlusTwo);
+        register!(ClosePane, ChromeAction::ClosePane);
+        register!(FocusPaneLeft, ChromeAction::FocusPaneLeft);
+        register!(FocusPaneRight, ChromeAction::FocusPaneRight);
+        register!(FocusPaneUp, ChromeAction::FocusPaneUp);
+        register!(FocusPaneDown, ChromeAction::FocusPaneDown);
+        register!(PopOutTab, ChromeAction::PopOutTab);
+        register!(ShowSessionDetails, ChromeAction::ShowSessionDetails);
+        register!(ShowHostKey, ChromeAction::ShowHostKey);
+        register!(EditSession, ChromeAction::EditSession);
         let banner = self.tab_banner(cx);
         let page = self
             .open_modal(cx)
@@ -2605,10 +2901,6 @@ impl Render for ShellView {
             .child(self.paste_modal.clone())
             .child(self.dialog_element())
     }
-}
-
-fn tab_terminal_id(tab: &LocalTab) -> u64 {
-    tab.id
 }
 
 fn build_menu_popover(
@@ -2644,6 +2936,130 @@ fn build_menu_popover(
         .with_anchor_text("☰")
         .with_items(items)
     })
+}
+
+/// The entries of the Split menu, in order.
+const SPLIT_MENU: [ChromeAction; 5] = [
+    ChromeAction::SplitHorizontal,
+    ChromeAction::SplitVertical,
+    ChromeAction::SplitTwoPlusOne,
+    ChromeAction::SplitOnePlusTwo,
+    ChromeAction::ClosePane,
+];
+
+/// What the Session details anchor shows, by skin (`docs/06` §4).
+const fn skin_details_text(skin: Skin) -> &'static str {
+    match skin {
+        Skin::MacOs => "Details",
+        Skin::Windows11 => "Session details",
+        Skin::Gnome => "ⓘ",
+    }
+}
+
+/// What the Host key anchor shows, by skin (`docs/06` §4).
+const fn skin_host_key_text(skin: Skin) -> &'static str {
+    match skin {
+        Skin::MacOs | Skin::Windows11 => "Host key",
+        Skin::Gnome => "⚷",
+    }
+}
+
+/// The Session details and Host key popovers. Activating an anchor performs
+/// its action, which fills the popover and opens or closes it.
+fn build_info_popovers(
+    skin: Skin,
+    theme: Theme,
+    shell: &WeakEntity<ShellView>,
+    cx: &mut Context<ShellView>,
+) -> (InfoPopover, InfoPopover) {
+    let request = |action: ChromeAction| {
+        let shell = shell.clone();
+        move |window: &mut Window, cx: &mut App| {
+            let _ = shell.update(cx, |shell, cx| shell.perform(action, window, cx));
+        }
+    };
+    let details = InfoPopover::new(
+        InfoSpec {
+            id: "session-details",
+            anchor_label: "Session details",
+            anchor_text: skin_details_text(skin),
+            kind: PopoverKind::Details,
+            panel_size: size(
+                px(f32::from(theme.spacing.space_4 * 22)),
+                px(f32::from(theme.spacing.space_6 * 8)),
+            ),
+        },
+        theme,
+        request(ChromeAction::ShowSessionDetails),
+        cx,
+    );
+    let host_key = InfoPopover::new(
+        InfoSpec {
+            id: "host-key-popover",
+            anchor_label: "Host key",
+            anchor_text: skin_host_key_text(skin),
+            kind: PopoverKind::List,
+            panel_size: size(
+                px(f32::from(theme.spacing.space_4 * 26)),
+                px(f32::from(theme.spacing.space_6 * 8)),
+            ),
+        },
+        theme,
+        request(ChromeAction::ShowHostKey),
+        cx,
+    );
+    (details, host_key)
+}
+
+fn build_split_menu(skin: Skin, theme: Theme, cx: &mut Context<ShellView>) -> Entity<Popover> {
+    let height = u16::try_from(SPLIT_MENU.len())
+        .unwrap_or(1)
+        .saturating_mul(theme.spacing.space_5)
+        .saturating_add(theme.spacing.space_4);
+    cx.new(|popover_cx| {
+        Popover::new(
+            "split-menu",
+            "Split",
+            "Split panes",
+            size(
+                px(f32::from(theme.spacing.space_4 * 14)),
+                px(f32::from(height)),
+            ),
+            theme,
+            popover_cx,
+        )
+        .with_kind(PopoverKind::Menu)
+        .with_anchor_text(match skin {
+            Skin::MacOs | Skin::Windows11 => "Split",
+            Skin::Gnome => "▥",
+        })
+    })
+}
+
+/// The Split menu's entries that work now, with their shortcuts.
+fn split_items(
+    available: &ActionSet,
+    skin: Skin,
+    shell: &WeakEntity<ShellView>,
+    cx: &App,
+) -> Vec<PopoverItem> {
+    SPLIT_MENU
+        .into_iter()
+        .filter(|action| available.contains(*action))
+        .map(|action| {
+            let shell = shell.clone();
+            let mut item = PopoverItem::new(action.label(), cx, move |window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.perform(action, window, cx);
+                    shell.focus_active_terminal(window, cx);
+                });
+            });
+            if let Some(chord) = shortcut(action, skin) {
+                item = item.with_accelerator(chord.display);
+            }
+            item
+        })
+        .collect()
 }
 
 fn build_paste_modal(

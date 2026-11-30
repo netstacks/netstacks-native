@@ -103,6 +103,30 @@ async fn password_authentication_succeeds_and_streams_bytes() {
 }
 
 #[tokio::test]
+async fn a_connection_reports_the_algorithms_it_negotiated() {
+    let server = TestServer::start(Spec {
+        password: Some("correct horse".to_owned()),
+        ..Spec::new()
+    })
+    .await;
+    let secrets = ScriptedSecrets::new().password("correct horse");
+    let connection = connect(
+        config(server.addr, vec![AuthMethod::Password]),
+        trust(),
+        secrets.into_arc(),
+    )
+    .await
+    .expect("connect");
+
+    let algorithms = connection.algorithms().expect("negotiated algorithms");
+    assert!(!algorithms.cipher.is_empty(), "{algorithms:?}");
+    assert!(!algorithms.kex.is_empty(), "{algorithms:?}");
+    // The default preference is modern: no legacy CBC cipher, no SHA-1 group.
+    assert!(!algorithms.cipher.contains("cbc"), "{algorithms:?}");
+    assert!(!algorithms.kex.contains("sha1"), "{algorithms:?}");
+}
+
+#[tokio::test]
 async fn wrong_password_is_rejected_with_a_stable_code() {
     let server = TestServer::start(Spec {
         password: Some("right".to_owned()),

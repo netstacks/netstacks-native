@@ -183,6 +183,7 @@ pub struct Popover {
     body: Option<ContentFactory>,
     items: Vec<PopoverItem>,
     initial_focus: Option<FocusHandle>,
+    open_request: Option<SelectionCallback>,
     anchor_focus: FocusHandle,
     anchor_bounds: ScrollHandle,
     panel_scroll: ScrollHandle,
@@ -213,6 +214,7 @@ impl Popover {
             body: None,
             items: Vec::new(),
             initial_focus: None,
+            open_request: None,
             anchor_focus: cx.focus_handle().tab_stop(true),
             anchor_bounds: ScrollHandle::new(),
             panel_scroll: ScrollHandle::new(),
@@ -260,6 +262,17 @@ impl Popover {
     #[must_use]
     pub fn with_initial_focus(mut self, handle: FocusHandle) -> Self {
         self.initial_focus = Some(handle);
+        self
+    }
+
+    /// Let the owner decide what activating the anchor does.
+    ///
+    /// With a handler, a click or Enter on the anchor calls it instead of
+    /// toggling the popover, so the owner can fill the popover first and then
+    /// open or close it. The handler runs outside the popover's own update.
+    #[must_use]
+    pub fn with_open_request(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.open_request = Some(Rc::new(handler));
         self
     }
 
@@ -428,6 +441,10 @@ impl Popover {
                 cx.stop_propagation();
                 self.close(window, cx);
             }
+            "tab" if self.kind == PopoverKind::Details && !self.items.is_empty() => {
+                cx.stop_propagation();
+                self.cycle_item_focus(event.keystroke.modifiers.shift, window, cx);
+            }
             "up" | "down" | "home" | "end"
                 if self.kind != PopoverKind::Details
                     && !self.items.is_empty()
@@ -453,6 +470,21 @@ impl Popover {
                 }
             }
         }
+    }
+
+    /// Tab and Shift+Tab step through the items of a details popover, wrapping
+    /// at the ends. Details popovers have no arrow-key navigation.
+    fn cycle_item_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.items.len();
+        let next = match (self.focused_item(window), backwards) {
+            (Some(index), false) => (index + 1) % count,
+            (Some(index), true) => (index + count - 1) % count,
+            (None, false) => 0,
+            (None, true) => count - 1,
+        };
+        let target = self.items[next].focus.clone();
+        self.schedule_focus(&target, window, cx);
+        cx.notify();
     }
 
     fn move_item_focus(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -613,6 +645,7 @@ impl Popover {
 }
 
 impl Render for Popover {
+    #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.theme.colors;
         let open = self.open;
@@ -639,9 +672,17 @@ impl Render for Popover {
             .text_color(gpui_color(colors.fg.text))
             .px(px(f32::from(self.theme.spacing.space_3)))
             .py(px(f32::from(self.theme.spacing.space_2)))
-            .on_click(cx.listener(|popover, _event, window, cx| {
-                popover.toggle(window, cx);
-            }))
+            .on_click({
+                let this = self.this.clone();
+                let request = self.open_request.clone();
+                move |_event, window, cx| {
+                    if let Some(request) = &request {
+                        request(window, cx);
+                    } else {
+                        let _ = this.update(cx, |popover, cx| popover.toggle(window, cx));
+                    }
+                }
+            })
             .child(
                 self.anchor_text
                     .as_ref()

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use nsn_backend::{
     HOST_KEY_PROMPT_TIMEOUT, HostKeyDecision, HostKeyStore, SecretPrompt, SecretPromptKind,
-    SessionCloseReason, SessionEvent, SessionPrompt, TermInput,
+    SessionCloseReason, SessionConnection, SessionEvent, SessionPrompt, TermInput,
 };
 use nsn_core::{BackendError, ConnectError, HostKeyEndpoint, PresentedHostKey, Secret, TermSize};
 use nsn_log::{info, warn};
@@ -110,6 +110,8 @@ pub(crate) struct SshPlan {
 /// Connect, open a shell, and run it until it closes or the tab goes away.
 pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let target = plan.config.endpoint.to_string();
+    let user = plan.config.username.clone();
+    let stats = Arc::clone(&task.stats);
     let hook = Arc::new(SessionHostKeys {
         store: plan.host_keys,
         events: task.events.clone(),
@@ -126,6 +128,13 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let opened = {
         let connecting = async {
             let connection = connect(plan.config, hook, secrets).await?;
+            if let Some(algorithms) = connection.algorithms() {
+                stats.set_connection(SessionConnection {
+                    user: user.clone(),
+                    cipher: algorithms.cipher,
+                    kex: algorithms.kex,
+                });
+            }
             let size = *latest.lock().unwrap_or_else(PoisonError::into_inner);
             let shell = connection.open_shell(pty(size)).await?;
             Ok::<_, SshError>((shell, size))
@@ -202,6 +211,7 @@ async fn pump(
             },
             input = task.input.recv() => match input {
                 Some(TermInput::Bytes(bytes)) => {
+                    task.stats.record_sent(bytes.len());
                     if let Err(error) = shell.write(bytes).await {
                         warn!(session = %task.id, code = nsn_core::UserFacing::code(&error), "input could not be sent");
                     }

@@ -126,6 +126,7 @@ pub struct TerminalHandle {
     pub model: Arc<FairMutex<TerminalModel>>, // fed by the session task, rendered by the UI
     pub events: broadcast::Receiver<SessionEvent>,
     pub completion: oneshot::Receiver<Result<(), ConnectError>>,
+    pub stats: Arc<SessionStats>,             // byte counts and, for SSH, what was negotiated
 }
 
 pub enum SessionEvent {
@@ -323,6 +324,14 @@ Decided in M1-T1: the 0.5 line has no matching store crates (the stores 0.2 to 0
 
 **Clipboard history on the `Backend` surface.** `Backend::clips() -> Option<&dyn ClipboardHistory>` is a new optional sub-service (`record`, `list`, `set_pinned`, `delete`) that defaults to `None`, so a backend without a history, and every existing fake, needs no change. The alternative was a UI-side service over the store, but SQLite and the scrubber must stay off the UI thread and behind the same runtime as every other backend call (§1), and a controller backend may later keep a shared history. The UI reaches it through `nsn_ui::clip_source::ClipSource`, whose calls return a oneshot reply awaited on the foreground; tests substitute a fake that answers at once.
 
+### 6.10 Window layout and session details (M1-T8)
+
+`nsn-ui` depends on `serde` (derive) and `serde_json` 1 (MIT or Apache-2.0, pure Rust, already in the graph through GPUI) to write and read the window layout (§8) as JSON. The layout's shape belongs to the UI; the backend stores it as opaque text, which is what `window_layouts.definition` was designed for. `serde` and `serde_json` add no crate to the lockfile.
+
+**`Backend::layouts() -> Option<&dyn LayoutStore>`** is a new optional sub-service (`load() -> Option<String>`, `save(String)`) that defaults to `None`, like `clips()`. The local backend keeps one row of `window_layouts` (`last-session`), which `save` replaces. The UI reaches it through `nsn_ui::layout_source::LayoutSource`, whose calls return a oneshot reply awaited on the foreground.
+
+**`TerminalHandle::stats: Arc<SessionStats>`** carries what the Session details popover shows and the UI cannot know by itself: byte counts of the terminal stream (output received, input sent) and, for SSH, `SessionConnection { user, cipher, kex }`. The session task writes them (atomics and one mutex; nothing secret), the UI reads them when the popover opens and once a second while it is open. The cipher and key exchange come from `russh`'s `Handler::kex_done`, which receives the negotiated `Names`; `nsn-ssh` keeps only the two algorithm names (never the shared secret) and exposes them as `SshConnection::algorithms()`. A rekey replaces them. The login name is the one the connection authenticated as (profile, then target, then the OS user).
+
 ## 7. Errors
 
 Every crate exposes a `thiserror` enum. Crossing to the UI, errors implement `nsn_core::UserFacing`:
@@ -351,7 +360,7 @@ The old app's `Option<Option<T>>` field-clearing bug is designed out: updates ar
 
 **Tab:** `TabState::{Connecting{since}, Prompting(PromptKind), Connected, Reconnecting{attempt, at}, Closed{reason}}`. Prompts are host key, password or passphrase, keyboard-interactive, Guard hold, and "changed host key" (typed confirmation).
 
-**Persistence and locations.** One directory per OS: Linux `$XDG_DATA_HOME/netstacks-native/`, macOS `~/Library/Application Support/NetStacks Native/`, Windows `%LOCALAPPDATA%\NetStacks Native\`. Inside: `store.db` (SQLite: catalogue, settings, host keys, clips, recordings index, vault envelopes), `recordings/`, `logs/`, `profiles/<id>/cert.pem` (pinned controller certificates). Window layout is in `store.db` too. The old app's two directories are read once by the importer.
+**Persistence and locations.** One directory per OS: Linux `$XDG_DATA_HOME/netstacks-native/`, macOS `~/Library/Application Support/NetStacks Native/`, Windows `%LOCALAPPDATA%\NetStacks Native\`. Inside: `store.db` (SQLite: catalogue, settings, host keys, clips, recordings index, vault envelopes), `recordings/`, `logs/`, `profiles/<id>/cert.pem` (pinned controller certificates). Window layout is in `store.db` too: one `window_layouts` row, `last-session`, written as JSON by the UI (`nsn_ui::layout`) and replaced on every change and at quit. It holds, per window, the bounds (logical pixels, and whether it was maximized), the selected tab, and per tab its pane layout (`single`, `horizontal`, `vertical`, `two_plus_one`, `one_plus_two`), the focused pane and each pane's title and target (`local`, `saved` with the session id, or `ssh` with host, port, user and credential profile id). It holds no secret and no session content. Restoring opens each window at its saved bounds (a window whose corner is on no display is placed by the default) and each tab **disconnected** (`TabState::Closed`) with a Reconnect strip: nothing connects until the user chooses to, local shells included. A tab, pane or window that does not read back is dropped and the rest restored. Closing every tab clears the layout; closing the last window by its window keeps it, so the next start restores that window. The old app's two directories are read once by the importer.
 
 ## 9. Process model without IPC: updates and packaging
 

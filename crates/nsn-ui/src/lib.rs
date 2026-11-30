@@ -6,7 +6,11 @@ pub mod backend_source;
 mod catalog_tree;
 pub mod clip_source;
 pub mod dialogs;
+pub mod host_key_source;
 pub mod inbox;
+pub mod layout;
+pub mod layout_source;
+pub mod panes;
 pub mod sessions_source;
 pub mod shell;
 pub mod skin;
@@ -14,30 +18,36 @@ pub mod tokens;
 pub mod vault_source;
 pub mod views;
 pub mod widgets;
+pub mod workspace;
 
-use gpui::{App, AppContext, Bounds, WindowBounds, px, size};
 use std::rc::Rc;
+
+use gpui::App;
 
 use backend_source::BackendTabSource;
 use clip_source::{BackendClipSource, ClipSource};
+use host_key_source::{BackendHostKeySource, HostKeySource};
+use layout_source::{BackendLayoutSource, LayoutSource};
 use nsn_backend::AppCore;
 use sessions_source::{BackendSessionsSource, SessionsSource};
-use shell::ShellView;
 use skin::{ActionSet, install_chrome, window_options};
 use tokens::{Skin, Theme, tokens};
 use vault_source::{BackendVaultSource, VaultSource};
+use workspace::{Services, Workspace};
 
-/// Runs the application event loop with one skinned local-shell window.
+/// Runs the application event loop.
 ///
-/// Every tab opens through the local backend of `core`. If the core has none, or
-/// GPUI cannot install the static chrome or open the initial window, this prints
-/// the error to stderr and exits the process with a non-zero status.
+/// It opens the windows of the last run with every tab disconnected, or one
+/// window with a local shell when there is nothing to restore. Every tab opens
+/// through the local backend of `core`. If the core has none, or GPUI cannot
+/// install the static chrome or open the initial window, this prints the error
+/// to stderr and exits the process with a non-zero status.
 pub fn run(core: &AppCore) {
     let Some(source) = BackendTabSource::local(core) else {
         eprintln!("the application core has no local backend");
         std::process::exit(1);
     };
-    let source = Rc::new(source);
+    let tabs = Rc::new(source);
     // The history control exists only when the backend keeps a history.
     let clips = BackendClipSource::local(core).map(|clips| Rc::new(clips) as Rc<dyn ClipSource>);
     // The vault menus exist only when the backend keeps a vault.
@@ -45,10 +55,16 @@ pub fn run(core: &AppCore) {
     // The sidebar and the session menus exist only when there is a catalogue.
     let sessions = BackendSessionsSource::local(core)
         .map(|sessions| Rc::new(sessions) as Rc<dyn SessionsSource>);
+    // The Host key popover exists only when the backend serves host-key pinning.
+    let host_keys = BackendHostKeySource::local(core)
+        .map(|host_keys| Rc::new(host_keys) as Rc<dyn HostKeySource>);
+    // Windows and tabs are restored only when the backend keeps a layout.
+    let layouts =
+        BackendLayoutSource::local(core).map(|layouts| Rc::new(layouts) as Rc<dyn LayoutSource>);
     gpui_platform::application().run(move |cx: &mut App| {
         let skin = Skin::current();
         let theme = tokens(skin, Theme::dark());
-        let mut actions = ActionSet::local_shell(skin, false);
+        let mut actions = ActionSet::local_shell(skin, false).with_windows();
         if clips.is_some() {
             actions = actions.with_clipboard_history();
         }
@@ -58,35 +74,29 @@ pub fn run(core: &AppCore) {
         if sessions.is_some() {
             actions = actions.with_sessions();
         }
+        if host_keys.is_some() {
+            actions = actions.with_host_keys();
+        }
         if let Err(error) = install_chrome(cx, skin, &actions) {
             eprintln!("failed to install NetStacks chrome: {error}");
             std::process::exit(1);
         }
-        let mut options = window_options(skin);
-        options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1200.), px(800.)),
-            cx,
-        )));
-        if let Err(error) = cx.open_window(options, |window, cx| {
-            cx.new(|cx| {
-                let mut shell =
-                    ShellView::new(skin, theme, actions, source.clone(), None, window, cx);
-                if let Some(clips) = &clips {
-                    shell.set_clip_source(clips.clone(), cx);
-                }
-                if let Some(vault) = &vault {
-                    shell.set_vault_source(vault.clone(), window, cx);
-                }
-                if let Some(sessions) = &sessions {
-                    shell.set_sessions_source(sessions.clone(), window, cx);
-                }
-                shell
-            })
-        }) {
-            eprintln!("failed to open the NetStacks window: {error}");
-            std::process::exit(1);
-        }
+        let workspace = Workspace::new(
+            skin,
+            theme,
+            actions,
+            Services {
+                tabs,
+                clips,
+                vault,
+                sessions,
+                host_keys,
+                layouts,
+            },
+            window_options,
+        );
+        workspace.watch_lifecycle(cx);
+        workspace.start(cx);
         cx.activate(true);
     });
 }

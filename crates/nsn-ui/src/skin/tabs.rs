@@ -228,6 +228,29 @@ impl TabStrip {
         cx.notify();
     }
 
+    /// Take a tab out of the strip without closing it: the shell moves it to
+    /// another window. The neighbouring tab is selected, and neither
+    /// [`TabStripEvent::Closed`] nor [`TabStripEvent::LastTabClosed`] is emitted.
+    pub fn detach(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let was_active = self.active == Some(id);
+        self.tabs.remove(index);
+        if was_active {
+            self.active = self
+                .tabs
+                .get(index)
+                .or_else(|| self.tabs.get(index.saturating_sub(1)))
+                .map(|tab| tab.id);
+        }
+        self.rebuild_overflow(cx);
+        if was_active && let Some(active) = self.active {
+            cx.emit(TabStripEvent::Selected(active));
+        }
+        cx.notify();
+    }
+
     /// Select the next tab, wrapping at the end.
     pub fn next(&mut self, cx: &mut Context<Self>) {
         self.step(1, cx);

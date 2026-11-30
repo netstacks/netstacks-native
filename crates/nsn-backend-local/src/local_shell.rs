@@ -147,7 +147,10 @@ fn apply(
     pending: &mut VecDeque<Vec<u8>>,
 ) {
     match input {
-        TermInput::Bytes(bytes) => pending.push_back(bytes),
+        TermInput::Bytes(bytes) => {
+            task.stats.record_sent(bytes.len());
+            pending.push_back(bytes);
+        }
         TermInput::Resize(size) => {
             *grid = window_size(size);
             task.resize_model(size);

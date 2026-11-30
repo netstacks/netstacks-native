@@ -1,6 +1,7 @@
 //! Interactive terminal service, input, handles, and session events.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use alacritty_terminal::sync::FairMutex;
 use async_trait::async_trait;
@@ -144,6 +145,72 @@ pub enum SessionEvent {
     Closed(SessionCloseReason),
 }
 
+/// What the two ends of an SSH session agreed, for the session details.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionConnection {
+    /// The login name the session authenticated as.
+    pub user: String,
+    /// The negotiated cipher, as the protocol names it.
+    pub cipher: String,
+    /// The negotiated key-exchange algorithm, as the protocol names it.
+    pub kex: String,
+}
+
+/// Facts about one live session that the UI reads when it shows its details.
+///
+/// The session task writes them and the UI reads them; none is secret. Byte
+/// counts are of the terminal stream: output received from the device and
+/// input sent to it.
+#[derive(Debug, Default)]
+pub struct SessionStats {
+    received: AtomicU64,
+    sent: AtomicU64,
+    connection: Mutex<Option<SessionConnection>>,
+}
+
+impl SessionStats {
+    /// Count `bytes` of output received from the device.
+    pub fn record_received(&self, bytes: usize) {
+        self.received
+            .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// Count `bytes` of input sent to the device.
+    pub fn record_sent(&self, bytes: usize) {
+        self.sent
+            .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// Bytes of output received so far.
+    #[must_use]
+    pub fn received(&self) -> u64 {
+        self.received.load(Ordering::Relaxed)
+    }
+
+    /// Bytes of input sent so far.
+    #[must_use]
+    pub fn sent(&self) -> u64 {
+        self.sent.load(Ordering::Relaxed)
+    }
+
+    /// Record what the connection negotiated, once it is established.
+    pub fn set_connection(&self, connection: SessionConnection) {
+        *self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(connection);
+    }
+
+    /// What the connection negotiated, once it is established.
+    #[must_use]
+    pub fn connection(&self) -> Option<SessionConnection> {
+        self.connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// The live end of one interactive session, owned by its tab.
 ///
 /// Dropping the handle drops its input sender and closes the session task.
@@ -161,6 +228,8 @@ pub struct TerminalHandle {
     /// The handle and its event receiver are returned before authentication so
     /// the UI can answer prompts while this outcome is pending.
     pub completion: oneshot::Receiver<Result<(), ConnectError>>,
+    /// Byte counts and, for SSH, what was negotiated; read by the session details.
+    pub stats: Arc<SessionStats>,
 }
 
 /// Opens interactive sessions for saved and ad-hoc targets.

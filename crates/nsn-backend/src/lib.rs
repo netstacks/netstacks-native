@@ -9,6 +9,7 @@ pub mod core;
 pub mod credentials;
 pub mod files;
 pub mod host_keys;
+pub mod layouts;
 pub mod recordings;
 pub mod terminal;
 pub mod topology;
@@ -26,6 +27,7 @@ pub use core::*;
 pub use credentials::*;
 pub use files::*;
 pub use host_keys::*;
+pub use layouts::*;
 pub use recordings::*;
 pub use terminal::*;
 pub use topology::*;
@@ -95,6 +97,13 @@ pub trait Backend: Send + Sync {
     ///
     /// Defaults to absent so a backend that has no history says nothing.
     fn clips(&self) -> Option<&dyn ClipboardHistory> {
+        None
+    }
+
+    /// The window layout kept between runs, absent when the backend keeps none.
+    ///
+    /// Defaults to absent so a backend that has none says nothing.
+    fn layouts(&self) -> Option<&dyn LayoutStore> {
         None
     }
 

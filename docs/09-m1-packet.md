@@ -190,6 +190,8 @@ Decisions are in `docs/06` §10 (**M1-T6 sessions**) and `docs/01` §3 (**M1-T6 
 
 Tests: pane layout and focus; restore round trip; each popover's content and keyboard rules; the visual check.
 
+**As built:** `docs/06` §10 (M1-T8 panes, windows and popovers) has the behaviour, `docs/01` §6.10 and §8 the backend additions (`LayoutStore`, `SessionStats`) and the layout format, and `docs/02` §7 the one GPUI limit found: dragging a tab out of the strip to a new window is not built, because GPUI has no drop target outside a window.
+
 ## M1-T8b. Skin visual polish (added 2026-11-30 after the owner's first macOS run)
 
 The owner ran `./terminal-dev.sh` on a Mac and found the macOS skin unpolished. Every earlier visual check had rendered the GNOME skin under Xvfb. Fix:

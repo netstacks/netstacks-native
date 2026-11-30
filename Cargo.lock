@@ -3939,6 +3939,8 @@ dependencies = [
  "nsn-core",
  "nsn-term",
  "russh",
+ "serde",
+ "serde_json",
  "tokio",
  "zeroize",
 ]

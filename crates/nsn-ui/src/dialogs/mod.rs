@@ -16,6 +16,7 @@ mod quick_connect;
 pub mod randomart;
 mod secret;
 mod session;
+mod unpin;
 mod vault;
 
 use gpui::{AnyElement, Div, IntoElement, SharedString, div, prelude::*, px};
@@ -27,6 +28,7 @@ pub use profile::ProfileDialog;
 pub use quick_connect::QuickConnectDialog;
 pub use secret::SecretDialog;
 pub use session::SessionDialog;
+pub use unpin::UnpinDialog;
 pub use vault::{VaultDialog, VaultDialogKind};
 
 use crate::tokens::Theme;

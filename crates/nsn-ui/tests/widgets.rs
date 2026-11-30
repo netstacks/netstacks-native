@@ -1004,3 +1004,30 @@ fn popover_accessibility_projects_role_label_expanded_and_controls(cx: &mut Test
     assert!(!collapsed.expanded);
     assert_eq!(collapsed.controls, None);
 }
+
+#[gpui::test]
+fn a_details_popover_steps_through_its_items_with_tab_and_ignores_the_arrows(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, cx) = popover_fixture(PopoverKind::Details, 3, false, false, cx);
+    let popover = fixture.read_with(cx, |fixture, _| fixture.first.clone());
+    open_popover(&popover, cx);
+    assert_eq!(focused_item(&popover, cx), Some(0));
+
+    cx.simulate_keystrokes("down");
+    flush(cx);
+    assert_eq!(focused_item(&popover, cx), Some(0), "arrows are for lists");
+    for expected in [1, 2, 0] {
+        cx.simulate_keystrokes("tab");
+        flush(cx);
+        assert_eq!(focused_item(&popover, cx), Some(expected), "Tab wraps");
+    }
+    cx.simulate_keystrokes("shift-tab");
+    flush(cx);
+    assert_eq!(
+        focused_item(&popover, cx),
+        Some(2),
+        "Shift+Tab wraps backwards"
+    );
+    assert!(popover.read_with(cx, |popover, _| popover.is_open()));
+}

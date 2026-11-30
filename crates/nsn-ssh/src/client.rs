@@ -1,7 +1,7 @@
 //! Connection establishment: TCP, handshake, host-key check and authentication.
 
 use std::io::ErrorKind;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use nsn_backend::HOST_KEY_PROMPT_TIMEOUT;
 use nsn_log::{debug, warn};
@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use crate::auth::Chain;
 use crate::config::{ConnectConfig, PtyRequest, preferred};
 use crate::error::SshError;
-use crate::handler::{Handler, HandlerError};
+use crate::handler::{Handler, HandlerError, SharedNegotiated};
 use crate::hooks::{HostKeyHook, SecretSource};
 use crate::shell::ShellSession;
 
@@ -21,6 +21,16 @@ use crate::shell::ShellSession;
 pub struct SshConnection {
     handle: Handle<Handler>,
     target: String,
+    negotiated: SharedNegotiated,
+}
+
+/// The algorithms a connection negotiated, named as the protocol names them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Algorithms {
+    /// The cipher that protects the traffic.
+    pub cipher: String,
+    /// The key-exchange algorithm that derived its keys.
+    pub kex: String,
 }
 
 /// Connect, verify the host key through `host_keys` and authenticate.
@@ -80,7 +90,8 @@ pub async fn connect(
         keepalive_max: keepalive.max_misses,
         ..client::Config::default()
     });
-    let handler = Handler::new(endpoint.clone(), host_keys);
+    let negotiated = SharedNegotiated::default();
+    let handler = Handler::new(endpoint.clone(), host_keys, Arc::clone(&negotiated));
     let mut handle = timeout(
         connect_timeout + HOST_KEY_PROMPT_TIMEOUT,
         client::connect_stream(russh_config, tcp, handler),
@@ -99,7 +110,11 @@ pub async fn connect(
     }
     .run(auth)
     .await?;
-    Ok(SshConnection { handle, target })
+    Ok(SshConnection {
+        handle,
+        target,
+        negotiated,
+    })
 }
 
 fn handshake_error(error: &HandlerError, target: &str, legacy_enabled: bool) -> SshError {
@@ -118,6 +133,21 @@ fn handshake_error(error: &HandlerError, target: &str, legacy_enabled: bool) -> 
 }
 
 impl SshConnection {
+    /// The cipher and key-exchange algorithm the connection negotiated, as the
+    /// protocol names them. `None` only if the server never completed a key
+    /// exchange, which an authenticated connection has.
+    #[must_use]
+    pub fn algorithms(&self) -> Option<Algorithms> {
+        self.negotiated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|negotiated| Algorithms {
+                cipher: negotiated.cipher.clone(),
+                kex: negotiated.kex.clone(),
+            })
+    }
+
     /// Open a session channel, request a PTY and a shell, and start streaming.
     ///
     /// The returned [`ShellSession`] owns the connection.
@@ -127,7 +157,7 @@ impl SshConnection {
     /// Returns [`SshError::ChannelRefused`] when the channel, PTY or shell
     /// request is refused or the connection drops meanwhile.
     pub async fn open_shell(self, pty: PtyRequest) -> Result<ShellSession, SshError> {
-        let Self { handle, target } = self;
+        let Self { handle, target, .. } = self;
         let refused = || SshError::ChannelRefused {
             target: target.clone(),
         };

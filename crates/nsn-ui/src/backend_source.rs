@@ -107,8 +107,9 @@ async fn drive(
         model,
         mut events,
         completion,
+        stats,
     } = handle;
-    if !tab.send(TabEvent::Attached(AttachedModel(model))) {
+    if !tab.send(TabEvent::Attached(AttachedModel(model))) || !tab.send(TabEvent::Stats(stats)) {
         return;
     }
     // Registering wakes the tab once, then on every batch of output.

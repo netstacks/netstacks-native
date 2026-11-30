@@ -1,10 +1,12 @@
 //! The `russh` client handler: host-key verification.
 
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use nsn_backend::{HOST_KEY_PROMPT_TIMEOUT, HostKeyAnswer, HostKeyDecision};
 use nsn_core::{HostKeyEndpoint, HostKeyFingerprint, PresentedHostKey};
-use russh::client;
+use russh::Names;
+use russh::client::{self, Session};
 use russh::keys::{HashAlg, PublicKeyOrCertificate};
 
 use crate::hooks::HostKeyHook;
@@ -28,20 +30,56 @@ impl From<russh::Error> for HandlerError {
     }
 }
 
+/// The cipher and key exchange a connection negotiated, shared with the
+/// connection that owns the handler. A rekey replaces them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Negotiated {
+    pub(crate) cipher: String,
+    pub(crate) kex: String,
+}
+
+pub(crate) type SharedNegotiated = Arc<Mutex<Option<Negotiated>>>;
+
 /// Verifies the server key through the caller's hook.
 pub(crate) struct Handler {
     endpoint: HostKeyEndpoint,
     hook: Arc<dyn HostKeyHook>,
+    negotiated: SharedNegotiated,
 }
 
 impl Handler {
-    pub(crate) fn new(endpoint: HostKeyEndpoint, hook: Arc<dyn HostKeyHook>) -> Self {
-        Self { endpoint, hook }
+    pub(crate) fn new(
+        endpoint: HostKeyEndpoint,
+        hook: Arc<dyn HostKeyHook>,
+        negotiated: SharedNegotiated,
+    ) -> Self {
+        Self {
+            endpoint,
+            hook,
+            negotiated,
+        }
     }
 }
 
 impl client::Handler for Handler {
     type Error = HandlerError;
+
+    fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        names: &Names,
+        _session: &mut Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        // Only the names are kept; the shared secret is not touched.
+        *self
+            .negotiated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Negotiated {
+            cipher: names.cipher.as_ref().to_owned(),
+            kex: names.kex.as_ref().to_owned(),
+        });
+        std::future::ready(Ok(()))
+    }
 
     async fn check_server_key(
         &mut self,

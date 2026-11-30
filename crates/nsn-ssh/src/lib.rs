@@ -23,7 +23,7 @@ mod handler;
 mod hooks;
 mod shell;
 
-pub use client::{SshConnection, connect};
+pub use client::{Algorithms, SshConnection, connect};
 pub use config::{AgentLocation, AuthMethod, ConnectConfig, Keepalive, PtyRequest};
 pub use error::SshError;
 pub use hooks::{HostKeyHook, SecretSource};

@@ -307,6 +307,13 @@ async fn ssh_open_answers_the_host_key_and_password_prompts_through_session_even
     );
     assert_eq!(handle.model.lock().size().columns, 120);
 
+    // What the session details show: who, what was negotiated, and the byte counts.
+    let connection = handle.stats.connection().expect("negotiated");
+    assert_eq!(connection.user, USER);
+    assert!(!connection.cipher.is_empty() && !connection.kex.is_empty());
+    assert_eq!(handle.stats.sent(), b"show version\n".len() as u64);
+    assert!(handle.stats.received() >= b"show version".len() as u64);
+
     // The device closing the channel is a typed close reason.
     handle
         .input
@@ -1319,4 +1326,35 @@ async fn a_session_may_name_a_built_in_theme_and_no_other() {
         .await
         .expect("patch theme");
     assert_eq!(patched.terminal_theme_id.as_deref(), Some("nord"));
+}
+
+#[tokio::test]
+async fn the_window_layout_is_kept_as_one_replaceable_definition() {
+    let h = harness();
+    let layouts = h
+        .backend
+        .layouts()
+        .expect("the local backend keeps layouts");
+    assert_eq!(layouts.load().await.expect("load"), None);
+    layouts.save("{\"v\":1}".to_owned()).await.expect("save");
+    assert_eq!(
+        layouts.load().await.expect("load").as_deref(),
+        Some("{\"v\":1}")
+    );
+    layouts
+        .save("{\"v\":2}".to_owned())
+        .await
+        .expect("save again");
+    assert_eq!(
+        layouts.load().await.expect("load").as_deref(),
+        Some("{\"v\":2}")
+    );
+    let rows = h
+        .store
+        .lock()
+        .expect("store")
+        .window_layouts()
+        .list()
+        .expect("list");
+    assert_eq!(rows.len(), 1, "saving replaces; it never accumulates");
 }
