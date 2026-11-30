@@ -4,6 +4,7 @@
 
 pub mod tokens;
 pub mod views;
+pub mod widgets;
 
 use gpui::{
     App, AppContext, Context, IntoElement, Render, TitlebarOptions, Window, WindowOptions, div,
