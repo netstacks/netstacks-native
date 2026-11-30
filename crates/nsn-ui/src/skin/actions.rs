@@ -1,0 +1,417 @@
+//! Capability-filtered chrome actions, native menus, and shortcuts.
+
+use std::collections::BTreeSet;
+
+use gpui::{Action, App, InvalidKeystrokeError, KeyBinding, Menu, MenuItem, SharedString, actions};
+
+use crate::tokens::Skin;
+
+actions!(
+    netstacks,
+    [
+        /// Open a new local-shell tab.
+        NewTab,
+        /// Close the focused tab.
+        CloseTab,
+        /// Select the next tab.
+        NextTab,
+        /// Select the previous tab.
+        PreviousTab,
+        /// Select tab 1.
+        GoToTab1,
+        /// Select tab 2.
+        GoToTab2,
+        /// Select tab 3.
+        GoToTab3,
+        /// Select tab 4.
+        GoToTab4,
+        /// Select tab 5.
+        GoToTab5,
+        /// Select tab 6.
+        GoToTab6,
+        /// Select tab 7.
+        GoToTab7,
+        /// Select tab 8.
+        GoToTab8,
+        /// Select tab 9.
+        GoToTab9,
+        /// Copy the focused terminal's selection.
+        CopySelection,
+        /// Paste clipboard text into the focused terminal.
+        Paste,
+        /// Toggle a sidebar that has rows.
+        ToggleSidebar,
+        /// Toggle full-screen mode.
+        FullScreen,
+        /// Minimize the window.
+        Minimize,
+        /// Maximize or restore the window.
+        Maximize,
+        /// Close the window.
+        CloseWindow,
+        /// Quit the application.
+        Quit,
+        /// Open the drawn application menu.
+        OpenMenu,
+    ]
+);
+
+/// An executable chrome action. Unimplemented product features have no variant.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ChromeAction {
+    /// Open a local-shell tab.
+    NewTab,
+    /// Close the active tab.
+    CloseTab,
+    /// Select the next tab.
+    NextTab,
+    /// Select the previous tab.
+    PreviousTab,
+    /// Select a one-based tab number from 1 through 9.
+    GoToTab(u8),
+    /// Copy the active terminal selection.
+    Copy,
+    /// Paste into the active terminal.
+    Paste,
+    /// Toggle the sidebar when it has content.
+    ToggleSidebar,
+    /// Toggle full-screen mode.
+    FullScreen,
+    /// Minimize the window.
+    Minimize,
+    /// Maximize or restore the window.
+    Maximize,
+    /// Close the window.
+    CloseWindow,
+    /// Quit the application.
+    Quit,
+    /// Open the Windows overflow or GNOME primary menu.
+    OpenMenu,
+}
+
+impl ChromeAction {
+    /// The user-visible action label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NewTab => "New Tab",
+            Self::CloseTab => "Close Tab",
+            Self::NextTab => "Next Tab",
+            Self::PreviousTab => "Previous Tab",
+            Self::GoToTab(_) => "Go to Tab",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::ToggleSidebar => "Toggle Sidebar",
+            Self::FullScreen => "Full Screen",
+            Self::Minimize => "Minimize",
+            Self::Maximize => "Maximize",
+            Self::CloseWindow => "Close Window",
+            Self::Quit => "Quit NetStacks",
+            Self::OpenMenu => "Application Menu",
+        }
+    }
+
+    fn menu_label(self) -> SharedString {
+        match self {
+            Self::GoToTab(number) => SharedString::from(format!("Go to Tab {number}")),
+            _ => SharedString::new_static(self.label()),
+        }
+    }
+
+    fn valid(self) -> bool {
+        !matches!(self, Self::GoToTab(0 | 10..=u8::MAX))
+    }
+
+    fn gpui_action(self) -> Option<Box<dyn Action>> {
+        match self {
+            Self::NewTab => Some(Box::new(NewTab)),
+            Self::CloseTab => Some(Box::new(CloseTab)),
+            Self::NextTab => Some(Box::new(NextTab)),
+            Self::PreviousTab => Some(Box::new(PreviousTab)),
+            Self::GoToTab(1) => Some(Box::new(GoToTab1)),
+            Self::GoToTab(2) => Some(Box::new(GoToTab2)),
+            Self::GoToTab(3) => Some(Box::new(GoToTab3)),
+            Self::GoToTab(4) => Some(Box::new(GoToTab4)),
+            Self::GoToTab(5) => Some(Box::new(GoToTab5)),
+            Self::GoToTab(6) => Some(Box::new(GoToTab6)),
+            Self::GoToTab(7) => Some(Box::new(GoToTab7)),
+            Self::GoToTab(8) => Some(Box::new(GoToTab8)),
+            Self::GoToTab(9) => Some(Box::new(GoToTab9)),
+            Self::Copy => Some(Box::new(CopySelection)),
+            Self::Paste => Some(Box::new(Paste)),
+            Self::ToggleSidebar => Some(Box::new(ToggleSidebar)),
+            Self::FullScreen => Some(Box::new(FullScreen)),
+            Self::Minimize => Some(Box::new(Minimize)),
+            Self::Maximize => Some(Box::new(Maximize)),
+            Self::CloseWindow => Some(Box::new(CloseWindow)),
+            Self::Quit => Some(Box::new(Quit)),
+            Self::OpenMenu => Some(Box::new(OpenMenu)),
+            Self::GoToTab(_) => None,
+        }
+    }
+}
+
+/// The actions available to one window, already filtered by capability.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActionSet {
+    actions: BTreeSet<ChromeAction>,
+}
+
+impl ActionSet {
+    /// Build the action set supported by real local-shell tabs today.
+    #[must_use]
+    pub fn local_shell(_skin: Skin, sidebar_has_rows: bool) -> Self {
+        let mut actions = BTreeSet::from([
+            ChromeAction::NewTab,
+            ChromeAction::CloseTab,
+            ChromeAction::NextTab,
+            ChromeAction::PreviousTab,
+            ChromeAction::Copy,
+            ChromeAction::Paste,
+            ChromeAction::FullScreen,
+            ChromeAction::Minimize,
+            ChromeAction::Maximize,
+            ChromeAction::CloseWindow,
+            ChromeAction::Quit,
+        ]);
+        actions.extend((1..=9).map(ChromeAction::GoToTab));
+        if sidebar_has_rows {
+            actions.insert(ChromeAction::ToggleSidebar);
+        }
+        Self { actions }
+    }
+
+    /// Build an explicit set for a data-driven chrome host or test.
+    #[must_use]
+    pub fn from_actions(actions: impl IntoIterator<Item = ChromeAction>) -> Self {
+        Self {
+            actions: actions
+                .into_iter()
+                .filter(|action| action.valid() && *action != ChromeAction::OpenMenu)
+                .collect(),
+        }
+    }
+
+    /// Whether an action is available and may be rendered.
+    #[must_use]
+    pub fn contains(&self, action: ChromeAction) -> bool {
+        self.actions.contains(&action)
+    }
+
+    /// Iterate over available actions in stable order.
+    pub fn iter(&self) -> impl Iterator<Item = ChromeAction> + '_ {
+        self.actions.iter().copied()
+    }
+}
+
+/// A GPUI key binding and its user-visible accelerator.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyChord {
+    /// GPUI's key-binding syntax.
+    pub gpui: &'static str,
+    /// Native-looking text shown in drawn menus.
+    pub display: &'static str,
+}
+
+const MAC_GO_TO: [KeyChord; 9] = [
+    chord("cmd-1", "⌘1"),
+    chord("cmd-2", "⌘2"),
+    chord("cmd-3", "⌘3"),
+    chord("cmd-4", "⌘4"),
+    chord("cmd-5", "⌘5"),
+    chord("cmd-6", "⌘6"),
+    chord("cmd-7", "⌘7"),
+    chord("cmd-8", "⌘8"),
+    chord("cmd-9", "⌘9"),
+];
+const CTRL_GO_TO: [KeyChord; 9] = [
+    chord("ctrl-1", "Ctrl+1"),
+    chord("ctrl-2", "Ctrl+2"),
+    chord("ctrl-3", "Ctrl+3"),
+    chord("ctrl-4", "Ctrl+4"),
+    chord("ctrl-5", "Ctrl+5"),
+    chord("ctrl-6", "Ctrl+6"),
+    chord("ctrl-7", "Ctrl+7"),
+    chord("ctrl-8", "Ctrl+8"),
+    chord("ctrl-9", "Ctrl+9"),
+];
+
+const fn chord(gpui: &'static str, display: &'static str) -> KeyChord {
+    KeyChord { gpui, display }
+}
+
+/// Resolve one action and skin to its fixed T8 shortcut.
+///
+/// Persistence and user rebinding intentionally do not exist in this packet.
+#[must_use]
+pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
+    match (action, skin) {
+        (ChromeAction::NewTab, Skin::MacOs) => Some(chord("cmd-t", "⌘T")),
+        (ChromeAction::NewTab, Skin::Windows11) => Some(chord("ctrl-t", "Ctrl+T")),
+        (ChromeAction::NewTab, Skin::Gnome) => Some(chord("ctrl-shift-t", "Ctrl+Shift+T")),
+        (ChromeAction::CloseTab, Skin::MacOs) => Some(chord("cmd-w", "⌘W")),
+        (ChromeAction::CloseTab, Skin::Windows11) => Some(chord("ctrl-w", "Ctrl+W")),
+        (ChromeAction::CloseTab, Skin::Gnome) => Some(chord("ctrl-shift-w", "Ctrl+Shift+W")),
+        (ChromeAction::NextTab, Skin::MacOs) => Some(chord("cmd-shift-]", "⌘⇧]")),
+        (ChromeAction::PreviousTab, Skin::MacOs) => Some(chord("cmd-shift-[", "⌘⇧[")),
+        (ChromeAction::NextTab, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-tab", "Ctrl+Tab"))
+        }
+        (ChromeAction::PreviousTab, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-tab", "Ctrl+Shift+Tab"))
+        }
+        (ChromeAction::GoToTab(number @ 1..=9), Skin::MacOs) => {
+            Some(MAC_GO_TO[usize::from(number - 1)])
+        }
+        (ChromeAction::GoToTab(number @ 1..=9), Skin::Windows11 | Skin::Gnome) => {
+            Some(CTRL_GO_TO[usize::from(number - 1)])
+        }
+        (ChromeAction::Copy, Skin::MacOs) => Some(chord("cmd-c", "⌘C")),
+        (ChromeAction::Copy, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-c", "Ctrl+Shift+C"))
+        }
+        (ChromeAction::Paste, Skin::MacOs) => Some(chord("cmd-v", "⌘V")),
+        (ChromeAction::Paste, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-v", "Ctrl+Shift+V"))
+        }
+        (ChromeAction::ToggleSidebar, Skin::MacOs) => Some(chord("cmd-b", "⌘B")),
+        (ChromeAction::ToggleSidebar, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-b", "Ctrl+B"))
+        }
+        (ChromeAction::FullScreen, Skin::MacOs) => Some(chord("ctrl-cmd-f", "⌃⌘F")),
+        (ChromeAction::FullScreen, Skin::Windows11 | Skin::Gnome) => Some(chord("f11", "F11")),
+        (ChromeAction::Minimize, Skin::MacOs) => Some(chord("cmd-m", "⌘M")),
+        (ChromeAction::CloseWindow, Skin::MacOs) => Some(chord("cmd-shift-w", "⌘⇧W")),
+        (ChromeAction::CloseWindow, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("alt-f4", "Alt+F4"))
+        }
+        (ChromeAction::Quit, Skin::MacOs) => Some(chord("cmd-q", "⌘Q")),
+        (ChromeAction::Quit, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-q", "Ctrl+Q")),
+        (ChromeAction::OpenMenu, Skin::Windows11) => Some(chord("alt", "Alt")),
+        (ChromeAction::OpenMenu, Skin::Gnome) => Some(chord("f10", "F10")),
+        _ => None,
+    }
+}
+
+/// One executable item in a menu group.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MenuEntry {
+    /// Available action invoked by this item.
+    pub action: ChromeAction,
+    /// User-visible label.
+    pub label: SharedString,
+    /// Accelerator from the same table used for key bindings.
+    pub accelerator: Option<KeyChord>,
+}
+
+/// A named group in the full application menu tree.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MenuGroup {
+    /// Top-level menu name.
+    pub name: SharedString,
+    /// Available actions in display order.
+    pub items: Vec<MenuEntry>,
+}
+
+/// Build the complete menu tree after filtering unavailable actions.
+#[must_use]
+pub fn menu_tree(actions: &ActionSet, skin: Skin) -> Vec<MenuGroup> {
+    let go_to = (1..=9).map(ChromeAction::GoToTab).collect::<Vec<_>>();
+    let mut window = vec![ChromeAction::NextTab, ChromeAction::PreviousTab];
+    window.extend(go_to);
+    window.extend([
+        ChromeAction::Minimize,
+        ChromeAction::Maximize,
+        ChromeAction::CloseWindow,
+    ]);
+    [
+        menu_group("NetStacks", actions, skin, &[ChromeAction::Quit]),
+        menu_group(
+            "File",
+            actions,
+            skin,
+            &[ChromeAction::NewTab, ChromeAction::CloseTab],
+        ),
+        menu_group(
+            "Edit",
+            actions,
+            skin,
+            &[ChromeAction::Copy, ChromeAction::Paste],
+        ),
+        menu_group(
+            "View",
+            actions,
+            skin,
+            &[ChromeAction::ToggleSidebar, ChromeAction::FullScreen],
+        ),
+        menu_group("Window", actions, skin, &window),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn menu_group(
+    name: &'static str,
+    actions: &ActionSet,
+    skin: Skin,
+    planned: &[ChromeAction],
+) -> Option<MenuGroup> {
+    let items = planned
+        .iter()
+        .copied()
+        .filter(|action| actions.contains(*action))
+        .map(|action| MenuEntry {
+            action,
+            label: action.menu_label(),
+            accelerator: shortcut(action, skin),
+        })
+        .collect::<Vec<_>>();
+    (!items.is_empty()).then(|| MenuGroup {
+        name: SharedString::new_static(name),
+        items,
+    })
+}
+
+/// Bind available shortcuts and install the full native menu description.
+///
+/// GPUI shows this tree natively on macOS and stores it for drawn menus on
+/// Windows and Linux. Invalid static chords are returned rather than panicking.
+///
+/// # Errors
+/// Returns GPUI's parse error if a static shortcut cannot be loaded.
+pub fn install_chrome(
+    cx: &mut App,
+    skin: Skin,
+    actions: &ActionSet,
+) -> Result<(), InvalidKeystrokeError> {
+    let mut bindings = Vec::new();
+    let menu_control = (skin != Skin::MacOs).then_some(ChromeAction::OpenMenu);
+    for action in actions.iter().chain(menu_control) {
+        if let (Some(chord), Some(gpui_action)) = (shortcut(action, skin), action.gpui_action()) {
+            bindings.push(KeyBinding::load(
+                chord.gpui,
+                gpui_action,
+                None,
+                false,
+                None,
+                cx,
+            )?);
+        }
+    }
+    cx.bind_keys(bindings);
+    cx.set_menus(menu_tree(actions, skin).into_iter().map(native_menu));
+    Ok(())
+}
+
+fn native_menu(group: MenuGroup) -> Menu {
+    Menu::new(group.name).items(group.items.into_iter().filter_map(|entry| {
+        entry.action.gpui_action().map(|action| MenuItem::Action {
+            name: entry.label,
+            action,
+            os_action: None,
+            checked: false,
+            disabled: false,
+        })
+    }))
+}

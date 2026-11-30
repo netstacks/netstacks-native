@@ -2,38 +2,39 @@
 
 #![forbid(unsafe_code)]
 
+pub mod shell;
+pub mod skin;
 pub mod tokens;
 pub mod views;
 pub mod widgets;
 
-use gpui::{
-    App, AppContext, Context, IntoElement, Render, TitlebarOptions, Window, WindowOptions, div,
-};
+use gpui::{App, AppContext, Bounds, WindowBounds, px, size};
+use shell::ShellView;
+use skin::{ActionSet, install_chrome, window_options};
+use tokens::{Skin, Theme, tokens};
 
-struct EmptyWindow;
-
-impl Render for EmptyWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
-/// Runs the application event loop with one empty `NetStacks` window.
+/// Runs the application event loop with one skinned local-shell window.
 ///
-/// If GPUI cannot open the initial window, this prints the error to stderr and
-/// exits the process with a non-zero status.
+/// If GPUI cannot install the static chrome or open the initial window, this
+/// prints the error to stderr and exits the process with a non-zero status.
 pub fn run() {
     gpui_platform::application().run(|cx: &mut App| {
-        if let Err(error) = cx.open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("NetStacks".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |_, cx| cx.new(|_| EmptyWindow),
-        ) {
+        let skin = Skin::current();
+        let theme = tokens(skin, Theme::dark());
+        let actions = ActionSet::local_shell(skin, false);
+        if let Err(error) = install_chrome(cx, skin, &actions) {
+            eprintln!("failed to install NetStacks chrome: {error}");
+            std::process::exit(1);
+        }
+        let mut options = window_options(skin);
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1200.), px(800.)),
+            cx,
+        )));
+        if let Err(error) = cx.open_window(options, |window, cx| {
+            cx.new(|cx| ShellView::new(skin, theme, actions, None, window, cx))
+        }) {
             eprintln!("failed to open the NetStacks window: {error}");
             std::process::exit(1);
         }

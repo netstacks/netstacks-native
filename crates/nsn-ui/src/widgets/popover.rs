@@ -34,6 +34,8 @@ pub enum PopoverKind {
 /// One focusable item rendered by a list- or menu-like popover.
 pub struct PopoverItem {
     label: SharedString,
+    group: Option<SharedString>,
+    accelerator: Option<SharedString>,
     focus: FocusHandle,
     on_select: SelectionCallback,
 }
@@ -47,9 +49,25 @@ impl PopoverItem {
     ) -> Self {
         Self {
             label: label.into(),
+            group: None,
+            accelerator: None,
             focus: cx.focus_handle().tab_stop(true),
             on_select: Rc::new(on_select),
         }
+    }
+
+    /// Add a top-level menu group heading before the first item in that group.
+    #[must_use]
+    pub fn with_group(mut self, group: impl Into<SharedString>) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+
+    /// Show an accelerator and expose it to assistive technology.
+    #[must_use]
+    pub fn with_accelerator(mut self, accelerator: impl Into<SharedString>) -> Self {
+        self.accelerator = Some(accelerator.into());
+        self
     }
 }
 
@@ -99,6 +117,7 @@ pub struct Popover {
     id: ElementId,
     this: WeakEntity<Self>,
     anchor_label: SharedString,
+    anchor_text: Option<SharedString>,
     panel_label: SharedString,
     kind: PopoverKind,
     theme: Theme,
@@ -128,6 +147,7 @@ impl Popover {
             id: id.into(),
             this: cx.weak_entity(),
             anchor_label: anchor_label.into(),
+            anchor_text: None,
             panel_label: panel_label.into(),
             kind: PopoverKind::default(),
             theme,
@@ -148,6 +168,15 @@ impl Popover {
     #[must_use]
     pub fn with_kind(mut self, kind: PopoverKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Use different visible anchor text while retaining the accessible name.
+    ///
+    /// This is intended for labelled icon-only controls such as a hamburger.
+    #[must_use]
+    pub fn with_anchor_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.anchor_text = Some(text.into());
         self
     }
 
@@ -356,8 +385,11 @@ impl Popover {
         let on_select = item.on_select.clone();
         let focus_color = gpui_color(self.theme.focus.color);
         let border_width = px(f32::from(self.theme.focus.width));
-
-        div()
+        let show_group = item.group.is_some()
+            && index
+                .checked_sub(1)
+                .is_none_or(|previous| self.items[previous].group.as_ref() != item.group.as_ref());
+        let mut row = div()
             .id((self.id.clone(), index.to_string()))
             .role(role)
             .aria_label(item.label.clone())
@@ -388,8 +420,43 @@ impl Popover {
                     });
                 }
             })
-            .child(item.label.clone())
-            .into_any_element()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(f32::from(self.theme.spacing.space_4)))
+                    .child(item.label.clone())
+                    .children(item.accelerator.as_ref().map(|accelerator| {
+                        div()
+                            .text_color(gpui_color(colors.fg.muted))
+                            .text_size(px(f32::from(self.theme.typography.caption)))
+                            .child(accelerator.clone())
+                    })),
+            );
+        if let Some(accelerator) = &item.accelerator {
+            row = row.aria_keyshortcuts(accelerator.clone());
+        }
+
+        let mut wrapper = div().flex().flex_col().w_full().flex_none();
+        if show_group && let Some(group) = &item.group {
+            wrapper = wrapper.child(
+                div()
+                    .id((self.id.clone(), format!("group-{index}")))
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(group.clone())
+                    .px(px(f32::from(self.theme.spacing.space_3)))
+                    .pt(px(f32::from(self.theme.spacing.space_2)))
+                    .pb(px(f32::from(self.theme.spacing.space_1)))
+                    .text_color(gpui_color(colors.fg.muted))
+                    .text_size(px(f32::from(self.theme.typography.caption)))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(group.clone()),
+            );
+        }
+        wrapper.child(row).into_any_element()
     }
 }
 
@@ -423,7 +490,12 @@ impl Render for Popover {
             .on_click(cx.listener(|popover, _event, window, cx| {
                 popover.toggle(window, cx);
             }))
-            .child(self.anchor_label.clone());
+            .child(
+                self.anchor_text
+                    .as_ref()
+                    .unwrap_or(&self.anchor_label)
+                    .clone(),
+            );
 
         let mut root = div().relative().child(anchor);
         if self.open {

@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Element, ElementId, EntityId, EventEmitter,
     FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, Role, ScrollEvent, ShapedLine, SharedString, Size,
-    StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, div, fill, outline,
-    point, prelude::*, px, relative, rgb, size,
+    InspectorElementId, KeyDownEvent, Keystroke, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, ScrollEvent, ShapedLine,
+    SharedString, Size, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, div,
+    fill, outline, point, prelude::*, px, relative, rgb, size,
 };
 use nsn_term::{
     CursorShape as TerminalCursorShape, CursorSnapshot, Damage, RenderRun,
@@ -82,7 +82,7 @@ impl TerminalAccessibility {
 }
 
 /// Events produced by a terminal viewport.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalViewEvent {
     /// The model was resized to fit newly computed view geometry.
     Resized {
@@ -90,7 +90,13 @@ pub enum TerminalViewEvent {
         columns: usize,
         /// New terminal visible-line count.
         lines: usize,
+        /// Measured cell width in logical pixels.
+        cell_width: u16,
+        /// Measured cell height in logical pixels.
+        cell_height: u16,
     },
+    /// Encoded keyboard input for the session's PTY.
+    Input(Vec<u8>),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -262,9 +268,12 @@ impl TerminalView {
             }
         };
         if changed {
+            let geometry = self.geometry.borrow();
             cx.emit(TerminalViewEvent::Resized {
                 columns: size.columns,
                 lines: size.lines,
+                cell_width: terminal_pixel_dimension(geometry.cell_width),
+                cell_height: terminal_pixel_dimension(geometry.line_height),
             });
         }
     }
@@ -281,15 +290,36 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if !event.keystroke.modifiers.shift {
-            return;
+        if event.keystroke.modifiers.shift {
+            match event.keystroke.key.as_str() {
+                "pageup" => {
+                    cx.stop_propagation();
+                    self.scroll(TerminalScroll::PageUp, cx);
+                    return;
+                }
+                "pagedown" => {
+                    cx.stop_propagation();
+                    self.scroll(TerminalScroll::PageDown, cx);
+                    return;
+                }
+                "home" => {
+                    cx.stop_propagation();
+                    self.scroll(TerminalScroll::Top, cx);
+                    return;
+                }
+                "end" => {
+                    cx.stop_propagation();
+                    self.scroll(TerminalScroll::Bottom, cx);
+                    return;
+                }
+                _ => {}
+            }
         }
-        match event.keystroke.key.as_str() {
-            "pageup" => self.scroll(TerminalScroll::PageUp, cx),
-            "pagedown" => self.scroll(TerminalScroll::PageDown, cx),
-            "home" => self.scroll(TerminalScroll::Top, cx),
-            "end" => self.scroll(TerminalScroll::Bottom, cx),
-            _ => {}
+        let mode = self.lock_model().mode();
+        if let Some(bytes) = terminal_key_bytes(&event.keystroke, mode) {
+            self.lock_model().scroll_to_bottom();
+            cx.stop_propagation();
+            cx.emit(TerminalViewEvent::Input(bytes));
         }
     }
 
@@ -408,6 +438,205 @@ impl Render for TerminalView {
     }
 }
 
+fn terminal_key_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
+    let modifiers = keystroke.modifiers;
+    let key = keystroke.key.as_str();
+    if modifiers.function || modifiers.platform {
+        return None;
+    }
+    if modifiers.control
+        && modifiers.alt
+        && let Some(text) = printable_key_text(keystroke)
+    {
+        return Some(text.as_bytes().to_vec());
+    }
+    if !modifiers.control
+        && !modifiers.alt
+        && let Some(bytes) = ordinary_key_bytes(key, modifiers.shift, mode)
+    {
+        return Some(bytes);
+    }
+    if modifiers.control && !modifiers.alt {
+        match key {
+            "backspace" => return Some(vec![8]),
+            "space" => return Some(vec![0]),
+            _ => {}
+        }
+        if let Some(byte) = control_key_byte(key) {
+            return Some(vec![byte]);
+        }
+    }
+    if modifiers.alt && !modifiers.control {
+        match key {
+            "enter" => return Some(b"\x1b\r".to_vec()),
+            "backspace" => return Some(b"\x1b\x7f".to_vec()),
+            _ => {}
+        }
+    }
+    if (modifiers.alt || modifiers.control || modifiers.shift)
+        && let Some(bytes) = modified_key_bytes(key, keystroke)
+    {
+        return Some(bytes);
+    }
+    if modifiers.alt && key.len() == 1 && key.is_ascii() {
+        let mut bytes = vec![0x1b];
+        if modifiers.control {
+            if let Some(byte) = control_key_byte(key) {
+                bytes.push(byte);
+                return Some(bytes);
+            }
+        } else {
+            let byte = key.as_bytes()[0];
+            bytes.push(if modifiers.shift {
+                byte.to_ascii_uppercase()
+            } else {
+                byte
+            });
+            return Some(bytes);
+        }
+    }
+    if !modifiers.control
+        && (!modifiers.alt || cfg!(target_os = "macos"))
+        && let Some(text) = printable_key_text(keystroke)
+    {
+        return Some(text.as_bytes().to_vec());
+    }
+    None
+}
+
+fn ordinary_key_bytes(key: &str, shift: bool, mode: TermMode) -> Option<Vec<u8>> {
+    let application = mode.contains(TermMode::APP_CURSOR);
+    let encoded = match (key, shift) {
+        ("tab", false) => "\t",
+        ("tab", true) => "\x1b[Z",
+        ("escape", false) => "\x1b",
+        ("enter", false) => "\r",
+        ("enter", true) => "\n",
+        ("backspace", _) => "\x7f",
+        ("insert", false) => "\x1b[2~",
+        ("delete", false) => "\x1b[3~",
+        ("pageup", false) => "\x1b[5~",
+        ("pagedown", false) => "\x1b[6~",
+        ("home", false) => {
+            if application {
+                "\x1bOH"
+            } else {
+                "\x1b[H"
+            }
+        }
+        ("end", false) => {
+            if application {
+                "\x1bOF"
+            } else {
+                "\x1b[F"
+            }
+        }
+        ("up", false) => {
+            if application {
+                "\x1bOA"
+            } else {
+                "\x1b[A"
+            }
+        }
+        ("down", false) => {
+            if application {
+                "\x1bOB"
+            } else {
+                "\x1b[B"
+            }
+        }
+        ("right", false) => {
+            if application {
+                "\x1bOC"
+            } else {
+                "\x1b[C"
+            }
+        }
+        ("left", false) => {
+            if application {
+                "\x1bOD"
+            } else {
+                "\x1b[D"
+            }
+        }
+        ("f1", false) => "\x1bOP",
+        ("f2", false) => "\x1bOQ",
+        ("f3", false) => "\x1bOR",
+        ("f4", false) => "\x1bOS",
+        ("f5", false) => "\x1b[15~",
+        ("f6", false) => "\x1b[17~",
+        ("f7", false) => "\x1b[18~",
+        ("f8", false) => "\x1b[19~",
+        ("f9", false) => "\x1b[20~",
+        ("f10", false) => "\x1b[21~",
+        ("f11", false) => "\x1b[23~",
+        ("f12", false) => "\x1b[24~",
+        _ => return None,
+    };
+    Some(encoded.as_bytes().to_vec())
+}
+
+fn modified_key_bytes(key: &str, keystroke: &Keystroke) -> Option<Vec<u8>> {
+    let code = terminal_modifier_code(keystroke);
+    let encoded = match key {
+        "up" => format!("\x1b[1;{code}A"),
+        "down" => format!("\x1b[1;{code}B"),
+        "right" => format!("\x1b[1;{code}C"),
+        "left" => format!("\x1b[1;{code}D"),
+        "home" => format!("\x1b[1;{code}H"),
+        "end" => format!("\x1b[1;{code}F"),
+        "insert" => format!("\x1b[2;{code}~"),
+        "delete" => format!("\x1b[3;{code}~"),
+        "pageup" => format!("\x1b[5;{code}~"),
+        "pagedown" => format!("\x1b[6;{code}~"),
+        "f1" => format!("\x1b[1;{code}P"),
+        "f2" => format!("\x1b[1;{code}Q"),
+        "f3" => format!("\x1b[1;{code}R"),
+        "f4" => format!("\x1b[1;{code}S"),
+        "f5" => format!("\x1b[15;{code}~"),
+        "f6" => format!("\x1b[17;{code}~"),
+        "f7" => format!("\x1b[18;{code}~"),
+        "f8" => format!("\x1b[19;{code}~"),
+        "f9" => format!("\x1b[20;{code}~"),
+        "f10" => format!("\x1b[21;{code}~"),
+        "f11" => format!("\x1b[23;{code}~"),
+        "f12" => format!("\x1b[24;{code}~"),
+        _ => return None,
+    };
+    Some(encoded.into_bytes())
+}
+
+fn printable_key_text(keystroke: &Keystroke) -> Option<&str> {
+    keystroke
+        .key_char
+        .as_deref()
+        .filter(|text| !text.is_empty() && text.chars().all(|character| !character.is_control()))
+}
+
+fn control_key_byte(key: &str) -> Option<u8> {
+    if key.len() != 1 || !key.is_ascii() {
+        return None;
+    }
+    match key.as_bytes()[0].to_ascii_lowercase() {
+        byte @ b'a'..=b'z' => Some(byte - b'a' + 1),
+        b'@' => Some(0),
+        b'[' => Some(27),
+        b'\\' => Some(28),
+        b']' => Some(29),
+        b'^' => Some(30),
+        b'_' => Some(31),
+        b'?' => Some(127),
+        _ => None,
+    }
+}
+
+fn terminal_modifier_code(keystroke: &Keystroke) -> u8 {
+    let modifiers = keystroke.modifiers;
+    1 + u8::from(modifiers.shift)
+        + (u8::from(modifiers.alt) << 1)
+        + (u8::from(modifiers.control) << 2)
+}
+
 fn has_damage(damage: Damage) -> bool {
     match damage {
         Damage::Full => true,
@@ -437,6 +666,16 @@ fn fitted_grid(bounds: Bounds<Pixels>, cell_width: Pixels, line_height: Pixels) 
     TerminalSize {
         columns: grid_coordinate(bounds.size.width / cell_width).max(2),
         lines: grid_coordinate(bounds.size.height / line_height).max(1),
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn terminal_pixel_dimension(value: Pixels) -> u16 {
+    let value = f32::from(value);
+    if value.is_finite() {
+        value.round().clamp(1., f32::from(u16::MAX)) as u16
+    } else {
+        1
     }
 }
 
@@ -885,5 +1124,40 @@ mod tests {
         assert!(run.style.dim);
         let styled = text_run(run, &Font::default());
         assert_eq!(styled.color.a, 1.);
+    }
+
+    #[test]
+    fn terminal_keys_encode_text_controls_navigation_and_application_cursor() {
+        let mut text = Keystroke::parse("a").expect("letter keystroke");
+        text.key_char = Some("a".to_owned());
+        assert_eq!(
+            terminal_key_bytes(&text, TermMode::NONE),
+            Some(b"a".to_vec())
+        );
+        assert_eq!(
+            terminal_key_bytes(&Keystroke::parse("enter").expect("enter"), TermMode::NONE),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            terminal_key_bytes(
+                &Keystroke::parse("ctrl-c").expect("control"),
+                TermMode::NONE
+            ),
+            Some(vec![3])
+        );
+        assert_eq!(
+            terminal_key_bytes(
+                &Keystroke::parse("shift-up").expect("arrow"),
+                TermMode::NONE
+            ),
+            Some(b"\x1b[1;2A".to_vec())
+        );
+        assert_eq!(
+            terminal_key_bytes(
+                &Keystroke::parse("up").expect("arrow"),
+                TermMode::APP_CURSOR
+            ),
+            Some(b"\x1bOA".to_vec())
+        );
     }
 }

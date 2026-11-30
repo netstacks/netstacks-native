@@ -1,0 +1,518 @@
+//! Data-driven accessible sidebar tree.
+
+use gpui::{
+    AnyElement, Context, ElementId, Empty, EventEmitter, FocusHandle, KeyDownEvent, Render, Role,
+    SharedString, Window, div, prelude::*, px,
+};
+
+use crate::tokens::{Skin, Theme};
+use crate::widgets::gpui_color;
+
+/// One section of related sidebar rows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SidebarSection {
+    /// Stable section identifier.
+    pub id: SharedString,
+    /// Visible and accessible section name.
+    pub title: SharedString,
+    /// Top-level rows in this section.
+    pub rows: Vec<SidebarRow>,
+}
+
+impl SidebarSection {
+    /// Create a section from data supplied by a session or controller source.
+    #[must_use]
+    pub fn new(
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        rows: Vec<SidebarRow>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            rows,
+        }
+    }
+}
+
+/// One sidebar tree row and its optional descendants.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SidebarRow {
+    /// Stable row identifier used for selection and disclosure.
+    pub id: SharedString,
+    /// Visible and accessible row name.
+    pub label: SharedString,
+    /// Child rows revealed while expanded.
+    pub children: Vec<SidebarRow>,
+    expanded: bool,
+}
+
+impl SidebarRow {
+    /// Create a collapsed leaf row.
+    #[must_use]
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            children: Vec::new(),
+            expanded: false,
+        }
+    }
+
+    /// Add descendants, making this a disclosure row.
+    #[must_use]
+    pub fn with_children(mut self, children: Vec<SidebarRow>) -> Self {
+        self.children = children;
+        self
+    }
+
+    /// Set the initial disclosure state.
+    #[must_use]
+    pub const fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = expanded;
+        self
+    }
+
+    /// Whether this row has descendants.
+    #[must_use]
+    pub fn is_disclosure(&self) -> bool {
+        !self.children.is_empty()
+    }
+}
+
+/// Events produced by sidebar interaction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SidebarEvent {
+    /// A row was selected.
+    Selected(String),
+    /// A disclosure row was expanded or collapsed.
+    Expanded {
+        /// Changed row identifier.
+        id: String,
+        /// New disclosure state.
+        expanded: bool,
+    },
+}
+
+/// Accessibility projection for one visible tree row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SidebarRowAccessibility {
+    /// Stable row identifier.
+    pub id: SharedString,
+    /// Always [`Role::TreeItem`].
+    pub role: Role,
+    /// Accessible row name.
+    pub label: SharedString,
+    /// One-based tree depth.
+    pub level: usize,
+    /// Whether this row is selected.
+    pub selected: bool,
+    /// Expanded state for disclosure rows, absent for leaves.
+    pub expanded: Option<bool>,
+    /// One-based position among visible siblings.
+    pub position_in_set: usize,
+    /// Number of visible siblings.
+    pub size_of_set: usize,
+}
+
+/// Accessibility projection for the whole sidebar.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SidebarAccessibility {
+    /// False when no source supplied any rows.
+    pub visible: bool,
+    /// Always [`Role::Tree`].
+    pub role: Role,
+    /// Accessible tree name.
+    pub label: SharedString,
+    /// Visible rows after disclosure filtering.
+    pub rows: Vec<SidebarRowAccessibility>,
+}
+
+#[derive(Clone)]
+struct VisibleRow {
+    id: SharedString,
+    label: SharedString,
+    level: usize,
+    selected: bool,
+    expanded: Option<bool>,
+    position_in_set: usize,
+    size_of_set: usize,
+}
+
+impl VisibleRow {
+    fn accessibility(&self) -> SidebarRowAccessibility {
+        SidebarRowAccessibility {
+            id: self.id.clone(),
+            role: Role::TreeItem,
+            label: self.label.clone(),
+            level: self.level,
+            selected: self.selected,
+            expanded: self.expanded,
+            position_in_set: self.position_in_set,
+            size_of_set: self.size_of_set,
+        }
+    }
+}
+
+/// A selectable, collapsible tree that disappears when every source is empty.
+pub struct Sidebar {
+    skin: Skin,
+    theme: Theme,
+    sections: Vec<SidebarSection>,
+    selected: Option<SharedString>,
+    focus: FocusHandle,
+}
+
+impl Sidebar {
+    /// Create a sidebar from source-owned sections and rows.
+    #[must_use]
+    pub fn new(
+        skin: Skin,
+        sections: Vec<SidebarSection>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            skin,
+            theme,
+            sections,
+            selected: None,
+            focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    /// Replace all source rows and clear a selection that no longer exists.
+    pub fn set_sections(&mut self, sections: Vec<SidebarSection>, cx: &mut Context<Self>) {
+        self.sections = sections;
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| !self.visible_rows().iter().any(|row| &row.id == selected))
+        {
+            self.selected = None;
+        }
+        cx.notify();
+    }
+
+    /// Whether any section contains at least one row.
+    #[must_use]
+    pub fn has_rows(&self) -> bool {
+        self.sections.iter().any(|section| !section.rows.is_empty())
+    }
+
+    /// The selected row identifier, if any.
+    #[must_use]
+    pub fn selected(&self) -> Option<&SharedString> {
+        self.selected.as_ref()
+    }
+
+    /// Select a visible row and emit [`SidebarEvent::Selected`].
+    pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.visible_rows().iter().any(|row| row.id.as_str() == id) {
+            return;
+        }
+        let id = SharedString::from(id.to_owned());
+        if self.selected.as_ref() != Some(&id) {
+            self.selected = Some(id.clone());
+            cx.emit(SidebarEvent::Selected(id.to_string()));
+            cx.notify();
+        }
+    }
+
+    /// Toggle a visible disclosure row.
+    pub fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut expanded = None;
+        for section in &mut self.sections {
+            if let Some(changed) = toggle_rows(&mut section.rows, id) {
+                expanded = Some(changed);
+                break;
+            }
+        }
+        if let Some(expanded) = expanded {
+            cx.emit(SidebarEvent::Expanded {
+                id: id.to_owned(),
+                expanded,
+            });
+            cx.notify();
+        }
+    }
+
+    /// Project current roles, names, selection, and disclosure state.
+    #[must_use]
+    pub fn accessibility(&self) -> SidebarAccessibility {
+        SidebarAccessibility {
+            visible: self.has_rows(),
+            role: Role::Tree,
+            label: SharedString::new_static("Navigation"),
+            rows: self
+                .visible_rows()
+                .iter()
+                .map(VisibleRow::accessibility)
+                .collect(),
+        }
+    }
+
+    fn visible_rows(&self) -> Vec<VisibleRow> {
+        let mut visible = Vec::new();
+        for section in &self.sections {
+            flatten_rows(&section.rows, 1, self.selected.as_ref(), &mut visible);
+        }
+        visible
+    }
+
+    fn activate(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.select(id, cx);
+        self.toggle(id, cx);
+    }
+
+    fn move_selection(&mut self, key: &str, cx: &mut Context<Self>) {
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let current = rows
+            .iter()
+            .position(|row| self.selected.as_ref().is_some_and(|id| id == &row.id));
+        let target = match key {
+            "home" => 0,
+            "end" => rows.len() - 1,
+            "up" => current.map_or(0, |index| index.saturating_sub(1)),
+            "down" => current.map_or(0, |index| (index + 1).min(rows.len() - 1)),
+            _ => return,
+        };
+        let id = rows[target].id.to_string();
+        self.select(&id, cx);
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        match key {
+            "up" | "down" | "home" | "end" => {
+                cx.stop_propagation();
+                self.move_selection(key, cx);
+            }
+            "left" | "right" => {
+                let Some(selected) = self.selected.clone() else {
+                    return;
+                };
+                let Some(row) = self
+                    .visible_rows()
+                    .into_iter()
+                    .find(|row| row.id == selected)
+                else {
+                    return;
+                };
+                if let Some(expanded) = row.expanded {
+                    let should_toggle =
+                        (key == "left" && expanded) || (key == "right" && !expanded);
+                    if should_toggle {
+                        cx.stop_propagation();
+                        self.toggle(selected.as_str(), cx);
+                    }
+                }
+            }
+            "enter" | "space" => {
+                if let Some(selected) = self.selected.clone() {
+                    cx.stop_propagation();
+                    self.activate(selected.as_str(), cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn row_element(&self, row: &VisibleRow, cx: &mut Context<Self>) -> AnyElement {
+        let colors = self.theme.colors;
+        let selected = row.selected;
+        let id = row.id.to_string();
+        let focus = self.focus.clone();
+        let focus_color = gpui_color(self.theme.focus.color);
+        let row_height = match self.skin {
+            Skin::MacOs => self.theme.spacing.space_6,
+            Skin::Windows11 => 36,
+            Skin::Gnome => 44,
+        };
+        let depth = u16::try_from(row.level.saturating_sub(1)).unwrap_or(0);
+        let indentation = self
+            .theme
+            .spacing
+            .space_2
+            .saturating_add(self.theme.spacing.space_3.saturating_mul(depth));
+        let mut element = div()
+            .id(ElementId::from(format!("sidebar-row-{}", row.id)))
+            .role(Role::TreeItem)
+            .aria_label(row.label.clone())
+            .aria_level(row.level)
+            .aria_position_in_set(row.position_in_set)
+            .aria_size_of_set(row.size_of_set)
+            .aria_selected(selected)
+            .when(selected, StatefulInteractiveElement::aria_active_descendant)
+            .when_some(row.expanded, StatefulInteractiveElement::aria_expanded)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(f32::from(self.theme.spacing.space_2)))
+            .w_full()
+            .h(px(f32::from(row_height)))
+            .pl(px(f32::from(indentation)))
+            .pr(px(f32::from(self.theme.spacing.space_2)))
+            .rounded(px(f32::from(self.theme.radius.control)))
+            .border(px(f32::from(self.theme.focus.width)))
+            .border_color(gpui_color(colors.bg.panel))
+            .focus(move |style| style.border_color(focus_color))
+            .cursor_pointer()
+            .bg(gpui_color(if selected {
+                colors.bg.selected_subtle
+            } else {
+                colors.bg.panel
+            }))
+            .text_color(gpui_color(colors.fg.text))
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                window.focus(&focus, cx);
+                this.activate(&id, cx);
+            }));
+        if self.skin == Skin::Windows11 {
+            element = element.child(
+                div()
+                    .w(px(3.))
+                    .h(px(16.))
+                    .flex_none()
+                    .rounded(px(f32::from(self.theme.radius.capsule)))
+                    .bg(gpui_color(if selected {
+                        colors.bg.selected
+                    } else {
+                        colors.bg.panel
+                    })),
+            );
+        }
+        element
+            .child(
+                div()
+                    .w(px(f32::from(self.theme.spacing.space_3)))
+                    .flex_none()
+                    .child(match row.expanded {
+                        Some(true) => "▾",
+                        Some(false) => "▸",
+                        None => "",
+                    }),
+            )
+            .child(row.label.clone())
+            .into_any_element()
+    }
+}
+
+impl EventEmitter<SidebarEvent> for Sidebar {}
+
+impl Render for Sidebar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.has_rows() {
+            return Empty.into_any_element();
+        }
+        let colors = self.theme.colors;
+        let visible = self.visible_rows();
+        let mut row_index = 0;
+        let sections = self
+            .sections
+            .iter()
+            .filter(|section| !section.rows.is_empty())
+            .map(|section| {
+                let count = count_visible(&section.rows);
+                let rows = visible[row_index..row_index + count]
+                    .iter()
+                    .map(|row| self.row_element(row, cx))
+                    .collect::<Vec<_>>();
+                row_index += count;
+                div()
+                    .id(ElementId::from(format!("sidebar-section-{}", section.id)))
+                    .role(Role::Group)
+                    .aria_label(section.title.clone())
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(ElementId::from(format!("sidebar-heading-{}", section.id)))
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .px(px(f32::from(self.theme.spacing.space_2)))
+                            .py(px(f32::from(self.theme.spacing.space_1)))
+                            .text_size(px(f32::from(self.theme.typography.caption)))
+                            .text_color(gpui_color(colors.fg.muted))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(section.title.clone()),
+                    )
+                    .children(rows)
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+
+        div()
+            .id("sidebar")
+            .role(Role::Tree)
+            .aria_label("Navigation")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, _window, cx| {
+                this.on_key_down(event, cx);
+            }))
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(f32::from(self.theme.spacing.space_2)))
+            .gap(px(f32::from(self.theme.spacing.space_2)))
+            .bg(gpui_color(colors.bg.panel))
+            .text_color(gpui_color(colors.fg.text))
+            .text_size(px(f32::from(self.theme.typography.body)))
+            .children(sections)
+            .into_any_element()
+    }
+}
+
+fn flatten_rows(
+    rows: &[SidebarRow],
+    level: usize,
+    selected: Option<&SharedString>,
+    output: &mut Vec<VisibleRow>,
+) {
+    let size_of_set = rows.len();
+    for (index, row) in rows.iter().enumerate() {
+        output.push(VisibleRow {
+            id: row.id.clone(),
+            label: row.label.clone(),
+            level,
+            selected: selected == Some(&row.id),
+            expanded: row.is_disclosure().then_some(row.expanded),
+            position_in_set: index + 1,
+            size_of_set,
+        });
+        if row.expanded {
+            flatten_rows(&row.children, level + 1, selected, output);
+        }
+    }
+}
+
+fn count_visible(rows: &[SidebarRow]) -> usize {
+    rows.iter()
+        .map(|row| {
+            1 + if row.expanded {
+                count_visible(&row.children)
+            } else {
+                0
+            }
+        })
+        .sum()
+}
+
+fn toggle_rows(rows: &mut [SidebarRow], id: &str) -> Option<bool> {
+    for row in rows {
+        if row.id.as_str() == id && row.is_disclosure() {
+            row.expanded = !row.expanded;
+            return Some(row.expanded);
+        }
+        if row.expanded
+            && let Some(changed) = toggle_rows(&mut row.children, id)
+        {
+            return Some(changed);
+        }
+    }
+    None
+}

@@ -1,4 +1,5 @@
 /target
+/target-shots/
 /spikes/**/target
 /spikes/**/build.log
 /spikes/**/*.log

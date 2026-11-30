@@ -372,6 +372,25 @@ pub enum Skin {
     Gnome,
 }
 
+impl Skin {
+    /// Select the native skin for the compilation target.
+    #[must_use]
+    pub const fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::MacOs
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self::Windows11
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            Self::Gnome
+        }
+    }
+}
+
 /// Applies one skin's exact value overrides to a light or dark base theme.
 #[must_use]
 pub fn tokens(skin: Skin, theme: Theme) -> Theme {

@@ -475,7 +475,7 @@ fn terminal_bounds_change_resizes_model_and_emits_once(cx: &mut TestAppContext) 
         app.subscribe(&view, {
             let events = events.clone();
             move |_view, event: &TerminalViewEvent, _cx| {
-                events.borrow_mut().push(*event);
+                events.borrow_mut().push(event.clone());
             }
         })
     });
@@ -493,12 +493,17 @@ fn terminal_bounds_change_resizes_model_and_emits_once(cx: &mut TestAppContext) 
     let resized = view.read_with(cx, |view, _| view.grid_size());
     assert_ne!(resized, initial);
     assert_eq!(events.borrow().len(), 1);
-    assert_eq!(
-        events.borrow()[0],
-        TerminalViewEvent::Resized {
-            columns: resized.columns,
-            lines: resized.lines,
-        }
+    assert!(
+        matches!(
+            events.borrow()[0],
+            TerminalViewEvent::Resized {
+                columns,
+                lines,
+                ..
+            } if columns == resized.columns && lines == resized.lines
+        ),
+        "unexpected resize event: {:?}",
+        events.borrow()[0]
     );
 
     for _ in 0..4 {

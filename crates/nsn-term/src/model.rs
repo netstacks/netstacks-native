@@ -449,6 +449,29 @@ impl TerminalModel {
         &self.theme
     }
 
+    /// Resolve a terminal colour-query index, including program overrides.
+    ///
+    /// Alacritty indices 0–255 select the palette, 256–258 select foreground,
+    /// background, and cursor, and 259–268 select the dim and bright variants.
+    #[must_use]
+    pub fn query_color(&self, index: usize) -> Option<Rgb> {
+        let overridden = (index <= 268).then(|| self.term.colors()[index]).flatten();
+        overridden.or_else(|| {
+            let theme = self.theme();
+            match index {
+                0..=255 => u8::try_from(index)
+                    .ok()
+                    .map(|index| indexed_color(index, theme)),
+                256 | 267 => Some(theme.foreground),
+                257 => Some(theme.background),
+                258 => Some(theme.cursor),
+                259..=266 => Some(dim_color(theme.palette[index - 259])),
+                268 => Some(dim_color(theme.background)),
+                _ => None,
+            }
+        })
+    }
+
     /// Change this session's OSC 52 policy.
     pub fn set_osc52_policy(&mut self, policy: Osc52Policy) {
         self.config.osc52 = match policy {
@@ -1100,5 +1123,19 @@ mod tests {
                 b: 136,
             }
         );
+    }
+
+    #[test]
+    fn query_color_resolves_theme_indices_and_program_overrides() {
+        let mut terminal = TerminalModel::new(20, 4, 100);
+        let theme = terminal.theme().clone();
+        assert_eq!(terminal.query_color(0), Some(theme.palette[0]));
+        assert_eq!(terminal.query_color(256), Some(theme.foreground));
+        assert_eq!(terminal.query_color(257), Some(theme.background));
+        assert_eq!(terminal.query_color(258), Some(theme.cursor));
+        assert_eq!(terminal.query_color(269), None);
+
+        terminal.feed(b"\x1b]10;#010203\x1b\\");
+        assert_eq!(terminal.query_color(256), Some(Rgb { r: 1, g: 2, b: 3 }));
     }
 }
