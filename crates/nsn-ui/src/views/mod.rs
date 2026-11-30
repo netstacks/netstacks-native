@@ -2,6 +2,7 @@
 
 pub mod clip_history;
 pub mod find_bar;
+pub mod snippets;
 pub mod table;
 pub mod terminal;
 
@@ -11,6 +12,7 @@ use gpui::{SharedString, TextSystem};
 
 pub use clip_history::ClipHistoryView;
 pub use find_bar::{FindBar, FindBarEvent, FindState};
+pub use snippets::{SnippetsView, snippet_menu_items};
 pub use table::{
     TableCellAccessibility, TableColumn, TableCursor, TableGridAccessibility,
     TableHeaderAccessibility, TablePage, TablePageRequest, TablePageResult, TableRow,

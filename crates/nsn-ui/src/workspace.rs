@@ -22,6 +22,7 @@ use crate::sessions_source::{SessionsSource, SourceReply};
 use crate::settings_source::SettingsSource;
 use crate::shell::{ShellEvent, ShellView, TabSource, WindowSeed, WindowSpawner};
 use crate::skin::ActionSet;
+use crate::snippets_source::SnippetsSource;
 use crate::tokens::{Skin, Theme};
 use crate::vault_source::VaultSource;
 
@@ -37,6 +38,8 @@ pub struct Services {
     pub tabs: Rc<dyn TabSource>,
     /// The clipboard history.
     pub clips: Option<Rc<dyn ClipSource>>,
+    /// The snippets.
+    pub snippets: Option<Rc<dyn SnippetsSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
     /// The saved sessions.
@@ -195,6 +198,9 @@ impl Workspace {
                 let services = &workspace.services;
                 if let Some(clips) = &services.clips {
                     shell.set_clip_source(Rc::clone(clips), cx);
+                }
+                if let Some(snippets) = &services.snippets {
+                    shell.set_snippets_source(Rc::clone(snippets), window, cx);
                 }
                 if let Some(vault) = &services.vault {
                     shell.set_vault_source(Rc::clone(vault), window, cx);

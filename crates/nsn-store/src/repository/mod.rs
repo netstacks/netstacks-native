@@ -10,6 +10,7 @@ mod jump_hosts;
 mod recordings;
 mod saved_sessions;
 mod settings;
+mod snippets;
 mod terminal_themes;
 mod tunnels;
 mod vault;
@@ -36,6 +37,7 @@ pub use nsn_core::{
 pub use recordings::{NewRecording, RecordingPatch, RecordingRepository};
 pub use saved_sessions::SavedSessionRepository;
 pub use settings::{NewSetting, Setting, SettingPatch, SettingRepository};
+pub use snippets::{NewSnippet, Snippet, SnippetPatch, SnippetRepository};
 pub use terminal_themes::{
     NewTerminalTheme, TerminalTheme, TerminalThemePatch, TerminalThemeRepository,
 };

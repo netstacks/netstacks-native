@@ -16,6 +16,7 @@ pub mod sessions_source;
 pub mod settings_source;
 pub mod shell;
 pub mod skin;
+pub mod snippets_source;
 pub mod terminal_settings;
 mod titles;
 pub mod tokens;
@@ -36,6 +37,7 @@ use nsn_backend::AppCore;
 use sessions_source::{BackendSessionsSource, SessionsSource};
 use settings_source::{BackendSettingsSource, SettingsSource};
 use skin::{ActionSet, install_chrome, window_options};
+use snippets_source::{BackendSnippetsSource, SnippetsSource};
 use tokens::{Skin, Theme, tokens};
 use vault_source::{BackendVaultSource, VaultSource};
 use widgets::Assets;
@@ -56,6 +58,9 @@ pub fn run(core: &AppCore) {
     let tabs = Rc::new(source);
     // The history control exists only when the backend keeps a history.
     let clips = BackendClipSource::local(core).map(|clips| Rc::new(clips) as Rc<dyn ClipSource>);
+    // The snippets control exists only when the backend keeps snippets.
+    let snippets = BackendSnippetsSource::local(core)
+        .map(|snippets| Rc::new(snippets) as Rc<dyn SnippetsSource>);
     // The vault menus exist only when the backend keeps a vault.
     let vault = BackendVaultSource::local(core).map(|vault| Rc::new(vault) as Rc<dyn VaultSource>);
     // The sidebar and the session menus exist only when there is a catalogue.
@@ -79,6 +84,9 @@ pub fn run(core: &AppCore) {
             if clips.is_some() {
                 actions = actions.with_clipboard_history();
             }
+            if snippets.is_some() {
+                actions = actions.with_snippets();
+            }
             if vault.is_some() {
                 actions = actions.with_vault();
             }
@@ -99,6 +107,7 @@ pub fn run(core: &AppCore) {
                 Services {
                     tabs,
                     clips,
+                    snippets,
                     vault,
                     sessions,
                     host_keys,

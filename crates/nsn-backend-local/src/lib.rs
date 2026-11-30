@@ -18,6 +18,7 @@ mod layouts;
 mod local_shell;
 mod session;
 mod settings;
+mod snippets;
 mod ssh;
 mod terminals;
 mod vault_service;

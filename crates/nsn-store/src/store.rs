@@ -9,8 +9,8 @@ use crate::error::{Result, StoreError, io};
 use crate::repository::{
     ClipRepository, ControllerProfileRepository, CredentialProfileRepository, FolderRepository,
     HighlightRuleRepository, HostKeyRepository, JumpHostRepository, RecordingRepository,
-    SavedSessionRepository, SettingRepository, TerminalThemeRepository, TunnelRepository,
-    VaultMetaRepository, VaultRecordRepository, WindowLayoutRepository,
+    SavedSessionRepository, SettingRepository, SnippetRepository, TerminalThemeRepository,
+    TunnelRepository, VaultMetaRepository, VaultRecordRepository, WindowLayoutRepository,
 };
 use crate::schema;
 
@@ -202,6 +202,12 @@ impl Store {
     #[must_use]
     pub fn controller_profiles(&self) -> ControllerProfileRepository<'_> {
         ControllerProfileRepository::new(&self.connection)
+    }
+
+    /// Access saved text snippets.
+    #[must_use]
+    pub fn snippets(&self) -> SnippetRepository<'_> {
+        SnippetRepository::new(&self.connection)
     }
 
     /// Access saved native-window layouts.

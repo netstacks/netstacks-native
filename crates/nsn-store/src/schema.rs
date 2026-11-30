@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 struct Migration {
     version: u32,
@@ -14,9 +14,10 @@ struct Migration {
 }
 
 // Each entry is committed independently. New versions must only be appended.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: r"
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: r"
 CREATE TABLE settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
@@ -204,7 +205,22 @@ CREATE INDEX clips_created_at ON clips(created_at);
 CREATE INDEX recordings_started_at ON recordings(started_at);
 CREATE INDEX highlight_rules_position ON highlight_rules(position);
 ",
-}];
+    },
+    Migration {
+        version: 2,
+        sql: r"
+CREATE TABLE snippets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    folder TEXT,
+    host_filter TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+",
+    },
+];
 
 pub(crate) fn migrate(connection: &mut Connection, retry: &OpenBusyRetry) -> Result<()> {
     let current = retry.run(|| schema_version(connection))?;
@@ -494,6 +510,12 @@ mod tests {
             let path = temp.path().join(format!("prior-{prior_version}.db"));
             {
                 let connection = Connection::open(&path).unwrap();
+                for migration in MIGRATIONS
+                    .iter()
+                    .filter(|migration| migration.version <= prior_version)
+                {
+                    connection.execute_batch(migration.sql).unwrap();
+                }
                 connection
                     .execute_batch(&format!("PRAGMA user_version = {prior_version}"))
                     .unwrap();

@@ -30,8 +30,8 @@ use crate::catalog_tree::{RowRef, build_sections, folder_row};
 use crate::clip_source::ClipSource;
 use crate::dialogs::{
     DeleteDialog, DeleteTarget, DialogEvent, FolderDialog, HostKeyDialog, PaletteDialog,
-    ProfileDialog, QuickConnectDialog, SecretDialog, SessionDialog, UnpinDialog, VaultDialog,
-    VaultDialogKind,
+    ProfileDialog, QuickConnectDialog, SecretDialog, SessionDialog, SnippetDialog, UnpinDialog,
+    VaultDialog, VaultDialogKind,
 };
 use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
@@ -49,19 +49,21 @@ use crate::titles;
 use crate::tokens::{Skin, Theme};
 use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::{
-    ClipHistoryView, FindBar, FindBarEvent, TerminalView, TerminalViewEvent,
+    ClipHistoryView, FindBar, FindBarEvent, SnippetsView, TerminalView, TerminalViewEvent,
     default_terminal_theme, resolve_font_family,
 };
 use crate::widgets::icon::icon_size;
 use crate::widgets::{
-    Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, EmptyState, Form, Icon,
-    IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent, ModalSize, Popover,
-    PopoverItem, PopoverKind, Surface, TextRole, Tone, surface, text, title_block,
+    Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, ContextMenuItem,
+    EmptyState, Form, Icon, IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent,
+    ModalSize, Popover, PopoverItem, PopoverKind, Surface, TextRole, Tone, surface, text,
+    title_block,
 };
 use nsn_core::HostKeyRecord;
 
 mod details;
 mod groups;
+mod snippets;
 
 pub use groups::{MovedTab, WindowSeed, WindowSpawner};
 
@@ -145,6 +147,7 @@ enum DialogKind {
     Profile(Entity<ProfileDialog>),
     Delete(Entity<DeleteDialog>),
     Unpin(Entity<UnpinDialog>),
+    Snippet(Entity<SnippetDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -447,6 +450,7 @@ pub struct ShellView {
     /// Opens windows for moved tabs, when the host can.
     spawner: Option<Rc<dyn WindowSpawner>>,
     clip_history: Option<Entity<ClipHistoryView>>,
+    snippets: Option<Entity<SnippetsView>>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
     prompts: VecDeque<PendingPrompt>,
@@ -580,6 +584,7 @@ impl ShellView {
             host_keys: None,
             spawner: None,
             clip_history: None,
+            snippets: None,
             paste_modal,
             paste_review,
             prompts: VecDeque::new(),
@@ -1002,6 +1007,7 @@ impl ShellView {
                     cx.open_url(&link.url);
                 }
             }
+            ChromeAction::Snippets => self.toggle_snippets(window, cx),
             ChromeAction::ClipboardHistory => {
                 if let Some(history) = self.clip_history.clone() {
                     history.update(cx, |history, history_cx| history.toggle(window, history_cx));
@@ -1334,6 +1340,7 @@ impl ShellView {
         let vault = self.vault.as_ref().and_then(|vault| vault.info.as_ref());
         match action {
             ChromeAction::ShowHostKey => self.host_keys.is_some(),
+            ChromeAction::Snippets => self.snippets.is_some(),
             ChromeAction::ToggleSidebar
             | ChromeAction::QuickConnect
             | ChromeAction::NewSession
@@ -1394,7 +1401,8 @@ impl ShellView {
                 .active_terminal(cx)
                 .is_some_and(|terminal| terminal.read(cx).scrollback().0 > 0),
             ChromeAction::CopyLink | ChromeAction::OpenLink => self.context_link.is_some(),
-            ChromeAction::ShowSessionDetails
+            ChromeAction::Snippets
+            | ChromeAction::ShowSessionDetails
             | ChromeAction::Redraw
             | ChromeAction::ResetTerminal
             | ChromeAction::Paste
@@ -1856,6 +1864,10 @@ impl ShellView {
             (DialogKind::Unpin(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
             }
+            (DialogKind::Snippet(_), DialogEvent::Answered { note }) => {
+                self.note = note.clone().map(SharedString::from);
+                self.snippets_changed(window, cx);
+            }
             _ => {}
         }
         if matches!(finished.kind, DialogKind::Vault(_))
@@ -1924,6 +1936,7 @@ impl ShellView {
             Some(DialogKind::Profile(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Delete(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Unpin(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Snippet(dialog)) => dialog.read(cx).modal(),
             None => self.paste_modal.clone(),
         }
     }
@@ -1941,6 +1954,7 @@ impl ShellView {
             Some(DialogKind::Profile(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Delete(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Unpin(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Snippet(dialog)) => dialog.clone().into_any_element(),
             None => gpui::Empty.into_any_element(),
         }
     }
@@ -2775,7 +2789,8 @@ impl ShellView {
 
     /// Open the terminal's context menu at `position`: Copy, Paste, Select All,
     /// Find, the link actions when the click was over a link, the scrollback
-    /// commands and the splits. Each item is the shared action, so it reads
+    /// commands and the splits, then, when the window has snippets, the Snippets
+    /// submenu. Each item is the shared action, so it reads
     /// and works as it does in the menu bar.
     fn open_terminal_menu(
         &mut self,
@@ -2798,7 +2813,12 @@ impl ShellView {
         } else {
             TERMINAL_MENU.to_vec()
         };
-        let items = context_items(&sections, &state, self.skin);
+        let mut items = context_items(&sections, &state, self.skin);
+        let snippets = self.snippet_context_items(cx);
+        if !snippets.is_empty() {
+            items.push(ContextMenuItem::separator());
+            items.extend(snippets);
+        }
         self.context_target = Some(EditTarget::Terminal);
         self.context_menu.update(cx, |menu, cx| {
             menu.open(
@@ -3507,7 +3527,9 @@ impl ShellView {
             f32::from(spacing.space_4 + spacing.space_6 * 2 + spacing.space_4)
         };
         let (title, subtitle) = self.heading(cx);
-        let anchors = self.clip_history.iter().count() + self.pane_controls().len();
+        let anchors = self.clip_history.iter().count()
+            + self.snippets.iter().count()
+            + self.pane_controls().len();
         let circle = Look::icon(ButtonVariant::Capsule);
         // The title gives way to the tabs in a narrow window.
         let title_width = f32::from(if self.is_narrow() {
@@ -3578,6 +3600,7 @@ impl ShellView {
                     .collect::<Vec<_>>(),
             )
             .children(self.clip_history.clone())
+            .children(self.snippets.clone())
             .children(self.pane_controls())
             .when(overflowed, |header| header.child(self.menu_popover.clone()));
         let footer = div()
@@ -3713,7 +3736,9 @@ impl ShellView {
             (ChromeAction::FullScreen, IconName::FullScreen),
         ];
         commands.retain(|(action, _)| self.actions.contains(*action));
-        let anchors = self.clip_history.iter().count() + self.pane_controls().len();
+        let anchors = self.clip_history.iter().count()
+            + self.snippets.iter().count()
+            + self.pane_controls().len();
         // The title, the popover anchors (an icon and a short label) and the "…" menu.
         let reserved = f32::from(theme.size.tab_max - spacing.space_6)
             + f32::from(u16::try_from(anchors).unwrap_or(0) * theme.size.tab_min)
@@ -3752,6 +3777,7 @@ impl ShellView {
                     .collect::<Vec<_>>(),
             )
             .children(self.clip_history.clone())
+            .children(self.snippets.clone())
             .children(self.pane_controls())
             // The "…" menu holds the whole menu tree, so an action that does not
             // fit in the row is always there.
@@ -3881,6 +3907,7 @@ impl ShellView {
                 title,
             )))
             .children(self.clip_history.clone())
+            .children(self.snippets.clone())
             .children(self.pane_controls())
             .child(self.menu_popover.clone())
             .children(

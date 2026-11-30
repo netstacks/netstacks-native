@@ -1424,3 +1424,32 @@ async fn settings_are_read_by_key_prefix_in_key_order() {
         Vec::<(String, String)>::new()
     );
 }
+
+#[tokio::test]
+async fn the_backend_serves_snippets_that_survive_in_the_store() {
+    let h = harness();
+    let snippets = h
+        .backend
+        .snippets()
+        .expect("the local backend keeps snippets");
+    let made = snippets
+        .create(nsn_backend::SnippetDraft {
+            name: "Version".to_owned(),
+            body: "show version".to_owned(),
+            folder: None,
+            host_filter: Some("core-rtr".to_owned()),
+        })
+        .await
+        .expect("create");
+    assert_eq!(snippets.list().await.expect("list"), vec![made.clone()]);
+    let rows = h
+        .store
+        .lock()
+        .expect("store")
+        .snippets()
+        .list()
+        .expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].body, "show version");
+    assert!(snippets.delete(&made.id).await.expect("delete"));
+}

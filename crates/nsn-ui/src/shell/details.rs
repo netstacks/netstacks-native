@@ -162,6 +162,15 @@ impl ShellView {
         self.tabs.iter().find(|tab| tab.id == id)
     }
 
+    /// The host the active pane connects to, when it is an SSH one: what a
+    /// snippet's host filter is matched with.
+    pub(super) fn active_host(&self, cx: &App) -> Option<String> {
+        match self.endpoint_of(&self.active_pane(cx)?.target) {
+            Endpoint::Ssh { host, .. } if !host.is_empty() => Some(host),
+            _ => None,
+        }
+    }
+
     /// The host key endpoint of the active pane, when it is an SSH one.
     pub(super) fn active_host_key_endpoint(&self, cx: &App) -> Option<HostKeyEndpoint> {
         match self.endpoint_of(&self.active_pane(cx)?.target) {

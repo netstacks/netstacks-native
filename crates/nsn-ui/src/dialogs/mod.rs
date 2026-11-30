@@ -17,6 +17,7 @@ mod quick_connect;
 pub mod randomart;
 mod secret;
 mod session;
+mod snippet;
 mod unpin;
 mod vault;
 
@@ -28,6 +29,7 @@ pub use profile::ProfileDialog;
 pub use quick_connect::QuickConnectDialog;
 pub use secret::SecretDialog;
 pub use session::SessionDialog;
+pub use snippet::SnippetDialog;
 pub use unpin::UnpinDialog;
 pub use vault::{VaultDialog, VaultDialogKind};
 

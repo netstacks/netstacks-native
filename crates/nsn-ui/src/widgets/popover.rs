@@ -382,8 +382,14 @@ impl Popover {
         cx: &mut Context<Self>,
     ) {
         let focused = self.focused_item(window);
+        // A field in the body that has the keyboard (a list's search) keeps it
+        // while the items change underneath.
+        let field_has_keyboard = self
+            .initial_focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
         self.items = items.into_iter().collect();
-        if self.open {
+        if self.open && (focused.is_some() || !field_has_keyboard) {
             let target = focused
                 .map(|index| index.min(self.items.len().saturating_sub(1)))
                 .and_then(|index| self.items.get(index))
@@ -560,6 +566,16 @@ impl Popover {
                 cx.stop_propagation();
                 self.cycle_item_focus(event.keystroke.modifiers.shift, window, cx);
             }
+            // A list with a field in its body (a search): the field is the first
+            // stop, then the rows, wrapping.
+            "tab"
+                if self.kind == PopoverKind::List
+                    && !self.items.is_empty()
+                    && self.initial_focus.is_some() =>
+            {
+                cx.stop_propagation();
+                self.cycle_field_and_items(event.keystroke.modifiers.shift, window, cx);
+            }
             "up" | "down" | "home" | "end"
                 if matches!(self.kind, PopoverKind::List | PopoverKind::Menu)
                     && !self.items.is_empty()
@@ -617,6 +633,36 @@ impl Popover {
             (None, true) => count - 1,
         };
         let target = self.items[next].focus.clone();
+        self.schedule_focus(&target, window, cx);
+        cx.notify();
+    }
+
+    /// Tab and Shift+Tab in a list whose body has a field: the field, then each
+    /// row, wrapping.
+    fn cycle_field_and_items(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stops = self.items.len() + 1;
+        let current = self.focused_item(window).map_or(0, |index| index + 1);
+        let next = if backwards {
+            (current + stops - 1) % stops
+        } else {
+            (current + 1) % stops
+        };
+        let target = match next.checked_sub(1) {
+            Some(index) => self.items[index].focus.clone(),
+            None => match self.initial_focus.clone() {
+                Some(field) => field,
+                None => return,
+            },
+        };
+        if let Some(index) = next.checked_sub(1) {
+            self.panel_scroll
+                .scroll_to_item(index + usize::from(self.body.is_some()));
+        }
         self.schedule_focus(&target, window, cx);
         cx.notify();
     }

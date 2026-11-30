@@ -15,7 +15,9 @@
 //! shortcuts, a check item and an open submenu), `terminal-menu` (the terminal's
 //! own right-click menu with a selection), `terminal-menu-link` (the same
 //! over a link), `palette` (the command palette with an empty query) and
-//! `palette-query` (the same after typing `ne`).
+//! `palette-query` (the same after typing `ne`), `snippets` (the Snippets popover
+//! over a few snippets, one with a folder and one limited to the active tab's
+//! host) and `snippet-form` (its Edit dialog).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -27,7 +29,7 @@ use std::time::Duration;
 use gpui::{AnyWindowHandle, App, AppContext, Bounds, Keystroke, WindowBounds, px, size};
 use nsn_backend::{
     DeviceKeyAvailability, HostKeyPrompt, HostKeyPromptKind, SecretPrompt, SecretPromptKind,
-    SessionCatalogSnapshot, SessionPrompt, VaultFailure, VaultState,
+    SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft, VaultFailure, VaultState,
 };
 use nsn_core::{BackendIdentity, ConnectTarget};
 use nsn_core::{
@@ -44,6 +46,7 @@ use nsn_ui::shell::{
 };
 use nsn_ui::skin::actions::ToggleSidebar;
 use nsn_ui::skin::{ActionSet, ChromeAction, context_items, install_chrome, window_options};
+use nsn_ui::snippets_source::SnippetsSource;
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
 use nsn_ui::views::TerminalViewEvent;
@@ -107,6 +110,8 @@ enum Scene {
     TerminalMenuLink,
     Palette,
     PaletteQuery,
+    Snippets,
+    SnippetForm,
 }
 
 struct Options {
@@ -146,6 +151,8 @@ fn options() -> Options {
             "terminal-menu-link" => scene = Scene::TerminalMenuLink,
             "palette" => scene = Scene::Palette,
             "palette-query" => scene = Scene::PaletteQuery,
+            "snippets" => scene = Scene::Snippets,
+            "snippet-form" => scene = Scene::SnippetForm,
             "--light" => light = true,
             "--empty" => empty = true,
             "--size" => {
@@ -425,6 +432,56 @@ impl SessionsSource for FakeCatalog {
     }
 }
 
+/// A few snippets for the popover: plain, in a folder, with line breaks and
+/// limited to the host of the active tab.
+struct FakeSnippets;
+
+impl SnippetsSource for FakeSnippets {
+    fn list(&self) -> SourceReply<Vec<Snippet>> {
+        let snippet =
+            |id: &str, name: &str, body: &str, folder: Option<&str>, host: Option<&str>| Snippet {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                body: body.to_owned(),
+                folder: folder.map(str::to_owned),
+                host_filter: host.map(str::to_owned),
+            };
+        reply(Ok(vec![
+            snippet(
+                "a",
+                "BGP summary",
+                "show bgp ipv4 unicast summary",
+                Some("Cisco"),
+                None,
+            ),
+            snippet("b", "Clock", "show clock", None, None),
+            snippet(
+                "c",
+                "Interfaces up",
+                "show ip interface brief | include up",
+                Some("Cisco"),
+                None,
+            ),
+            snippet(
+                "d",
+                "Save config",
+                "copy running-config startup-config\n",
+                Some("Cisco"),
+                Some("core-rtr-01.example.net"),
+            ),
+            snippet("e", "Version", "show version", None, None),
+        ]))
+    }
+
+    fn save(&self, _id: Option<&str>, _draft: SnippetDraft) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+}
+
 /// What the scene does once the window is up.
 fn act(
     scene: Scene,
@@ -466,6 +523,7 @@ fn act(
                 field.update(cx, |field, cx| field.set_text("ne", cx));
             }
         }
+        Scene::Snippets | Scene::SnippetForm => shell.perform(ChromeAction::Snippets, window, cx),
         Scene::None | Scene::HostKeyChanged | Scene::HostKeyNew | Scene::Password => {}
     }
 }
@@ -575,7 +633,8 @@ fn main() {
             let actions = ActionSet::local_shell(skin, false)
                 .with_windows()
                 .with_vault()
-                .with_sessions();
+                .with_sessions()
+                .with_snippets();
             install_chrome(cx, skin, &actions).expect("chrome installs");
             let mut options = window_options(skin);
             options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
@@ -601,6 +660,7 @@ fn main() {
                         let exists = scene != Scene::VaultCreate;
                         shell.set_vault_source(Rc::new(FakeVault { exists }), window, cx);
                         shell.set_sessions_source(Rc::new(FakeCatalog { empty }), window, cx);
+                        shell.set_snippets_source(Rc::new(FakeSnippets), window, cx);
                         if !empty {
                             for (id, name) in OPEN {
                                 let target = ConnectTarget::Saved {
@@ -624,6 +684,20 @@ fn main() {
                     .timer(Duration::from_millis(600))
                     .await;
                 let _ = window.update(cx, |shell, window, cx| act(scene, skin, shell, window, cx));
+                if scene == Scene::SnippetForm {
+                    // Choose Edit on the first row, as the keyboard does.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let any: AnyWindowHandle = window.into();
+                    let _ = any.update(cx, |_root, window, cx| {
+                        for key in ["down", "e"] {
+                            if let Ok(keystroke) = Keystroke::parse(key) {
+                                window.dispatch_keystroke(keystroke, cx);
+                            }
+                        }
+                    });
+                }
                 if scene == Scene::ContextMenu {
                     // Show the submenu open, as the keyboard opens it.
                     cx.background_executor()

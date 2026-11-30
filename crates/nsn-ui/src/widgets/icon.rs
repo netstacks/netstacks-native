@@ -30,6 +30,8 @@ pub enum IconName {
     Split,
     /// Clipboard history.
     History,
+    /// Snippets.
+    Snippets,
     /// Close a tab, a bar, a popover or a window.
     Close,
     /// A closed folder; a picker's list.
@@ -120,6 +122,7 @@ icon_files! {
     Sidebar => "sidebar",
     Split => "split",
     History => "history",
+    Snippets => "snippets",
     Close => "close",
     ChevronDown => "chevron-down",
     ChevronUp => "chevron-up",

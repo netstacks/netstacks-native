@@ -5,8 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use nsn_backend::{
     Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, FileService,
-    HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SettingsStore, TerminalService,
-    TopologyService, VaultService, WakeHub,
+    HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SettingsStore, SnippetStore,
+    TerminalService, TopologyService, VaultService, WakeHub,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -20,6 +20,7 @@ use crate::db::Db;
 use crate::host_keys::LocalHostKeys;
 use crate::layouts::LocalLayouts;
 use crate::settings::LocalSettings;
+use crate::snippets::LocalSnippets;
 use crate::terminals::LocalTerminals;
 use crate::vault_service::LocalVault;
 
@@ -48,6 +49,7 @@ pub struct LocalBackend {
     host_keys: LocalHostKeys,
     layouts: LocalLayouts,
     settings: LocalSettings,
+    snippets: LocalSnippets,
     terminals: LocalTerminals,
     events: broadcast::Sender<BackendEvent>,
 }
@@ -74,6 +76,7 @@ impl LocalBackend {
         let clips = LocalClips::new(db.clone());
         let layouts = LocalLayouts::new(db.clone());
         let settings = LocalSettings::new(db.clone());
+        let snippets = LocalSnippets::new(db.clone());
         let catalog = LocalCatalog::new(db.clone());
         let credentials = LocalCredentials::new(db.clone(), vault.clone());
         let host_keys = LocalHostKeys::new(db.clone());
@@ -94,6 +97,7 @@ impl LocalBackend {
             host_keys,
             layouts,
             settings,
+            snippets,
             terminals,
             events,
         }
@@ -156,6 +160,10 @@ impl Backend for LocalBackend {
 
     fn settings(&self) -> Option<&dyn SettingsStore> {
         Some(&self.settings)
+    }
+
+    fn snippets(&self) -> Option<&dyn SnippetStore> {
+        Some(&self.snippets)
     }
 
     fn events(&self) -> broadcast::Receiver<BackendEvent> {

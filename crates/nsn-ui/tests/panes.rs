@@ -635,6 +635,7 @@ fn workspace(
         Services {
             tabs: source.clone(),
             clips: None,
+            snippets: None,
             vault: None,
             sessions: None,
             host_keys: Some(trust.clone()),

@@ -306,6 +306,7 @@ fn typing_works_after_launch_and_after_the_window_is_active_again(cx: &mut TestA
         Services {
             tabs: source.clone(),
             clips: None,
+            snippets: None,
             vault: None,
             sessions: None,
             host_keys: None,

@@ -207,14 +207,14 @@ From `bugs/TRACKER.md` and the audits: `Option<Option<T>>` never clearing nullab
 | Target | Rows |
 |---|---|
 | M1-done | 108 |
-| M1.5-done | 28 |
+| M1.5-done | 33 |
 | M1.5 | 101 |
-| M2 | 257 |
+| M2 | 251 |
 | M3 | 132 |
 | M4 | 6 |
 | M5 | 37 |
 | M6 | 1 |
-| Dropped | 89 |
+| Dropped | 90 |
 | Total classified rows | 759 |
 
 Counts are of rows in the per-surface tables; the closing Dropped tables are extra, and a gesture listed in two surfaces counts twice.
@@ -531,7 +531,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Reconnect overlay: Cancel | Stops the countdown | Keep | M2 | `components/ReconnectOverlay.tsx:83` |
 | Reconnect overlay: Don't auto-reconnect this session | Turns auto-reconnect off for the session | Keep | M2 | `components/ReconnectOverlay.tsx:97` |
 | Terminal badges | LOG, REC, via (controller), console (terminal server), via (jump host) pills over the terminal | Keep | M2 | `components/Terminal.tsx:3949` |
-| Snippets (status bar menu) | Inserts saved snippet text into active terminal | Keep (not in docs/00; see Gaps) | M2 | `components/SnippetsMenu.tsx:91` |
+| Snippets (status bar menu) | Inserts saved snippet text into active terminal | Keep (owner: simple) | M1.5-done | `components/SnippetsMenu.tsx:91` |
 | Quick Prompts (status bar menu) | Sends saved prompt to AI | Change (assistant popover quick prompts) | M3 | `components/QuickPromptsMenu.tsx:72` |
 | Quick Calls (status bar menu) | Runs saved API quick actions | Drop (API client dropped) | Dropped | `components/QuickCallsMenu.tsx:69` |
 | Clipboard history (Cmd/Ctrl+Shift+H) | Palette of copied text; Enter pastes into terminal | Keep | M1-done | `App.tsx:6253` |
@@ -637,7 +637,7 @@ Bottom bar `StatusBar.tsx` (left, empty centre, right). Whole bar: right-click s
 | Tunnel popover: row switch | Start or stop persistent tunnel | Keep | M2 | `components/TunnelPopover.tsx:144` |
 | Tunnel popover: row right-click Pause / Reconnect / Copy local address / Edit | Pause when connected; Reconnect when failed or disconnected; Edit opens tunnel settings | Keep | M2 | `components/TunnelPopover.tsx:115` |
 | Tunnel popover: Manage Tunnels... | Opens tunnel settings | Keep | M2 | `components/TunnelPopover.tsx:196` |
-| Snippets button and menu | Search, pick to insert, Manage | Keep | M2 | `components/StatusBar.tsx:825` |
+| Snippets button and menu | Search, pick to insert, Manage | Keep | M1.5-done | `components/StatusBar.tsx:825` |
 | Prompts button and menu | Search, pick, Manage Prompts... | Change (assistant quick prompts) | M3 | `components/StatusBar.tsx:849` |
 | Calls button and menu | Search, pick, Manage Quick Calls... | Drop | Dropped | `components/StatusBar.tsx:873` |
 | AI Highlights toggle | Live output scanning | Drop | Dropped | `components/StatusBar.tsx:897` |
@@ -1308,7 +1308,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | AI | AI | Change | AI / M3 (controller-managed in M5) | `components/AISettingsTab.tsx:1225` |
 | AI Engineer | AI | Keep (engineer profile) | AI / M3 | `components/AIEngineerSettingsTab.tsx:181` |
 | Prompts | AI (quick prompts only) | Change | AI / M3 | `components/PromptsSettingsTab.tsx:445` |
-| Snippets | General (snippets list) | Undecided (propose Keep) | General / M2 | `components/SnippetsSettingsTab.tsx:113` |
+| Snippets | General (snippets list) | Keep | M1.5-done | `components/SnippetsSettingsTab.tsx:113` |
 | Custom Actions | none | Drop (backed by scripts and quick actions) | Dropped | `components/CustomCommandsSettingsTab.tsx:515` |
 | Keyboard | Keyboard | Keep | Keyboard / M2 | `components/KeyboardSettings.tsx:130` |
 | Mapped Keys | Keyboard (mapped keys sub-list) | Keep | Keyboard / M2 | `components/SettingsMappedKeys.tsx:221` |
@@ -1369,7 +1369,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Connection Status (toggle, default on) | Show connection state item | Keep | General / M2 | `components/StatusBarSettings.tsx:24` |
 | Active Session (toggle, default on) | Show active session item | Keep | General / M2 | `components/StatusBarSettings.tsx:25` |
 | Quick Look Buttons (toggle, default on) | Quick look notes, templates, outputs buttons | Drop (documents dropped) | Dropped | `components/StatusBarSettings.tsx:26` |
-| Snippets (toggle, default on) | Snippets button | Undecided (follows Snippets) | General / M2 | `components/StatusBarSettings.tsx:27` |
+| Snippets (toggle, default on) | Snippets button | Drop (fixed status line, as the toggles above) | Dropped | `components/StatusBarSettings.tsx:27` |
 | Quick Prompts (toggle, default on) | Quick prompts button | Change (inside AI popover) | AI / M3 | `components/StatusBarSettings.tsx:28` |
 | AI Button (toggle, default on) | AI toolbar button | Change (popover anchor) | AI / M3 | `components/StatusBarSettings.tsx:29` |
 | Command Palette (toggle, default on) | Palette button | Keep | General / M1.5 (with palette) | `components/StatusBarSettings.tsx:30` |
@@ -1573,8 +1573,8 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| + New snippet (button): Name (text), Command (text), Save, Cancel | Global command snippets usable in all sessions (standalone only) | Undecided (no docs/00 row; propose Keep) | General / M2 | `components/SnippetsSettingsTab.tsx:113-150` |
-| Row: Edit, Delete (confirm) | Manage snippets | Undecided (propose Keep) | General / M2 | `components/SnippetsSettingsTab.tsx:189-194` |
+| + New snippet (button): Name (text), Command (text), Save, Cancel | Global command snippets usable in all sessions (standalone only) | Keep | M1.5-done | `components/SnippetsSettingsTab.tsx:113-150` |
+| Row: Edit, Delete (confirm) | Manage snippets | Keep | M1.5-done | `components/SnippetsSettingsTab.tsx:189-194` |
 
 #### 16.15.19 Integrations tab (kept parts)
 

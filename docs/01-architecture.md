@@ -70,6 +70,7 @@ pub trait Backend: Send + Sync {
     fn recordings(&self) -> Option<&dyn RecordingStore>;
     fn vault(&self) -> Option<&dyn VaultService>;
     fn clips(&self) -> Option<&dyn ClipboardHistory>; // defaults to None
+    fn snippets(&self) -> Option<&dyn SnippetStore>; // defaults to None
     fn events(&self) -> broadcast::Receiver<BackendEvent>;
 }
 
@@ -362,6 +363,8 @@ Decided in M1-T1: the 0.5 line has no matching store crates (the stores 0.2 to 0
 `nsn-ui` depends on `serde` (derive) and `serde_json` 1 (MIT or Apache-2.0, pure Rust, already in the graph through GPUI) to write and read the window layout (§8) as JSON. The layout's shape belongs to the UI; the backend stores it as opaque text, which is what `window_layouts.definition` was designed for. `serde` and `serde_json` add no crate to the lockfile.
 
 **`Backend::layouts() -> Option<&dyn LayoutStore>`** is a new optional sub-service (`load() -> Option<String>`, `save(String)`) that defaults to `None`, like `clips()`. The local backend keeps one row of `window_layouts` (`last-session`), which `save` replaces. The UI reaches it through `nsn_ui::layout_source::LayoutSource`, whose calls return a oneshot reply awaited on the foreground.
+
+**`Backend::snippets() -> Option<&dyn SnippetStore>`** (M1.5-T6) is a new optional sub-service that defaults to `None`, like `clips()` and `layouts()`. A `Snippet` is `id`, `name`, `body` (it may hold line breaks), an optional `folder` and an optional `host_filter`; a `SnippetDraft` holds the four editable fields. `list` returns every snippet by name; `create` returns the stored snippet; `update` returns whether it exists; `delete` returns whether it existed. A blank name or body, or a body over 64 KiB, is `BackendError::InvalidInput`, and blank folder and host filter are stored as none. `Snippet::applies_to(host)` is the one rule for the per-host filter: an unfiltered snippet is offered on every tab, a filtered one only where the tab's host is the same name, ignoring case, so never on a local shell. The local backend keeps them in the `snippets` table (schema version 2: `id`, `name`, `body`, `folder`, `host_filter`, `created_at`, `updated_at`), on the blocking pool. Snippets are stored unencrypted and hold no secrets (the dialog says so); no variables or templating exist in v1. The UI reaches them through `nsn_ui::snippets_source::SnippetsSource`, whose calls return a oneshot reply awaited on the foreground.
 
 **`TerminalHandle::stats: Arc<SessionStats>`** carries what the Session details popover shows and the UI cannot know by itself: byte counts of the terminal stream (output received, input sent) and, for SSH, `SessionConnection { user, cipher, kex }`. The session task writes them (atomics and one mutex; nothing secret), the UI reads them when the popover opens and once a second while it is open. The cipher and key exchange come from `russh`'s `Handler::kex_done`, which receives the negotiated `Names`; `nsn-ssh` keeps only the two algorithm names (never the shared secret) and exposes them as `SshConnection::algorithms()`. A rekey replaces them. The login name is the one the connection authenticated as (profile, then target, then the OS user).
 

@@ -152,6 +152,8 @@ actions!(
         OpenLink,
         /// Open the command palette.
         ShowCommandPalette,
+        /// Open the snippets popover.
+        ShowSnippets,
     ]
 );
 
@@ -281,6 +283,8 @@ pub enum ChromeAction {
     OpenLink,
     /// Open the command palette.
     CommandPalette,
+    /// Open the snippets popover.
+    Snippets,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -349,6 +353,7 @@ impl ChromeAction {
             Self::CopyLink => "Copy Link",
             Self::OpenLink => "Open Link",
             Self::CommandPalette => "Command Palette",
+            Self::Snippets => "Snippets…",
         }
     }
 
@@ -416,6 +421,7 @@ impl ChromeAction {
             Self::CopyLink,
             Self::OpenLink,
             Self::CommandPalette,
+            Self::Snippets,
         ]);
         every
     }
@@ -513,6 +519,7 @@ impl ChromeAction {
             Self::CopyLink => Box::new(CopyLink),
             Self::OpenLink => Box::new(OpenLink),
             Self::CommandPalette => Box::new(ShowCommandPalette),
+            Self::Snippets => Box::new(ShowSnippets),
         };
         Some(action)
     }
@@ -615,6 +622,14 @@ impl ActionSet {
     pub fn with_link_actions(mut self) -> Self {
         self.actions
             .extend([ChromeAction::CopyLink, ChromeAction::OpenLink]);
+        self
+    }
+
+    /// Add the snippets action. Call it only when snippets are kept, so the
+    /// action never appears without a working invocation path.
+    #[must_use]
+    pub fn with_snippets(mut self) -> Self {
+        self.actions.insert(ChromeAction::Snippets);
         self
     }
 
@@ -844,6 +859,10 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::ClipboardHistory, Skin::MacOs) => Some(chord("cmd-shift-h", "⌘⇧H")),
         (ChromeAction::ClipboardHistory, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-h", "Ctrl+Shift+H"))
+        }
+        (ChromeAction::Snippets, Skin::MacOs) => Some(chord("cmd-shift-s", "⌘⇧S")),
+        (ChromeAction::Snippets, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-s", "Ctrl+Shift+S"))
         }
         (ChromeAction::Find, Skin::MacOs) => Some(chord("cmd-f", "⌘F")),
         (ChromeAction::Find, Skin::Windows11) => Some(chord("ctrl-f", "Ctrl+F")),
@@ -1125,11 +1144,14 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
         ),
         (
             "Session",
-            vec![vec![
-                ChromeAction::ShowSessionDetails,
-                ChromeAction::ShowHostKey,
-                ChromeAction::EditSession,
-            ]],
+            vec![
+                vec![
+                    ChromeAction::ShowSessionDetails,
+                    ChromeAction::ShowHostKey,
+                    ChromeAction::EditSession,
+                ],
+                vec![ChromeAction::Snippets],
+            ],
         ),
         (
             "Panes",
