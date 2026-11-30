@@ -40,6 +40,7 @@ Wave A (parallel):  T1 vault    T2 ssh    T3 terminal find/copy/paste
 Wave B:             T4 local backend + runtime        (needs T1, T2)
 Wave C (parallel):  T5 connect flow UI   T6 sessions UI   T7 logs, canary, clipboard history   (need T4)
 Wave D:             T8 panes, windows, restore, popovers   (needs T5, T6)
+                    T8b skin visual polish                  (needs T8)
                     T9 exit evidence                        (needs all)
 ```
 
@@ -188,6 +189,16 @@ Decisions are in `docs/06` §10 (**M1-T6 sessions**) and `docs/01` §3 (**M1-T6 
 - **Host key popover:** trusted keys with fingerprints and first-seen dates, and Unpin.
 
 Tests: pane layout and focus; restore round trip; each popover's content and keyboard rules; the visual check.
+
+## M1-T8b. Skin visual polish (added 2026-11-30 after the owner's first macOS run)
+
+The owner ran `./terminal-dev.sh` on a Mac and found the macOS skin unpolished. Every earlier visual check had rendered the GNOME skin under Xvfb. Fix:
+
+- **macOS title strip.** Replace the floating capsule over the terminal with a title strip about 38 px tall, in `bg.chrome`: traffic lights on the left (`traffic_light_position` vertically centred in the strip), the tab capsule centred, and action capsules on the right (+, History, and later popover anchors). The terminal starts below the strip and never draws under the traffic lights or the tabs. This changes `docs/06` §4.1, which is updated in place.
+- **Terminal.** Inner padding of about 10 px on every side, from a spacing token. No focus ring around the terminal view: focus shows as the filled or hollow cursor. Controls keep their rings.
+- **Tabs and buttons.** The active tab is `bg.selected.subtle` with `fg.text`, not a saturated fill. Each tab has a maximum width, with an ellipsis and the full title as a tooltip and accessible name. +, History and the other action buttons share one capsule button style per skin. Check that the Windows title-bar tabs and the GNOME header bar get the same treatment.
+- **Materials.** Content surfaces are opaque. The blurred window background shows only behind the floating sidebar (`docs/06` §9), and the title strip is never see-through.
+- **Checking.** `crates/nsn-ui/examples/skin_gallery.rs` renders the shell in each skin (macOS, Windows, GNOME) with fake tabs, a sidebar and a popover. It is screenshotted on Linux under Xvfb for every skin. The owner confirms the macOS result on a Mac.
 
 ## M1-T9. Exit evidence
 
