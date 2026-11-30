@@ -400,8 +400,14 @@ impl HostKeyHook for ScriptedHostKeys {
             HostKeyBehaviour::Answer(answer) => {
                 sender.try_send(answer).expect("room for one answer");
             }
-            // Keep the sender alive so the receiver stays pending, not closed.
-            HostKeyBehaviour::Silent => self.held_senders.lock().expect("lock").push(sender),
+            // Keep the sender alive so the receiver stays pending, not closed. Pause the
+            // clock only now: no more socket traffic is due until the prompt is answered,
+            // so auto-advance reaches the prompt timeout instead of racing real I/O
+            // against the connect timeout (which failed on slower macOS runners).
+            HostKeyBehaviour::Silent => {
+                self.held_senders.lock().expect("lock").push(sender);
+                tokio::time::pause();
+            }
         }
         Ok(HostKeyDecision::Prompt(receiver))
     }

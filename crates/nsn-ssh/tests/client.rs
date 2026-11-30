@@ -406,7 +406,7 @@ async fn a_trusted_prompt_continues_and_presents_the_key() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_unanswered_host_key_prompt_times_out_at_120_seconds() {
     let server = TestServer::start(Spec {
         password: Some("pw".to_owned()),
