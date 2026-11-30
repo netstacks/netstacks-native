@@ -34,9 +34,10 @@ pub struct Store {
 impl Store {
     /// Open and migrate a file-backed database, creating it when absent.
     ///
-    /// Concurrent openers are safe: migrations use immediate transactions and re-read
-    /// `user_version`, while a racing initial WAL conversion retries `SQLITE_BUSY` for
-    /// up to the configured busy timeout.
+    /// Concurrent openers are safe: connection setup, WAL setup, and every migration
+    /// statement share one bounded `SQLITE_BUSY` retry budget, and migrations use
+    /// immediate transactions and re-read `user_version`. Non-busy errors are not
+    /// retried.
     ///
     /// On Unix the database and SQLite WAL/shared-memory sidecars are restricted
     /// to mode `0600`. The parent directory must already exist; use
@@ -46,14 +47,16 @@ impl Store {
     /// Returns a filesystem, SQLite, or migration error. Newer schemas are refused.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
+        let retry = OpenBusyRetry::new();
         prepare_database_file(path)?;
-        let mut connection = Connection::open(path)?;
-        configure_file_connection(&connection)?;
-        let result = schema::migrate(&mut connection);
+        let mut connection = retry.run(|| Connection::open(path).map_err(StoreError::from))?;
+        configure_file_connection(&connection, &retry)?;
+        let result = schema::migrate(&mut connection, &retry);
         private_file_permissions!(path);
         private_file_permissions!(&sidecar(path, "-wal"));
         private_file_permissions!(&sidecar(path, "-shm"));
         result?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Self {
             connection,
             path: Some(path.to_path_buf()),
@@ -70,7 +73,7 @@ impl Store {
     pub fn open_in_memory() -> Result<Self> {
         let mut connection = Connection::open_in_memory()?;
         connection.execute_batch("PRAGMA foreign_keys = ON")?;
-        schema::migrate(&mut connection)?;
+        schema::migrate(&mut connection, &OpenBusyRetry::new())?;
         Ok(Self {
             connection,
             path: None,
@@ -209,44 +212,75 @@ impl Store {
 }
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const OPEN_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+const OPEN_STATEMENT_BUSY_TIMEOUT: Duration = Duration::from_millis(1);
 const BUSY_RETRY_DELAY: Duration = Duration::from_millis(10);
 
-fn configure_file_connection(connection: &Connection) -> Result<()> {
-    connection.execute_batch("PRAGMA foreign_keys = ON")?;
-    connection.busy_timeout(BUSY_TIMEOUT)?;
+pub(crate) struct OpenBusyRetry {
+    started: Instant,
+}
 
-    let started = Instant::now();
-    let mode = loop {
-        let result = connection.query_row("PRAGMA journal_mode = WAL", [], |row| {
-            row.get::<_, String>(0)
-        });
-        match result {
-            Ok(mode) => break mode,
-            Err(error) if is_database_busy(&error) => {
-                // SQLite skips the busy handler when invoking it could deadlock
-                // (https://www.sqlite.org/c3ref/busy_handler.html). Two fresh-file
-                // openers can hit that path while upgrading SHARED locks for the
-                // rollback-to-WAL conversion, so retry this pragma within the same
-                // total busy-timeout budget.
-                let remaining = BUSY_TIMEOUT.saturating_sub(started.elapsed());
-                if remaining.is_zero() {
-                    return Err(error.into());
-                }
-                std::thread::sleep(BUSY_RETRY_DELAY.min(remaining));
-            }
-            Err(error) => return Err(error.into()),
+impl OpenBusyRetry {
+    pub(crate) fn new() -> Self {
+        Self {
+            started: Instant::now(),
         }
-    };
+    }
+
+    pub(crate) fn run<T>(&self, mut operation: impl FnMut() -> Result<T>) -> Result<T> {
+        loop {
+            match operation() {
+                Err(error) if is_database_busy(&error) => {
+                    // SQLite skips its busy handler when invoking it could deadlock
+                    // (https://www.sqlite.org/c3ref/busy_handler.html). Retry those
+                    // errors, and ordinary short handler timeouts, from one budget
+                    // shared by every statement in the open sequence.
+                    let remaining = OPEN_BUSY_TIMEOUT.saturating_sub(self.started.elapsed());
+                    if remaining.is_zero() {
+                        return Err(error);
+                    }
+                    std::thread::sleep(BUSY_RETRY_DELAY.min(remaining));
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+fn configure_file_connection(connection: &Connection, retry: &OpenBusyRetry) -> Result<()> {
+    // Keep each SQLite handler wait short so the shared retry budget bounds the
+    // whole open. One final in-flight statement can add at most 1 ms to the 30 s
+    // budget, excluding time spent descheduled. Successful opens restore the
+    // ordinary 5 s handler for subsequent repository operations.
+    connection.busy_timeout(OPEN_STATEMENT_BUSY_TIMEOUT)?;
+    retry.run(|| {
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .map_err(StoreError::from)
+    })?;
+
+    let mode = journal_mode(connection, retry, "PRAGMA journal_mode")?;
     if !mode.eq_ignore_ascii_case("wal") {
-        return Err(rusqlite::Error::InvalidQuery.into());
+        let mode = journal_mode(connection, retry, "PRAGMA journal_mode = WAL")?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
     }
     Ok(())
 }
 
-fn is_database_busy(error: &rusqlite::Error) -> bool {
+fn journal_mode(connection: &Connection, retry: &OpenBusyRetry, statement: &str) -> Result<String> {
+    retry.run(|| {
+        connection
+            .query_row(statement, [], |row| row.get::<_, String>(0))
+            .map_err(StoreError::from)
+    })
+}
+
+fn is_database_busy(error: &StoreError) -> bool {
     matches!(
         error,
-        rusqlite::Error::SqliteFailure(sqlite_error, _)
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(sqlite_error, _))
             if sqlite_error.code == rusqlite::ErrorCode::DatabaseBusy
     )
 }
@@ -353,10 +387,10 @@ mod tests {
     fn concurrent_opens_of_one_new_file_both_succeed() {
         let temp = TempDir::new();
         let path = temp.path().join("store.db");
-        let barrier = std::sync::Barrier::new(2);
+        let barrier = std::sync::Barrier::new(4);
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..4 {
                 let path = &path;
                 let barrier = &barrier;
                 handles.push(scope.spawn(move || {

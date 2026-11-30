@@ -3,6 +3,7 @@
 use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::{Result, StoreError};
+use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -205,8 +206,8 @@ CREATE INDEX highlight_rules_position ON highlight_rules(position);
 ",
 }];
 
-pub(crate) fn migrate(connection: &mut Connection) -> Result<()> {
-    let current = schema_version(connection)?;
+pub(crate) fn migrate(connection: &mut Connection, retry: &OpenBusyRetry) -> Result<()> {
+    let current = retry.run(|| schema_version(connection))?;
     refuse_future_schema(current)?;
 
     for migration in MIGRATIONS
@@ -215,16 +216,22 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<()> {
     {
         // A deferred transaction lets another opener migrate between our initial
         // version read and its first write. Take the write lock first and re-read.
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = schema_version(&transaction)?;
-        refuse_future_schema(current)?;
-        if migration.version <= current {
-            continue;
-        }
-        transaction.execute_batch(migration.sql)?;
-        // The version is a compile-time integer, never caller-controlled SQL.
-        transaction.execute_batch(&format!("PRAGMA user_version = {}", migration.version))?;
-        transaction.commit()?;
+        // Retry the transaction as a unit so a busy DDL statement or COMMIT is
+        // rolled back before the next attempt. Non-busy errors return immediately.
+        retry.run(|| {
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current = schema_version(&transaction)?;
+            refuse_future_schema(current)?;
+            if migration.version <= current {
+                return Ok(());
+            }
+            transaction.execute_batch(migration.sql)?;
+            // The version is a compile-time integer, never caller-controlled SQL.
+            transaction.execute_batch(&format!("PRAGMA user_version = {}", migration.version))?;
+            transaction.commit()?;
+            Ok(())
+        })?;
     }
     Ok(())
 }

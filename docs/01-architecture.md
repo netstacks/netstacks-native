@@ -256,7 +256,7 @@ Published crates are dormant (`telnet` 0.2.5 is a sync wrapper; `libtelnet-rs` 2
 
 ### 6.5 Storage: `rusqlite` 0.43, bundled
 
-Single-user, single-process, local: synchronous `rusqlite` on the blocking pool beats `sqlx`'s async machinery. `bundled` SQLite with WAL, `PRAGMA user_version` for migrations (the old app had none and crashed on index-before-migration ordering), foreign keys on, 0600 files. SQLCipher is not used; the vault encrypts secret columns itself (`docs/03`), so the stack stays pure Rust.
+Single-user, single-process, local: synchronous `rusqlite` on the blocking pool beats `sqlx`'s async machinery. `bundled` SQLite with WAL, `PRAGMA user_version` for migrations (the old app had none and crashed on index-before-migration ordering), foreign keys on, 0600 files. Concurrent file opens share a 30 s `SQLITE_BUSY` retry budget across WAL setup and migration, with 1 ms SQLite handler waits and whole-transaction migration retries; successful opens restore the ordinary 5 s busy timeout. SQLCipher is not used; the vault encrypts secret columns itself (`docs/03`), so the stack stays pure Rust.
 
 ### 6.6 HTTP and WebSocket: `reqwest` (rustls) + `tokio-tungstenite`
 
