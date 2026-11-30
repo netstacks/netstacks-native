@@ -568,3 +568,57 @@ fn terminal_scroll_and_pointer_selection_are_event_driven(cx: &mut TestAppContex
         "{selection:?}"
     );
 }
+
+#[gpui::test]
+fn mouse_clicks_reach_the_device_when_it_enabled_reporting(cx: &mut TestAppContext) {
+    // vttest 11.8.5 found that clicks were swallowed in mouse mode and never reported.
+    let mut model = TerminalModel::new(40, 8, 100);
+    model.feed(b"\x1b[?1000h\x1b[?1006h");
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        TerminalView::new(model, tokens(Skin::Gnome, Theme::dark()), cx)
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.cx.update(|app| {
+        app.subscribe(&view, {
+            let events = events.clone();
+            move |_view, event: &TerminalViewEvent, _cx| {
+                if let TerminalViewEvent::Input(bytes) = event {
+                    events.borrow_mut().push(bytes.clone());
+                }
+            }
+        })
+    });
+    cx.run_until_parked();
+    let layout = tokens(Skin::Gnome, Theme::dark()).layout;
+    let at = gpui::point(
+        gpui::px(f32::from(layout.terminal_pad_x) + 4.),
+        gpui::px(f32::from(layout.terminal_pad_y) + 4.),
+    );
+    let none = gpui::Modifiers::none();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, none);
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, none);
+    assert_eq!(
+        *events.borrow(),
+        [
+            b"\x1b[<0;1;1M".to_vec(),
+            b"\x1b[<0;1;1m".to_vec(),
+            b"\x1b[<2;1;1M".to_vec(),
+            b"\x1b[<2;1;1m".to_vec(),
+        ]
+    );
+    assert_eq!(view.read_with(cx, |view, _| view.copy_selection()), None);
+
+    // Shift keeps selection local even while the device tracks the mouse.
+    events.borrow_mut().clear();
+    cx.simulate_mouse_down(
+        at,
+        gpui::MouseButton::Left,
+        gpui::Modifiers {
+            shift: true,
+            ..none
+        },
+    );
+    assert!(events.borrow().is_empty());
+}

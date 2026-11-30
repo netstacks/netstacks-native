@@ -276,6 +276,38 @@ Options considered (state verified 2026-11-29; details in the research notes):
 
 VT target: the alacritty test suite and vttest menus 1 (cursor), 2 (screen), 3 (character sets), 8 (mouse) and the colour tests pass as alacritty does; images are explicitly out of scope. `nsn-term` adds: highlight rules as an overlay on cell attributes, search UI state, the copy model (plain text and with attributes), paste hygiene, and the Guard predicate hook at the line boundary.
 
+#### vttest results (M1-T9, 2026-11-30)
+
+vttest 2.7 (20230201) from apt, run in a local-shell tab of the real app under Xvfb (1440x900, run by `xvfb-run`-style Xvfb, `LIBGL_ALWAYS_SOFTWARE=1`), window sized to 80x24 (`stty size` = `24 80`), driven with `xdotool`. Captures are in `docs/design/vttest/`. The "alacritty" column is what `alacritty_terminal` 0.26 does by construction: nsn-term feeds it unmodified, so an item it does not implement is "as alacritty", not a bug of ours. vttest 2.7 has no top-level mouse menu: mouse is 11.8.5, and the colour tests are 11.6. The packet's "menu 8 (mouse)" is therefore 11.8.5, while vttest's own menu 8 is VT102 insert/delete, which was run too.
+
+| Menu | Screen | Result | Note |
+|---|---|---|---|
+| 1 cursor | border of `*` `+` `E` frame (80 col) | pass | `menu1-1-border-80.png` |
+| 1 | same, 132-column mode | as alacritty | DECCOLM only clears the screen; no resize (`menu1-2-border-132-deccolm.png`) |
+| 1 | autowrap with control characters | pass | `menu1-3-autowrap.png` |
+| 1 | cursor-control characters inside ESC sequences | pass | four identical lines |
+| 1 | leading zeros in ESC sequences | pass | "This is a correct sentence" |
+| 2 screen | WRAP AROUND mode | pass | three full `*` lines |
+| 2 | TAB set and reset | pass | two identical lines |
+| 2 | 80/132 columns, light and dark background | as alacritty | 80-column screens pass; 132-column screens wrap at 80 (no DECCOLM); DECSCNM (light background) is not implemented, so "light" screens stay dark |
+| 2 | soft and jump scroll, scroll regions | pass | `menu2-05-scroll-region.png`, `menu2-06-soft-scroll-down.png`; the jump variant is identical because there is no smooth-scroll mode |
+| 2 | origin mode | pass | top and bottom lines where vttest says |
+| 2 | graphic renditions (bold, underline, negative, blink) | pass | blink is drawn steady, as alacritty |
+| 2 | save and restore cursor | pass | 5x4 block of `A` and the four attribute rows |
+| 3 character sets | G0 and G1 with SI and SO, sets B, A, 0, 1, 2 | pass except British | Set 0 (DEC special graphics) draws correctly in both G0 and G1. Set A (British) shows `#` instead of `£`, and the DEC alternate ROM sets 1 and 2 show ASCII: `alacritty_terminal` implements only ASCII and DEC special graphics, as alacritty does. `menu3-1-character-sets.png` |
+| 8 VT102 | insert and delete line (accordion), top/bottom lines | pass | 80 column pass |
+| 8 | insert mode, delete character, staggered column, ANSI insert character | pass | the second pass of each is the 132-column variant: as alacritty |
+| 11.6 colours | 8x8 foreground/background matrix, bright off and on | pass | `menu11-6-2-color-matrix.png` |
+| 11.6 | SGR 0 reset | pass | |
+| 11.6 | BCE clear line and display (ED, EL), ECH and indexing | pass | blue and black fills cover whole screen and box |
+| 11.6 | screen features and SGR renditions with BCE | pass | scroll regions fill with the current background |
+| 11.6 | SGR 22 to 27 and concealed text | pass | |
+| 11.8.5 mouse | normal tracking (1000), any-event (1003), button-event (1002) | pass after fix | before M1-T9 the view swallowed clicks and sent no report when the device had enabled mouse tracking; fixed, with tests. xdotool left, middle and right clicks, a drag and plain motion produced the right buttons and cells (`menu11-8-5-mouse-*.png`) |
+| 11.8.5 | X10 compatibility (9), highlight tracking (1001), DEC locator | as alacritty | not implemented by `alacritty_terminal`; not exercised |
+| 4, 5, 6, 7, 9, 10, 11 others | double-size characters, keyboard, reports, VT52, known bugs, reset, VT220 and later | not run | outside the listed menus |
+
+Not captured: the wheel in mouse mode. The view now sends wheel reports (up to five per event) when the device enabled mouse tracking; only the nsn-term encoder tests cover them, and blink timing cannot be seen in a still.
+
 ### 6.2 SSH and SFTP: `russh` 0.65 + `russh-sftp` 4
 
 `russh` 0.65.4 (2026-11-21), Apache-2.0, warp-tech, MSRV 1.89: publickey, password, keyboard-interactive, certificates; `direct-tcpip` (jump hosts and local forwards), remote forwards, agent forwarding channels, keepalive, strict kex, `mlkem768x25519-sha256` hybrid post-quantum kex, chacha20-poly1305 and AES-GCM, ed25519, ECDSA and RSA-SHA2 host keys, legacy algorithms behind opt-in. It needs one crypto backend; we pick `ring` (smaller build than `aws-lc-rs`, no CMake). Neither is pure Rust; both are dependencies, so the `forbid(unsafe_code)` rule is met and the native-code review applies (D-010).

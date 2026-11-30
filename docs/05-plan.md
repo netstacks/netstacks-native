@@ -16,6 +16,21 @@
 
 Standalone mode keeps working through M5 and M6 (T-05 spirit): the Local backend's tests and a standalone smoke run are in CI at every milestone exit.
 
+### M1 exit evidence (2026-11-30)
+
+Recorded by M1-T9 on the headless Linux host. Screenshots are under `docs/design/vttest/` and `docs/design/m1-evidence/`.
+
+- **vttest 2.7:** menus 1, 2, 3, 8 and the colour tests (11.6) pass or behave as `alacritty_terminal` does; the table is in `docs/01` §6.1. The run found one real bug, fixed in this task: the terminal view swallowed mouse clicks and sent no report when a device enabled mouse tracking (vttest 11.8.5). Known gaps that match alacritty: no DECCOLM (132-column) mode, no DECSCNM, no British or DEC alternate-ROM character sets, no X10 mode 9, highlight tracking or DEC locator.
+- **Real OpenSSH smoke:** OpenSSH 9.6 `sshd` as the current user on `127.0.0.1:22222` (temporary host key, `authorized_keys` and config, `UsePAM no`), driven through the real app with `xdotool`. Worked: create vault; credential profile with the private key imported into the vault; Quick connect with that profile; unknown host-key modal (fingerprint matched `ssh-keygen -l`) and Trust; command output; window resize (remote `stty size` went from `35 93` to `28 69`, matching the status line); `exit`, then Reconnect with no new prompt (key already trusted); then `sshd` restarted with a new host key: the "Host key changed" modal appeared with both fingerprints, Trust and connect stayed disabled until the first four characters after `SHA256:` were typed, and Cancel left the tab failed with Reconnect offered. `sshd` logged `Accepted publickey` for each connection. Password auth cannot be run against a user-level `sshd` (no PAM, no root), so it is covered by the in-process `russh` fixture tests in `nsn-ssh`. Agent auth was not run against OpenSSH; it is covered by the same fixture tests. Keepalive: the connection is configured with the default of 30 s and three misses (`nsn-ssh` `Keepalive`); it was not observed on the wire. Seen in passing: the host-key-changed modal clips its help text at a 700 px window height, and "Repeat the master password" is clipped in the create-vault dialog; both are cosmetic and not fixed here.
+- **Canary:** `cargo test -p nsn-backend-local --test canary`: 2 passed. No secret marker reaches a log, a clip or the SQLite files; the smoke run's log has no password, passphrase or key text.
+- **Local gates:** `cargo fmt --check`, `cargo clippy --all-targets -j3 -- -D warnings`, `cargo test -j3` (444 passed, 0 failed) and `cargo deny check` all exit 0.
+- **CI:** blocked. The GitHub Actions budget is exhausted, so no run has happened since `d65fc3c`; the last green run is at `01b52a1` (M1-T5). No workflow was dispatched for this task, and the optional macOS test build was not made; the owner builds with `./terminal-dev.sh`.
+- **Owed before M1 closes:**
+  - The owner's macOS build and check with `./terminal-dev.sh` on the final `main`.
+  - macOS and Windows CI, once the Actions budget returns (`gh run list`, `gh run view --log-failed`).
+  - Windows keychain and Pageant runtime checks, and the macOS Keychain, on real hosts: create a vault with "Remember on this device", relaunch and unlock without the password; connect with Pageant running.
+  - Screen-reader checks (VoiceOver, Narrator, Orca): deferred to M4 by the owner.
+
 ## 2. Ordering and dependencies
 
 ```

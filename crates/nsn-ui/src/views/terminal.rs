@@ -9,10 +9,13 @@ use std::sync::Arc;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Element, ElementId, EntityId, EventEmitter,
     FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, KeyDownEvent, Keystroke, LayoutId, MouseButton, MouseDownEvent,
+    InspectorElementId, KeyDownEvent, Keystroke, LayoutId, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, ScrollEvent, ShapedLine,
     SharedString, Size, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, div,
     fill, outline, point, prelude::*, px, relative, rgb, size,
+};
+use nsn_term::input::{
+    self as term_input, MouseButton as ReportButton, MouseModifiers, MousePoint, MouseWheel,
 };
 use nsn_term::{
     CursorShape as TerminalCursorShape, CursorSnapshot, Damage, FairMutex, PatternError, RenderRun,
@@ -97,9 +100,12 @@ pub enum TerminalViewEvent {
         /// Measured cell height in logical pixels.
         cell_height: u16,
     },
-    /// Encoded keyboard input for the session's PTY.
+    /// Encoded keyboard or mouse-report input for the session's PTY.
     Input(Vec<u8>),
 }
+
+/// Wheel reports sent for one scroll event, so a fast flick cannot flood the device.
+const MAX_WHEEL_REPORTS: u32 = 5;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct ScrollAccumulator {
@@ -142,6 +148,7 @@ pub struct TerminalView {
     geometry: Rc<RefCell<TerminalGeometry>>,
     scroll: ScrollAccumulator,
     selecting: bool,
+    last_reported_cell: Option<(usize, usize)>,
     ligatures: bool,
 }
 
@@ -172,6 +179,7 @@ impl TerminalView {
             geometry: Rc::new(RefCell::new(TerminalGeometry::default())),
             scroll: ScrollAccumulator::default(),
             selecting: false,
+            last_reported_cell: None,
             ligatures: false,
         }
     }
@@ -390,9 +398,31 @@ impl TerminalView {
         let line_height = self.geometry.borrow().line_height;
         let delta = event.delta.pixel_delta(line_height).y;
         let lines = self.scroll.push(delta, line_height);
-        if lines != 0 {
-            self.scroll(TerminalScroll::Delta(lines), cx);
+        if lines == 0 {
+            return;
         }
+        let mode = self.lock_model().mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+            let wheel = if lines > 0 {
+                MouseWheel::Up
+            } else {
+                MouseWheel::Down
+            };
+            if let Some((column, line, _)) = self.grid_point(event.position)
+                && let Some(report) = term_input::mouse_scroll_report(
+                    mode,
+                    MousePoint { column, line },
+                    wheel,
+                    report_modifiers(event.modifiers),
+                )
+            {
+                for _ in 0..lines.unsigned_abs().min(MAX_WHEEL_REPORTS) {
+                    cx.emit(TerminalViewEvent::Input(report.clone()));
+                }
+            }
+            return;
+        }
+        self.scroll(TerminalScroll::Delta(lines), cx);
     }
 
     fn on_mouse_down(
@@ -405,10 +435,24 @@ impl TerminalView {
         let Some((column, line, side)) = self.grid_point(event.position) else {
             return;
         };
-        let mut model = self.lock_model();
-        if model.mode().intersects(TermMode::MOUSE_MODE) {
+        let mode = self.lock_model().mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+            if let Some(report) = button_report(
+                mode,
+                MousePoint { column, line },
+                event.button,
+                true,
+                event.modifiers,
+            ) {
+                self.last_reported_cell = Some((column, line));
+                cx.emit(TerminalViewEvent::Input(report));
+            }
             return;
         }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let mut model = self.lock_model();
         model.select_click(
             column,
             line,
@@ -421,6 +465,22 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let mode = self.lock_model().mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+            if let Some((column, line, _)) = self.grid_point(event.position)
+                && self.last_reported_cell != Some((column, line))
+                && let Some(report) = term_input::mouse_motion_report(
+                    mode,
+                    MousePoint { column, line },
+                    event.pressed_button.and_then(report_button),
+                    report_modifiers(event.modifiers),
+                )
+            {
+                self.last_reported_cell = Some((column, line));
+                cx.emit(TerminalViewEvent::Input(report));
+            }
+            return;
+        }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -431,7 +491,23 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let mode = self.lock_model().mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+            if let Some((column, line, _)) = self.grid_point(event.position)
+                && let Some(report) = button_report(
+                    mode,
+                    MousePoint { column, line },
+                    event.button,
+                    false,
+                    event.modifiers,
+                )
+            {
+                self.last_reported_cell = Some((column, line));
+                cx.emit(TerminalViewEvent::Input(report));
+            }
+            return;
+        }
         if self.selecting {
             self.selecting = false;
             cx.notify();
@@ -474,9 +550,22 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key_down(event, cx)))
             .on_scroll(cx.listener(|this, event, _window, cx| this.on_scroll(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(TerminalView::on_mouse_down))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(TerminalView::on_mouse_down),
+            )
+            .on_mouse_down(MouseButton::Right, cx.listener(TerminalView::on_mouse_down))
             .on_mouse_move(cx.listener(|this, event, _window, cx| this.on_mouse_move(event, cx)))
             .on_mouse_up(
                 MouseButton::Left,
+                cx.listener(|this, event, _window, cx| this.on_mouse_up(event, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, event, _window, cx| this.on_mouse_up(event, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
                 cx.listener(|this, event, _window, cx| this.on_mouse_up(event, cx)),
             )
             .relative()
@@ -500,6 +589,40 @@ impl Render for TerminalView {
                 geometry,
             })
     }
+}
+
+fn report_button(button: MouseButton) -> Option<ReportButton> {
+    match button {
+        MouseButton::Left => Some(ReportButton::Left),
+        MouseButton::Middle => Some(ReportButton::Middle),
+        MouseButton::Right => Some(ReportButton::Right),
+        MouseButton::Navigate(_) => None,
+    }
+}
+
+fn report_modifiers(modifiers: Modifiers) -> MouseModifiers {
+    MouseModifiers {
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        control: modifiers.control,
+    }
+}
+
+/// The report for a button press or release, when the device asked for mouse reporting.
+fn button_report(
+    mode: TermMode,
+    point: MousePoint,
+    button: MouseButton,
+    pressed: bool,
+    modifiers: Modifiers,
+) -> Option<Vec<u8>> {
+    term_input::mouse_button_report(
+        mode,
+        point,
+        report_button(button)?,
+        pressed,
+        report_modifiers(modifiers),
+    )
 }
 
 fn terminal_key_bytes(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
@@ -1212,6 +1335,58 @@ mod tests {
                 TermMode::APP_CURSOR
             ),
             Some(b"\x1bOA".to_vec())
+        );
+    }
+    #[test]
+    fn pointer_events_become_reports_only_when_the_device_asked_for_them() {
+        let point = MousePoint { column: 4, line: 2 };
+        let none = Modifiers::default();
+        assert_eq!(
+            button_report(TermMode::NONE, point, MouseButton::Left, true, none),
+            None
+        );
+        assert_eq!(
+            button_report(
+                TermMode::MOUSE_REPORT_CLICK,
+                point,
+                MouseButton::Left,
+                true,
+                none
+            ),
+            Some(b"\x1b[M %#".to_vec())
+        );
+        assert_eq!(
+            button_report(
+                TermMode::MOUSE_REPORT_CLICK,
+                point,
+                MouseButton::Left,
+                false,
+                none
+            ),
+            Some(b"\x1b[M#%#".to_vec())
+        );
+        assert_eq!(
+            button_report(
+                TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE,
+                point,
+                MouseButton::Right,
+                true,
+                Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                }
+            ),
+            Some(b"\x1b[<18;5;3M".to_vec())
+        );
+        assert_eq!(
+            button_report(
+                TermMode::MOUSE_REPORT_CLICK,
+                point,
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                true,
+                none
+            ),
+            None
         );
     }
 }
