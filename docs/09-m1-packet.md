@@ -41,6 +41,7 @@ Wave B:             T4 local backend + runtime        (needs T1, T2)
 Wave C (parallel):  T5 connect flow UI   T6 sessions UI   T7 logs, canary, clipboard history   (need T4)
 Wave D:             T8 panes, windows, restore, popovers   (needs T5, T6)
                     T8b skin visual polish                  (needs T8)
+                    T8c UI polish pass                      (needs T8b)
                     T9 exit evidence                        (needs all)
 ```
 
@@ -223,6 +224,19 @@ Then, on top of the shared system:
 - **Checking.** `crates/nsn-ui/examples/skin_gallery.rs` renders the shell in each skin (macOS, Windows, GNOME) with fake tabs, a sidebar and a popover. It is screenshotted on Linux under Xvfb for every skin. The owner confirms the macOS result on a Mac.
 
 **As built:** `docs/06` §6, §7 and §10 describe the shared `Button`, `Form`, `Modal`, `Popover`, `surface` and `Tooltip` widgets and the source-scan test (`crates/nsn-ui/tests/components.rs`); §3 lists the size and layout tokens added; §8 the responsive rules; §10 each skin as built and where it differs from its concept; `docs/02` §7 the GPUI APIs used and the limits found. `crates/nsn-ui/examples/skin_gallery.rs` renders any skin with fake data and an optional dialog or popover (`cargo run -p nsn-ui --example skin_gallery -- macos hostkey --size 640x420`). The owner's check of the macOS skin on a Mac is still owed.
+
+## M1-T8c. UI polish pass (added 2026-11-30 after the owner's second macOS run)
+
+The owner's second run (`docs/design/macos-after-t8b.png`) showed the structure matching the concept but still rough. Every fix goes into the shared components, so it applies across the app.
+
+- **Icon system.** One `Icon` widget draws a small set of stroke SVG icons. They are authored in the repo, in the style of the concept's inline SVGs, and embedded through GPUI's asset source. The set covers plus, search, info, split, history, sidebar, close, chevrons, key, lock, copy and the state glyphs (ok, warning, error). Every icon button uses it, and none uses a Unicode glyph. History becomes an icon button.
+- **Titles.** A tab shows the saved session name, or the host for Quick connect. A local shell shows "Local shell" and the current folder (OSC 7 cwd, or the OSC title with `user:` stripped). The header title is the same name, and the subtitle carries the detail: protocol, host, and for SSH the user and latency. Two tabs never show identical text without a distinguishing suffix.
+- **Tab close.** Shown on the active and hovered tab only. Middle-click closes.
+- **Colour and type** from the concept, through tokens: a darker content background, a title and subtitle hierarchy (14 px semibold over 11 px secondary), the active capsule segment as a subtle fill, and secondary text contrast that still passes 4.5:1. Check the light theme too.
+- **Sidebar empty state.** On every skin the sidebar shows even with an empty catalogue, with a short empty state and working New session and Quick connect buttons. `docs/06` §10 is updated, since this replaces "hide when empty".
+- **Interaction states.** Hover, pressed, focus-visible and disabled for every Button and row, with a pointer cursor on clickables, all in the shared components.
+- **Focus check.** Typing works right after launch and after window activation without a click. Confirm the hollow-cursor-when-unfocused rule matches the window's real key state.
+- **Checking.** Use the skin gallery on all three skins, plus the owner's Mac.
 
 ## M1-T9. Exit evidence
 
