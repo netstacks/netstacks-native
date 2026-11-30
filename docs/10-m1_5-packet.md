@@ -124,6 +124,7 @@ The old app has about 250 settings across 25 tabs (`docs/00` §16.15); 46 belong
 
 ## M1.5-T8. Polish, gallery and the owner's check
 
+- **Carried from T4:** Edit Session… in the tab context menu (`docs/00` §16.5 "Session Settings"), and a keyboard way to reorder tabs (Move Tab Left/Right actions with chords per skin).
 - **Gallery.** Extend `examples/skin_gallery.rs` with scenes for the terminal context menu, tab menu, sidebar menu, command palette, snippets popover and settings window, on all three skins. Check each against the old app's equivalent for completeness and against `docs/design` for look.
 - **Fixes.** Fix what the screenshots show, in the shared components.
 - **Records.** Update `docs/00` §16 so every M1.5 row reads `M1.5-done`, or carries a reason it moved.
