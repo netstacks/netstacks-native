@@ -20,20 +20,21 @@ pub use controller_profiles::{
     ControllerProfile, ControllerProfilePatch, ControllerProfileRepository, NewControllerProfile,
 };
 pub use credential_profiles::{
-    CredentialKind, CredentialProfile, CredentialProfilePatch, CredentialProfileRepository,
-    NewCredentialProfile,
+    CredentialProfilePatch, CredentialProfileRepository, NewCredentialProfile,
 };
-pub use folders::{Folder, FolderPatch, FolderRepository, NewFolder};
+pub use folders::FolderRepository;
 pub use highlight_rules::{
     HighlightRule, HighlightRulePatch, HighlightRuleRepository, NewHighlightRule,
 };
-pub use host_keys::{HostKey, HostKeyPatch, HostKeyRepository, HostKeySource, NewHostKey};
+pub use host_keys::{HostKeyPatch, HostKeyRepository, NewHostKey};
 pub use jump_hosts::{JumpHost, JumpHostPatch, JumpHostRepository, NewJumpHost};
-pub use recordings::{NewRecording, Recording, RecordingPatch, RecordingRepository};
-pub use saved_sessions::{
-    NewSavedSession, Osc52Policy, SavedSession, SavedSessionPatch, SavedSessionRepository,
-    SerialFlowControl, SerialParity, SessionProtocol,
+pub use nsn_core::{
+    CredentialKind, CredentialProfile, Folder, FolderPatch, HostKeyRecord as HostKey,
+    HostKeySource, NewFolder, NewSavedSession, Osc52Policy, Recording, SavedSession,
+    SavedSessionPatch, SerialFlowControl, SerialParity, SessionProtocol,
 };
+pub use recordings::{NewRecording, RecordingPatch, RecordingRepository};
+pub use saved_sessions::SavedSessionRepository;
 pub use settings::{NewSetting, Setting, SettingPatch, SettingRepository};
 pub use terminal_themes::{
     NewTerminalTheme, TerminalTheme, TerminalThemePatch, TerminalThemeRepository,

@@ -1,3 +1,84 @@
 //! Backend service contracts and events shared by local and controller backends.
 
 #![forbid(unsafe_code)]
+
+pub mod assistant;
+pub mod catalog;
+pub mod credentials;
+pub mod files;
+pub mod host_keys;
+pub mod recordings;
+pub mod terminal;
+pub mod topology;
+
+use async_trait::async_trait;
+use nsn_core::{BackendIdentity, Capabilities};
+use tokio::sync::broadcast;
+
+pub use assistant::*;
+pub use catalog::*;
+pub use credentials::*;
+pub use files::*;
+pub use host_keys::*;
+pub use recordings::*;
+pub use terminal::*;
+pub use topology::*;
+
+/// Backend-wide changes that require sidebar or capability updates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackendEvent {
+    /// Re-read menus and toolbars from this new capability set.
+    CapabilitiesChanged(Capabilities),
+    /// The controller profile signed out; cached data remains read-only.
+    SignedOut,
+    /// The controller session expired; open streams will close.
+    SessionExpired,
+    /// Controller or local network reachability changed.
+    ReachabilityChanged {
+        /// Whether the backend is currently reachable.
+        reachable: bool,
+    },
+}
+
+/// Facade over capability-gated local and controller services.
+///
+/// `None` for an optional service means the corresponding feature is hidden,
+/// never represented by a stub implementation.
+#[async_trait]
+pub trait Backend: Send + Sync {
+    /// Stable identity shown on tabs and in the sidebar.
+    fn identity(&self) -> BackendIdentity;
+
+    /// Features currently served, re-read after sign-in and capability changes.
+    fn capabilities(&self) -> Capabilities;
+
+    /// Saved sessions, folders, ordering, and recents.
+    fn sessions(&self) -> &dyn SessionCatalog;
+
+    /// Metadata-only credential profiles and runtime secret resolution.
+    fn credentials(&self) -> &dyn CredentialSource;
+
+    /// Trusted-host management and host-key decisions.
+    fn host_keys(&self) -> &dyn HostKeyStore;
+
+    /// Interactive terminal sessions.
+    fn terminals(&self) -> &dyn TerminalService;
+
+    /// SFTP service, absent when the backend cannot serve it.
+    fn files(&self) -> Option<&dyn FileService>;
+
+    /// Topology service, absent when the backend cannot serve it.
+    fn topology(&self) -> Option<&dyn TopologyService>;
+
+    /// Sanitized assistant service, absent when no provider is configured or permitted.
+    fn assistant(&self) -> Option<&dyn Assistant>;
+
+    /// Recording catalogue and playback, absent when not served.
+    fn recordings(&self) -> Option<&dyn RecordingStore>;
+
+    /// Backend-wide capability, sign-out, expiry, and reachability events.
+    fn events(&self) -> broadcast::Receiver<BackendEvent>;
+}
+
+#[cfg(test)]
+mod tests;

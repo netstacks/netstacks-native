@@ -1,374 +1,13 @@
-use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params};
 
 use super::{
     delete_by_id, optional, optional_text_enum, push_patch, push_required, text_enum, update_by_id,
 };
 use crate::error::Result;
-use crate::{Patch, RequiredPatch};
-
-/// A saved session's connection protocol.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionProtocol {
-    /// Secure Shell.
-    Ssh,
-    /// Telnet.
-    Telnet,
-    /// A physical serial port.
-    Serial,
-    /// A local shell.
-    Local,
-    /// An out-of-band console connection.
-    Console,
-}
-
-impl SessionProtocol {
-    /// The stable string persisted in SQLite.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ssh => "ssh",
-            Self::Telnet => "telnet",
-            Self::Serial => "serial",
-            Self::Local => "local",
-            Self::Console => "console",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "ssh" => Some(Self::Ssh),
-            "telnet" => Some(Self::Telnet),
-            "serial" => Some(Self::Serial),
-            "local" => Some(Self::Local),
-            "console" => Some(Self::Console),
-            _ => None,
-        }
-    }
-}
-
-impl From<SessionProtocol> for Value {
-    fn from(protocol: SessionProtocol) -> Self {
-        Self::Text(protocol.as_str().to_owned())
-    }
-}
-
-/// Serial-port parity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SerialParity {
-    /// No parity bit.
-    None,
-    /// Even parity.
-    Even,
-    /// Odd parity.
-    Odd,
-}
-
-impl SerialParity {
-    /// The stable string persisted in SQLite.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Even => "even",
-            Self::Odd => "odd",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "none" => Some(Self::None),
-            "even" => Some(Self::Even),
-            "odd" => Some(Self::Odd),
-            _ => None,
-        }
-    }
-}
-
-impl From<SerialParity> for Value {
-    fn from(parity: SerialParity) -> Self {
-        Self::Text(parity.as_str().to_owned())
-    }
-}
-
-/// Serial-port flow control.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SerialFlowControl {
-    /// No flow control.
-    None,
-    /// XON/XOFF software flow control.
-    Software,
-    /// RTS/CTS hardware flow control.
-    Hardware,
-}
-
-impl SerialFlowControl {
-    /// The stable string persisted in SQLite.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Software => "software",
-            Self::Hardware => "hardware",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "none" => Some(Self::None),
-            "software" => Some(Self::Software),
-            "hardware" => Some(Self::Hardware),
-            _ => None,
-        }
-    }
-}
-
-impl From<SerialFlowControl> for Value {
-    fn from(flow_control: SerialFlowControl) -> Self {
-        Self::Text(flow_control.as_str().to_owned())
-    }
-}
-
-/// A session's OSC 52 clipboard-write policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Osc52Policy {
-    /// Ignore device clipboard writes.
-    Disabled,
-    /// Allow device clipboard writes only for copy operations.
-    OnlyCopy,
-}
-
-impl Osc52Policy {
-    /// The stable string persisted in SQLite.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::OnlyCopy => "only-copy",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "disabled" => Some(Self::Disabled),
-            "only-copy" => Some(Self::OnlyCopy),
-            _ => None,
-        }
-    }
-}
-
-impl From<Osc52Policy> for Value {
-    fn from(policy: Osc52Policy) -> Self {
-        Self::Text(policy.as_str().to_owned())
-    }
-}
-
-/// A saved terminal target and its terminal/connection preferences.
-///
-/// Secret overrides are represented only by vault-record identifiers. Optional
-/// target fields allow one table to represent SSH, Telnet, serial, console, and
-/// local-shell sessions without inventing placeholder hosts or ports.
-#[allow(clippy::struct_excessive_bools)] // Independent persisted switches mirror the schema.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SavedSession {
-    /// Caller-supplied stable identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Optional containing folder.
-    pub folder_id: Option<String>,
-    /// Display position within the folder.
-    pub position: i64,
-    /// Target protocol.
-    pub protocol: SessionProtocol,
-    /// Target host for network protocols.
-    pub host: Option<String>,
-    /// Target TCP port for network protocols.
-    pub port: Option<i64>,
-    /// Optional non-secret credential metadata reference.
-    pub credential_profile_id: Option<String>,
-    /// Optional encrypted per-session override reference.
-    pub credential_override_id: Option<String>,
-    /// Optional first SSH jump host.
-    pub jump_host_id: Option<String>,
-    /// Optional device CLI flavour used by terminal features.
-    pub cli_flavour: Option<String>,
-    /// Optional terminal colour theme.
-    pub terminal_theme_id: Option<String>,
-    /// Optional font-family override.
-    pub font_family: Option<String>,
-    /// Optional font-size override.
-    pub font_size: Option<i64>,
-    /// Scrollback line limit.
-    pub scrollback_lines: i64,
-    /// Whether a disconnected session offers automatic reconnection.
-    pub auto_reconnect: bool,
-    /// Optional terminal-server host for an out-of-band console.
-    pub console_host: Option<String>,
-    /// Optional terminal-server port for an out-of-band console.
-    pub console_port: Option<i64>,
-    /// Optional delay before the console wake carriage return.
-    pub console_wake_delay_ms: Option<i64>,
-    /// Optional serial device path/name.
-    pub serial_device: Option<String>,
-    /// Optional serial baud rate.
-    pub serial_baud_rate: Option<i64>,
-    /// Optional serial parity setting.
-    pub serial_parity: Option<SerialParity>,
-    /// Optional serial flow-control setting.
-    pub serial_flow_control: Option<SerialFlowControl>,
-    /// Whether legacy SSH algorithms are explicitly enabled.
-    pub legacy_algorithms: bool,
-    /// Optional SSH keepalive interval in seconds.
-    pub keepalive_seconds: Option<i64>,
-    /// Optional opaque JSON array of automatic commands.
-    pub auto_commands: Option<String>,
-    /// OSC 52 clipboard-write policy.
-    pub osc52_policy: Osc52Policy,
-    /// Whether terminal output is logged to a file.
-    pub log_to_file: bool,
-    /// Whether the session is recorded.
-    pub record: bool,
-    /// Whether SSH agent forwarding is explicitly enabled.
-    pub agent_forwarding: bool,
-    /// Creation timestamp.
-    pub created_at: i64,
-    /// Last modification timestamp.
-    pub updated_at: i64,
-}
-
-/// Values required to create a saved session.
-#[allow(clippy::struct_excessive_bools)] // Independent creation values mirror the persisted switches.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewSavedSession {
-    /// Stable identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Optional containing folder.
-    pub folder_id: Option<String>,
-    /// Display position.
-    pub position: i64,
-    /// Target protocol.
-    pub protocol: SessionProtocol,
-    /// Optional target host.
-    pub host: Option<String>,
-    /// Optional target port.
-    pub port: Option<i64>,
-    /// Optional credential metadata reference.
-    pub credential_profile_id: Option<String>,
-    /// Optional encrypted per-session override reference.
-    pub credential_override_id: Option<String>,
-    /// Optional first jump host.
-    pub jump_host_id: Option<String>,
-    /// Optional CLI flavour.
-    pub cli_flavour: Option<String>,
-    /// Optional terminal theme reference.
-    pub terminal_theme_id: Option<String>,
-    /// Optional font-family override.
-    pub font_family: Option<String>,
-    /// Optional font-size override.
-    pub font_size: Option<i64>,
-    /// Scrollback line limit.
-    pub scrollback_lines: i64,
-    /// Automatic-reconnect preference.
-    pub auto_reconnect: bool,
-    /// Optional console terminal-server host.
-    pub console_host: Option<String>,
-    /// Optional console terminal-server port.
-    pub console_port: Option<i64>,
-    /// Optional console wake delay.
-    pub console_wake_delay_ms: Option<i64>,
-    /// Optional serial device.
-    pub serial_device: Option<String>,
-    /// Optional serial baud rate.
-    pub serial_baud_rate: Option<i64>,
-    /// Optional serial parity.
-    pub serial_parity: Option<SerialParity>,
-    /// Optional serial flow control.
-    pub serial_flow_control: Option<SerialFlowControl>,
-    /// Legacy SSH algorithm preference.
-    pub legacy_algorithms: bool,
-    /// Optional SSH keepalive interval in seconds.
-    pub keepalive_seconds: Option<i64>,
-    /// Optional opaque JSON array of automatic commands.
-    pub auto_commands: Option<String>,
-    /// OSC 52 clipboard-write policy.
-    pub osc52_policy: Osc52Policy,
-    /// Session file-logging preference.
-    pub log_to_file: bool,
-    /// Session recording preference.
-    pub record: bool,
-    /// SSH agent-forwarding preference.
-    pub agent_forwarding: bool,
-    /// Creation timestamp.
-    pub created_at: i64,
-    /// Last modification timestamp.
-    pub updated_at: i64,
-}
-
-/// Mutable saved-session fields. An all-`Keep` patch performs no write.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SavedSessionPatch {
-    /// Replace or retain the display name.
-    pub name: RequiredPatch<String>,
-    /// Set, clear, or retain the folder.
-    pub folder_id: Patch<String>,
-    /// Replace or retain the display position.
-    pub position: RequiredPatch<i64>,
-    /// Replace or retain the protocol.
-    pub protocol: RequiredPatch<SessionProtocol>,
-    /// Set, clear, or retain the target host.
-    pub host: Patch<String>,
-    /// Set, clear, or retain the target port.
-    pub port: Patch<i64>,
-    /// Set, clear, or retain the credential metadata reference.
-    pub credential_profile_id: Patch<String>,
-    /// Set, clear, or retain the encrypted override reference.
-    pub credential_override_id: Patch<String>,
-    /// Set, clear, or retain the first jump host.
-    pub jump_host_id: Patch<String>,
-    /// Set, clear, or retain the CLI flavour.
-    pub cli_flavour: Patch<String>,
-    /// Set, clear, or retain the terminal theme.
-    pub terminal_theme_id: Patch<String>,
-    /// Set, clear, or retain the font family.
-    pub font_family: Patch<String>,
-    /// Set, clear, or retain the font size.
-    pub font_size: Patch<i64>,
-    /// Replace or retain the scrollback limit.
-    pub scrollback_lines: RequiredPatch<i64>,
-    /// Replace or retain automatic reconnection.
-    pub auto_reconnect: RequiredPatch<bool>,
-    /// Set, clear, or retain the console host.
-    pub console_host: Patch<String>,
-    /// Set, clear, or retain the console port.
-    pub console_port: Patch<i64>,
-    /// Set, clear, or retain the console wake delay.
-    pub console_wake_delay_ms: Patch<i64>,
-    /// Set, clear, or retain the serial device.
-    pub serial_device: Patch<String>,
-    /// Set, clear, or retain the serial baud rate.
-    pub serial_baud_rate: Patch<i64>,
-    /// Set, clear, or retain the serial parity.
-    pub serial_parity: Patch<SerialParity>,
-    /// Set, clear, or retain serial flow control.
-    pub serial_flow_control: Patch<SerialFlowControl>,
-    /// Replace or retain the legacy SSH algorithm preference.
-    pub legacy_algorithms: RequiredPatch<bool>,
-    /// Set, clear, or retain the SSH keepalive interval.
-    pub keepalive_seconds: Patch<i64>,
-    /// Set, clear, or retain the opaque automatic-command JSON array.
-    pub auto_commands: Patch<String>,
-    /// Replace or retain the OSC 52 policy.
-    pub osc52_policy: RequiredPatch<Osc52Policy>,
-    /// Replace or retain session file logging.
-    pub log_to_file: RequiredPatch<bool>,
-    /// Replace or retain session recording.
-    pub record: RequiredPatch<bool>,
-    /// Replace or retain SSH agent forwarding.
-    pub agent_forwarding: RequiredPatch<bool>,
-}
+use crate::{
+    NewSavedSession, Osc52Policy, SavedSession, SavedSessionPatch, SerialFlowControl, SerialParity,
+    SessionProtocol,
+};
 
 /// Repository for `saved_sessions`.
 pub struct SavedSessionRepository<'connection> {
@@ -473,6 +112,16 @@ impl<'connection> SavedSessionRepository<'connection> {
                 )
             };
         }
+        macro_rules! required_text {
+            ($field:ident) => {
+                push_required(
+                    &mut assignments,
+                    &mut values,
+                    concat!(stringify!($field), " = ?"),
+                    patch.$field.map(|value| value.as_str().to_owned()),
+                )
+            };
+        }
         macro_rules! nullable {
             ($field:ident) => {
                 push_patch(
@@ -484,11 +133,22 @@ impl<'connection> SavedSessionRepository<'connection> {
                 )
             };
         }
+        macro_rules! nullable_text {
+            ($field:ident) => {
+                push_patch(
+                    &mut assignments,
+                    &mut values,
+                    concat!(stringify!($field), " = ?"),
+                    concat!(stringify!($field), " = NULL"),
+                    patch.$field.map(|value| value.as_str().to_owned()),
+                )
+            };
+        }
 
         required!(name);
         nullable!(folder_id);
         required!(position);
-        required!(protocol);
+        required_text!(protocol);
         nullable!(host);
         nullable!(port);
         nullable!(credential_profile_id);
@@ -505,12 +165,12 @@ impl<'connection> SavedSessionRepository<'connection> {
         nullable!(console_wake_delay_ms);
         nullable!(serial_device);
         nullable!(serial_baud_rate);
-        nullable!(serial_parity);
-        nullable!(serial_flow_control);
+        nullable_text!(serial_parity);
+        nullable_text!(serial_flow_control);
         required!(legacy_algorithms);
         nullable!(keepalive_seconds);
         nullable!(auto_commands);
-        required!(osc52_policy);
+        required_text!(osc52_policy);
         required!(log_to_file);
         required!(record);
         required!(agent_forwarding);
@@ -538,7 +198,7 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         name: row.get(1)?,
         folder_id: row.get(2)?,
         position: row.get(3)?,
-        protocol: text_enum(row, 4, "session protocol", SessionProtocol::parse)?,
+        protocol: text_enum(row, 4, "session protocol", SessionProtocol::from_persisted)?,
         host: row.get(5)?,
         port: row.get(6)?,
         credential_profile_id: row.get(7)?,
@@ -555,17 +215,17 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         console_wake_delay_ms: row.get(18)?,
         serial_device: row.get(19)?,
         serial_baud_rate: row.get(20)?,
-        serial_parity: optional_text_enum(row, 21, "serial parity", SerialParity::parse)?,
+        serial_parity: optional_text_enum(row, 21, "serial parity", SerialParity::from_persisted)?,
         serial_flow_control: optional_text_enum(
             row,
             22,
             "serial flow control",
-            SerialFlowControl::parse,
+            SerialFlowControl::from_persisted,
         )?,
         legacy_algorithms: row.get(23)?,
         keepalive_seconds: row.get(24)?,
         auto_commands: row.get(25)?,
-        osc52_policy: text_enum(row, 26, "OSC 52 policy", Osc52Policy::parse)?,
+        osc52_policy: text_enum(row, 26, "OSC 52 policy", Osc52Policy::from_persisted)?,
         log_to_file: row.get(27)?,
         record: row.get(28)?,
         agent_forwarding: row.get(29)?,
@@ -580,7 +240,7 @@ mod tests {
     use crate::repository::test_store;
     use crate::{
         CredentialKind, NewCredentialProfile, NewFolder, NewJumpHost, NewTerminalTheme,
-        NewVaultRecord,
+        NewVaultRecord, Patch, RequiredPatch,
     };
 
     fn create_references(store: &crate::Store) {

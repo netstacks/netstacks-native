@@ -32,7 +32,7 @@ Workspace `netstacks-native/` (Rust 1.100.1, edition 2024, `#![forbid(unsafe_cod
 |---|---|---|---|
 | `netstacks-native` | bin | `main`, runtime start-up, window bootstrap, update check | everything |
 | `nsn-core` | lib | Domain types shared by UI and backends: `SavedSession`, `ConnectTarget`, `CredentialRef`, `HostKeyRecord`, `Capabilities`, `TermSize`, typed errors (§7), `Secret<T>` wrappers | — |
-| `nsn-backend` | lib | `trait Backend` and its sub-traits (§3), `BackendEvent`, `TerminalHandle`, `SftpHandle` | `nsn-core` |
+| `nsn-backend` | lib | `trait Backend` and its sub-traits (§3), `BackendEvent`, `TerminalHandle`, `SftpHandle` | `nsn-core`, `nsn-term` |
 | `nsn-term` | lib | Terminal model on `alacritty_terminal`: feed, resize, selection, search, mouse-mode reporting, damage, highlight rules, OSC 52 policy | `nsn-core` |
 | `nsn-ssh` | lib | russh client: auth chain, host-key verification hook, jump chains, keepalive, forwards, agent client and forwarding, SFTP (`russh-sftp`) | `nsn-core` |
 | `nsn-telnet` | lib | Telnet negotiator (ECHO, SGA, TTYPE, NAWS, BINARY) on tokio streams | `nsn-core` |
@@ -54,40 +54,137 @@ Lints: `unsafe_code = "forbid"`, `dead_code = "deny"`, `unused = "deny"`, `clipp
 The trait is a facade of capability-gated sub-services. A backend returns the sub-services it serves; `None` means the feature is hidden in the UI for tabs of that backend. Nothing is stubbed.
 
 ```rust
-// nsn-backend/src/lib.rs (sketch; async_trait for dyn-compatibility, no unsafe)
+// nsn-backend: async_trait makes every service dyn-compatible.
 #[async_trait]
 pub trait Backend: Send + Sync {
-    /// Stable identity shown on tabs and in the sidebar.
-    fn identity(&self) -> BackendIdentity;            // Local | Controller { profile_id, org, url }
-    /// What this backend serves right now (re-read on sign-in and on capability change).
-    fn capabilities(&self) -> Capabilities;
-
-    fn sessions(&self) -> &dyn SessionCatalog;        // saved sessions, folders, recents
-    fn credentials(&self) -> &dyn CredentialSource;   // profiles by reference; never secrets to the UI
-    fn host_keys(&self) -> &dyn HostKeyStore;         // list, pin, unpin, decision channel
-    fn terminals(&self) -> &dyn TerminalService;      // open interactive sessions
-    fn files(&self) -> Option<&dyn FileService>;      // SFTP; None when not served
+    fn identity(&self) -> BackendIdentity; // Local | Controller { profile_id, org, url }
+    fn capabilities(&self) -> Capabilities; // re-read on sign-in/capability change
+    fn sessions(&self) -> &dyn SessionCatalog;
+    fn credentials(&self) -> &dyn CredentialSource;
+    fn host_keys(&self) -> &dyn HostKeyStore;
+    fn terminals(&self) -> &dyn TerminalService;
+    fn files(&self) -> Option<&dyn FileService>;
     fn topology(&self) -> Option<&dyn TopologyService>;
-    fn assistant(&self) -> Option<&dyn Assistant>;    // AI with sanitizer status
+    fn assistant(&self) -> Option<&dyn Assistant>;
     fn recordings(&self) -> Option<&dyn RecordingStore>;
-
-    /// Backend-wide events: capability changes, sign-out, expiry, reachability.
     fn events(&self) -> broadcast::Receiver<BackendEvent>;
 }
 
 #[async_trait]
+pub trait SessionCatalog: Send + Sync {
+    async fn list(&self) -> Result<SessionCatalogSnapshot, BackendError>;
+    async fn create_session(&self, new: NewSavedSession) -> Result<SavedSession, BackendError>;
+    async fn update_session(&self, id: &str, patch: SavedSessionPatch, updated_at: i64)
+        -> Result<SavedSession, BackendError>;
+    async fn delete_session(&self, id: &str) -> Result<bool, BackendError>;
+    async fn create_folder(&self, new: NewFolder) -> Result<Folder, BackendError>;
+    async fn update_folder(&self, id: &str, patch: FolderPatch, updated_at: i64)
+        -> Result<Folder, BackendError>;
+    async fn delete_folder(&self, id: &str) -> Result<bool, BackendError>;
+}
+
+#[async_trait]
+pub trait CredentialSource: Send + Sync {
+    async fn list(&self) -> Result<Vec<CredentialProfile>, BackendError>;
+    // Runtime only: the returned Secret<String> never crosses to the UI thread.
+    async fn resolve(&self, reference: &CredentialRef) -> Result<Secret<String>, BackendError>;
+}
+
+#[async_trait]
+pub trait HostKeyStore: Send + Sync {
+    async fn list(&self) -> Result<Vec<HostKeyRecord>, BackendError>;
+    async fn pin(&self, endpoint: HostKeyEndpoint, presented: PresentedHostKey)
+        -> Result<HostKeyRecord, BackendError>;
+    async fn unpin(&self, key: &HostKeyRecord) -> Result<bool, BackendError>;
+    async fn clear(&self) -> Result<(), BackendError>;
+    async fn decide(&self, endpoint: HostKeyEndpoint, presented: PresentedHostKey,
+        events: broadcast::Sender<SessionEvent>) -> Result<HostKeyDecision, BackendError>;
+}
+
+pub enum HostKeyDecision {
+    Known,
+    Prompt(mpsc::Receiver<HostKeyAnswer>), // Trust | Cancel; one answer
+}
+
+#[async_trait]
 pub trait TerminalService: Send + Sync {
-    async fn open(&self, target: ConnectTarget, size: TermSize) -> Result<TerminalHandle, ConnectError>;
+    async fn open(&self, target: ConnectTarget, size: TermSize)
+        -> Result<TerminalHandle, ConnectError>;
 }
 
 /// The live end of one interactive session. Owned by the tab; dropping it closes the session.
 pub struct TerminalHandle {
     pub id: SessionId,
-    pub input: mpsc::Sender<TermInput>,        // bytes, resize, signal
-    pub model: Arc<FairMutex<TerminalModel>>,  // fed by the session task, rendered by the UI
-    pub events: broadcast::Receiver<SessionEvent>, // Connected, Prompt(..), Guarded(..), Closed(reason)
+    pub input: mpsc::Sender<TermInput>,       // Bytes, Resize, Signal
+    pub model: Arc<FairMutex<TerminalModel>>, // fed by the session task, rendered by the UI
+    pub events: broadcast::Receiver<SessionEvent>,
+    pub completion: oneshot::Receiver<Result<(), ConnectError>>,
+}
+
+pub enum SessionEvent {
+    Connected,
+    Prompt(SessionPrompt), // HostKey(HostKeyPrompt) | Secret(SecretPrompt)
+    Guarded(GuardEvent),   // Held(GuardPrompt) | Denied { line, rule }
+    Closed(SessionCloseReason),
+}
+
+#[async_trait]
+pub trait FileService: Send + Sync {
+    async fn open(&self, target: ConnectTarget) -> Result<SftpHandle, ConnectError>;
+    async fn list(&self, session: &SftpHandle, path: &str)
+        -> Result<Vec<FileEntry>, BackendError>;
+    async fn stat(&self, session: &SftpHandle, path: &str) -> Result<FileEntry, BackendError>;
+    async fn download(&self, session: &SftpHandle, remote: &str, local: PathBuf)
+        -> Result<(), BackendError>;
+    async fn upload(&self, session: &SftpHandle, local: PathBuf, remote: &str)
+        -> Result<(), BackendError>;
+    async fn create_dir(&self, session: &SftpHandle, path: &str) -> Result<(), BackendError>;
+    async fn remove(&self, session: &SftpHandle, path: &str) -> Result<(), BackendError>;
+    async fn rename(&self, session: &SftpHandle, from: &str, to: &str)
+        -> Result<(), BackendError>;
+    async fn close(&self, session: SftpHandle) -> Result<(), BackendError>;
+}
+
+pub struct SftpHandle {
+    pub id: SessionId,
+    pub events: broadcast::Receiver<FileEvent>, // transfer progress and closure
+    pub session_events: broadcast::Receiver<SessionEvent>, // host-key/auth prompts
+    pub completion: oneshot::Receiver<Result<(), ConnectError>>,
+}
+
+#[async_trait]
+pub trait TopologyService: Send + Sync {
+    async fn list_snapshots(&self) -> Result<Vec<TopologySnapshotSummary>, BackendError>;
+    async fn snapshot(&self, id: &str) -> Result<TopologySnapshot, BackendError>;
+    async fn list_views(&self) -> Result<Vec<TopologyView>, BackendError>;
+    async fn save_view(&self, view: TopologyView) -> Result<TopologyView, BackendError>;
+    fn live_events(&self) -> broadcast::Receiver<TopologyEvent>;
+    async fn discover(&self, request: DiscoveryRequest) -> Result<DiscoveryJob, BackendError>;
+}
+
+#[async_trait]
+pub trait Assistant: Send + Sync {
+    async fn complete(&self, request: AssistantRequest) -> Result<AssistantStream, BackendError>;
+    async fn preview(&self, request: AssistantRequest) -> Result<SanitizedRequest, BackendError>;
+    async fn conversations(&self) -> Result<Vec<AssistantConversation>, BackendError>;
+    async fn save_conversation(&self, conversation: AssistantConversation)
+        -> Result<(), BackendError>;
+    async fn quick_prompts(&self) -> Result<Vec<QuickPrompt>, BackendError>;
+    async fn save_quick_prompt(&self, prompt: QuickPrompt) -> Result<(), BackendError>;
+}
+
+#[async_trait]
+pub trait RecordingStore: Send + Sync {
+    async fn list(&self) -> Result<Vec<Recording>, BackendError>;
+    async fn playback(&self, id: &str) -> Result<RecordingPlayback, BackendError>;
 }
 ```
+
+`SessionCatalogSnapshot` contains sessions, folders, and recent saved-session ids. `ConnectTarget` selects a backend identity and is either a saved definition id or an ad-hoc SSH, Telnet, serial, console, or local-shell target. `open()` returns the terminal/SFTP handle before authentication and reports only immediate target errors directly; transport, authentication, and host-key success or failure resolve through its oneshot `completion`. Host-key prompts are therefore received through the returned handle as `SessionEvent::Prompt(SessionPrompt::HostKey(..))`; each open owns a distinct event channel passed to `HostKeyStore::decide`, so concurrent sessions cannot answer one another's prompts. The prompt carries the answer sender, and `HostKeyDecision::Prompt` carries its receiver. The shared `HOST_KEY_PROMPT_TIMEOUT` is 120 s. Secret prompts use the same pattern with `Secret<String>` answers. `TermInput` and session/recording byte events deliberately have no `Debug` implementation because their payloads can contain user input; raw assistant requests, context, and quick-prompt text are likewise redacted from `Debug`.
+
+Topology snapshots and views carry the UI's versioned ADR-0014 canvas grammar, not controller API shapes. Controller backends translate contract nodes and edges into that grammar. `DiscoveryRequest::Session` starts local CLI/SNMP neighbour discovery through an existing session; `DiscoveryRequest::Definition` launches a controller discovery definition. Recording playback and assistant completions use bounded Tokio `mpsc` streams. Upload and download methods stream inside the backend rather than buffering whole files. Recording and topology-view deletion are not added without an inventory requirement. Assistant execution is prohibited by the security boundary.
+
+The remaining capabilities have concrete invocation paths without extra sub-traits. After the multi-send confirmation, `AppCore` clones each confirmed tab's public `TerminalHandle::input` sender and submits the same input; local Guard and controller policy still run per session, so no bulk method bypasses either. Eligibility is checked per target against that tab's own backend capabilities, never copied from the focused tab: targets without `BULK` are excluded and listed in the confirmation, which excludes controller targets while G-10 is v2. Tunnel definitions are AppCore/store data resolved by the backend while opening a `ConnectTarget::Saved`; no live tunnel-mutation API is invented ahead of the controller relay contract. Controller sharing is gap G-09/v2 and has no v1 method; `Share` remains hidden unless a future advertised implementation supplies that path.
 
 `Capabilities` is a typed set (`bitflags` over a closed enum): `Sftp`, `Tunnels`, `Serial`, `LocalShell`, `Recordings`, `Share`, `Bulk`, `Assistant`, `TopologyEdit`, `TopologyLive`, `HostKeyPin`, `CredentialReveal`. The Local backend derives its set from what is compiled and configured (serial needs a port, the assistant needs a provider key). The Controller backend derives its set from `GET /api/v1/capabilities` (gap G-00 in `docs/04`) intersected with the session's permissions. The UI composes toolbars and menus from the capability set of the focused tab's backend. Menu items of absent capabilities are not shown, not disabled.
 
@@ -99,10 +196,10 @@ The UI holds references (`CredentialRef`, `SessionId`, `HostKeyFingerprint`), ne
 
 ## 4. Data flow
 
-**Opening a session.** The UI sends `Command::Open(target)` to `AppCore`. The core picks the backend by the target's identity, calls `terminals().open()`, and the backend spawns a session task group:
+**Opening a session.** The UI sends `Command::Open(target)` to `AppCore`. The core picks the backend by the target's identity, calls `terminals().open()`, and immediately receives a handle (or a target-validation error). The backend spawns a session task group; the UI selects on the handle's events and oneshot `completion`:
 
 1. Connect (TCP, serial open, or WebSocket to the controller).
-2. For SSH: host-key check through `HostKeyStore::decide(endpoint, presented_key)`, which returns `Known`, or `Prompt(rx)` after publishing `SessionEvent::Prompt(HostKeyPrompt)`; the UI opens the modal and answers on the channel; the handshake waits up to 120 s then fails with `ConnectError::HostKeyUnanswered`.
+2. For SSH: host-key check through `HostKeyStore::decide(endpoint, presented_key, session_events)`, which returns `Known`, or `Prompt(rx)` after publishing `SessionEvent::Prompt(SessionPrompt::HostKey(..))` on that open's own channel; the UI opens the modal and answers on the channel; the handshake waits up to 120 s then resolves `completion` with `ConnectError::HostKeyUnanswered`.
 3. Authenticate (credential resolution inside the task).
 4. Request a PTY of the tab's size; start the feed loop: connection bytes → `TerminalModel::feed` under the `FairMutex`, then `wake_ui()` if the model reports damage. Input from the UI → connection. Resize → connection and model.
 5. Recorder and session log tasks subscribe to the same byte stream.
@@ -186,6 +283,8 @@ pub trait UserFacing {
 ```
 
 Rules, matching the controller's UX spec §15: say what happened, the scope, whether anything acted, and the next safe action; never a stack trace; never a device secret. Controller errors arrive as `netstacks_contracts::http::ApiError` and are mapped by `code` (`SESSION_EXPIRED` → `SignIn`, `PERMISSION_DENIED` → hide and explain, `REVISION_CONFLICT` → reload and ask again, `RATE_LIMITED` → wait `retryAfterSeconds`). An unknown code is shown with its `correlationId` and `code`, never as a 500.
+
+`ConnectError` covers invalid/unreachable targets, host-key unanswered/declined, authentication rejected, cancellation, an internal correlation id, and controller failures. `BackendError` covers not-found, invalid-input, unavailable, correlated operation failures, and controller failures. `OperationFailed` carries its actual `Acted` outcome; only `Acted::Nothing` offers retry, while `Partial` and `Done` require inspection instead of repeating a mutation. `ControllerError` has explicit variants for `AUTHENTICATION_REQUIRED`, `SESSION_EXPIRED`, `PERMISSION_DENIED`, `ORG_CONTEXT_CHANGED`, `REVISION_CONFLICT`, `RATE_LIMITED` (with `retry_after_seconds`), `DEPENDENCY_UNAVAILABLE`, `RESOURCE_NOT_FOUND`, `VALIDATION_FAILED` (field paths only), and `Unknown { code, correlation_id }`. Their native stable codes use dotted forms such as `ssh.auth.rejected`, `controller.session_expired`, and `backend.operation_failed`. `Unknown::code()` remains the stable `controller.unknown`; `detail()` carries the unrecognized controller code and correlation id. A rate-limited `NextAction::Retry` is acted on only after the displayed wait. For revision conflicts and stale resources, `Retry` explicitly means reload/re-fetch and ask again, never resubmit the stale request.
 
 The old app's `Option<Option<T>>` field-clearing bug is designed out: updates are typed `Patch` structs with `Set(value) | Clear | Keep` per field.
 

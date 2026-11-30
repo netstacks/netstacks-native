@@ -1,0 +1,170 @@
+//! Interactive terminal service, input, handles, and session events.
+
+use std::sync::Arc;
+
+use alacritty_terminal::sync::FairMutex;
+use async_trait::async_trait;
+use nsn_core::{ConnectError, ConnectTarget, Secret, SessionId, TermSize};
+use nsn_term::TerminalModel;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::host_keys::HostKeyPrompt;
+
+/// Out-of-band signal requested for a live session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TermSignal {
+    /// Interrupt the foreground process.
+    Interrupt,
+    /// Suspend the foreground process.
+    Suspend,
+    /// Quit the foreground process.
+    Quit,
+}
+
+/// Input from a terminal view to its session task.
+///
+/// This intentionally has no `Debug` implementation: bytes may contain a password
+/// typed at an echo-off prompt. Mouse reports and paste hygiene are encoded by
+/// `nsn-term` before being sent as [`TermInput::Bytes`].
+pub enum TermInput {
+    /// Encoded terminal input bytes.
+    Bytes(Vec<u8>),
+    /// Resize both the remote PTY and the terminal model.
+    Resize(TermSize),
+    /// Send an out-of-band session signal.
+    Signal(TermSignal),
+}
+
+/// Kind of a secret-bearing authentication prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretPromptKind {
+    /// Login password.
+    Password,
+    /// Private-key passphrase.
+    Passphrase,
+    /// One keyboard-interactive response; repeated events carry multi-step exchanges.
+    KeyboardInteractive,
+}
+
+/// Runtime-ward answer channel for a password, passphrase, or keyboard-interactive prompt.
+#[derive(Clone)]
+pub struct SecretPrompt {
+    /// Authentication prompt kind.
+    pub kind: SecretPromptKind,
+    /// Device-supplied prompt text without any response value.
+    pub message: String,
+    /// Channel on which exactly one zeroizing response is sent.
+    pub respond: mpsc::Sender<Secret<String>>,
+}
+
+/// Any prompt that temporarily holds the connection state machine.
+#[derive(Clone)]
+pub enum SessionPrompt {
+    /// Unknown or changed SSH host key.
+    HostKey(HostKeyPrompt),
+    /// Password, passphrase, or keyboard-interactive response.
+    Secret(SecretPrompt),
+}
+
+/// User decision for a locally held Guard line or a controller policy hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardAnswer {
+    /// Send the held line once.
+    Proceed,
+    /// Drop the held line.
+    Cancel,
+}
+
+/// A line awaiting explicit Guard or controller-policy approval.
+#[derive(Clone)]
+pub struct GuardPrompt {
+    /// Exact line under review; it is not recorded by the input recorder.
+    pub line: String,
+    /// Deterministic local Guard rule or controller policy rule that held it.
+    pub rule: String,
+    /// Runtime-ward decision channel.
+    pub respond: mpsc::Sender<GuardAnswer>,
+}
+
+/// Guard and controller-policy outcomes for a submitted line.
+#[derive(Clone)]
+pub enum GuardEvent {
+    /// The line is held pending a user decision.
+    Held(GuardPrompt),
+    /// Policy denied the line; it was not sent and the session remains open.
+    Denied {
+        /// Line that was dropped.
+        line: String,
+        /// Policy rule that denied it.
+        rule: String,
+    },
+}
+
+/// Why a live session entered its read-only closed state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionCloseReason {
+    /// The user closed the session.
+    UserClosed,
+    /// The remote peer closed normally.
+    RemoteClosed,
+    /// The transport was lost and no resumable stream is available.
+    ConnectionLost,
+    /// The controller session expired.
+    SessionExpired,
+    /// The controller profile changed active organization.
+    OrganizationChanged,
+    /// An internal task failed; details are available under this correlation id.
+    Internal {
+        /// Log correlation identifier.
+        correlation_id: String,
+    },
+}
+
+/// Events emitted by one interactive session.
+///
+/// No `Debug` implementation is provided because prompt and Guard fields can
+/// contain user input that must stay out of logs.
+#[derive(Clone)]
+pub enum SessionEvent {
+    /// The transport, authentication, and PTY are ready.
+    Connected,
+    /// Authentication or host-key verification needs user input.
+    Prompt(SessionPrompt),
+    /// Guard or controller policy held or denied a line.
+    Guarded(GuardEvent),
+    /// The session closed; its terminal model remains available as scrollback.
+    Closed(SessionCloseReason),
+}
+
+/// The live end of one interactive session, owned by its tab.
+///
+/// Dropping the handle drops its input sender and closes the session task.
+pub struct TerminalHandle {
+    /// Stable live-session identifier.
+    pub id: SessionId,
+    /// Byte, resize, and signal input for the session task.
+    pub input: mpsc::Sender<TermInput>,
+    /// Model fed by the session task and read briefly by the UI renderer.
+    pub model: Arc<FairMutex<TerminalModel>>,
+    /// Connection, prompt, Guard, and close events.
+    pub events: broadcast::Receiver<SessionEvent>,
+    /// Resolves when the connection succeeds or fails, including host-key timeout errors.
+    ///
+    /// The handle and its event receiver are returned before authentication so
+    /// the UI can answer prompts while this outcome is pending.
+    pub completion: oneshot::Receiver<Result<(), ConnectError>>,
+}
+
+/// Opens interactive sessions for saved and ad-hoc targets.
+#[async_trait]
+pub trait TerminalService: Send + Sync {
+    /// Start connecting and return the prompt-capable handle.
+    ///
+    /// Immediate target-validation failures are returned directly. Transport,
+    /// authentication, and host-key outcomes resolve through `TerminalHandle::completion`.
+    async fn open(
+        &self,
+        target: ConnectTarget,
+        size: TermSize,
+    ) -> Result<TerminalHandle, ConnectError>;
+}

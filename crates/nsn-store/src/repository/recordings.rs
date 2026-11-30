@@ -2,26 +2,7 @@ use rusqlite::{Connection, Row, params};
 
 use super::{delete_by_id, optional, push_patch, push_required, update_by_id};
 use crate::error::Result;
-use crate::{Patch, RequiredPatch};
-
-/// Metadata for an asciicast recording whose bytes live under `recordings/`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Recording {
-    /// Caller-supplied stable identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Optional saved-session reference, cleared when that session is deleted.
-    pub session_id: Option<String>,
-    /// Recording path supplied by the recording service.
-    pub path: String,
-    /// Start timestamp.
-    pub started_at: i64,
-    /// End timestamp, or `None` while recording.
-    pub ended_at: Option<i64>,
-    /// Current file size in bytes.
-    pub size_bytes: i64,
-}
+use crate::{Patch, Recording, RequiredPatch};
 
 /// Values required to create recording metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]

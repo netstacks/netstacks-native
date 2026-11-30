@@ -2,65 +2,8 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, Row, params, params_from_iter};
 
 use super::{optional, push_required};
-use crate::RequiredPatch;
 use crate::error::Result;
-
-/// How a trusted host key entered the local store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostKeySource {
-    /// Accepted interactively on first use.
-    FirstUse,
-    /// Explicitly pinned by the user.
-    Pinned,
-    /// Imported one-way from an existing trust store.
-    Imported,
-    /// Supplied by an Enterprise controller.
-    Controller,
-}
-
-impl HostKeySource {
-    /// The stable string persisted in SQLite.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::FirstUse => "first-use",
-            Self::Pinned => "pinned",
-            Self::Imported => "imported",
-            Self::Controller => "controller",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "first-use" => Some(Self::FirstUse),
-            "pinned" => Some(Self::Pinned),
-            "imported" => Some(Self::Imported),
-            "controller" => Some(Self::Controller),
-            _ => None,
-        }
-    }
-}
-
-/// One SSH host key. Multiple algorithms and fingerprints may coexist per endpoint.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HostKey {
-    /// Lower-cased DNS name or IP literal, with names and IP literals kept distinct.
-    pub endpoint_host: String,
-    /// SSH TCP port.
-    pub endpoint_port: i64,
-    /// SSH public-key algorithm name.
-    pub key_type: String,
-    /// Encoded SSH public-key bytes.
-    pub public_key: Vec<u8>,
-    /// SHA-256 fingerprint used for display and stable identity.
-    pub fingerprint_sha256: String,
-    /// First observation timestamp.
-    pub first_seen: i64,
-    /// Most recent observation timestamp.
-    pub last_seen: i64,
-    /// Trust provenance.
-    pub source: HostKeySource,
-}
+use crate::{HostKey, HostKeySource, RequiredPatch};
 
 /// Values required to trust a host key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -266,7 +209,7 @@ impl<'connection> HostKeyRepository<'connection> {
 
 fn map_host_key(row: &Row<'_>) -> rusqlite::Result<HostKey> {
     let source_text: String = row.get(7)?;
-    let source = HostKeySource::parse(&source_text).ok_or_else(|| {
+    let source = HostKeySource::from_persisted(&source_text).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
             7,
             Type::Text,
@@ -282,7 +225,7 @@ fn map_host_key(row: &Row<'_>) -> rusqlite::Result<HostKey> {
         endpoint_port: row.get(1)?,
         key_type: row.get(2)?,
         public_key: row.get(3)?,
-        fingerprint_sha256: row.get(4)?,
+        fingerprint_sha256: row.get::<_, String>(4)?.into(),
         first_seen: row.get(5)?,
         last_seen: row.get(6)?,
         source,

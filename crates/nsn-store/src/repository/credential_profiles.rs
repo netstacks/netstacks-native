@@ -1,81 +1,8 @@
-use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params};
 
 use super::{delete_by_id, optional, push_patch, push_required, text_enum, update_by_id};
 use crate::error::Result;
-use crate::{Patch, RequiredPatch};
-
-/// The authentication material represented by a credential profile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CredentialKind {
-    /// A password or passphrase held in the vault.
-    Password,
-    /// An imported private key held in the vault.
-    Key,
-    /// A key supplied by an SSH agent.
-    Agent,
-    /// A certificate credential held in the vault.
-    Certificate,
-}
-
-impl CredentialKind {
-    /// The stable string persisted in SQLite.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Password => "password",
-            Self::Key => "key",
-            Self::Agent => "agent",
-            Self::Certificate => "certificate",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "password" => Some(Self::Password),
-            "key" => Some(Self::Key),
-            "agent" => Some(Self::Agent),
-            "certificate" => Some(Self::Certificate),
-            _ => None,
-        }
-    }
-}
-
-impl From<CredentialKind> for Value {
-    fn from(kind: CredentialKind) -> Self {
-        Self::Text(kind.as_str().to_owned())
-    }
-}
-
-/// Non-secret metadata for a credential profile.
-///
-/// Passwords, private keys, passphrases, and communities are never columns in
-/// this table. Vault identifiers refer only to encrypted envelopes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CredentialProfile {
-    /// Caller-supplied stable identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Authentication material kind.
-    pub kind: CredentialKind,
-    /// Optional login name shown by selectors.
-    pub username: Option<String>,
-    /// Optional opaque vault-record reference holding the secret material.
-    pub vault_record_id: Option<String>,
-    /// Optional SNMP version label.
-    pub snmp_version: Option<String>,
-    /// Optional encrypted vault-record reference holding the SNMP community.
-    pub snmp_community_record_id: Option<String>,
-    /// Optional opaque JSON array of automatic commands.
-    pub auto_commands: Option<String>,
-    /// Optional jump-host metadata reference.
-    pub jump_host_id: Option<String>,
-    /// Creation timestamp.
-    pub created_at: i64,
-    /// Last modification timestamp.
-    pub updated_at: i64,
-}
+use crate::{CredentialKind, CredentialProfile, Patch, RequiredPatch};
 
 /// Values required to create credential metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,7 +140,12 @@ impl<'connection> CredentialProfileRepository<'connection> {
         }
 
         required!(name);
-        required!(kind);
+        push_required(
+            &mut assignments,
+            &mut values,
+            "kind = ?",
+            patch.kind.map(|kind| kind.as_str().to_owned()),
+        );
         nullable!(username);
         nullable!(vault_record_id);
         nullable!(snmp_version);
@@ -242,7 +174,7 @@ fn map_profile(row: &Row<'_>) -> rusqlite::Result<CredentialProfile> {
     Ok(CredentialProfile {
         id: row.get(0)?,
         name: row.get(1)?,
-        kind: text_enum(row, 2, "credential kind", CredentialKind::parse)?,
+        kind: text_enum(row, 2, "credential kind", CredentialKind::from_persisted)?,
         username: row.get(3)?,
         vault_record_id: row.get(4)?,
         snmp_version: row.get(5)?,

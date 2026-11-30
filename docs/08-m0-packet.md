@@ -1,10 +1,10 @@
 # 08. M0 work packet
 
-> Status: 2026-11-29. Tasks T1 to T5 are for an implementing session (any model). Tasks T6 to T8 are reserved for the design session and are **not** to be started by the implementer. Each task is one branch and one pull request, reviewed against this packet and the binding docs before merge.
+> Status: 2026-11-30. Tasks T1 to T5 were for an implementing session (any model). On 2026-11-30 the owner lifted the design-session reservation on T6, T7 and T8, and replaced pull requests with direct commits to `main` for now: each task is still one branch, verified against this packet, the binding docs and the four gates, then fast-forwarded into `main` and pushed.
 
-## Stop line (updated after the second review: stop after T5.2)
+## Stop line (updated 2026-11-30: stop after T8)
 
-**Stop after T5.2 is merged** (T5.1 and T5.2 are defined at the end of this document). Do not begin T6, T7 or T8, and do not modify anything they own: `nsn-core::error`, `nsn-backend`, `nsn-ui::widgets::{modal, popover}`, `nsn-ui::skin`, or any `WindowOptions`, menu, or window-chrome code. If a T1–T5 task seems to need one of those, write the need into the PR description and stop there.
+**Stop after T8 is on `main`.** M1 work (`docs/05`) is not started from this packet. If a task seems to need something outside its scope, record the need in its commit message and the task section here, and stop there.
 
 ## Ground rules for every task
 
@@ -44,9 +44,12 @@ Port the spike's terminal element and `uniform_list` table into `nsn-ui` as view
 
 Acceptance: the example runs on Linux (Xvfb) and macOS; the table scrolls 10k rows with per-row accessibility nodes only for visible rows; clippy clean.
 
-## Reserved for the design session (do not start)
+## T6. Core domain types and backend contracts (permitted)
 
-- **T6.** `nsn-core` typed errors and `UserFacing`; the `Backend` trait and sub-traits (`docs/01` §3 and §7).
+Implement `nsn-core` typed errors and `UserFacing`, the shared domain types and `Secret<T>`, and the `Backend` facade and sub-traits in `docs/01` §3. The final method lists and the `nsn-backend` → `nsn-term` dependency are recorded in `docs/01`. Acceptance: the four gates; `UserFacing` tests for every error variant; capability and secret-redaction tests; a dyn-compatible in-memory backend fake with absent optional services; and the host-key prompt/answer round trip plus its 120 s timeout using paused Tokio time.
+
+## T7 and T8 (released by the owner on 2026-11-30)
+
 - **T7.** `nsn-ui::widgets::{modal, popover}` with focus trapping, inert page, Enter-never-trusts, accessibility node attributes (`docs/06` §6 and §7).
 - **T8.** The three skins' window setup: `WindowOptions` per platform, native menus, the floating sidebar, the title-bar tabs, the header bar (`docs/06` §4 and `docs/02` §7).
 
