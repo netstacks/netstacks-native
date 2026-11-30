@@ -64,7 +64,8 @@ impl WindowSeed {
     }
 }
 
-/// Opens windows for the shell: a tab moved out of a window needs a new one.
+/// Opens windows for the shell: a tab moved out of a window needs a new
+/// one, and Settings opens the settings window.
 pub trait WindowSpawner {
     /// Open a window and fill it from `seed`.
     ///
@@ -73,6 +74,10 @@ pub trait WindowSpawner {
     /// Returns the seed when no window could be opened, so a moved tab goes
     /// back to the window it came from instead of being lost.
     fn open_window(&self, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed>;
+
+    /// Show the settings window: bring it to the front when it is open,
+    /// else open it.
+    fn open_settings(&self, cx: &mut App);
 }
 
 impl ShellView {

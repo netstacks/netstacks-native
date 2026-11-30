@@ -151,6 +151,14 @@ impl VaultSource for AnyPassword {
         answered(Ok(None))
     }
 
+    fn change_password(&self, _current: Secret<String>, _new: Secret<String>) -> VaultReply<()> {
+        answered(Ok(()))
+    }
+
+    fn set_remember(&self, _remember: bool) -> VaultReply<()> {
+        answered(Ok(()))
+    }
+
     fn lock(&self) -> VaultReply<()> {
         answered(Ok(()))
     }

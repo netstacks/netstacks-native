@@ -7,12 +7,14 @@ mod catalog_tree;
 pub mod clip_source;
 pub mod dialogs;
 pub mod host_key_source;
+pub mod idle;
 pub mod inbox;
 pub mod layout;
 pub mod layout_source;
 pub mod palette;
 pub mod panes;
 pub mod sessions_source;
+pub mod settings;
 pub mod settings_source;
 pub mod shell;
 pub mod skin;
@@ -95,6 +97,9 @@ pub fn run(core: &AppCore) {
             }
             if host_keys.is_some() {
                 actions = actions.with_host_keys();
+            }
+            if settings.is_some() {
+                actions = actions.with_settings();
             }
             if let Err(error) = install_chrome(cx, skin, &actions) {
                 eprintln!("failed to install NetStacks chrome: {error}");

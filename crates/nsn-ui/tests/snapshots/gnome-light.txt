@@ -94,3 +94,4 @@ layout.window_min_height=420
 layout.sidebar_breakpoint=900
 layout.overlay_margin=16
 layout.dialog_centered=true
+layout.settings_rows=Boxed

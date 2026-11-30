@@ -119,6 +119,8 @@ pub fn surface(surface: Surface, theme: Theme) -> Div {
 pub enum TextRole {
     /// A session or page title in a header.
     Title,
+    /// The large title at the top of a page (Windows settings).
+    PageTitle,
     /// A muted line under a title.
     Subtitle,
     /// Muted small text: a status bar, a card's second line.
@@ -143,6 +145,9 @@ pub fn text(role: TextRole, theme: Theme, content: impl Into<SharedString>) -> D
         TextRole::Subtitle | TextRole::Caption => line
             .text_size(px(f32::from(theme.typography.caption)))
             .text_color(gpui_color(colors.fg.muted)),
+        TextRole::PageTitle => line
+            .text_size(px(f32::from(theme.typography.title)))
+            .font_weight(FontWeight(f32::from(theme.typography.title_weight))),
         TextRole::Body => line,
         TextRole::Strong => line.font_weight(FontWeight::SEMIBOLD),
         TextRole::Danger => line.text_color(gpui_color(colors.danger)),

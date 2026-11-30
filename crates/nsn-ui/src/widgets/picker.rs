@@ -138,6 +138,15 @@ impl Picker {
         }
     }
 
+    /// Show the option with `value` as chosen without emitting an event, as
+    /// when the value changed elsewhere. An unknown value is ignored.
+    pub fn set_selected(&mut self, value: &str, cx: &mut Context<Self>) {
+        if self.options.iter().any(|option| option.value == value) && self.selected != value {
+            value.clone_into(&mut self.selected);
+            self.refresh(cx);
+        }
+    }
+
     /// The popover entity, for focus and open-state checks.
     #[must_use]
     pub fn popover(&self) -> Entity<Popover> {

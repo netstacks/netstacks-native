@@ -1,25 +1,13 @@
-//! The terminal-area settings: their keys, their values and their defaults.
+//! The terminal-area settings, as the terminal view applies them.
 //!
-//! The keys are declared once, here. The settings window (M1.5-T7) lists them
-//! and writes them; until then they are read from the `settings` table, and an
-//! absent or unreadable value is the default.
+//! Each is declared once in the settings registry ([`crate::settings`]); this
+//! is the typed view the shell hands to every terminal when the settings
+//! change, so a change shows at once in every pane.
 
+use gpui::SharedString;
 use nsn_term::CursorShape;
 
-/// Every terminal setting's key starts with this.
-pub const PREFIX: &str = "terminal.";
-/// Copy the selection when the mouse button is released: `true` or `false`.
-pub const COPY_ON_SELECT: &str = "terminal.copy_on_select";
-/// Middle-click pastes the clipboard: `true` or `false`.
-pub const MIDDLE_CLICK_PASTE: &str = "terminal.middle_click_paste";
-/// What a right-click does: `menu` or `paste`.
-pub const RIGHT_CLICK: &str = "terminal.right_click";
-/// The cursor's shape until a program picks its own: `block`, `bar` or `underline`.
-pub const CURSOR_STYLE: &str = "terminal.cursor_style";
-/// Whether the cursor blinks until a program says otherwise: `true` or `false`.
-pub const CURSOR_BLINK: &str = "terminal.cursor_blink";
-/// What the bell does: `none` or `visual`.
-pub const BELL: &str = "terminal.bell";
+use crate::settings::{DEFAULT_FONT_SIZE, Settings, keys};
 
 /// What a right-click on the terminal does.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -68,8 +56,18 @@ pub enum Bell {
     Visual,
 }
 
+/// How heavy the terminal's text is.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TextWeight {
+    /// The font's regular weight; bold text is bold.
+    #[default]
+    Normal,
+    /// Everything bold; bold text heavier still.
+    Bold,
+}
+
 /// The settings of the terminal area.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalSettings {
     /// Copy the selection when the mouse button is released.
     pub copy_on_select: bool,
@@ -83,6 +81,12 @@ pub struct TerminalSettings {
     pub cursor_blink: bool,
     /// What the bell does.
     pub bell: Bell,
+    /// The monospace font family; `None` is the skin's (`font.mono`).
+    pub font_family: Option<SharedString>,
+    /// The font size in logical pixels, before a tab's zoom.
+    pub font_size: u16,
+    /// How heavy the text is.
+    pub weight: TextWeight,
 }
 
 impl Default for TerminalSettings {
@@ -94,83 +98,73 @@ impl Default for TerminalSettings {
             cursor_style: CursorStyle::default(),
             cursor_blink: false,
             bell: Bell::default(),
+            font_family: None,
+            font_size: u16::try_from(DEFAULT_FONT_SIZE).unwrap_or(14),
+            weight: TextWeight::Normal,
         }
     }
 }
 
 impl TerminalSettings {
-    /// The settings in `stored`, as `(key, value)` pairs from the `settings`
-    /// table. A value that cannot be read keeps its default and is logged.
+    /// The terminal settings of `settings`, each the declared default when
+    /// nothing readable is stored.
     #[must_use]
-    pub fn from_stored(stored: &[(String, String)]) -> Self {
-        let mut settings = Self::default();
-        for (name, value) in stored {
-            if !settings.apply(name, value.trim()) {
-                nsn_log::warn!(setting = %name, "a terminal setting has an unreadable value; using the default");
-            }
+    pub fn from_settings(settings: &Settings) -> Self {
+        let family = settings.text(keys::FONT_FAMILY);
+        Self {
+            copy_on_select: settings.flag(keys::COPY_ON_SELECT),
+            middle_click_paste: settings.flag(keys::MIDDLE_CLICK_PASTE),
+            right_click: match settings.text(keys::RIGHT_CLICK).as_str() {
+                "paste" => RightClick::Paste,
+                _ => RightClick::Menu,
+            },
+            cursor_style: match settings.text(keys::CURSOR_STYLE).as_str() {
+                "bar" => CursorStyle::Bar,
+                "underline" => CursorStyle::Underline,
+                _ => CursorStyle::Block,
+            },
+            cursor_blink: settings.flag(keys::CURSOR_BLINK),
+            bell: match settings.text(keys::BELL).as_str() {
+                "none" => Bell::None,
+                _ => Bell::Visual,
+            },
+            font_family: (!family.is_empty()).then(|| SharedString::from(family)),
+            font_size: u16::try_from(settings.number(keys::FONT_SIZE))
+                .unwrap_or(Self::default().font_size),
+            weight: if settings.text(keys::FONT_WEIGHT) == "bold" {
+                TextWeight::Bold
+            } else {
+                TextWeight::Normal
+            },
         }
-        settings
-    }
-
-    /// Set the setting `name` from `value`. False when `value` is not one of
-    /// its values; a name that is no terminal setting is ignored.
-    fn apply(&mut self, name: &str, value: &str) -> bool {
-        match name {
-            COPY_ON_SELECT => flag(value).map(|on| self.copy_on_select = on).is_some(),
-            MIDDLE_CLICK_PASTE => flag(value).map(|on| self.middle_click_paste = on).is_some(),
-            CURSOR_BLINK => flag(value).map(|on| self.cursor_blink = on).is_some(),
-            RIGHT_CLICK => {
-                let parsed = match value {
-                    "menu" => Some(RightClick::Menu),
-                    "paste" => Some(RightClick::Paste),
-                    _ => None,
-                };
-                parsed.map(|choice| self.right_click = choice).is_some()
-            }
-            CURSOR_STYLE => {
-                let parsed = match value {
-                    "block" => Some(CursorStyle::Block),
-                    "bar" => Some(CursorStyle::Bar),
-                    "underline" => Some(CursorStyle::Underline),
-                    _ => None,
-                };
-                parsed.map(|choice| self.cursor_style = choice).is_some()
-            }
-            BELL => {
-                let parsed = match value {
-                    "none" => Some(Bell::None),
-                    "visual" => Some(Bell::Visual),
-                    _ => None,
-                };
-                parsed.map(|choice| self.bell = choice).is_some()
-            }
-            _ => true,
-        }
-    }
-}
-
-fn flag(value: &str) -> Option<bool> {
-    match value {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::rc::Rc;
 
-    fn stored(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs
+    use super::*;
+    use crate::settings::Registry;
+    use crate::tokens::Skin;
+
+    fn read(pairs: &[(&str, &str)]) -> TerminalSettings {
+        let stored = pairs
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect()
+            .collect();
+        TerminalSettings::from_settings(&Settings::from_stored(
+            Rc::new(Registry::new(
+                Skin::MacOs,
+                &crate::skin::ActionSet::local_shell(Skin::MacOs, true),
+            )),
+            stored,
+        ))
     }
 
     #[test]
     fn nothing_stored_is_the_defaults() {
-        let settings = TerminalSettings::from_stored(&[]);
+        let settings = read(&[]);
         assert_eq!(settings, TerminalSettings::default());
         assert!(!settings.copy_on_select);
         assert!(settings.middle_click_paste);
@@ -178,35 +172,45 @@ mod tests {
         assert_eq!(settings.cursor_style, CursorStyle::Block);
         assert!(!settings.cursor_blink);
         assert_eq!(settings.bell, Bell::Visual);
+        assert_eq!(settings.font_family, None);
+        assert_eq!(settings.font_size, 14);
+        assert_eq!(settings.weight, TextWeight::Normal);
     }
 
     #[test]
     fn stored_values_override_the_defaults() {
-        let settings = TerminalSettings::from_stored(&stored(&[
-            (COPY_ON_SELECT, "true"),
-            (MIDDLE_CLICK_PASTE, " false "),
-            (RIGHT_CLICK, "paste"),
-            (CURSOR_STYLE, "bar"),
-            (CURSOR_BLINK, "true"),
-            (BELL, "none"),
-        ]));
+        let settings = read(&[
+            (keys::COPY_ON_SELECT, "true"),
+            (keys::MIDDLE_CLICK_PASTE, " false "),
+            (keys::RIGHT_CLICK, "paste"),
+            (keys::CURSOR_STYLE, "bar"),
+            (keys::CURSOR_BLINK, "true"),
+            (keys::BELL, "none"),
+            (keys::FONT_FAMILY, "JetBrains Mono"),
+            (keys::FONT_SIZE, "18"),
+            (keys::FONT_WEIGHT, "bold"),
+        ]);
         assert!(settings.copy_on_select);
         assert!(!settings.middle_click_paste);
         assert_eq!(settings.right_click, RightClick::Paste);
         assert_eq!(settings.cursor_style, CursorStyle::Bar);
         assert!(settings.cursor_blink);
         assert_eq!(settings.bell, Bell::None);
+        assert_eq!(settings.font_family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(settings.font_size, 18);
+        assert_eq!(settings.weight, TextWeight::Bold);
     }
 
     #[test]
     fn an_unreadable_value_keeps_its_default_and_others_still_apply() {
-        let settings = TerminalSettings::from_stored(&stored(&[
-            (COPY_ON_SELECT, "yes"),
-            (RIGHT_CLICK, "sideways"),
-            (BELL, "beep"),
-            (CURSOR_STYLE, "underline"),
+        let settings = read(&[
+            (keys::COPY_ON_SELECT, "yes"),
+            (keys::RIGHT_CLICK, "sideways"),
+            (keys::BELL, "beep"),
+            (keys::CURSOR_STYLE, "underline"),
+            (keys::FONT_SIZE, "big"),
             ("terminal.unknown", "x"),
-        ]));
+        ]);
         assert_eq!(
             settings,
             TerminalSettings {
@@ -214,19 +218,5 @@ mod tests {
                 ..TerminalSettings::default()
             }
         );
-    }
-
-    #[test]
-    fn every_key_lives_under_the_prefix() {
-        for key in [
-            COPY_ON_SELECT,
-            MIDDLE_CLICK_PASTE,
-            RIGHT_CLICK,
-            CURSOR_STYLE,
-            CURSOR_BLINK,
-            BELL,
-        ] {
-            assert!(key.starts_with(PREFIX), "{key}");
-        }
     }
 }

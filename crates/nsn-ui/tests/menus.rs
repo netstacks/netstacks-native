@@ -4,7 +4,7 @@
 //! Everything runs on fakes: a tab source the test drives and a window
 //! spawner that opens test windows. No threads, PTYs or sockets are involved.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::io;
 use std::rc::Rc;
@@ -758,9 +758,14 @@ struct FakeSpawner {
     source: Rc<FakeSource>,
     seeds: RefCell<Vec<&'static str>>,
     opened: RefCell<Vec<WindowHandle<ShellView>>>,
+    settings_opened: Cell<usize>,
 }
 
 impl WindowSpawner for FakeSpawner {
+    fn open_settings(&self, _cx: &mut App) {
+        self.settings_opened.set(self.settings_opened.get() + 1);
+    }
+
     fn open_window(&self, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed> {
         self.seeds.borrow_mut().push(match seed {
             WindowSeed::Fresh => "fresh",
@@ -802,10 +807,13 @@ fn harness(cx: &mut TestAppContext, windows: bool) -> (Harness, &mut VisualTestC
         source: Rc::clone(&source),
         seeds: RefCell::default(),
         opened: RefCell::default(),
+        settings_opened: Cell::new(0),
     });
     let (shell_source, shell_spawner) = (Rc::clone(&source), Rc::clone(&spawner));
     let (shell, cx) = cx.add_window_view(move |window, cx| {
-        let actions = ActionSet::local_shell(SKIN, false).with_windows();
+        let actions = ActionSet::local_shell(SKIN, false)
+            .with_windows()
+            .with_settings();
         let mut shell = ShellView::new(SKIN, theme(), actions, shell_source, None, window, cx);
         if windows {
             shell.set_window_spawner(shell_spawner);
@@ -1097,6 +1105,28 @@ fn without_a_host_for_windows_new_window_does_not_exist(cx: &mut TestAppContext)
     let state = h.state(cx);
     assert!(!state.is_shown(ChromeAction::NewWindow));
     assert!(!state.is_shown(ChromeAction::PopOutTab));
+}
+
+#[gpui::test]
+fn settings_opens_the_settings_window_through_the_host(cx: &mut TestAppContext) {
+    let (h, cx) = harness(cx, true);
+    let state = h.state(cx);
+    assert!(state.is_enabled(ChromeAction::Settings));
+    let tree = menu_tree(&state, SKIN);
+    let entry = tree
+        .iter()
+        .flat_map(|group| group.items.iter())
+        .find(|entry| entry.action == ChromeAction::Settings)
+        .expect("Settings is in a menu");
+    assert_eq!(entry.accelerator.map(|chord| chord.display), Some("Ctrl+,"));
+    h.perform(ChromeAction::Settings, cx);
+    assert_eq!(h.spawner.settings_opened.get(), 1);
+}
+
+#[gpui::test]
+fn without_a_host_settings_does_not_exist(cx: &mut TestAppContext) {
+    let (h, cx) = harness(cx, false);
+    assert!(!h.state(cx).is_shown(ChromeAction::Settings));
 }
 
 #[gpui::test]

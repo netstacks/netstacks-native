@@ -25,7 +25,7 @@ use nsn_term::{
     UnderlineStyle as TerminalUnderlineStyle,
 };
 
-use crate::terminal_settings::{Bell, RightClick, TerminalSettings};
+use crate::terminal_settings::{Bell, RightClick, TerminalSettings, TextWeight};
 use crate::tokens::Theme;
 use crate::views::resolve_font_family;
 use crate::widgets::Tooltip;
@@ -264,7 +264,13 @@ impl TerminalView {
     /// the bell. They take effect at once and apply to what is on screen.
     pub fn set_settings(&mut self, settings: TerminalSettings, cx: &mut Context<Self>) {
         if self.settings != settings {
+            let family_changed = self.settings.font_family != settings.font_family;
             self.settings = settings;
+            if family_changed {
+                self.resolve_font(cx.text_system().as_ref());
+            }
+            // The size moved under the zoom: keep the zoomed size inside the limits.
+            self.zoom_by(0, cx);
             self.apply_cursor_default();
             cx.notify();
         }
@@ -272,8 +278,16 @@ impl TerminalView {
 
     /// The settings in effect.
     #[must_use]
-    pub const fn settings(&self) -> TerminalSettings {
-        self.settings
+    pub const fn settings(&self) -> &TerminalSettings {
+        &self.settings
+    }
+
+    /// Pick the font family: the user's when it is installed, else the skin's.
+    fn resolve_font(&mut self, text_system: &gpui::TextSystem) {
+        let chosen = self.settings.font_family.clone();
+        let mut families: Vec<&str> = chosen.as_deref().into_iter().collect();
+        families.extend(self.theme.typography.font_mono.iter().copied());
+        self.resolved_font_family = resolve_font_family(&families, "monospace", text_system);
     }
 
     fn apply_cursor_default(&self) {
@@ -283,11 +297,10 @@ impl TerminalView {
         );
     }
 
-    /// The font size in logical pixels: the theme's, plus this terminal's zoom.
+    /// The font size in logical pixels: the setting's, plus this terminal's zoom.
     #[must_use]
     pub fn font_size(&self) -> f32 {
-        (f32::from(self.theme.typography.body) + f32::from(self.zoom))
-            .clamp(MIN_FONT_PX, MAX_FONT_PX)
+        (f32::from(self.settings.font_size) + f32::from(self.zoom)).clamp(MIN_FONT_PX, MAX_FONT_PX)
     }
 
     /// Whether zooming in by one step would change the font size.
@@ -312,7 +325,7 @@ impl TerminalView {
     /// the limits. The grid refits on the next paint and the session's PTY is
     /// resized with it.
     pub fn zoom_by(&mut self, steps: i16, cx: &mut Context<Self>) {
-        let body = f32::from(self.theme.typography.body);
+        let body = f32::from(self.settings.font_size);
         #[allow(clippy::cast_possible_truncation)]
         let (lowest, highest) = (
             (MIN_FONT_PX - body).ceil() as i16,
@@ -984,6 +997,10 @@ impl Render for TerminalView {
                 snapshot,
                 theme: terminal_theme.clone(),
                 font_family,
+                weight: match self.settings.weight {
+                    TextWeight::Normal => FontWeight::NORMAL,
+                    TextWeight::Bold => FontWeight::BOLD,
+                },
                 focused,
                 cursor_visible,
                 hover: self.hover.clone(),
@@ -1356,6 +1373,7 @@ struct TerminalElement {
     snapshot: Rc<ModelSnapshot>,
     theme: TerminalTheme,
     font_family: SharedString,
+    weight: FontWeight,
     focused: bool,
     cursor_visible: bool,
     hover: Option<Link>,
@@ -1429,6 +1447,7 @@ impl Element for TerminalElement {
         let font = Font {
             family: self.font_family.clone(),
             features,
+            weight: self.weight,
             ..Font::default()
         };
         let font_id = text_system.resolve_font(&font);
@@ -1632,10 +1651,12 @@ fn text_run(run: &RenderRun, font: &Font) -> TextRun {
         color: foreground,
         background_color: None,
         font: Font {
-            weight: if run.style.bold {
-                FontWeight::BOLD
-            } else {
-                font.weight
+            // Bold text is a step heavier than the rest, which the Font weight
+            // setting may have made bold already.
+            weight: match (run.style.bold, font.weight >= FontWeight::BOLD) {
+                (true, true) => FontWeight::EXTRA_BOLD,
+                (true, false) => FontWeight::BOLD,
+                (false, _) => font.weight,
             },
             style: if run.style.italic {
                 FontStyle::Italic

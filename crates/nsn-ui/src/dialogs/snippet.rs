@@ -13,7 +13,10 @@ use super::DialogEvent;
 use super::form::{FormState, Saving, SharedForm, await_save, field};
 use crate::snippets_source::SnippetsSource;
 use crate::tokens::Theme;
-use crate::widgets::{Field, Form, Modal, ModalEvent, ModalSize, TextField, TextFieldEvent, Tone};
+use crate::widgets::{
+    Field, Form, Modal, ModalEvent, ModalSize, TextArea, TextAreaEvent, TextField, TextFieldEvent,
+    Tone,
+};
 
 /// The labels of the fields, which a refusal names.
 const NAME: &str = "Name";
@@ -28,7 +31,7 @@ const UNENCRYPTED: &str =
 /// The fields of the New and Edit snippet form.
 struct Fields {
     name: Entity<TextField>,
-    text: Entity<TextField>,
+    text: Entity<TextArea>,
     folder: Entity<TextField>,
     host: Entity<TextField>,
 }
@@ -46,10 +49,9 @@ enum Mode {
 
 /// The modal that creates, edits or deletes a snippet.
 ///
-/// The editing form is a shared [`Form`] of text fields. Delete is an alert
-/// modal that opens on **Cancel** (`docs/06` §6). The text field is one line,
-/// like every [`TextField`]; a snippet that has line breaks keeps them while its
-/// text is left alone.
+/// The editing form is a shared [`Form`] of text fields and, for the snippet's
+/// text, the shared multi-line [`TextArea`]. Delete is an alert modal that
+/// opens on **Cancel** (`docs/06` §6).
 pub struct SnippetDialog {
     modal: Entity<Modal>,
     mode: Mode,
@@ -70,61 +72,64 @@ impl SnippetDialog {
     ) -> Self {
         let form: SharedForm = Rc::new(RefCell::new(FormState::default()));
         let fields = Fields::new(edit.as_ref(), theme, cx);
-        let multi_line = edit
-            .as_ref()
-            .is_some_and(|snippet| has_line_break(&snippet.body));
         let (body_form, body_fields) = (Rc::clone(&form), clone_fields(&fields));
         let modal = cx.new(|modal_cx| {
-            let mut modal = Modal::form(
-                "snippet",
-                if edit.is_some() {
-                    "Edit snippet"
-                } else {
-                    "New snippet"
-                },
-                "Cancel",
-                "Save",
-                move |_window, _cx| {
-                    let form = body_form.borrow();
-                    let text_help = if multi_line {
-                        "Line breaks show as spaces here and are kept until you change the text."
+            let mut modal =
+                Modal::form(
+                    "snippet",
+                    if edit.is_some() {
+                        "Edit snippet"
                     } else {
-                        "Inserted at the prompt. It is never sent with Return."
-                    };
-                    Form::new()
-                        .toned(Tone::Warning, UNENCRYPTED)
-                        .error(form.form_error())
-                        .field(
-                            Field::new(NAME, body_fields.name.clone())
-                                .error(form.field_error(NAME)),
-                        )
-                        .field(
-                            Field::new(TEXT, body_fields.text.clone())
-                                .help(text_help)
-                                .error(form.field_error(TEXT)),
-                        )
-                        .field(
-                            Field::new(FOLDER, body_fields.folder.clone())
-                                .help("Groups snippets in the list."),
-                        )
-                        .field(
-                            Field::new(HOST, body_fields.host.clone()).help(
+                        "New snippet"
+                    },
+                    "Cancel",
+                    "Save",
+                    move |_window, _cx| {
+                        let form = body_form.borrow();
+                        Form::new()
+                            .toned(Tone::Warning, UNENCRYPTED)
+                            .error(form.form_error())
+                            .field(
+                                Field::new(NAME, body_fields.name.clone())
+                                    .error(form.field_error(NAME)),
+                            )
+                            .field(
+                                Field::new(TEXT, body_fields.text.clone())
+                                    .help(
+                                        "Inserted at the prompt; text of several lines opens paste \
+                                     review. It is never sent with Return.",
+                                    )
+                                    .error(form.field_error(TEXT)),
+                            )
+                            .field(
+                                Field::new(FOLDER, body_fields.folder.clone())
+                                    .help("Groups snippets in the list."),
+                            )
+                            .field(Field::new(HOST, body_fields.host.clone()).help(
                                 "Offered only on tabs of this host. Leave empty for every tab.",
-                            ),
-                        )
-                },
-                theme,
-                modal_cx,
-            )
-            .with_size(ModalSize::Small)
-            .with_confirm_keeps_open();
+                            ))
+                    },
+                    theme,
+                    modal_cx,
+                )
+                .with_size(ModalSize::Medium)
+                .with_confirm_keeps_open();
             for handle in focus_handles(&fields, modal_cx) {
                 modal = modal.with_focusable(handle);
             }
             modal
         });
         let mut subscriptions = vec![Self::subscribe_modal(&modal, window, cx)];
-        for field in [&fields.name, &fields.text, &fields.folder, &fields.host] {
+        subscriptions.push(cx.subscribe_in(
+            &fields.text,
+            window,
+            |this, _area, event: &TextAreaEvent, _window, cx| {
+                if *event == TextAreaEvent::Changed {
+                    this.edited(cx);
+                }
+            },
+        ));
+        for field in [&fields.name, &fields.folder, &fields.host] {
             subscriptions.push(cx.subscribe_in(
                 field,
                 window,
@@ -227,9 +232,9 @@ impl SnippetDialog {
         self.fields().map(|fields| fields.name.clone())
     }
 
-    /// The text field of the form.
+    /// The snippet's text area.
     #[must_use]
-    pub fn text_field(&self) -> Option<Entity<TextField>> {
+    pub fn text_field(&self) -> Option<Entity<TextArea>> {
         self.fields().map(|fields| fields.text.clone())
     }
 
@@ -274,33 +279,30 @@ impl SnippetDialog {
             Mode::Edit { snippet, fields } => {
                 let read = |field: &Entity<TextField>| field.read(cx).text().to_owned();
                 let name = read(&fields.name).trim().to_owned();
-                let mut text = read(&fields.text);
-                // The field shows a multi-line body on one line; unchanged, it
-                // keeps its line breaks.
-                if let Some(original) = snippet
-                    .as_ref()
-                    .map(|snippet| &snippet.body)
-                    .filter(|body| single_line(body) == text)
-                {
-                    text.clone_from(original);
-                }
+                let text = fields.text.read(cx).text().to_owned();
                 let draft = SnippetDraft {
                     name,
                     body: text,
                     folder: Some(read(&fields.folder)),
                     host_filter: Some(read(&fields.host)),
                 };
-                let refusal = if draft.name.is_empty() {
-                    Some((NAME, &fields.name, "Give the snippet a name."))
-                } else if draft.body.trim().is_empty() {
-                    Some((TEXT, &fields.text, "Give the snippet some text."))
-                } else {
-                    None
-                };
-                if let Some((label, target, text)) = refusal {
-                    let target = target.clone();
-                    target.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
-                    self.form.borrow_mut().refuse_field(label, text);
+                if draft.name.is_empty() {
+                    fields
+                        .name
+                        .update(cx, |field, field_cx| field.set_invalid(true, field_cx));
+                    self.form
+                        .borrow_mut()
+                        .refuse_field(NAME, "Give the snippet a name.");
+                    self.redraw(cx);
+                    return;
+                }
+                if draft.body.trim().is_empty() {
+                    fields
+                        .text
+                        .update(cx, |area, area_cx| area.set_invalid(true, area_cx));
+                    self.form
+                        .borrow_mut()
+                        .refuse_field(TEXT, "Give the snippet some text.");
                     self.redraw(cx);
                     return;
                 }
@@ -318,9 +320,12 @@ impl SnippetDialog {
         if self.form.borrow_mut().clear_error()
             && let Some(fields) = clone_edit_fields(&self.mode)
         {
-            for field in [&fields.name, &fields.text] {
-                field.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
-            }
+            fields
+                .name
+                .update(cx, |field, field_cx| field.set_invalid(false, field_cx));
+            fields
+                .text
+                .update(cx, |area, area_cx| area.set_invalid(false, area_cx));
         }
         self.redraw(cx);
     }
@@ -340,7 +345,11 @@ impl Fields {
     fn new<T: 'static>(snippet: Option<&Snippet>, theme: Theme, cx: &mut Context<T>) -> Self {
         let fields = Self {
             name: field("snippet-name", NAME, "Show version", theme, cx),
-            text: field("snippet-text", TEXT, "show version", theme, cx),
+            text: cx.new(|area_cx| {
+                TextArea::new("snippet-text", TEXT, "show version", theme, area_cx)
+                    .with_monospace(true)
+                    .with_rows(5)
+            }),
             folder: field("snippet-folder", "Folder (optional)", "Cisco", theme, cx),
             host: field(
                 "snippet-host",
@@ -355,7 +364,9 @@ impl Fields {
                 field.update(cx, |field, field_cx| field.set_text(text, field_cx));
             };
             preset(&fields.name, &snippet.name, cx);
-            preset(&fields.text, &snippet.body, cx);
+            fields
+                .text
+                .update(cx, |area, area_cx| area.set_text(&snippet.body, area_cx));
             preset(&fields.folder, snippet.folder.as_deref().unwrap_or(""), cx);
             preset(
                 &fields.host,
@@ -384,27 +395,14 @@ fn clone_edit_fields(mode: &Mode) -> Option<Fields> {
 }
 
 fn focus_handles(fields: &Fields, cx: &gpui::App) -> Vec<FocusHandle> {
-    [&fields.name, &fields.text, &fields.folder, &fields.host]
-        .into_iter()
-        .map(|field| field.read(cx).focus_handle(cx))
-        .collect()
-}
-
-fn has_line_break(text: &str) -> bool {
-    text.contains(['\n', '\r'])
-}
-
-/// `text` as a text field shows it: each line break is a space.
-fn single_line(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if matches!(character, '\n' | '\r') {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect()
+    [
+        fields.name.read(cx).focus_handle(cx),
+        fields.text.read(cx).focus_handle(cx),
+        fields.folder.read(cx).focus_handle(cx),
+        fields.host.read(cx).focus_handle(cx),
+    ]
+    .into_iter()
+    .collect()
 }
 
 impl Saving for SnippetDialog {

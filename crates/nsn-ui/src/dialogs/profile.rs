@@ -174,6 +174,47 @@ impl ProfileDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let title = if edit.is_some() {
+            "Edit credential profile"
+        } else {
+            "New credential profile"
+        };
+        Self::build(edit, edit.cloned(), title, source, theme, window, cx)
+    }
+
+    /// A new profile filled in from `original`, named as its copy. The
+    /// password or key stays in the original's vault record: the copy asks
+    /// for its own.
+    pub fn duplicate(
+        original: &CredentialProfile,
+        source: Rc<dyn SessionsSource>,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut copy = original.clone();
+        copy.name = format!("{} copy", original.name);
+        copy.vault_record_id = None;
+        Self::build(
+            Some(&copy),
+            None,
+            "Duplicate credential profile",
+            source,
+            theme,
+            window,
+            cx,
+        )
+    }
+
+    fn build(
+        edit: Option<&CredentialProfile>,
+        existing: Option<CredentialProfile>,
+        title: &'static str,
+        source: Rc<dyn SessionsSource>,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let form: SharedForm = Rc::new(std::cell::RefCell::new(FormState::default()));
         let holds_secret = edit.is_some_and(|profile| profile.vault_record_id.is_some());
         let fields = Fields::new(edit, theme, cx);
@@ -189,11 +230,7 @@ impl ProfileDialog {
         let modal = cx.new(|modal_cx| {
             let mut modal = Modal::form(
                 "profile",
-                if edit.is_some() {
-                    "Edit credential profile"
-                } else {
-                    "New credential profile"
-                },
+                title,
                 "Cancel",
                 "Save",
                 move |_window, cx| body.render(cx),
@@ -209,7 +246,7 @@ impl ProfileDialog {
         let subscriptions = Self::subscribe(&modal, &fields, window, cx);
         Self {
             modal,
-            existing: edit.cloned(),
+            existing,
             name: fields.name,
             kind: fields.kind,
             username: fields.username,

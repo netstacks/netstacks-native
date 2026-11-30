@@ -88,6 +88,18 @@ pub enum IconName {
     Regex,
     /// The command palette.
     Command,
+    /// Settings; the General settings section.
+    Settings,
+    /// The Terminal settings section.
+    Terminal,
+    /// The Appearance settings section.
+    Appearance,
+    /// The Keyboard settings section.
+    Keyboard,
+    /// The Trusted hosts settings section.
+    Shield,
+    /// Reset a setting to its default.
+    Reset,
 }
 
 macro_rules! icon_files {
@@ -151,6 +163,12 @@ icon_files! {
     MatchCase => "match-case",
     Regex => "regex",
     Command => "command",
+    Settings => "settings",
+    Terminal => "terminal",
+    Appearance => "appearance",
+    Keyboard => "keyboard",
+    Shield => "shield",
+    Reset => "reset",
 }
 
 /// The application's assets: the icon set, compiled in.

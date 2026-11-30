@@ -231,6 +231,25 @@ pub struct LayoutTokens {
     pub overlay_margin: u16,
     /// Dialogs centre their title and give their buttons equal widths (GNOME).
     pub dialog_centered: bool,
+    /// How a settings page lays out its rows (`docs/06` §4.4).
+    pub settings_rows: RowLayout,
+}
+
+/// How a form lays out its rows of label and control.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RowLayout {
+    /// A dialog's grid: a label column on the left, the control after it.
+    #[default]
+    Grid,
+    /// macOS settings: labels right-aligned against the controls in one
+    /// centred column, groups separated by spacing and dividers.
+    Aligned,
+    /// Windows 11 settings: every row a card, its title and description on
+    /// the left and its control on the right.
+    Cards,
+    /// GNOME preferences: the rows of a group in one box, each a title and
+    /// subtitle on the left and the control on the right.
+    Boxed,
 }
 
 /// A single drop shadow.
@@ -441,6 +460,7 @@ impl Theme {
                 sidebar_breakpoint: 900,
                 overlay_margin: 16,
                 dialog_centered: false,
+                settings_rows: RowLayout::Aligned,
             },
         }
     }
@@ -553,6 +573,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
             layout: LayoutTokens {
                 terminal_pad_x: 16,
                 terminal_pad_y: 12,
+                settings_rows: RowLayout::Cards,
                 ..theme.layout
             },
             ..theme
@@ -610,6 +631,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 terminal_pad_x: 18,
                 terminal_pad_y: 14,
                 dialog_centered: true,
+                settings_rows: RowLayout::Boxed,
                 ..theme.layout
             },
             ..theme

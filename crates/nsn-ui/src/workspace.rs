@@ -11,7 +11,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use gpui::{
-    App, AppContext, Bounds, Pixels, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    App, AppContext, Bounds, Entity, Pixels, WindowAppearance, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
 };
 
 use crate::clip_source::ClipSource;
@@ -19,11 +20,15 @@ use crate::host_key_source::HostKeySource;
 use crate::layout::{SavedBounds, SavedLayout};
 use crate::layout_source::LayoutSource;
 use crate::sessions_source::{SessionsSource, SourceReply};
+use crate::settings::{
+    AppTheme, Registry, Section, SettingsChanged, SettingsModel, SettingsServices, SettingsWindow,
+    SettingsWindowEvent, keys as setting_keys,
+};
 use crate::settings_source::SettingsSource;
 use crate::shell::{ShellEvent, ShellView, TabSource, WindowSeed, WindowSpawner};
-use crate::skin::ActionSet;
+use crate::skin::{ActionSet, UserShortcuts, rebind_chrome};
 use crate::snippets_source::SnippetsSource;
-use crate::tokens::{Skin, Theme};
+use crate::tokens::{Skin, Theme, tokens};
 use crate::vault_source::VaultSource;
 
 /// A new window's size when nothing saved says otherwise, in logical pixels.
@@ -65,6 +70,10 @@ pub struct Workspace {
     written: RefCell<Option<String>>,
     /// Set while windows are being restored, so a half-restored layout is not saved.
     restoring: Cell<bool>,
+    /// The settings every window follows, made at start.
+    settings: RefCell<Option<Entity<SettingsModel>>>,
+    /// The settings window, while it is open.
+    settings_window: RefCell<Option<WindowHandle<SettingsWindow>>>,
 }
 
 impl Workspace {
@@ -90,12 +99,250 @@ impl Workspace {
             windows: RefCell::new(Vec::new()),
             written: RefCell::new(None),
             restoring: Cell::new(false),
+            settings: RefCell::new(None),
+            settings_window: RefCell::new(None),
         })
     }
 
-    /// Open the windows of the last run, every tab disconnected, or one window
-    /// with a local shell when there is nothing to restore.
+    /// Read the settings, then open the windows of the last run, every tab
+    /// disconnected, or one window with a local shell when there is nothing
+    /// to restore or the user turned restoring off.
     pub fn start(self: &Rc<Self>, cx: &mut App) {
+        let model = self.settings_model(cx);
+        self.watch_idle(cx);
+        if model.read(cx).is_loaded() {
+            self.restore(cx);
+            return;
+        }
+        // The windows open once the stored settings are read, so they open
+        // with the user's font, shortcuts and choices.
+        let this = Rc::clone(self);
+        let waiting = Rc::new(RefCell::new(None));
+        let held = Rc::clone(&waiting);
+        *waiting.borrow_mut() = Some(cx.observe(&model, move |model, cx| {
+            if model.read(cx).is_loaded() && held.borrow_mut().take().is_some() {
+                this.restore(cx);
+            }
+        }));
+    }
+
+    /// The settings every window follows; made, and watched for shortcut
+    /// changes, on first use.
+    pub fn settings_model(self: &Rc<Self>, cx: &mut App) -> Entity<SettingsModel> {
+        if let Some(model) = self.settings.borrow().as_ref() {
+            return model.clone();
+        }
+        let registry = Rc::new(Registry::new(self.skin, &self.actions));
+        let source = self.services.settings.clone();
+        let model = cx.new(|cx| SettingsModel::new(registry, source, cx));
+        let this = Rc::clone(self);
+        cx.subscribe(&model, move |model, event: &SettingsChanged, cx| {
+            if event
+                .keys
+                .iter()
+                .any(|key| key.starts_with(setting_keys::KEYBOARD_PREFIX))
+            {
+                this.apply_shortcuts(&model, cx);
+            }
+            if event.keys.contains(setting_keys::APP_THEME) {
+                this.retheme_settings(cx);
+            }
+        })
+        .detach();
+        let this = Rc::clone(self);
+        let first = Rc::new(Cell::new(true));
+        cx.observe(&model, move |model, cx| {
+            // The first read brings the stored shortcuts in.
+            if first.get() && model.read(cx).is_loaded() {
+                first.set(false);
+                this.apply_shortcuts(&model, cx);
+            }
+        })
+        .detach();
+        *self.settings.borrow_mut() = Some(model.clone());
+        model
+    }
+
+    /// Bind the user's shortcuts and show them in the menus.
+    fn apply_shortcuts(&self, model: &Entity<SettingsModel>, cx: &mut App) {
+        let shortcuts = model.read(cx).settings().shortcuts();
+        if cx.try_global::<UserShortcuts>() == Some(&shortcuts) {
+            return;
+        }
+        if let Err(error) = rebind_chrome(cx, self.skin, &self.actions, shortcuts) {
+            nsn_log::warn!(error = %error, "a shortcut could not be bound; the menus keep the others");
+        }
+        for handle in self.windows() {
+            let _ = handle.update(cx, |_shell, _window, cx| cx.notify());
+        }
+    }
+
+    /// Lock the vault after the Security setting's minutes without input.
+    fn watch_idle(self: &Rc<Self>, cx: &mut App) {
+        let Some(vault) = self.services.vault.clone() else {
+            return;
+        };
+        crate::idle::note_input(cx);
+        cx.observe_keystrokes(|_event, _window, cx| crate::idle::note_input(cx))
+            .detach();
+        let this = Rc::clone(self);
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::idle::CHECK_EVERY)
+                    .await;
+                let lock = cx.update(|cx| {
+                    let minutes = this
+                        .settings
+                        .borrow()
+                        .as_ref()
+                        .and_then(|model| model.read(cx).settings().idle_lock_minutes());
+                    crate::idle::take_idle_lock(minutes, cx)
+                });
+                if lock {
+                    nsn_log::info!("locking the vault after the idle time");
+                    let _ = vault.lock().await;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The theme of a window opened now: the Appearance setting's light or
+    /// dark, or the system's.
+    fn window_theme(&self, cx: &App) -> Theme {
+        let choice = self
+            .settings
+            .borrow()
+            .as_ref()
+            .map_or(AppTheme::System, |model| {
+                model.read(cx).settings().app_theme()
+            });
+        let light = match choice {
+            AppTheme::Light => true,
+            AppTheme::Dark => false,
+            AppTheme::System => matches!(
+                cx.window_appearance(),
+                WindowAppearance::Light | WindowAppearance::VibrantLight
+            ),
+        };
+        if light {
+            tokens(self.skin, Theme::light())
+        } else {
+            self.theme
+        }
+    }
+
+    /// The settings window shows a theme change at once: it opens again in
+    /// the new theme, where it was and on the page it was on.
+    fn retheme_settings(self: &Rc<Self>, cx: &mut App) {
+        let Some(handle) = self.settings_window() else {
+            return;
+        };
+        let place = handle
+            .update(cx, |view, window, _cx| {
+                (window.window_bounds(), view.section())
+            })
+            .ok();
+        let Some((bounds, section)) = place else {
+            return;
+        };
+        let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+        *self.settings_window.borrow_mut() = None;
+        self.open_settings_window(Some(bounds), section, cx);
+    }
+
+    /// Show the settings window: bring it forward when it is open, else open it.
+    pub fn show_settings(self: &Rc<Self>, cx: &mut App) {
+        let open = self.settings_window.borrow().as_ref().copied();
+        if let Some(handle) = open
+            && handle
+                .update(cx, |_view, window, _cx| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        self.open_settings_window(None, Section::General, cx);
+    }
+
+    fn open_settings_window(
+        self: &Rc<Self>,
+        bounds: Option<WindowBounds>,
+        section: Section,
+        cx: &mut App,
+    ) {
+        let model = self.settings_model(cx);
+        let mut options = (self.window_options)(self.skin);
+        if let Some(titlebar) = options.titlebar.as_mut() {
+            titlebar.title = Some("Settings".into());
+            if self.skin == Skin::MacOs {
+                // No sidebar here: the traffic lights sit in the title row.
+                titlebar.traffic_light_position = Some(point(px(12.), px(12.)));
+            }
+        }
+        let (width, height) = match self.skin {
+            Skin::MacOs => (880., 560.),
+            Skin::Windows11 => (1000., 700.),
+            Skin::Gnome => (900., 680.),
+        };
+        options.window_min_size = Some(size(px(640.), px(320.)));
+        options.window_bounds = Some(bounds.unwrap_or_else(|| {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(height)), cx))
+        }));
+        let services = SettingsServices {
+            sessions: self.services.sessions.clone(),
+            host_keys: self.services.host_keys.clone(),
+            snippets: self.services.snippets.clone(),
+            vault: self.services.vault.clone(),
+        };
+        let (skin, theme, actions) = (self.skin, self.window_theme(cx), self.actions.clone());
+        let opened = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                let mut view =
+                    SettingsWindow::new(skin, theme, model, actions, services, window, cx);
+                view.select(section, window, cx);
+                view
+            })
+        });
+        match opened {
+            Ok(handle) => {
+                if let Ok(view) = handle.entity(cx) {
+                    let this = Rc::clone(self);
+                    cx.subscribe(&view, move |_view, event: &SettingsWindowEvent, cx| {
+                        let SettingsWindowEvent::CatalogChanged = event;
+                        for shell in this.windows() {
+                            let _ = shell.update(cx, |shell, window, cx| {
+                                shell.catalog_changed(window, cx);
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                *self.settings_window.borrow_mut() = Some(handle);
+            }
+            Err(error) => {
+                nsn_log::warn!(error = %error, "the settings window could not open");
+            }
+        }
+    }
+
+    /// The settings window, while it is open.
+    #[must_use]
+    pub fn settings_window(&self) -> Option<WindowHandle<SettingsWindow>> {
+        *self.settings_window.borrow()
+    }
+
+    fn restore(self: &Rc<Self>, cx: &mut App) {
+        let restore = self.settings.borrow().as_ref().is_none_or(|model| {
+            model
+                .read(cx)
+                .settings()
+                .flag(setting_keys::RESTORE_WINDOWS)
+        });
+        if !restore {
+            self.open_saved(None, cx);
+            return;
+        }
         let Some(layouts) = &self.services.layouts else {
             self.open_saved(None, cx);
             return;
@@ -182,6 +429,8 @@ impl Workspace {
                     ))
                 }),
         );
+        let settings = self.settings_model(cx);
+        let theme = self.window_theme(cx);
         let seed = Rc::new(RefCell::new(Some(seed)));
         let build_seed = Rc::clone(&seed);
         let workspace = Rc::clone(self);
@@ -189,7 +438,7 @@ impl Workspace {
             cx.new(|cx| {
                 let mut shell = ShellView::new_empty(
                     workspace.skin,
-                    workspace.theme,
+                    theme,
                     workspace.actions.clone(),
                     Rc::clone(&workspace.services.tabs),
                     window,
@@ -211,9 +460,7 @@ impl Workspace {
                 if let Some(host_keys) = &services.host_keys {
                     shell.set_host_key_source(Rc::clone(host_keys));
                 }
-                if let Some(settings) = &services.settings {
-                    shell.set_settings_source(Rc::clone(settings), window, cx);
-                }
+                shell.set_settings(settings.clone(), cx);
                 shell.set_window_spawner(Rc::clone(&workspace) as Rc<dyn WindowSpawner>);
                 if let Some(seed) = build_seed.borrow_mut().take() {
                     shell.populate(seed, window, cx);
@@ -300,6 +547,12 @@ impl WindowSpawner for Workspace {
         match self.this.upgrade() {
             Some(workspace) => workspace.open(seed, cx),
             None => Err(seed),
+        }
+    }
+
+    fn open_settings(&self, cx: &mut App) {
+        if let Some(workspace) = self.this.upgrade() {
+            workspace.show_settings(cx);
         }
     }
 }

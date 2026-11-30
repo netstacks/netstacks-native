@@ -71,6 +71,7 @@ pub trait Backend: Send + Sync {
     fn vault(&self) -> Option<&dyn VaultService>;
     fn clips(&self) -> Option<&dyn ClipboardHistory>; // defaults to None
     fn snippets(&self) -> Option<&dyn SnippetStore>; // defaults to None
+    fn settings(&self) -> Option<&dyn SettingsStore>; // defaults to None
     fn events(&self) -> broadcast::Receiver<BackendEvent>;
 }
 
@@ -191,10 +192,19 @@ pub trait VaultService: Send + Sync {
     async fn create(&self, password: &Secret<String>) -> Result<(), VaultFailure>; // leaves it unlocked
     async fn unlock(&self, password: &Secret<String>) -> Result<(), VaultFailure>;
     async fn unlock_with_device_key(&self) -> Result<(), VaultFailure>;
+    async fn change_password(&self, current: &Secret<String>, new: &Secret<String>) -> Result<(), VaultFailure>;
     async fn lock(&self);
     async fn device_key_availability(&self) -> DeviceKeyAvailability; // Available | Unavailable { reason }
     async fn enable_device_key(&self) -> Result<(), VaultFailure>;
     async fn disable_device_key(&self) -> Result<(), VaultFailure>;
+}
+
+#[async_trait]
+pub trait SettingsStore: Send + Sync {
+    async fn with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>, BackendError>;
+    async fn set(&self, key: &str, value: &str) -> Result<(), BackendError>;
+    async fn reset(&self, keys: &[String]) -> Result<(), BackendError>; // forgets stored values
+    fn changes(&self) -> broadcast::Receiver<SettingsChanged>; // { keys }, after the write
 }
 
 #[async_trait]
@@ -231,6 +241,13 @@ M1-T6 decisions (`nsn-backend`, `nsn-backend-local`, `nsn-ui`):
 - **Built-in themes.** `saved_sessions.terminal_theme_id` is a foreign key into `terminal_themes`, which starts empty. `LocalCatalog` writes the built-in row (`definition` is `{"builtin":"<id>"}`, `is_builtin` true) the first time a session names it, and refuses an id that is not one of the twelve built-ins (`InvalidInput { field: "theme" }`). The shell applies a saved session's theme to its terminal model when the tab opens and again when the session attaches its own model.
 - **The UI's catalogue.** `nsn_ui::sessions_source::SessionsSource` is the UI-side face of `SessionCatalog` and `CredentialSource` (load, save and delete for sessions, folders and profiles, with plain drafts and no ids or timestamps). `BackendSessionsSource` runs each call on the runtime and replies over a oneshot, as `ClipSource` and `VaultSource` do; it generates 128-bit hex ids from the OS RNG (`getrandom`, already approved for the vault, now also a dependency of `nsn-ui`) and the timestamps. A failure carries a `FailureKind` (`VaultLocked`, `VaultMissing`, `Other`) so a form can start the Unlock or Create flow.
 - **No user on a saved session.** The store has no user column on `saved_sessions`; a saved session's login is its credential profile's user name, else the OS login (the order in "Targets" above). Quick connect has a user field because an ad-hoc `ConnectTarget::Ssh` carries one.
+
+M1.5-T7 decisions (`nsn-backend`, `nsn-backend-local`, `nsn-store`, `nsn-ui`):
+
+- **Settings are written through the backend.** `SettingsStore` gains `set(key, value)` (`SettingRepository::put`, an upsert) and `reset(keys)` (deletes the stored rows, so each key reads as its default), and `changes()`, a `broadcast` of `SettingsChanged { keys }` sent after the write is on disk, whoever made it (64 queued per subscriber; a lagging one is told "everything may have changed"). Values stay opaque text and hold no secrets. The UI's face is `nsn_ui::settings_source::SettingsSource` (`with_prefix`, `set`, `reset`, `watch`), run on the runtime with oneshot replies like the other sources.
+- **One registry.** `nsn_ui::settings::Registry` holds one `Setting` declaration per key: key, `Kind` (`Bool`, `Int { min, max }`, `Choice`, `FontFamily`, `TerminalTheme`, `ThemeJson`, `Chord(ChromeAction)`; later milestones add colour and path), default `Value`, `Section` and group, label, help, search keywords and `Scope` (`Global`, or `SessionOverrides` where a saved session's own value wins). The keyboard declarations are generated per skin from the action table, one per rebindable action the application has (its `ActionSet`; `keyboard.<macos|windows|gnome>.<ActionName>`, default the table's chord, empty for none). `Setting::parse` is the one validation; `Settings` reads every stored row through its declaration, and an unreadable value is logged once (`nsn_log::warn!`, key only) and reads as the default; rows nothing declares (`sessions.recents`) are left to their owners.
+- **One model.** `SettingsModel` (a GPUI entity, one per application, made by the `Workspace`) holds the `Settings`, reads them all at start, applies a write at once and stores it off the UI thread (a failed write is logged and the table is read again), and emits `SettingsChanged` with the keys that changed; the backend's watch brings other writers' changes. Every `ShellView` observes it (`set_settings`) and applies the terminal settings to every pane (`TerminalSettings::from_settings`), the default terminal theme to tabs that name none, the default scrollback to new tabs and the palette button; the workspace rebinds the shortcuts (`rebind_chrome`) when a `keyboard.` key changes and reopens the settings window in the new theme when `appearance.theme` changes.
+- **Vault and trust store.** `VaultService::change_password(current, new)` re-wraps the key with the new password (`docs/03` §2.2; a wrong `current` counts toward the cooldown). `VaultSource` adds `change_password` and `set_remember`; `HostKeySource` adds `all` and `clear` (the trust store's `list` and `clear`).
 
 ### 3.1 What the UI may hold
 
@@ -390,7 +407,7 @@ The old app's `Option<Option<T>>` field-clearing bug is designed out: updates ar
 
 ## 8. State
 
-**Application:** `VaultState::{NotCreated, Locked, Unlocked{since}}`. Locked hides every saved secret-bearing action and offers Unlock. The idle lock timer lives in the core.
+**Application:** `VaultState::{NotCreated, Locked, Unlocked{since}}`. Locked hides every saved secret-bearing action and offers Unlock. The idle lock timer lives in the UI's workspace, because input is a UI fact: every window notes a key press or click in `nsn_ui::idle::LastInput`, and a 15 s timer locks the vault through `VaultSource::lock` once the Security setting's minutes (`vault.idle_lock_minutes`, default 15, `0` never) pass without input, once per idle spell (M1.5-T7).
 
 **Controller profile:** `ProfileState::{SignedOut, SigningIn, SignedIn{session: SessionInfo, client_token_expires}, Expired{at}, Unreachable{since, last_ok}}`. The sidebar shows the state on the profile's header; tabs of an expired profile keep their scrollback and offer Sign in; cached catalogue data is shown read-only with its "as of" time.
 
@@ -400,7 +417,7 @@ The old app's `Option<Option<T>>` field-clearing bug is designed out: updates ar
 
 ## 9. Process model without IPC: updates and packaging
 
-**Runtime.** `main` builds the multi-thread tokio runtime (workers = cores, at most 8), opens the store in the platform data directory (`DataDir::current().open_store()`), starts the rotating log in `logs/` (`nsn_log::init`, `docs/03` §3), builds the `Vault` over the OS keychain and the `LocalBackend`, wraps them in an `AppCore`, then hands control to the toolkit's event loop on the main thread through `nsn_ui::run(&core)`. The UI opens every tab through `BackendTabSource`, which runs `TerminalService::open` on the runtime and relays the handle's events to the tab; the tab shows the session's model through `TabEvent::Attached`. Settings loading arrives with the settings window (M2). Background tasks are tokio tasks; there is no second process ever. The single-instance behaviour (open a URL or file in the running app) uses a toolkit facility when it exists and is otherwise deferred to v2 (it needs a platform IPC primitive, which the v1 rules exclude).
+**Runtime.** `main` builds the multi-thread tokio runtime (workers = cores, at most 8), opens the store in the platform data directory (`DataDir::current().open_store()`), starts the rotating log in `logs/` (`nsn_log::init`, `docs/03` §3), builds the `Vault` over the OS keychain and the `LocalBackend`, wraps them in an `AppCore`, then hands control to the toolkit's event loop on the main thread through `nsn_ui::run(&core)`. The UI opens every tab through `BackendTabSource`, which runs `TerminalService::open` on the runtime and relays the handle's events to the tab; the tab shows the session's model through `TabEvent::Attached`. The workspace reads every setting once at start through the `SettingsModel` (M1.5-T7, §3) and opens the windows after it, so they open with the user's font, shortcuts and choices. Background tasks are tokio tasks; there is no second process ever. The single-instance behaviour (open a URL or file in the running app) uses a toolkit facility when it exists and is otherwise deferred to v2 (it needs a platform IPC primitive, which the v1 rules exclude).
 
 **Packaging.** `cargo-packager` 0.11 (CrabNebula; macOS `.app` and DMG, Windows NSIS and WiX MSI, Linux `.deb` and AppImage) produces the bundles; signing happens in CI with the vendor tools, outside our crates: `codesign` and `notarytool` with a Developer ID (macOS), `signtool` or Azure Trusted Signing (Windows), GPG-signed apt repository (Linux `.deb`). An RPM and a Flatpak are v2 (cargo-packager does not emit them; Flatpak's sandbox needs portal work).
 

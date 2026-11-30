@@ -21,7 +21,9 @@
 //! `split` (three panes with their headers), `pane-menu` (a pane header's
 //! menu), `drop` (a tab dragged over the right half of the terminal area, with
 //! its drop zone) and `tab-drop` (a tab dragged over the strip, with its drop
-//! line).
+//! line), `settings` (the settings window on General), `settings-<section>`
+//! (the window on another section: `settings-terminal`, `settings-keyboard`,
+//! `settings-appearance`, …) and `settings-search` (a search for "copy").
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -44,10 +46,13 @@ use nsn_core::{
     HostKeySource, Osc52Policy, PresentedHostKey, SavedSession, Secret, SessionProtocol,
 };
 use nsn_term::SelectionSide;
+use nsn_ui::host_key_source::HostKeySource as TrustStore;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::sessions_source::{
     CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceReply,
 };
+use nsn_ui::settings::{Registry, Section, SettingsModel, SettingsServices, SettingsWindow, keys};
+use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{
     ShellView, TabCommand, TabEvent, TabEventSender, TabPrompt, TabRequest, TabSource,
 };
@@ -124,6 +129,14 @@ enum Scene {
     PaneMenu,
     Drop,
     TabDrop,
+    /// The settings window on a section, or on a search.
+    Settings(SettingsScene),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsScene {
+    Section(Section),
+    Search,
 }
 
 struct Options {
@@ -170,6 +183,16 @@ fn options() -> Options {
             "pane-menu" => scene = Scene::PaneMenu,
             "drop" => scene = Scene::Drop,
             "tab-drop" => scene = Scene::TabDrop,
+            "settings" => scene = Scene::Settings(SettingsScene::Section(Section::General)),
+            "settings-search" => scene = Scene::Settings(SettingsScene::Search),
+            other if other.starts_with("settings-") => {
+                let id = other.trim_start_matches("settings-");
+                let Some(section) = Section::from_id(id) else {
+                    eprintln!("unknown settings section {id}");
+                    std::process::exit(2);
+                };
+                scene = Scene::Settings(SettingsScene::Section(section));
+            }
             "--light" => light = true,
             "--empty" => empty = true,
             "--size" => {
@@ -322,6 +345,14 @@ impl VaultSource for FakeVault {
         _remember: bool,
     ) -> VaultReply<Option<VaultFailure>> {
         reply(Ok(None))
+    }
+
+    fn change_password(&self, _current: Secret<String>, _new: Secret<String>) -> VaultReply<()> {
+        reply(Ok(()))
+    }
+
+    fn set_remember(&self, _remember: bool) -> VaultReply<()> {
+        reply(Ok(()))
     }
 
     fn lock(&self) -> VaultReply<()> {
@@ -552,7 +583,8 @@ fn act(
         | Scene::TabDrop
         | Scene::HostKeyChanged
         | Scene::HostKeyNew
-        | Scene::Password => {}
+        | Scene::Password
+        | Scene::Settings(_) => {}
     }
 }
 
@@ -743,6 +775,10 @@ fn main() {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             let theme = tokens(skin, if light { Theme::light() } else { Theme::dark() });
+            if let Scene::Settings(settings) = scene {
+                open_settings_scene(skin, theme, settings, cx);
+                return;
+            }
             let actions = ActionSet::local_shell(skin, false)
                 .with_windows()
                 .with_vault()
@@ -839,4 +875,153 @@ fn main() {
             .detach();
             cx.activate(true);
         });
+}
+
+/// A settings table held in memory, with a few values changed so the
+/// window shows its reset buttons.
+#[derive(Default)]
+struct FakeSettings {
+    rows: RefCell<Vec<(String, String)>>,
+}
+
+impl SettingsSource for FakeSettings {
+    fn with_prefix(&self, prefix: &str) -> SourceReply<Vec<(String, String)>> {
+        reply(Ok(self
+            .rows
+            .borrow()
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .cloned()
+            .collect()))
+    }
+
+    fn set(&self, key: &str, value: &str) -> SourceReply<()> {
+        let mut rows = self.rows.borrow_mut();
+        rows.retain(|(stored, _)| stored != key);
+        rows.push((key.to_owned(), value.to_owned()));
+        reply(Ok(()))
+    }
+
+    fn reset(&self, keys: Vec<String>) -> SourceReply<()> {
+        self.rows
+            .borrow_mut()
+            .retain(|(stored, _)| !keys.contains(stored));
+        reply(Ok(()))
+    }
+
+    fn watch(&self, _changes: EventSender<Vec<String>>) {}
+}
+
+/// The trusted keys the Trusted Hosts section lists.
+struct FakeTrust;
+
+impl TrustStore for FakeTrust {
+    fn trusted(&self, _endpoint: &HostKeyEndpoint) -> SourceReply<Vec<HostKeyRecord>> {
+        reply(Ok(trusted_keys()))
+    }
+
+    fn unpin(&self, _key: &HostKeyRecord) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn all(&self) -> SourceReply<Vec<HostKeyRecord>> {
+        reply(Ok(trusted_keys()))
+    }
+
+    fn clear(&self) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+}
+
+fn trusted_keys() -> Vec<HostKeyRecord> {
+    [("10.0.0.1", NEW_KEY), ("10.0.0.2", OLD_KEY)]
+        .into_iter()
+        .map(|(host, text)| {
+            let presented = presented(text);
+            HostKeyRecord {
+                endpoint_host: host.to_owned(),
+                endpoint_port: 22,
+                key_type: presented.key_type.clone(),
+                public_key: presented.public_key.clone(),
+                fingerprint_sha256: presented.fingerprint.clone(),
+                first_seen: 1_764_460_800,
+                last_seen: 1_764_460_800,
+                source: HostKeySource::FirstUse,
+            }
+        })
+        .collect()
+}
+
+/// Open the settings window alone, on `scene`.
+fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut App) {
+    let actions = ActionSet::local_shell(skin, false)
+        .with_windows()
+        .with_vault()
+        .with_sessions()
+        .with_snippets()
+        .with_settings();
+    install_chrome(cx, skin, &actions).expect("chrome installs");
+    let source = Rc::new(FakeSettings {
+        rows: RefCell::new(vec![
+            (keys::FONT_SIZE.to_owned(), "15".to_owned()),
+            (keys::COPY_ON_SELECT.to_owned(), "true".to_owned()),
+            (
+                nsn_ui::settings::chord_key(ChromeAction::Find, skin).expect("a key"),
+                if skin == Skin::MacOs {
+                    "cmd-shift-f".to_owned()
+                } else {
+                    "ctrl-alt-f".to_owned()
+                },
+            ),
+        ]),
+    });
+    let model = cx.new(|cx| {
+        SettingsModel::new(
+            Rc::new(Registry::new(skin, &actions)),
+            Some(source as Rc<dyn SettingsSource>),
+            cx,
+        )
+    });
+    let services = SettingsServices {
+        sessions: Some(Rc::new(FakeCatalog { empty: false })),
+        host_keys: Some(Rc::new(FakeTrust)),
+        snippets: Some(Rc::new(FakeSnippets)),
+        vault: Some(Rc::new(FakeVault { exists: true })),
+    };
+    let mut options = window_options(skin);
+    let (width, height) = match skin {
+        Skin::MacOs => (880., 560.),
+        Skin::Windows11 => (1000., 700.),
+        Skin::Gnome => (900., 680.),
+    };
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        titlebar.title = Some("Settings".into());
+        if skin == Skin::MacOs {
+            titlebar.traffic_light_position = Some(gpui::point(px(12.), px(12.)));
+        }
+    }
+    options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+        None,
+        size(px(width), px(height)),
+        cx,
+    )));
+    let window = cx
+        .open_window(options, move |window, cx| {
+            cx.new(|cx| SettingsWindow::new(skin, theme, model, actions, services, window, cx))
+        })
+        .expect("the settings window opens");
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(300))
+            .await;
+        let _ = window.update(cx, |view, window, cx| match scene {
+            SettingsScene::Section(section) => view.select(section, window, cx),
+            SettingsScene::Search => {
+                let field = view.search_field();
+                field.update(cx, |field, cx| field.set_text("copy", cx));
+            }
+        });
+    })
+    .detach();
+    cx.activate(true);
 }

@@ -1,0 +1,1008 @@
+//! The settings framework and window (`docs/10` M1.5-T7): the model's
+//! writes and events, every declared setting shown in its section, search,
+//! resets, shortcut rebinding with conflicts and its effect on the menus and
+//! the palette, the trusted hosts, the master password, the idle lock, the
+//! per-skin row layout and the shared `TextArea`. Everything is a fake: no
+//! threads, PTYs, sockets or files.
+
+#![forbid(unsafe_code)]
+
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use gpui::{
+    AppContext as _, ClipboardItem, Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext,
+    VisualTestContext, WindowOptions,
+};
+use nsn_backend::{
+    DeviceKeyAvailability, Snippet, SnippetDraft, VaultFailure, VaultFailureKind, VaultState,
+};
+use nsn_core::{
+    Acted, CredentialKind, CredentialProfile, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
+    HostKeySource as TrustSource, Secret,
+};
+use nsn_ui::host_key_source::HostKeySource;
+use nsn_ui::inbox::EventSender;
+use nsn_ui::palette;
+use nsn_ui::sessions_source::{
+    CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceReply,
+};
+use nsn_ui::settings::{
+    CLEAR_CONFIRMATION, Registry, Section, SettingsChanged, SettingsModel, SettingsServices,
+    SettingsWindow, Value, chord_key, keys,
+};
+use nsn_ui::settings_source::SettingsSource;
+use nsn_ui::shell::{TabCommand, TabEventSender, TabRequest, TabSource};
+use nsn_ui::skin::{ActionSet, ChromeAction, UserShortcuts, install_chrome};
+use nsn_ui::snippets_source::SnippetsSource;
+use nsn_ui::tokens::{RowLayout, Skin, Theme, tokens};
+use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
+use nsn_ui::widgets::{TextArea, TextAreaEvent};
+use nsn_ui::workspace::{Services, Workspace};
+use tokio::sync::oneshot;
+
+const SKINS: [Skin; 3] = [Skin::MacOs, Skin::Windows11, Skin::Gnome];
+
+fn answered<T, E>(value: Result<T, E>) -> oneshot::Receiver<Result<T, E>> {
+    let (reply, receiver) = oneshot::channel();
+    assert!(reply.send(value).is_ok());
+    receiver
+}
+
+fn flush(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.simulate_next_frame(app);
+            window.draw(app).clear(app);
+        });
+    }
+    cx.run_until_parked();
+}
+
+fn press(keys: &'static str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(keys);
+    if let Some(last) = keys.split_whitespace().last() {
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(last).expect("a keystroke"),
+        });
+    }
+    flush(cx);
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    flush(cx);
+}
+
+// ----- fakes ---------------------------------------------------------------
+
+/// A settings table held in memory that announces every write, as the backend does.
+#[derive(Default)]
+struct FakeSettings {
+    rows: RefCell<Vec<(String, String)>>,
+    watchers: RefCell<Vec<EventSender<Vec<String>>>>,
+}
+
+impl FakeSettings {
+    fn with(rows: &[(&str, &str)]) -> Rc<Self> {
+        let settings = Self::default();
+        *settings.rows.borrow_mut() = rows
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        Rc::new(settings)
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.rows
+            .borrow()
+            .iter()
+            .find(|(stored, _)| stored == key)
+            .map(|(_, value)| value.clone())
+    }
+
+    fn announce(&self, keys: &[String]) {
+        for watcher in self.watchers.borrow().iter() {
+            watcher.send(keys.to_vec());
+        }
+    }
+}
+
+impl SettingsSource for FakeSettings {
+    fn with_prefix(&self, prefix: &str) -> SourceReply<Vec<(String, String)>> {
+        answered(Ok(self
+            .rows
+            .borrow()
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .cloned()
+            .collect()))
+    }
+
+    fn set(&self, key: &str, value: &str) -> SourceReply<()> {
+        {
+            let mut rows = self.rows.borrow_mut();
+            rows.retain(|(stored, _)| stored != key);
+            rows.push((key.to_owned(), value.to_owned()));
+        }
+        self.announce(&[key.to_owned()]);
+        answered(Ok(()))
+    }
+
+    fn reset(&self, keys: Vec<String>) -> SourceReply<()> {
+        self.rows
+            .borrow_mut()
+            .retain(|(stored, _)| !keys.contains(stored));
+        self.announce(&keys);
+        answered(Ok(()))
+    }
+
+    fn watch(&self, changes: EventSender<Vec<String>>) {
+        self.watchers.borrow_mut().push(changes);
+    }
+}
+
+/// A trust store held in memory.
+#[derive(Default)]
+struct FakeTrust {
+    keys: RefCell<Vec<HostKeyRecord>>,
+}
+
+fn host_key(host: &str, body: &str) -> HostKeyRecord {
+    HostKeyRecord {
+        endpoint_host: host.to_owned(),
+        endpoint_port: 22,
+        key_type: "ssh-ed25519".to_owned(),
+        public_key: body.as_bytes().to_vec(),
+        fingerprint_sha256: HostKeyFingerprint::new(format!("SHA256:{body}")),
+        first_seen: 1_764_460_800,
+        last_seen: 1_764_460_800,
+        source: TrustSource::FirstUse,
+    }
+}
+
+impl HostKeySource for FakeTrust {
+    fn trusted(&self, endpoint: &HostKeyEndpoint) -> SourceReply<Vec<HostKeyRecord>> {
+        answered(Ok(self
+            .keys
+            .borrow()
+            .iter()
+            .filter(|key| key.endpoint_host == endpoint.host())
+            .cloned()
+            .collect()))
+    }
+
+    fn unpin(&self, key: &HostKeyRecord) -> SourceReply<()> {
+        self.keys.borrow_mut().retain(|stored| stored != key);
+        answered(Ok(()))
+    }
+
+    fn all(&self) -> SourceReply<Vec<HostKeyRecord>> {
+        answered(Ok(self.keys.borrow().clone()))
+    }
+
+    fn clear(&self) -> SourceReply<()> {
+        self.keys.borrow_mut().clear();
+        answered(Ok(()))
+    }
+}
+
+/// A vault that checks the current password and records the changes and locks.
+struct FakeVault {
+    master: RefCell<String>,
+    unlocked: Cell<bool>,
+    locks: Cell<usize>,
+}
+
+impl FakeVault {
+    fn new() -> Rc<Self> {
+        Rc::new(Self {
+            master: RefCell::new("correct horse battery".to_owned()),
+            unlocked: Cell::new(true),
+            locks: Cell::new(0),
+        })
+    }
+}
+
+fn vault_failure(kind: VaultFailureKind, detail: &str) -> VaultFailure {
+    VaultFailure {
+        kind,
+        title: "Vault",
+        detail: detail.to_owned(),
+        code: "vault.test",
+        acted: Acted::Nothing,
+        next: None,
+    }
+}
+
+impl VaultSource for FakeVault {
+    fn info(&self) -> VaultReply<VaultInfo> {
+        answered(Ok(VaultInfo {
+            state: VaultState {
+                exists: true,
+                unlocked: self.unlocked.get(),
+                device_key_enabled: false,
+            },
+            device_key: DeviceKeyAvailability::Available,
+        }))
+    }
+
+    fn create(
+        &self,
+        _password: Secret<String>,
+        _remember: bool,
+    ) -> VaultReply<Option<VaultFailure>> {
+        answered(Ok(None))
+    }
+
+    fn unlock(
+        &self,
+        _password: Secret<String>,
+        _remember: bool,
+    ) -> VaultReply<Option<VaultFailure>> {
+        self.unlocked.set(true);
+        answered(Ok(None))
+    }
+
+    fn change_password(&self, current: Secret<String>, new: Secret<String>) -> VaultReply<()> {
+        if current.expose_secret() != &*self.master.borrow() {
+            return answered(Err(vault_failure(
+                VaultFailureKind::PasswordWrong,
+                "That is not the master password.",
+            )));
+        }
+        new.expose_secret()
+            .clone_into(&mut self.master.borrow_mut());
+        answered(Ok(()))
+    }
+
+    fn set_remember(&self, _remember: bool) -> VaultReply<()> {
+        answered(Ok(()))
+    }
+
+    fn lock(&self) -> VaultReply<()> {
+        self.locks.set(self.locks.get() + 1);
+        self.unlocked.set(false);
+        answered(Ok(()))
+    }
+
+    fn watch(&self, _changes: EventSender<()>) {}
+}
+
+/// A catalogue with one credential profile.
+#[derive(Default)]
+struct FakeCatalog;
+
+impl SessionsSource for FakeCatalog {
+    fn load(&self) -> SourceReply<CatalogData> {
+        answered(Ok(CatalogData {
+            snapshot: nsn_backend::SessionCatalogSnapshot::default(),
+            profiles: vec![CredentialProfile {
+                id: "p1".to_owned(),
+                name: "Lab admin".to_owned(),
+                kind: CredentialKind::Password,
+                username: Some("admin".to_owned()),
+                vault_record_id: Some("r1".to_owned()),
+                snmp_version: None,
+                snmp_community_record_id: None,
+                auto_commands: None,
+                jump_host_id: None,
+                created_at: 0,
+                updated_at: 0,
+            }],
+        }))
+    }
+
+    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn delete_session(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn save_folder(&self, _id: Option<&str>, _draft: FolderDraft) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn delete_folder(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn save_profile(&self, _draft: ProfileDraft) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn delete_profile(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+}
+
+/// Snippets held in memory.
+#[derive(Default)]
+struct FakeSnippets;
+
+impl SnippetsSource for FakeSnippets {
+    fn list(&self) -> SourceReply<Vec<Snippet>> {
+        answered(Ok(vec![Snippet {
+            id: "n1".to_owned(),
+            name: "Version".to_owned(),
+            body: "show version".to_owned(),
+            folder: None,
+            host_filter: None,
+        }]))
+    }
+
+    fn save(&self, _id: Option<&str>, _draft: SnippetDraft) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+}
+
+/// Tabs that open with nothing behind them.
+#[derive(Default)]
+struct FakeTabs {
+    opened: RefCell<Vec<mpsc::Receiver<TabCommand>>>,
+}
+
+impl TabSource for FakeTabs {
+    fn open(
+        &self,
+        _request: TabRequest,
+        _events: TabEventSender,
+    ) -> io::Result<mpsc::Sender<TabCommand>> {
+        let (input, commands) = mpsc::channel();
+        self.opened.borrow_mut().push(commands);
+        Ok(input)
+    }
+}
+
+// ----- harness ---------------------------------------------------------------
+
+struct Harness {
+    view: Entity<SettingsWindow>,
+    model: Entity<SettingsModel>,
+    settings: Rc<FakeSettings>,
+    trust: Rc<FakeTrust>,
+    vault: Rc<FakeVault>,
+}
+
+fn app_actions(skin: Skin) -> ActionSet {
+    ActionSet::local_shell(skin, false)
+        .with_windows()
+        .with_settings()
+        .with_sessions()
+        .with_snippets()
+        .with_vault()
+}
+
+fn harness<'a>(
+    skin: Skin,
+    rows: &[(&str, &str)],
+    cx: &'a mut TestAppContext,
+) -> (Harness, &'a mut VisualTestContext) {
+    let settings = FakeSettings::with(rows);
+    let trust = Rc::new(FakeTrust::default());
+    trust
+        .keys
+        .borrow_mut()
+        .extend([host_key("10.0.0.1", "AAA"), host_key("10.0.0.2", "BBB")]);
+    let vault = FakeVault::new();
+    let actions = app_actions(skin);
+    let source: Rc<dyn SettingsSource> = settings.clone();
+    let model = cx.update(|app| {
+        install_chrome(app, skin, &actions).expect("chrome installs");
+        let registry = Registry::new(skin, &actions);
+        app.new(|cx| SettingsModel::new(Rc::new(registry), Some(source), cx))
+    });
+    let services = SettingsServices {
+        sessions: Some(Rc::new(FakeCatalog)),
+        host_keys: Some(trust.clone()),
+        snippets: Some(Rc::new(FakeSnippets)),
+        vault: Some(vault.clone()),
+    };
+    let window_model = model.clone();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        SettingsWindow::new(
+            skin,
+            tokens(skin, Theme::dark()),
+            window_model,
+            actions,
+            services,
+            window,
+            cx,
+        )
+    });
+    cx.update(|window, _| window.activate_window());
+    flush(cx);
+    (
+        Harness {
+            view,
+            model,
+            settings,
+            trust,
+            vault,
+        },
+        cx,
+    )
+}
+
+impl Harness {
+    fn select(&self, section: Section, cx: &mut VisualTestContext) {
+        self.view
+            .update_in(cx, |view, window, cx| view.select(section, window, cx));
+        flush(cx);
+    }
+
+    fn value(&self, key: &str, cx: &mut VisualTestContext) -> Option<Value> {
+        self.model
+            .read_with(cx, |model, _| model.settings().get(key))
+    }
+}
+
+// ----- the model -------------------------------------------------------------
+
+#[gpui::test]
+fn a_write_is_stored_announced_and_refused_when_its_declaration_does_not_accept_it(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(Skin::MacOs, &[(keys::FONT_SIZE, "nine")], cx);
+    assert_eq!(
+        h.value(keys::FONT_SIZE, cx),
+        Some(Value::Int(14)),
+        "an unreadable stored value reads as the default"
+    );
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&events);
+    cx.update(|_, app| {
+        app.subscribe(&h.model, move |_model, event: &SettingsChanged, _cx| {
+            recorded.borrow_mut().push(event.keys.clone());
+        })
+        .detach();
+    });
+    h.model.update(cx, |model, cx| {
+        model
+            .set(keys::FONT_SIZE, &Value::Int(17), cx)
+            .expect("17 is a size");
+        assert!(model.set(keys::FONT_SIZE, &Value::Int(99), cx).is_err());
+        assert!(model.set("no.such.key", &Value::Bool(true), cx).is_err());
+    });
+    flush(cx);
+    assert_eq!(h.settings.get(keys::FONT_SIZE).as_deref(), Some("17"));
+    assert_eq!(h.value(keys::FONT_SIZE, cx), Some(Value::Int(17)));
+    assert_eq!(
+        events
+            .borrow()
+            .first()
+            .map(|keys| keys.iter().cloned().collect::<Vec<_>>()),
+        Some(vec![keys::FONT_SIZE.to_owned()])
+    );
+    // A write by anything else arrives through the watch.
+    h.settings.set(keys::BELL, "none");
+    flush(cx);
+    assert_eq!(
+        h.value(keys::BELL, cx),
+        Some(Value::Text("none".to_owned()))
+    );
+}
+
+// ----- the window ------------------------------------------------------------
+
+#[gpui::test]
+fn every_declared_setting_is_shown_in_its_one_section(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Windows11, &[], cx);
+    let registry = Registry::new(Skin::Windows11, &app_actions(Skin::Windows11));
+    let sections = h.view.read_with(cx, |view, _| view.sections());
+    assert_eq!(sections, Section::ALL.to_vec(), "every source is there");
+    for section in sections {
+        h.select(section, cx);
+        for setting in registry.section(section) {
+            let selector: &'static str =
+                Box::leak(format!("form-field: {}", setting.label).into_boxed_str());
+            // The page scrolls; a row drawn below the fold is still laid out.
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "{} is shown on {section:?}",
+                setting.key
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn search_finds_settings_across_sections_and_leads_to_them(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    let search = h.view.read_with(cx, |view, _| view.search_field());
+    search.update(cx, |field, cx| field.set_text("copy", cx));
+    flush(cx);
+    assert!(cx.debug_bounds("form-field: Copy on select").is_some());
+    assert!(
+        cx.debug_bounds("form-field: All Terminal settings")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("form-field: All Clipboard settings")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("form-field: Restore windows at start")
+            .is_none()
+    );
+    click("button: Show", cx);
+    assert!(
+        search.read_with(cx, |field, _| field.text().is_empty()),
+        "choosing a section leaves the search"
+    );
+    assert_ne!(
+        h.view.read_with(cx, |view, _| view.section()),
+        Section::General
+    );
+}
+
+#[gpui::test]
+fn a_setting_resets_alone_and_a_section_resets_after_a_confirmation(cx: &mut TestAppContext) {
+    let (h, cx) = harness(
+        Skin::MacOs,
+        &[
+            (keys::FONT_SIZE, "18"),
+            (keys::CURSOR_BLINK, "true"),
+            (keys::RESTORE_WINDOWS, "false"),
+        ],
+        cx,
+    );
+    h.select(Section::Terminal, cx);
+    assert!(
+        cx.debug_bounds("button: Reset Cursor shape to default")
+            .is_none(),
+        "a setting at its default has no reset"
+    );
+    click("button: Reset Font size to default", cx);
+    assert_eq!(h.value(keys::FONT_SIZE, cx), Some(Value::Int(14)));
+    assert_eq!(h.settings.get(keys::FONT_SIZE), None, "the row is gone");
+    assert_eq!(h.value(keys::CURSOR_BLINK, cx), Some(Value::Bool(true)));
+
+    click("button: Reset…", cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("asked first");
+    alert.update_in(cx, nsn_ui::widgets::Modal::confirm);
+    flush(cx);
+    assert_eq!(h.value(keys::CURSOR_BLINK, cx), Some(Value::Bool(false)));
+    assert_eq!(
+        h.value(keys::RESTORE_WINDOWS, cx),
+        Some(Value::Bool(false)),
+        "another section keeps its values"
+    );
+}
+
+#[gpui::test]
+fn a_toggle_and_a_number_write_through_the_model(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Windows11, &[], cx);
+    h.select(Section::Terminal, cx);
+    click("toggle: Copy on select", cx);
+    assert_eq!(
+        h.settings.get(keys::COPY_ON_SELECT).as_deref(),
+        Some("true")
+    );
+    assert!(
+        cx.debug_bounds("button: Reset Copy on select to default")
+            .is_some(),
+        "a changed setting offers its reset"
+    );
+    // The scrollback field refuses a number out of range and keeps the value.
+    click("text-field: Scrollback lines", cx);
+    press("ctrl-a", cx);
+    cx.simulate_input("200000");
+    press("enter", cx);
+    assert_eq!(h.value(keys::SCROLLBACK, cx), Some(Value::Int(10_000)));
+    assert_eq!(h.settings.get(keys::SCROLLBACK), None);
+    press("ctrl-a", cx);
+    cx.simulate_input("5000");
+    press("enter", cx);
+    assert_eq!(h.value(keys::SCROLLBACK, cx), Some(Value::Int(5000)));
+    assert_eq!(h.settings.get(keys::SCROLLBACK).as_deref(), Some("5000"));
+}
+
+// ----- the keyboard ------------------------------------------------------------
+
+#[gpui::test]
+fn a_recorded_shortcut_is_kept_and_one_in_use_is_refused_with_a_warning(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::MacOs, &[], cx);
+    h.select(Section::Keyboard, cx);
+    h.view.update_in(cx, |view, window, cx| {
+        view.start_recording(ChromeAction::NewTab, window, cx);
+    });
+    flush(cx);
+    assert_eq!(
+        h.view.read_with(cx, |view, _| view.recording()),
+        Some(ChromeAction::NewTab)
+    );
+    // Close Tab has Command-W already.
+    press("cmd-w", cx);
+    let note = h
+        .view
+        .read_with(cx, |view, _| {
+            view.chord_note(ChromeAction::NewTab).map(str::to_owned)
+        })
+        .expect("a warning");
+    assert!(note.contains("Close Tab"), "{note}");
+    let key = chord_key(ChromeAction::NewTab, Skin::MacOs).expect("a key");
+    assert_eq!(h.settings.get(&key), None, "nothing was stored");
+    // A key without a modifier is not a shortcut; recording goes on.
+    h.view.update_in(cx, |view, window, cx| {
+        view.start_recording(ChromeAction::NewTab, window, cx);
+    });
+    press("y", cx);
+    assert_eq!(
+        h.view.read_with(cx, |view, _| view.recording()),
+        Some(ChromeAction::NewTab)
+    );
+    press("cmd-shift-y", cx);
+    assert_eq!(h.settings.get(&key).as_deref(), Some("shift-cmd-y"));
+    assert_eq!(h.view.read_with(cx, |view, _| view.recording()), None);
+    // Backspace takes the shortcut away; Escape keeps what is there.
+    h.view.update_in(cx, |view, window, cx| {
+        view.start_recording(ChromeAction::NewTab, window, cx);
+    });
+    press("escape", cx);
+    assert_eq!(h.settings.get(&key).as_deref(), Some("shift-cmd-y"));
+    h.view.update_in(cx, |view, window, cx| {
+        view.start_recording(ChromeAction::NewTab, window, cx);
+    });
+    press("backspace", cx);
+    assert_eq!(h.settings.get(&key).as_deref(), Some(""));
+    let shortcuts = h
+        .model
+        .read_with(cx, |model, _| model.settings().shortcuts());
+    assert_eq!(shortcuts.chord(ChromeAction::NewTab, Skin::MacOs), None);
+}
+
+#[gpui::test]
+fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mut TestAppContext) {
+    let skin = Skin::MacOs;
+    let settings = FakeSettings::with(&[]);
+    let actions = ActionSet::local_shell(skin, false)
+        .with_windows()
+        .with_settings();
+    cx.update(|app| install_chrome(app, skin, &actions).expect("chrome installs"));
+    let tabs = Rc::new(FakeTabs::default());
+    let workspace = Workspace::new(
+        skin,
+        tokens(skin, Theme::dark()),
+        actions,
+        Services {
+            tabs,
+            clips: None,
+            snippets: None,
+            vault: None,
+            sessions: None,
+            host_keys: None,
+            layouts: None,
+            settings: Some(settings.clone()),
+        },
+        |_| WindowOptions::default(),
+    );
+    cx.update(|app| workspace.start(app));
+    cx.run_until_parked();
+    let shell = workspace.windows()[0];
+    cx.update(|app| workspace.show_settings(app));
+    cx.run_until_parked();
+    let handle = workspace.settings_window().expect("the settings window");
+    let window = &mut VisualTestContext::from_window(handle.into(), cx);
+    flush(window);
+    handle
+        .update(window, |view, window, cx| {
+            view.select(Section::Keyboard, window, cx);
+            view.start_recording(ChromeAction::NewTab, window, cx);
+        })
+        .expect("the settings window");
+    flush(window);
+    press("cmd-shift-y", window);
+    let global = window.update(|_, app| app.try_global::<UserShortcuts>().cloned());
+    let chord = global
+        .expect("the user's shortcuts are installed")
+        .chord(ChromeAction::NewTab, skin)
+        .expect("a chord");
+    assert_eq!(chord.gpui, "shift-cmd-y");
+    let shell_cx = &mut VisualTestContext::from_window(shell.into(), cx);
+    flush(shell_cx);
+    let state = shell
+        .update(shell_cx, |shell, window, cx| shell.menu_state(window, cx))
+        .expect("the shell");
+    assert_eq!(
+        state
+            .chord(ChromeAction::NewTab, skin)
+            .map(|chord| chord.gpui),
+        Some("shift-cmd-y"),
+        "the menus show the new chord"
+    );
+    let palette_chord = palette::commands(&state, skin)
+        .into_iter()
+        .find(|item| item.label.as_ref() == ChromeAction::NewTab.menu_label().as_ref())
+        .and_then(|item| item.chord);
+    assert_eq!(palette_chord, Some(chord.display));
+    // The chord runs the command in the shell window.
+    let before = shell
+        .update(shell_cx, |shell, _, cx| {
+            shell.tab_strip().read(cx).tabs().len()
+        })
+        .expect("the shell");
+    press("cmd-shift-y", shell_cx);
+    let after = shell
+        .update(shell_cx, |shell, _, cx| {
+            shell.tab_strip().read(cx).tabs().len()
+        })
+        .expect("the shell");
+    assert_eq!(after, before + 1);
+}
+
+// ----- trusted hosts and the vault ------------------------------------------
+
+#[gpui::test]
+fn a_trusted_key_unpins_and_clear_all_needs_the_typed_confirmation(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Windows11, &[], cx);
+    h.select(Section::TrustedHosts, cx);
+    assert_eq!(h.view.read_with(cx, |view, _| view.host_keys().len()), 2);
+    assert!(cx.debug_bounds("form-field: 10.0.0.1:22").is_some());
+    click("button: Clear All…", cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the confirmation");
+    assert!(!alert.read_with(cx, |modal, _| modal.confirm_enabled()));
+    alert.update(cx, |modal, cx| modal.set_confirmation_text("Clear All", cx));
+    assert!(
+        !alert.read_with(cx, |modal, _| modal.confirm_enabled()),
+        "the typed text is exact"
+    );
+    alert.update(cx, |modal, cx| {
+        modal.set_confirmation_text(CLEAR_CONFIRMATION, cx);
+    });
+    assert!(alert.read_with(cx, |modal, _| modal.confirm_enabled()));
+    alert.update_in(cx, nsn_ui::widgets::Modal::confirm);
+    flush(cx);
+    assert!(h.trust.keys.borrow().is_empty());
+    assert!(h.view.read_with(cx, |view, _| view.host_keys().is_empty()));
+    assert!(cx.debug_bounds("button: Clear All…").is_none());
+}
+
+#[gpui::test]
+fn a_single_key_unpins_through_the_shared_dialog(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::TrustedHosts, cx);
+    let unpin = cx
+        .debug_bounds("button: Unpin…")
+        .expect("an Unpin button per key");
+    cx.simulate_click(unpin.center(), Modifiers::none());
+    flush(cx);
+    assert!(h.view.read_with(cx, |view, _| view.has_dialog()));
+    press("tab", cx);
+    press("enter", cx);
+    assert_eq!(h.trust.keys.borrow().len(), 1);
+    assert_eq!(h.view.read_with(cx, |view, _| view.host_keys().len()), 1);
+}
+
+#[gpui::test]
+fn the_master_password_changes_only_with_the_current_one(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::MacOs, &[], cx);
+    h.select(Section::Security, cx);
+    click("button: Change…", cx);
+    let dialog = h
+        .view
+        .read_with(cx, |view, _| view.change_password_dialog())
+        .expect("the dialog");
+    let fill = |values: [&str; 3], cx: &mut VisualTestContext| {
+        let fields = dialog.read_with(cx, |dialog, _| dialog.fields());
+        for (field, value) in fields.iter().zip(values) {
+            field.update(cx, |field, cx| field.set_text(value, cx));
+        }
+    };
+    fill(
+        [
+            "correct horse battery",
+            "a new passphrase",
+            "a different one",
+        ],
+        cx,
+    );
+    dialog.update_in(cx, nsn_ui::dialogs::ChangePasswordDialog::submit);
+    flush(cx);
+    assert!(
+        dialog
+            .read_with(cx, |dialog, _| dialog.error())
+            .is_some_and(|error| error.contains("do not match"))
+    );
+    fill(["wrong", "a new passphrase", "a new passphrase"], cx);
+    dialog.update_in(cx, nsn_ui::dialogs::ChangePasswordDialog::submit);
+    flush(cx);
+    assert!(dialog.read_with(cx, |dialog, _| dialog.error()).is_some());
+    assert_eq!(*h.vault.master.borrow(), "correct horse battery");
+    fill(
+        [
+            "correct horse battery",
+            "a new passphrase",
+            "a new passphrase",
+        ],
+        cx,
+    );
+    dialog.update_in(cx, nsn_ui::dialogs::ChangePasswordDialog::submit);
+    flush(cx);
+    assert_eq!(*h.vault.master.borrow(), "a new passphrase");
+    assert!(!h.view.read_with(cx, |view, _| view.has_dialog()));
+    assert_eq!(
+        h.view.read_with(cx, |view, _| view.note()).as_deref(),
+        Some("Master password changed")
+    );
+    // Lock now locks the vault.
+    click("button: Lock Now", cx);
+    assert_eq!(h.vault.locks.get(), 1);
+}
+
+#[gpui::test]
+fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppContext) {
+    let skin = Skin::Gnome;
+    let vault = FakeVault::new();
+    let settings = FakeSettings::with(&[(keys::IDLE_LOCK_MINUTES, "1")]);
+    let actions = ActionSet::local_shell(skin, false).with_vault();
+    cx.update(|app| install_chrome(app, skin, &actions).expect("chrome installs"));
+    let workspace = Workspace::new(
+        skin,
+        tokens(skin, Theme::dark()),
+        actions,
+        Services {
+            tabs: Rc::new(FakeTabs::default()),
+            clips: None,
+            snippets: None,
+            vault: Some(vault.clone()),
+            sessions: None,
+            host_keys: None,
+            layouts: None,
+            settings: Some(settings),
+        },
+        |_| WindowOptions::default(),
+    );
+    cx.update(|app| workspace.start(app));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(45));
+    cx.run_until_parked();
+    assert_eq!(vault.locks.get(), 0, "not idle for a minute yet");
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(vault.locks.get(), 1);
+    cx.executor().advance_clock(Duration::from_secs(120));
+    cx.run_until_parked();
+    assert_eq!(vault.locks.get(), 1, "one lock per idle spell");
+    // Typing starts a new spell.
+    cx.update(nsn_ui::idle::note_input);
+    cx.executor().advance_clock(Duration::from_secs(75));
+    cx.run_until_parked();
+    assert_eq!(vault.locks.get(), 2);
+}
+
+// ----- per skin ----------------------------------------------------------------
+
+#[gpui::test]
+fn each_skin_lays_out_the_rows_as_its_platform_does(cx: &mut TestAppContext) {
+    assert_eq!(
+        SKINS.map(|skin| tokens(skin, Theme::dark()).layout.settings_rows),
+        [RowLayout::Aligned, RowLayout::Cards, RowLayout::Boxed]
+    );
+    assert_eq!(
+        tokens(Skin::MacOs, Theme::light()).layout.settings_rows,
+        RowLayout::Aligned
+    );
+    // macOS: a checkbox that carries its label across the control column.
+    let (_h, cx) = harness(Skin::MacOs, &[], cx);
+    let toggle = cx
+        .debug_bounds("toggle: Restore windows at start")
+        .expect("the checkbox");
+    assert!(toggle.size.width > gpui::px(120.), "{toggle:?}");
+    assert!(
+        cx.debug_bounds("button: General").is_some(),
+        "a toolbar tab"
+    );
+}
+
+#[gpui::test]
+fn windows_and_gnome_rows_put_the_title_beside_the_switch(cx: &mut TestAppContext) {
+    for skin in [Skin::Windows11, Skin::Gnome] {
+        let (_h, window) = harness(skin, &[], cx);
+        // A switch at the row's end, its title beside it.
+        let toggle = window
+            .debug_bounds("toggle: Restore windows at start")
+            .expect("the switch");
+        assert!(toggle.size.width < gpui::px(80.), "{skin:?}: {toggle:?}");
+        assert!(
+            window
+                .debug_bounds("form-label: Restore windows at start")
+                .is_some()
+        );
+        assert!(window.debug_bounds("text-field: Search settings").is_some());
+    }
+}
+
+// ----- the text area -----------------------------------------------------------
+
+#[gpui::test]
+fn the_text_area_edits_lines_selects_copies_and_pastes(cx: &mut TestAppContext) {
+    let skin = Skin::MacOs;
+    let actions = ActionSet::local_shell(skin, false);
+    cx.update(|app| install_chrome(app, skin, &actions).expect("chrome installs"));
+    let changes = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&changes);
+    let (area, cx) = cx.add_window_view(move |_window, cx| {
+        let area =
+            TextArea::new("area", "Text", "", tokens(skin, Theme::dark()), cx).with_monospace(true);
+        cx.subscribe_self(move |_area, event: &TextAreaEvent, _cx| {
+            if *event == TextAreaEvent::Changed {
+                counted.set(counted.get() + 1);
+            }
+        })
+        .detach();
+        area
+    });
+    let focus = area.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, app| window.focus(&focus, app));
+    flush(cx);
+    cx.simulate_input("conf t");
+    press("enter", cx);
+    cx.simulate_input("hostname lab");
+    flush(cx);
+    assert_eq!(
+        area.read_with(cx, |area, _| area.text().to_owned()),
+        "conf t\nhostname lab"
+    );
+    assert!(changes.get() > 0);
+    // Up goes to the same column of the line above; Home and End are the line's.
+    press("up", cx);
+    press("home", cx);
+    assert_eq!(area.read_with(cx, |area, _| area.cursor()), 0);
+    press("shift-end", cx);
+    assert_eq!(
+        area.read_with(cx, |area, _| area.selected_text().map(str::to_owned)),
+        Some("conf t".to_owned())
+    );
+    press("cmd-c", cx);
+    assert_eq!(
+        cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text())),
+        Some("conf t".to_owned())
+    );
+    press("down", cx);
+    press("end", cx);
+    press("enter", cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("end\r\n".to_owned()));
+    press("cmd-v", cx);
+    assert_eq!(
+        area.read_with(cx, |area, _| area.text().to_owned()),
+        "conf t\nhostname lab\nend\n",
+        "a pasted CR LF is one line break"
+    );
+    press("cmd-a", cx);
+    press("cmd-x", cx);
+    assert_eq!(area.read_with(cx, |area, _| area.text().to_owned()), "");
+    // IME: a composition shows in place and becomes the text when committed.
+    area.update_in(cx, |area, window, cx| {
+        gpui::EntityInputHandler::replace_and_mark_text_in_range(
+            area, None, "ka", None, window, cx,
+        );
+    });
+    assert_eq!(area.read_with(cx, |area, _| area.text().to_owned()), "ka");
+    area.update_in(cx, |area, window, cx| {
+        gpui::EntityInputHandler::replace_text_in_range(area, None, "\u{304b}", window, cx);
+    });
+    assert_eq!(
+        area.read_with(cx, |area, _| area.text().to_owned()),
+        "\u{304b}"
+    );
+}

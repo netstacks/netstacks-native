@@ -162,6 +162,19 @@ impl VaultSource for FakeVault {
         answered(result)
     }
 
+    fn change_password(&self, current: Secret<String>, _new: Secret<String>) -> VaultReply<()> {
+        self.attempts
+            .borrow_mut()
+            .push((current.expose_secret().clone(), false));
+        let result = self.results.borrow_mut().pop_front().unwrap_or(Ok(None));
+        answered(result.map(|_| ()))
+    }
+
+    fn set_remember(&self, remember: bool) -> VaultReply<()> {
+        self.info.borrow_mut().state.device_key_enabled = remember;
+        answered(Ok(()))
+    }
+
     fn lock(&self) -> VaultReply<()> {
         *self.locks.borrow_mut() += 1;
         self.info.borrow_mut().state.unlocked = false;

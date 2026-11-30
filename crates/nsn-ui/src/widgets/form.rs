@@ -14,8 +14,8 @@ use gpui::{
 };
 
 use super::tooltip::Tooltip;
-use super::{Icon, IconName, Picker, TextField, gpui_color, gpui_focus_ring};
-use crate::tokens::{Color, Theme};
+use super::{Icon, IconName, Picker, TextArea, TextField, gpui_color, gpui_focus_ring};
+use crate::tokens::{Color, RowLayout, Theme};
 use crate::views::resolve_font_family;
 
 type ToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -52,6 +52,8 @@ impl Tone {
 pub enum Control {
     /// A text field, plain or masked.
     Text(Entity<TextField>),
+    /// A multi-line text area.
+    Area(Entity<TextArea>),
     /// A one-of-many picker.
     Picker(Entity<Picker>),
     /// Any other widget entity, such as a list view.
@@ -63,11 +65,20 @@ pub enum Control {
     Short(SharedString),
     /// A read-only monospace value (fingerprints, addresses) that wraps.
     Mono(SharedString),
+    /// On or off: a checkbox with the row's label in a dialog's grid and on
+    /// macOS, a switch at the row's end in cards and boxed rows.
+    Toggle(Checkbox),
 }
 
 impl From<Entity<TextField>> for Control {
     fn from(field: Entity<TextField>) -> Self {
         Self::Text(field)
+    }
+}
+
+impl From<Entity<TextArea>> for Control {
+    fn from(area: Entity<TextArea>) -> Self {
+        Self::Area(area)
     }
 }
 
@@ -81,9 +92,10 @@ impl From<Entity<Picker>> for Control {
 /// optional help line and inline error under the control.
 pub struct Field {
     label: SharedString,
-    control: Control,
+    control: Option<Control>,
     help: Option<SharedString>,
     error: Option<SharedString>,
+    accessories: Vec<AnyElement>,
 }
 
 impl Field {
@@ -91,10 +103,30 @@ impl Field {
     pub fn new(label: impl Into<SharedString>, control: impl Into<Control>) -> Self {
         Self {
             label: label.into(),
-            control: control.into(),
+            control: Some(control.into()),
             help: None,
             error: None,
+            accessories: Vec::new(),
         }
+    }
+
+    /// A row with a title and no control, such as an item of a list whose
+    /// actions are its accessories.
+    pub fn row(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            control: None,
+            help: None,
+            error: None,
+            accessories: Vec::new(),
+        }
+    }
+
+    /// A widget after the control, such as a reset or remove button.
+    #[must_use]
+    pub fn accessory(mut self, accessory: impl IntoElement) -> Self {
+        self.accessories.push(accessory.into_any_element());
+        self
     }
 
     /// A muted line under the control.
@@ -262,6 +294,8 @@ pub struct Code {
     tone: Tone,
     image: bool,
     max_height: Option<f32>,
+    colors: Option<(Color, Color)>,
+    lines: Vec<Vec<(SharedString, Color)>>,
 }
 
 impl Code {
@@ -278,6 +312,8 @@ impl Code {
             tone: Tone::Normal,
             image: false,
             max_height: None,
+            colors: None,
+            lines: Vec::new(),
         }
     }
 
@@ -292,6 +328,22 @@ impl Code {
     #[must_use]
     pub const fn image(mut self) -> Self {
         self.image = true;
+        self
+    }
+
+    /// Draw the block in its own `background` and `foreground`, as a sample
+    /// of a terminal theme, instead of the panel's colours.
+    #[must_use]
+    pub const fn colors(mut self, background: Color, foreground: Color) -> Self {
+        self.colors = Some((background, foreground));
+        self
+    }
+
+    /// Show `lines` of coloured runs instead of the text, which stays the
+    /// accessible name.
+    #[must_use]
+    pub fn lines(mut self, lines: Vec<Vec<(SharedString, Color)>>) -> Self {
+        self.lines = lines;
         self
     }
 
@@ -320,6 +372,7 @@ enum Block {
 #[derive(Default)]
 pub struct Form {
     blocks: Vec<Block>,
+    rows: RowLayout,
 }
 
 impl Form {
@@ -327,6 +380,14 @@ impl Form {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Lay the rows out as `rows`; a dialog keeps the default grid, a
+    /// settings page uses its skin's `layout.settings_rows`.
+    #[must_use]
+    pub const fn rows(mut self, rows: RowLayout) -> Self {
+        self.rows = rows;
+        self
     }
 
     /// Whether the form has nothing to show.
@@ -445,7 +506,11 @@ impl Form {
             "monospace",
             window.text_system().as_ref(),
         );
-        let painter = Painter { theme, mono };
+        let painter = Painter {
+            theme,
+            mono,
+            rows: self.rows,
+        };
         painter.form(self).into_any_element()
     }
 }
@@ -453,6 +518,7 @@ impl Form {
 struct Painter {
     theme: Theme,
     mono: SharedString,
+    rows: RowLayout,
 }
 
 impl Painter {
@@ -461,13 +527,173 @@ impl Painter {
     }
 
     fn form(&self, form: Form) -> gpui::Div {
+        let spacing = self.theme.spacing;
+        // Settings pages keep their groups further apart than a dialog's blocks.
+        let gap = match self.rows {
+            RowLayout::Grid => spacing.space_2,
+            RowLayout::Aligned => spacing.space_3,
+            RowLayout::Cards | RowLayout::Boxed => spacing.space_4,
+        };
+        let mut first_section = true;
+        let mut children = Vec::new();
+        for block in form.blocks {
+            if let Block::Section(heading, inner) = block {
+                children.push(self.section(heading, inner, first_section));
+                first_section = false;
+            } else {
+                children.push(self.block(block));
+            }
+        }
         div()
             .flex()
             .flex_col()
             .w_full()
             .min_w_0()
-            .gap(Self::px(self.theme.spacing.space_2))
-            .children(form.blocks.into_iter().map(|block| self.block(block)))
+            .gap(Self::px(gap))
+            .children(children)
+    }
+
+    fn heading(&self, heading: SharedString) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        let element = div()
+            .id(SharedString::from(format!("section-{heading}")))
+            .role(Role::Heading)
+            .aria_level(3)
+            .aria_label(heading.clone());
+        match self.rows {
+            RowLayout::Grid | RowLayout::Aligned => element
+                .text_size(Self::px(theme.typography.caption))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(gpui_color(theme.colors.fg.muted)),
+            // A settings group's title, in body type over its cards or box.
+            RowLayout::Cards | RowLayout::Boxed => element
+                .pt(Self::px(theme.spacing.space_1))
+                .font_weight(if self.rows == RowLayout::Boxed {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::SEMIBOLD
+                })
+                .text_color(gpui_color(theme.colors.fg.text)),
+        }
+        .child(heading)
+    }
+
+    /// A group of blocks under its heading, laid out as the rows want.
+    fn section(&self, heading: Option<SharedString>, form: Form, first: bool) -> AnyElement {
+        let theme = self.theme;
+        let colors = theme.colors;
+        match self.rows {
+            RowLayout::Grid => div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .gap(Self::px(theme.spacing.space_2))
+                .children(heading.map(|heading| self.heading(heading)))
+                .child(self.form(form))
+                .into_any_element(),
+            // No heading text: a divider sets the group apart, and the group's
+            // name labels its first checkbox, as macOS settings do.
+            RowLayout::Aligned => {
+                let mut rows = Vec::new();
+                for (index, block) in form.blocks.into_iter().enumerate() {
+                    let group = heading.as_ref().filter(|_| index == 0);
+                    rows.push(match block {
+                        Block::Field(field) => self.aligned_field(field, group),
+                        other => self.block(other),
+                    });
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(Self::px(theme.spacing.space_2))
+                    .when(!first, |group| {
+                        group
+                            .pt(Self::px(theme.spacing.space_3))
+                            .border_t_1()
+                            .border_color(gpui_color(colors.border.normal))
+                    })
+                    .children(rows)
+                    .into_any_element()
+            }
+            RowLayout::Cards => div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .gap(Self::px(theme.spacing.space_1))
+                .children(heading.map(|heading| self.heading(heading)))
+                .children(form.blocks.into_iter().map(|block| match block {
+                    Block::Field(field) => self.card(self.side_field(field)),
+                    other => self.block(other),
+                }))
+                .into_any_element(),
+            RowLayout::Boxed => {
+                let rows = form
+                    .blocks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, block)| {
+                        let row = match block {
+                            Block::Field(field) => self.side_field(field),
+                            other => self.block(other),
+                        };
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .px(Self::px(theme.spacing.space_3))
+                            .py(Self::px(theme.spacing.space_2))
+                            .when(index > 0, |row| {
+                                row.border_t_1()
+                                    .border_color(gpui_color(colors.border.normal))
+                            })
+                            .child(row)
+                    })
+                    .collect::<Vec<_>>();
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(Self::px(theme.spacing.space_2))
+                    .children(heading.map(|heading| self.heading(heading)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .rounded(Self::px(theme.radius.panel))
+                            .border_1()
+                            .border_color(gpui_color(colors.border.normal))
+                            .bg(gpui_color(colors.bg.panel))
+                            .children(rows),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// A Windows settings card around one row.
+    fn card(&self, row: AnyElement) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .w_full()
+            .min_w_0()
+            .min_h(Self::px(theme.size.control + theme.spacing.space_5))
+            .flex()
+            .items_center()
+            .px(Self::px(theme.spacing.space_4))
+            .py(Self::px(theme.spacing.space_3))
+            .rounded(Self::px(theme.radius.panel))
+            .border_1()
+            .border_color(gpui_color(theme.colors.border.normal))
+            .bg(gpui_color(theme.colors.bg.panel))
+            .child(row)
+            .into_any_element()
     }
 
     fn block(&self, block: Block) -> AnyElement {
@@ -500,28 +726,15 @@ impl Painter {
                 .text_color(gpui_color(theme.colors.danger))
                 .child(text)
                 .into_any_element(),
-            Block::Field(field) => self.field(field),
-            Block::Checkbox(checkbox) => self.checkbox(checkbox),
+            Block::Field(field) => match self.rows {
+                RowLayout::Grid => self.field(field),
+                RowLayout::Aligned => self.aligned_field(field, None),
+                RowLayout::Cards => self.card(self.side_field(field)),
+                RowLayout::Boxed => self.side_field(field),
+            },
+            Block::Checkbox(checkbox) => self.toggle(checkbox, false),
             Block::Code(caption, code) => self.captioned(caption, self.code(code)),
-            Block::Section(heading, form) => div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(Self::px(theme.spacing.space_2))
-                .children(heading.map(|heading| {
-                    div()
-                        .id(SharedString::from(format!("section-{heading}")))
-                        .role(Role::Heading)
-                        .aria_level(3)
-                        .aria_label(heading.clone())
-                        .text_size(Self::px(theme.typography.caption))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(gpui_color(theme.colors.fg.muted))
-                        .child(heading)
-                }))
-                .child(self.form(form))
-                .into_any_element(),
+            Block::Section(heading, form) => self.section(heading, form, true),
             Block::Columns(columns) => div()
                 .flex()
                 .flex_row()
@@ -713,10 +926,102 @@ impl Painter {
     }
 
     fn field(&self, field: Field) -> AnyElement {
+        self.grid_field(field, false, None)
+    }
+
+    /// A macOS settings row: the label right-aligned against the control.
+    /// A checkbox carries its own label; the label column then names the
+    /// group on its first row.
+    fn aligned_field(&self, field: Field, group: Option<&SharedString>) -> AnyElement {
+        self.grid_field(field, true, group)
+    }
+
+    /// The help line and the inline error under a row's control or title.
+    fn notes(
+        &self,
+        label: &SharedString,
+        help: Option<SharedString>,
+        error: Option<SharedString>,
+    ) -> Vec<AnyElement> {
         let theme = self.theme;
-        let label = field.label.clone();
+        let mut notes = Vec::new();
+        if let Some(help) = help {
+            let selector = label.clone();
+            notes.push(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .debug_selector(move || format!("form-help: {selector}"))
+                    .text_size(Self::px(theme.typography.caption))
+                    .text_color(gpui_color(theme.colors.fg.muted))
+                    .child(help)
+                    .into_any_element(),
+            );
+        }
+        if let Some(error) = error {
+            notes.push(
+                div()
+                    .id(SharedString::from(format!("field-error-{label}")))
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .text_size(Self::px(theme.typography.caption))
+                    .text_color(gpui_color(theme.colors.danger))
+                    .child(error)
+                    .into_any_element(),
+            );
+        }
+        notes
+    }
+
+    /// The control and its accessories on one line.
+    fn control_line(
+        &self,
+        label: &SharedString,
+        control: Option<Control>,
+        accessories: Vec<AnyElement>,
+        switch: bool,
+    ) -> Option<AnyElement> {
+        let control = control.map(|control| self.control(label, control, switch));
+        if accessories.is_empty() {
+            return control;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .min_w_0()
+                .gap(Self::px(self.theme.spacing.space_2))
+                .children(control.map(|control| div().flex_1().min_w_0().child(control)))
+                .children(accessories)
+                .into_any_element(),
+        )
+    }
+
+    fn grid_field(&self, field: Field, aligned: bool, group: Option<&SharedString>) -> AnyElement {
+        let theme = self.theme;
+        let Field {
+            label,
+            control,
+            help,
+            error,
+            accessories,
+        } = field;
         let selector = label.clone();
-        let control = self.control(&label, field.control);
+        let toggle = matches!(control, Some(Control::Toggle(_)));
+        // A checkbox shows its own label, so the label column does not repeat it.
+        let column_text = if toggle {
+            group.map(|group| SharedString::from(format!("{group}:")))
+        } else if aligned {
+            // "Settings…:" reads badly: an ellipsis gives way to the colon.
+            Some(SharedString::from(format!(
+                "{}:",
+                label.trim_end_matches('\u{2026}')
+            )))
+        } else {
+            Some(label.clone())
+        };
+        let line = self.control_line(&label, control, accessories, false);
         let under = div()
             .debug_selector({
                 let label = label.clone();
@@ -726,27 +1031,19 @@ impl Painter {
             .flex_col()
             .flex_1()
             .min_w(Self::px(theme.size.label_column + theme.spacing.space_6))
+            .when(aligned, |under| {
+                under.max_w(Self::px(
+                    theme.size.label_column * 2 + theme.spacing.space_6,
+                ))
+            })
             .gap(Self::px(theme.spacing.space_1))
-            .child(control)
-            .children(field.help.map(|help| {
-                let selector = label.clone();
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .debug_selector(move || format!("form-help: {selector}"))
-                    .text_size(Self::px(theme.typography.caption))
-                    .text_color(gpui_color(theme.colors.fg.muted))
-                    .child(help)
-            }))
-            .children(field.error.map(|error| {
-                div()
-                    .id(SharedString::from(format!("field-error-{label}")))
-                    .role(Role::Alert)
-                    .aria_label(error.clone())
-                    .text_size(Self::px(theme.typography.caption))
-                    .text_color(gpui_color(theme.colors.danger))
-                    .child(error)
-            }));
+            .children(line)
+            .children(self.notes(&label, help, error));
+        let column_width = if aligned {
+            theme.size.label_column + theme.spacing.space_5
+        } else {
+            theme.size.label_column
+        };
         // The label column and the field share a row; when the row is too
         // narrow for both, the field wraps under its label.
         div()
@@ -763,25 +1060,91 @@ impl Painter {
                 // running under the field.
                 div()
                     .flex_none()
-                    .w(Self::px(theme.size.label_column))
+                    .w(Self::px(column_width))
                     .min_h(Self::px(theme.size.control))
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .text_color(gpui_color(theme.colors.fg.muted))
+                    .when(aligned, |column| {
+                        column
+                            .text_right()
+                            .text_color(gpui_color(theme.colors.fg.text))
+                    })
+                    .when(!aligned, |column| {
+                        column.text_color(gpui_color(theme.colors.fg.muted))
+                    })
                     .child(
                         div()
                             .w_full()
                             .min_w_0()
                             .debug_selector(move || format!("form-label: {selector}"))
-                            .child(label),
+                            .children(column_text),
                     ),
             )
             .child(under)
             .into_any_element()
     }
 
-    fn control(&self, label: &SharedString, control: Control) -> AnyElement {
+    /// A Windows or GNOME settings row: the title and its description on the
+    /// left, the control and its accessories on the right.
+    fn side_field(&self, field: Field) -> AnyElement {
+        let theme = self.theme;
+        let Field {
+            label,
+            control,
+            help,
+            error,
+            accessories,
+        } = field;
+        let selector = label.clone();
+        // Text fields and pickers get a fixed width at the row's end; a
+        // switch and buttons keep their own.
+        let sized = matches!(control, Some(Control::Text(_) | Control::Picker(_)));
+        // A text area takes the row's whole width, under the title.
+        let wide = matches!(control, Some(Control::Area(_)));
+        let line = self.control_line(&label, control, accessories, true);
+        div()
+            .debug_selector({
+                let label = label.clone();
+                move || format!("form-field: {label}")
+            })
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .gap_x(Self::px(theme.spacing.space_3))
+            .gap_y(Self::px(theme.spacing.space_1))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(Self::px(theme.size.label_column))
+                    .gap(Self::px(theme.spacing.space_1 / 2))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_color(gpui_color(theme.colors.fg.text))
+                            .debug_selector(move || format!("form-label: {selector}"))
+                            .child(label.clone()),
+                    )
+                    .children(self.notes(&label, help, error)),
+            )
+            .children(line.map(|line| {
+                div()
+                    .flex_none()
+                    .max_w_full()
+                    .when(sized, |line| line.w(Self::px(theme.size.label_column * 2)))
+                    .when(wide, gpui::Styled::w_full)
+                    .child(line)
+            }))
+            .into_any_element()
+    }
+
+    fn control(&self, label: &SharedString, control: Control, switch: bool) -> AnyElement {
         let theme = self.theme;
         let value_row = |text: SharedString| {
             div()
@@ -797,6 +1160,7 @@ impl Painter {
         };
         match control {
             Control::Text(field) => field.into_any_element(),
+            Control::Area(area) => area.into_any_element(),
             Control::Picker(picker) => picker.into_any_element(),
             Control::View(view) => view.into_any_element(),
             Control::Value(text) => value_row(text.clone()).child(text).into_any_element(),
@@ -811,17 +1175,25 @@ impl Painter {
                 .font_family(self.mono.clone())
                 .child(text)
                 .into_any_element(),
+            Control::Toggle(checkbox) => self.toggle(checkbox, switch),
         }
     }
 
-    fn checkbox(&self, checkbox: Checkbox) -> AnyElement {
+    /// A checkbox with its label, or a switch named by its row (cards and
+    /// boxed rows show the row's title beside it).
+    fn toggle(&self, checkbox: Checkbox, switch: bool) -> AnyElement {
+        if switch {
+            return self.switch(checkbox);
+        }
         let theme = self.theme;
         let colors = theme.colors;
         let toggle = checkbox.toggle;
         let box_side = Self::px(theme.spacing.space_4);
+        let selector = checkbox.label.clone();
         div()
             .id(checkbox.id)
             .role(Role::CheckBox)
+            .debug_selector(move || format!("toggle: {selector}"))
             .aria_label(checkbox.label.clone())
             .aria_toggled(gpui::accesskit::Toggled::from(checkbox.on))
             .track_focus(&checkbox.focus)
@@ -866,6 +1238,62 @@ impl Painter {
             .into_any_element()
     }
 
+    /// A switch: a track that fills with the brand colour when on, and a knob
+    /// that moves to the end. Its label is the accessible name only.
+    fn switch(&self, checkbox: Checkbox) -> AnyElement {
+        let theme = self.theme;
+        let colors = theme.colors;
+        let toggle = checkbox.toggle;
+        let height = theme.spacing.space_4 + 4;
+        let width = height * 2 - height / 4;
+        let knob = height - 6;
+        let selector = checkbox.label.clone();
+        div()
+            .id(checkbox.id)
+            .role(Role::Switch)
+            .debug_selector(move || format!("toggle: {selector}"))
+            .aria_label(checkbox.label)
+            .aria_toggled(gpui::accesskit::Toggled::from(checkbox.on))
+            .track_focus(&checkbox.focus)
+            .flex()
+            .flex_none()
+            .items_center()
+            .when(checkbox.on, gpui::Styled::justify_end)
+            .w(Self::px(width))
+            .h(Self::px(height))
+            .px(px(2.))
+            .rounded(Self::px(height))
+            .border_1()
+            .border_color(gpui_color(if checkbox.on {
+                colors.brand
+            } else {
+                colors.border.control
+            }))
+            .bg(gpui_color(if checkbox.on {
+                colors.brand
+            } else {
+                colors.bg.active
+            }))
+            .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .cursor_pointer()
+            .on_click(move |_event, window, cx| {
+                toggle(window, cx);
+                window.refresh();
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(Self::px(knob))
+                    .rounded(Self::px(knob))
+                    .bg(gpui_color(if checkbox.on {
+                        colors.fg.on_selected
+                    } else {
+                        colors.fg.muted
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn code(&self, code: Code) -> AnyElement {
         let theme = self.theme;
         let border = match code.tone {
@@ -894,10 +1322,22 @@ impl Painter {
             .rounded(Self::px(theme.radius.control))
             .border_1()
             .border_color(gpui_color(border))
-            .bg(gpui_color(theme.colors.bg.panel_tint))
+            .bg(gpui_color(
+                code.colors
+                    .map_or(theme.colors.bg.panel_tint, |(background, _)| background),
+            ))
+            .when_some(code.colors, |block, (_, foreground)| {
+                block.text_color(gpui_color(foreground))
+            })
             .font_family(self.mono.clone())
             .when(code.image, |block| block.line_height(relative(1.2)))
-            .child(code.text)
+            .when(code.lines.is_empty(), |block| block.child(code.text))
+            .children(code.lines.into_iter().map(|line| {
+                div().flex().flex_row().flex_wrap().children(
+                    line.into_iter()
+                        .map(|(run, color)| div().text_color(gpui_color(color)).child(run)),
+                )
+            }))
             .into_any_element()
     }
 }

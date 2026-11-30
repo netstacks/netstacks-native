@@ -15,13 +15,19 @@ use tokio::sync::oneshot;
 
 use crate::sessions_source::{SourceFailure, SourceReply};
 
-/// The trusted-key operations the Host key popover uses.
+/// The trusted-key operations the Host key popover and Settings use.
 pub trait HostKeySource {
     /// The keys trusted for `endpoint`, in the order the store lists them.
     fn trusted(&self, endpoint: &HostKeyEndpoint) -> SourceReply<Vec<HostKeyRecord>>;
 
     /// Stop trusting `key`. A later connection asks about its key again.
     fn unpin(&self, key: &HostKeyRecord) -> SourceReply<()>;
+
+    /// Every trusted key, in the order the store lists them.
+    fn all(&self) -> SourceReply<Vec<HostKeyRecord>>;
+
+    /// Stop trusting every key. Every later connection asks again.
+    fn clear(&self) -> SourceReply<()>;
 }
 
 /// The trust store of one backend, run on the application runtime.
@@ -81,5 +87,15 @@ impl HostKeySource for BackendHostKeySource {
     fn unpin(&self, key: &HostKeyRecord) -> SourceReply<()> {
         let (backend, key) = (Arc::clone(&self.backend), key.clone());
         self.reply(async move { backend.host_keys().unpin(&key).await.map(|_| ()) })
+    }
+
+    fn all(&self) -> SourceReply<Vec<HostKeyRecord>> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move { backend.host_keys().list().await })
+    }
+
+    fn clear(&self) -> SourceReply<()> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move { backend.host_keys().clear().await })
     }
 }

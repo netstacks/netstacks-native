@@ -1,0 +1,651 @@
+//! The settings registry: one declaration per setting (`docs/10` M1.5-T7).
+//!
+//! Every setting the application keeps is declared here once, with its key,
+//! its kind, its default, its section and group, its label and help, its
+//! search keywords and whether a saved session can override it. Storage
+//! ([`Settings`]), live application (the typed views such as
+//! [`TerminalSettings`](crate::terminal_settings::TerminalSettings)), the
+//! settings window and its search all read these declarations, so a setting
+//! cannot exist in one place and be missing from another.
+//!
+//! The keyboard shortcuts are declarations too: one per rebindable action and
+//! skin, generated from the action table (`keyboard.<skin>.<action>`).
+//!
+//! Later milestones add sections and declarations here (jump hosts, tunnels,
+//! highlighting, enrichment, recordings, logs and mapped keys in M2; AI in
+//! M3; controllers in M5), with the kinds they need (a colour, a path).
+
+mod model;
+mod theme;
+mod values;
+mod window;
+
+use gpui::SharedString;
+
+pub use model::{SettingsChanged, SettingsModel};
+pub use theme::{CustomTheme, ThemeError};
+pub use values::{AppTheme, Settings, Value};
+pub use window::{CLEAR_CONFIRMATION, SettingsServices, SettingsWindow, SettingsWindowEvent};
+
+use crate::skin::{ActionSet, ChromeAction, menu_plan, shortcut};
+use crate::tokens::Skin;
+use crate::widgets::IconName;
+
+/// A page of the settings window.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Section {
+    /// Start-up and the status line.
+    General,
+    /// The terminal: font, cursor, scrollback, mouse and bell.
+    Terminal,
+    /// The application theme and the terminal colours.
+    Appearance,
+    /// The keyboard shortcuts.
+    Keyboard,
+    /// The clipboard history.
+    Clipboard,
+    /// The credential profiles.
+    Profiles,
+    /// The trusted host keys.
+    TrustedHosts,
+    /// The snippets.
+    Snippets,
+    /// The vault.
+    Security,
+}
+
+impl Section {
+    /// Every section, in the order the window lists them.
+    pub const ALL: [Self; 9] = [
+        Self::General,
+        Self::Terminal,
+        Self::Appearance,
+        Self::Keyboard,
+        Self::Clipboard,
+        Self::Profiles,
+        Self::TrustedHosts,
+        Self::Snippets,
+        Self::Security,
+    ];
+
+    /// The section's name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Terminal => "Terminal",
+            Self::Appearance => "Appearance",
+            Self::Keyboard => "Keyboard",
+            Self::Clipboard => "Clipboard",
+            Self::Profiles => "Credential Profiles",
+            Self::TrustedHosts => "Trusted Hosts",
+            Self::Snippets => "Snippets",
+            Self::Security => "Security",
+        }
+    }
+
+    /// A stable name for element ids and the settings window's navigation.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Terminal => "terminal",
+            Self::Appearance => "appearance",
+            Self::Keyboard => "keyboard",
+            Self::Clipboard => "clipboard",
+            Self::Profiles => "profiles",
+            Self::TrustedHosts => "trusted-hosts",
+            Self::Snippets => "snippets",
+            Self::Security => "security",
+        }
+    }
+
+    /// The section's icon in the toolbar or the navigation list.
+    #[must_use]
+    pub const fn icon(self) -> IconName {
+        match self {
+            Self::General => IconName::Settings,
+            Self::Terminal => IconName::Terminal,
+            Self::Appearance => IconName::Appearance,
+            Self::Keyboard => IconName::Keyboard,
+            Self::Clipboard => IconName::Paste,
+            Self::Profiles => IconName::Key,
+            Self::TrustedHosts => IconName::Shield,
+            Self::Snippets => IconName::Snippets,
+            Self::Security => IconName::Lock,
+        }
+    }
+
+    /// Words that find the section in a search, besides its name.
+    #[must_use]
+    pub const fn keywords(self) -> &'static [&'static str] {
+        match self {
+            Self::General => &["startup", "restore"],
+            Self::Terminal => &["font", "cursor", "scrollback", "mouse", "bell"],
+            Self::Appearance => &["theme", "colour", "color", "dark", "light"],
+            Self::Keyboard => &["shortcut", "chord", "keybinding", "keys"],
+            Self::Clipboard => &["copy", "paste", "history", "clips"],
+            Self::Profiles => &["credential", "password", "key", "login", "user"],
+            Self::TrustedHosts => &["host key", "fingerprint", "known hosts", "ssh", "unpin"],
+            Self::Snippets => &["command", "text", "insert"],
+            Self::Security => &["vault", "master password", "lock", "remember", "idle"],
+        }
+    }
+
+    /// The section a [`Section::id`] names.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.id() == id)
+    }
+}
+
+/// One of a choice setting's values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Choice {
+    /// What is stored.
+    pub value: &'static str,
+    /// What the picker shows.
+    pub label: &'static str,
+}
+
+const fn choice(value: &'static str, label: &'static str) -> Choice {
+    Choice { value, label }
+}
+
+/// What a setting holds, which decides its control and how a stored value is read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    /// On or off: a checkbox on macOS, a switch on Windows and GNOME.
+    Bool,
+    /// A whole number in `min..=max`: a text field.
+    Int {
+        /// The smallest value.
+        min: i64,
+        /// The largest value.
+        max: i64,
+    },
+    /// One of a fixed list: a picker.
+    Choice(&'static [Choice]),
+    /// A monospace font family, or the skin's own (empty): a picker of the
+    /// installed families.
+    FontFamily,
+    /// A terminal colour theme: empty (match the application), a built-in
+    /// theme's id or `custom`.
+    TerminalTheme,
+    /// A custom terminal theme as JSON (see [`CustomTheme`]), or empty.
+    ThemeJson,
+    /// The chord of an action, in GPUI's syntax, or empty for none.
+    Chord(ChromeAction),
+}
+
+/// Where a setting's value applies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scope {
+    /// Everywhere.
+    Global,
+    /// Everywhere, except in a tab opened from a saved session that sets its own.
+    SessionOverrides,
+}
+
+/// One setting's declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting {
+    /// The `settings` table key.
+    pub key: SharedString,
+    /// What it holds.
+    pub kind: Kind,
+    /// Its value when nothing (or nothing readable) is stored.
+    pub default: Value,
+    /// The page it is on.
+    pub section: Section,
+    /// The group on that page.
+    pub group: &'static str,
+    /// Its title.
+    pub label: SharedString,
+    /// A sentence under the title.
+    pub help: SharedString,
+    /// Words that find it in a search, besides its label and help.
+    pub keywords: &'static [&'static str],
+    /// Whether a saved session can override it.
+    pub scope: Scope,
+}
+
+impl Setting {
+    /// Whether every word of `query` is in the label, the help, the
+    /// keywords, the group or the section's name, ignoring case.
+    #[must_use]
+    pub fn matches(&self, query: &str) -> bool {
+        let haystack = format!(
+            "{} {} {} {} {}",
+            self.label,
+            self.help,
+            self.keywords.join(" "),
+            self.group,
+            self.section.label()
+        )
+        .to_lowercase();
+        let words = query.split_whitespace().collect::<Vec<_>>();
+        !words.is_empty()
+            && words
+                .iter()
+                .all(|word| haystack.contains(&word.to_lowercase()))
+    }
+}
+
+/// The keys of the settings that code reads by name.
+pub mod keys {
+    /// Open the windows of the last run at start.
+    pub const RESTORE_WINDOWS: &str = "general.restore_windows";
+    /// Show the command palette button in the status line.
+    pub const PALETTE_BUTTON: &str = "general.palette_button";
+    /// The terminal font family; empty is the skin's.
+    pub const FONT_FAMILY: &str = "terminal.font_family";
+    /// The terminal font size in logical pixels.
+    pub const FONT_SIZE: &str = "terminal.font_size";
+    /// The terminal font weight: `normal` or `bold`.
+    pub const FONT_WEIGHT: &str = "terminal.font_weight";
+    /// The cursor's shape: `block`, `bar` or `underline`.
+    pub const CURSOR_STYLE: &str = "terminal.cursor_style";
+    /// Whether the cursor blinks.
+    pub const CURSOR_BLINK: &str = "terminal.cursor_blink";
+    /// Scrollback lines of a tab that is not a saved session.
+    pub const SCROLLBACK: &str = "terminal.scrollback";
+    /// Copy the selection when the mouse button is released.
+    pub const COPY_ON_SELECT: &str = "terminal.copy_on_select";
+    /// Middle-click pastes.
+    pub const MIDDLE_CLICK_PASTE: &str = "terminal.middle_click_paste";
+    /// What a right-click does: `menu` or `paste`.
+    pub const RIGHT_CLICK: &str = "terminal.right_click";
+    /// What the bell does: `visual` or `none`.
+    pub const BELL: &str = "terminal.bell";
+    /// The application theme: `system`, `light` or `dark`.
+    pub const APP_THEME: &str = "appearance.theme";
+    /// The terminal colour theme of tabs that name none.
+    pub const TERMINAL_THEME: &str = "terminal.theme";
+    /// The custom terminal theme, as JSON.
+    pub const CUSTOM_THEME: &str = "terminal.custom_theme";
+    /// Unpinned clips kept at most (read by the backend's clipboard history).
+    pub const CLIPS_MAX_COUNT: &str = "clips.max_count";
+    /// Days an unpinned clip is kept (read by the backend's clipboard history).
+    pub const CLIPS_MAX_AGE_DAYS: &str = "clips.max_age_days";
+    /// Minutes without input before the vault locks; `0` never.
+    pub const IDLE_LOCK_MINUTES: &str = "vault.idle_lock_minutes";
+    /// Every keyboard shortcut's key starts with this.
+    pub const KEYBOARD_PREFIX: &str = "keyboard.";
+}
+
+/// The choices of the cursor shape.
+pub const CURSOR_STYLES: &[Choice] = &[
+    choice("block", "Block"),
+    choice("bar", "Bar"),
+    choice("underline", "Underline"),
+];
+/// The choices of the font weight.
+pub const FONT_WEIGHTS: &[Choice] = &[choice("normal", "Normal"), choice("bold", "Bold")];
+/// The choices of the right-click behaviour.
+pub const RIGHT_CLICKS: &[Choice] = &[choice("menu", "Show the menu"), choice("paste", "Paste")];
+/// The choices of the bell.
+pub const BELLS: &[Choice] = &[
+    choice("visual", "Flash the terminal"),
+    choice("none", "Nothing"),
+];
+/// The choices of the application theme.
+pub const APP_THEMES: &[Choice] = &[
+    choice("system", "Match the system"),
+    choice("light", "Light"),
+    choice("dark", "Dark"),
+];
+/// The choices of the idle lock, in minutes.
+pub const IDLE_LOCKS: &[Choice] = &[
+    choice("1", "After 1 minute"),
+    choice("5", "After 5 minutes"),
+    choice("15", "After 15 minutes"),
+    choice("30", "After 30 minutes"),
+    choice("60", "After 1 hour"),
+    choice("0", "Never"),
+];
+
+/// The smallest and largest terminal font size, as zoom allows.
+pub const FONT_SIZE_RANGE: (i64, i64) = (8, 32);
+/// The default terminal font size, the old app's.
+pub const DEFAULT_FONT_SIZE: i64 = 14;
+/// The most scrollback lines a terminal keeps, as `alacritty_terminal` allows.
+pub const MAX_SCROLLBACK: i64 = 100_000;
+/// The default scrollback, the same as a new saved session's.
+pub const DEFAULT_SCROLLBACK: i64 = 10_000;
+
+fn text(value: &'static str) -> Value {
+    Value::Text(value.to_owned())
+}
+
+/// A declaration with no keywords and global scope; the table below adds them.
+fn declare(
+    key: &'static str,
+    kind: Kind,
+    default: Value,
+    (section, group): (Section, &'static str),
+    label: &'static str,
+    help: &'static str,
+) -> Setting {
+    Setting {
+        key: SharedString::new_static(key),
+        kind,
+        default,
+        section,
+        group,
+        label: SharedString::new_static(label),
+        help: SharedString::new_static(help),
+        keywords: &[],
+        scope: Scope::Global,
+    }
+}
+
+impl Setting {
+    const fn keywords(mut self, keywords: &'static [&'static str]) -> Self {
+        self.keywords = keywords;
+        self
+    }
+
+    const fn session_overrides(mut self) -> Self {
+        self.scope = Scope::SessionOverrides;
+        self
+    }
+}
+
+/// The settings that are not keyboard shortcuts, in the window's order.
+// One table of every setting reads best as one function.
+#[allow(clippy::too_many_lines)]
+fn fixed_declarations() -> Vec<Setting> {
+    use Section::{Appearance, Clipboard, General, Security, Terminal};
+    vec![
+        declare(
+            keys::RESTORE_WINDOWS,
+            Kind::Bool,
+            Value::Bool(true),
+            (General, "Startup"),
+            "Restore windows at start",
+            "Open the windows and tabs of the last run, every tab disconnected.",
+        )
+        .keywords(&["reopen", "session", "launch"]),
+        declare(
+            keys::PALETTE_BUTTON,
+            Kind::Bool,
+            Value::Bool(true),
+            (General, "Status line"),
+            "Command palette button",
+            "Show the button that opens the command palette in the status line.",
+        )
+        .keywords(&["status bar", "command"]),
+        declare(
+            keys::FONT_FAMILY,
+            Kind::FontFamily,
+            text(""),
+            (Terminal, "Font"),
+            "Font",
+            "The monospace font of every terminal.",
+        )
+        .keywords(&["typeface", "family", "monospace"]),
+        declare(
+            keys::FONT_SIZE,
+            Kind::Int {
+                min: FONT_SIZE_RANGE.0,
+                max: FONT_SIZE_RANGE.1,
+            },
+            Value::Int(DEFAULT_FONT_SIZE),
+            (Terminal, "Font"),
+            "Font size",
+            "In points, from 8 to 32. Zoom changes one tab's size on top of it.",
+        )
+        .keywords(&["text size", "zoom"]),
+        declare(
+            keys::FONT_WEIGHT,
+            Kind::Choice(FONT_WEIGHTS),
+            text("normal"),
+            (Terminal, "Font"),
+            "Font weight",
+            "Bold makes all terminal text heavier.",
+        )
+        .keywords(&["bold"]),
+        declare(
+            keys::CURSOR_STYLE,
+            Kind::Choice(CURSOR_STYLES),
+            text("block"),
+            (Terminal, "Cursor"),
+            "Cursor shape",
+            "Until a program chooses its own.",
+        )
+        .keywords(&["caret", "block", "bar", "underline"]),
+        declare(
+            keys::CURSOR_BLINK,
+            Kind::Bool,
+            Value::Bool(false),
+            (Terminal, "Cursor"),
+            "Blink the cursor",
+            "While the terminal has the keyboard, until a program says otherwise.",
+        )
+        .keywords(&["caret", "flash"]),
+        declare(
+            keys::SCROLLBACK,
+            Kind::Int {
+                min: 0,
+                max: MAX_SCROLLBACK,
+            },
+            Value::Int(DEFAULT_SCROLLBACK),
+            (Terminal, "Scrollback"),
+            "Scrollback lines",
+            "Lines kept above the screen, up to 100000. A saved session keeps its own.",
+        )
+        .keywords(&["history", "buffer", "lines"])
+        .session_overrides(),
+        declare(
+            keys::COPY_ON_SELECT,
+            Kind::Bool,
+            Value::Bool(false),
+            (Terminal, "Mouse"),
+            "Copy on select",
+            "Copy the selection as soon as the mouse button is released.",
+        )
+        .keywords(&["clipboard", "selection"]),
+        declare(
+            keys::MIDDLE_CLICK_PASTE,
+            Kind::Bool,
+            Value::Bool(true),
+            (Terminal, "Mouse"),
+            "Middle-click pastes",
+            "Text with a line break opens paste review first.",
+        )
+        .keywords(&["clipboard", "mouse button"]),
+        declare(
+            keys::RIGHT_CLICK,
+            Kind::Choice(RIGHT_CLICKS),
+            text("menu"),
+            (Terminal, "Mouse"),
+            "Right-click",
+            "Paste works like PuTTY; Shift+right-click still shows the menu.",
+        )
+        .keywords(&["context menu", "putty", "secondary click"]),
+        declare(
+            keys::BELL,
+            Kind::Choice(BELLS),
+            text("visual"),
+            (Terminal, "Bell"),
+            "Bell",
+            "What happens when a program rings the bell.",
+        )
+        .keywords(&["beep", "alert", "flash"]),
+        declare(
+            keys::APP_THEME,
+            Kind::Choice(APP_THEMES),
+            text("system"),
+            (Appearance, "Application"),
+            "Theme",
+            "Light or dark windows, or whichever the system uses. Settings shows it at once; \
+             terminal windows opened from now on use it.",
+        )
+        .keywords(&["dark mode", "light mode", "appearance"]),
+        declare(
+            keys::TERMINAL_THEME,
+            Kind::TerminalTheme,
+            text(""),
+            (Appearance, "Terminal colours"),
+            "Terminal colours",
+            "For tabs whose saved session names no theme of its own.",
+        )
+        .keywords(&["theme", "palette", "color scheme", "colour scheme"])
+        .session_overrides(),
+        declare(
+            keys::CUSTOM_THEME,
+            Kind::ThemeJson,
+            text(""),
+            (Appearance, "Terminal colours"),
+            "Custom theme",
+            "Paste a theme as JSON, in xterm.js colour names over a built-in base, then Import.",
+        )
+        .keywords(&["json", "import", "xterm", "colors", "colours"]),
+        declare(
+            keys::CLIPS_MAX_COUNT,
+            Kind::Int { min: 10, max: 5000 },
+            Value::Int(200),
+            (Clipboard, "History"),
+            "Clips kept",
+            "Unpinned clips kept at most, from 10 to 5000. Pinned clips are always kept.",
+        )
+        .keywords(&["clipboard history", "retention", "count"]),
+        declare(
+            keys::CLIPS_MAX_AGE_DAYS,
+            Kind::Int { min: 1, max: 365 },
+            Value::Int(30),
+            (Clipboard, "History"),
+            "Days kept",
+            "Unpinned clips older than this are removed, from 1 to 365 days.",
+        )
+        .keywords(&["clipboard history", "retention", "age", "expire"]),
+        declare(
+            keys::IDLE_LOCK_MINUTES,
+            Kind::Choice(IDLE_LOCKS),
+            text("15"),
+            (Security, "Vault"),
+            "Lock when idle",
+            "Lock the vault after this long with no typing or clicking in any window.",
+        )
+        .keywords(&["timeout", "auto lock", "inactivity"]),
+    ]
+}
+
+/// The skin's name in a keyboard setting's key.
+#[must_use]
+pub const fn skin_key(skin: Skin) -> &'static str {
+    match skin {
+        Skin::MacOs => "macos",
+        Skin::Windows11 => "windows",
+        Skin::Gnome => "gnome",
+    }
+}
+
+/// The key of `action`'s chord on `skin`, or `None` for an action that
+/// cannot be bound.
+#[must_use]
+pub fn chord_key(action: ChromeAction, skin: Skin) -> Option<String> {
+    action
+        .id()
+        .map(|id| format!("{}{}.{id}", keys::KEYBOARD_PREFIX, skin_key(skin)))
+}
+
+/// One declaration per rebindable action of `actions` in the menus, grouped
+/// by menu.
+fn chord_declarations(skin: Skin, actions: &ActionSet) -> Vec<Setting> {
+    let mut seen = Vec::new();
+    let mut declarations = Vec::new();
+    for (menu, sections) in menu_plan() {
+        for action in sections.into_iter().flatten() {
+            if !action.rebindable() || !actions.contains(action) || seen.contains(&action) {
+                continue;
+            }
+            seen.push(action);
+            let Some(key) = chord_key(action, skin) else {
+                continue;
+            };
+            let default = shortcut(action, skin).map_or("", |chord| chord.gpui);
+            declarations.push(Setting {
+                key: SharedString::from(key),
+                kind: Kind::Chord(action),
+                default: Value::Text(default.to_owned()),
+                section: Section::Keyboard,
+                group: if menu == "NetStacks" {
+                    "Application"
+                } else {
+                    menu
+                },
+                label: action.menu_label(),
+                help: SharedString::new_static(""),
+                keywords: &["shortcut", "chord", "key"],
+                scope: Scope::Global,
+            });
+        }
+    }
+    declarations
+}
+
+/// Every setting of the application on one skin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Registry {
+    skin: Skin,
+    settings: Vec<Setting>,
+}
+
+impl Registry {
+    /// The declarations for `skin`: the fixed ones and the shortcuts of the
+    /// application's `actions` on the skin. An action the application does
+    /// not have has no shortcut setting.
+    #[must_use]
+    pub fn new(skin: Skin, actions: &ActionSet) -> Self {
+        let mut settings = fixed_declarations();
+        settings.extend(chord_declarations(skin, actions));
+        Self { skin, settings }
+    }
+
+    /// The skin the shortcuts are for.
+    #[must_use]
+    pub const fn skin(&self) -> Skin {
+        self.skin
+    }
+
+    /// Every declaration, in the window's order.
+    #[must_use]
+    pub fn all(&self) -> &[Setting] {
+        &self.settings
+    }
+
+    /// The declaration of `key`.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&Setting> {
+        self.settings.iter().find(|setting| setting.key == key)
+    }
+
+    /// The declarations shown on `section`, in order.
+    pub fn section(&self, section: Section) -> impl Iterator<Item = &Setting> {
+        self.settings
+            .iter()
+            .filter(move |setting| setting.section == section)
+    }
+
+    /// The declarations that match `query`, in the window's order.
+    #[must_use]
+    pub fn search(&self, query: &str) -> Vec<&Setting> {
+        self.settings
+            .iter()
+            .filter(|setting| setting.matches(query))
+            .collect()
+    }
+
+    /// The declaration of `action`'s chord.
+    #[must_use]
+    pub fn chord(&self, action: ChromeAction) -> Option<&Setting> {
+        self.settings
+            .iter()
+            .find(|setting| setting.kind == Kind::Chord(action))
+    }
+}
+
+#[cfg(test)]
+mod tests;

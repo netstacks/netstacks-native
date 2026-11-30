@@ -7,12 +7,13 @@
 //! ([`menu_tree`]) and every context menu ([`context_items`]) are built from
 //! it, so they cannot disagree on a label, a chord or an enabled state.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use gpui::{
-    Action, App, InvalidKeystrokeError, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem,
-    SharedString, actions,
+    Action, App, Global, InvalidKeystrokeError, KeyBinding, KeyBindingContextPredicate, Keystroke,
+    Menu, MenuItem, Modifiers, OperatingSystem, SharedString, actions,
 };
 
 use crate::tokens::Skin;
@@ -172,6 +173,8 @@ actions!(
         ShowCommandPalette,
         /// Open the snippets popover.
         ShowSnippets,
+        /// Open the settings window.
+        OpenSettings,
     ]
 );
 
@@ -321,6 +324,8 @@ pub enum ChromeAction {
     CommandPalette,
     /// Open the snippets popover.
     Snippets,
+    /// Open the settings window.
+    Settings,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -399,6 +404,7 @@ impl ChromeAction {
             Self::OpenLink => "Open Link",
             Self::CommandPalette => "Command Palette",
             Self::Snippets => "Snippets…",
+            Self::Settings => "Settings…",
         }
     }
 
@@ -476,6 +482,7 @@ impl ChromeAction {
             Self::OpenLink,
             Self::CommandPalette,
             Self::Snippets,
+            Self::Settings,
         ]);
         every
     }
@@ -487,6 +494,34 @@ impl ChromeAction {
             Self::GoToTab(number) => SharedString::from(format!("Go to Tab {number}")),
             _ => SharedString::new_static(self.label()),
         }
+    }
+
+    /// The action's stable name, as settings keys store it: its GPUI action's
+    /// name without the namespace (`NewTab`, `GoToTab3`).
+    #[must_use]
+    pub fn id(self) -> Option<&'static str> {
+        let name = self.gpui_action()?.name();
+        Some(name.rsplit("::").next().unwrap_or(name))
+    }
+
+    /// Whether the user may give the action another chord in Settings >
+    /// Keyboard. The clipboard actions, Go to Tab 1 to 8 and Quit keep their
+    /// chords, as in the old app; they still count when a new chord is checked
+    /// for conflicts. The application menu's key belongs to the platform.
+    #[must_use]
+    pub const fn rebindable(self) -> bool {
+        !matches!(
+            self,
+            Self::Cut
+                | Self::Copy
+                | Self::Paste
+                | Self::SelectAll
+                | Self::GoToTab(_)
+                | Self::Quit
+                | Self::OpenMenu
+                | Self::CopyLink
+                | Self::OpenLink
+        )
     }
 
     fn valid(self) -> bool {
@@ -583,6 +618,7 @@ impl ChromeAction {
             Self::OpenLink => Box::new(OpenLink),
             Self::CommandPalette => Box::new(ShowCommandPalette),
             Self::Snippets => Box::new(ShowSnippets),
+            Self::Settings => Box::new(OpenSettings),
         };
         Some(action)
     }
@@ -705,6 +741,13 @@ impl ActionSet {
         self
     }
 
+    /// Add the Settings action, for an application that keeps settings.
+    #[must_use]
+    pub fn with_settings(mut self) -> Self {
+        self.actions.insert(ChromeAction::Settings);
+        self
+    }
+
     /// Add the Host key action, for a backend that serves host-key pinning.
     #[must_use]
     pub fn with_host_keys(mut self) -> Self {
@@ -781,6 +824,8 @@ impl ActionSet {
 pub struct ActionState {
     shown: ActionSet,
     enabled: BTreeSet<ChromeAction>,
+    /// The chords the user chose in Settings > Keyboard, over the table's.
+    chords: UserShortcuts,
 }
 
 impl ActionState {
@@ -788,7 +833,25 @@ impl ActionState {
     #[must_use]
     pub fn new(shown: ActionSet, enabled: impl Fn(ChromeAction) -> bool) -> Self {
         let enabled = shown.iter().filter(|action| enabled(*action)).collect();
-        Self { shown, enabled }
+        Self {
+            shown,
+            enabled,
+            chords: UserShortcuts::default(),
+        }
+    }
+
+    /// The same state with the user's chords, which menus show instead of the
+    /// table's.
+    #[must_use]
+    pub fn with_shortcuts(mut self, chords: &UserShortcuts) -> Self {
+        self.chords = chords.clone();
+        self
+    }
+
+    /// The chord `action` has on `skin`: the user's, else the table's.
+    #[must_use]
+    pub fn chord(&self, action: ChromeAction, skin: Skin) -> Option<KeyChord> {
+        self.chords.chord(action, skin)
     }
 
     /// The actions that are shown.
@@ -803,6 +866,12 @@ impl ActionState {
         ActionSet {
             actions: self.enabled.clone(),
         }
+    }
+
+    /// The user's chords this state carries.
+    #[must_use]
+    pub const fn shortcuts(&self) -> &UserShortcuts {
+        &self.chords
     }
 
     /// Whether `action` is shown.
@@ -898,9 +967,11 @@ const fn terminal_chord(gpui: &'static str, display: &'static str) -> KeyChord {
     }
 }
 
-/// Resolve one action and skin to its fixed shortcut, the one menus show.
+/// Resolve one action and skin to its default shortcut, from the one table.
 ///
-/// Persistence and user rebinding intentionally do not exist yet (M2).
+/// The user can choose another for a rebindable action in Settings >
+/// Keyboard ([`UserShortcuts`]); menus and key bindings use
+/// [`ActionState::chord`] and [`UserShortcuts::chord`], which fall back to this.
 #[must_use]
 pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
     match (action, skin) {
@@ -963,6 +1034,8 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::CommandPalette, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-p", "Ctrl+Shift+P"))
         }
+        (ChromeAction::Settings, Skin::MacOs) => Some(chord("cmd-,", "⌘,")),
+        (ChromeAction::Settings, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-,", "Ctrl+,")),
         (ChromeAction::OpenMenu, Skin::Windows11) => Some(chord("alt", "Alt")),
         (ChromeAction::OpenMenu, Skin::Gnome) => Some(chord("f10", "F10")),
         _ => edit_shortcut(action, skin)
@@ -1155,7 +1228,7 @@ pub fn menu_entry(action: ChromeAction, state: &ActionState, skin: Skin) -> Menu
     MenuEntry {
         action,
         label: action.menu_label(),
-        accelerator: shortcut(action, skin),
+        accelerator: state.chord(action, skin),
         enabled: state.is_enabled(action),
         separated: false,
     }
@@ -1170,7 +1243,10 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
     tabs.extend((1..=GO_TO_TAB_COUNT).map(ChromeAction::GoToTab));
     tabs.push(ChromeAction::GoToLastTab);
     vec![
-        ("NetStacks", vec![vec![ChromeAction::Quit]]),
+        (
+            "NetStacks",
+            vec![vec![ChromeAction::Settings], vec![ChromeAction::Quit]],
+        ),
         (
             "File",
             vec![
@@ -1386,10 +1462,14 @@ pub fn install_chrome(
 ) -> Result<(), InvalidKeystrokeError> {
     let mut bindings = Vec::new();
     let menu_control = (skin != Skin::MacOs).then_some(ChromeAction::OpenMenu);
+    let user = cx
+        .try_global::<UserShortcuts>()
+        .cloned()
+        .unwrap_or_default();
     let chords = actions
         .iter()
         .chain(menu_control)
-        .filter_map(|action| shortcut(action, skin).map(|chord| (action, chord)))
+        .filter_map(|action| user.chord(action, skin).map(|chord| (action, chord)))
         .chain(
             text_field_shortcuts(skin)
                 .iter()
@@ -1415,8 +1495,193 @@ pub fn install_chrome(
         }
     }
     cx.bind_keys(bindings);
-    install_menus(cx, skin, actions);
+    install_menus(cx, skin, ActionState::from(actions).with_shortcuts(&user));
     Ok(())
+}
+
+/// Use `shortcuts` from now on: replace every key binding with the table's
+/// chords and the user's, and the menu bar with one that shows them. The
+/// windows rebuild their own menus as they next work out their state.
+///
+/// # Errors
+/// Returns GPUI's parse error if a chord cannot be loaded; the earlier
+/// bindings are gone then, as GPUI has no way to swap them atomically.
+pub fn rebind_chrome(
+    cx: &mut App,
+    skin: Skin,
+    actions: &ActionSet,
+    shortcuts: UserShortcuts,
+) -> Result<(), InvalidKeystrokeError> {
+    cx.set_global(shortcuts);
+    cx.clear_key_bindings();
+    install_chrome(cx, skin, actions)
+}
+
+/// The chords the user chose in Settings > Keyboard, for the running skin.
+///
+/// An entry replaces the table's chord of its action; `None` takes the
+/// action's chord away. Actions without an entry keep the table's
+/// ([`shortcut`]). It is a GPUI [`Global`], read by [`install_chrome`] and by
+/// each window when it works out its menus.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UserShortcuts {
+    overrides: BTreeMap<ChromeAction, Option<KeyChord>>,
+}
+
+impl Global for UserShortcuts {}
+
+impl UserShortcuts {
+    /// Chords for `overrides`.
+    #[must_use]
+    pub const fn new(overrides: BTreeMap<ChromeAction, Option<KeyChord>>) -> Self {
+        Self { overrides }
+    }
+
+    /// The chord `action` has on `skin`: the user's, else the table's.
+    #[must_use]
+    pub fn chord(&self, action: ChromeAction, skin: Skin) -> Option<KeyChord> {
+        match self.overrides.get(&action) {
+            Some(chosen) => *chosen,
+            None => shortcut(action, skin),
+        }
+    }
+
+    /// Whether the user changed `action`'s chord.
+    #[must_use]
+    pub fn is_changed(&self, action: ChromeAction) -> bool {
+        self.overrides.contains_key(&action)
+    }
+
+    /// The action other than `action` that `chord` already runs on `skin`
+    /// among `actions`, counting the fixed chords too (a text field's
+    /// clipboard chords and the second Zoom In chord), when there is one.
+    #[must_use]
+    pub fn conflict(
+        &self,
+        action: ChromeAction,
+        chord: &KeyChord,
+        skin: Skin,
+        actions: &ActionSet,
+    ) -> Option<ChromeAction> {
+        let wanted = chord_keys(chord.gpui)?;
+        let bound = actions
+            .iter()
+            .filter(|other| *other != action)
+            .filter_map(|other| self.chord(other, skin).map(|bound| (other, bound)))
+            .chain(
+                text_field_shortcuts(skin)
+                    .iter()
+                    .chain(alias_shortcuts(skin))
+                    .copied(),
+            );
+        for (other, bound) in bound {
+            if other != action && chord_keys(bound.gpui).as_ref() == Some(&wanted) {
+                return Some(other);
+            }
+        }
+        None
+    }
+}
+
+/// A chord's modifiers and key, so two spellings of one chord compare equal.
+fn chord_keys(text: &str) -> Option<(Modifiers, String)> {
+    let keystroke = Keystroke::parse_with_os(text, OperatingSystem::Mac).ok()?;
+    Some((keystroke.modifiers, keystroke.key))
+}
+
+/// A chord the user chose: `text` in GPUI's syntax (`cmd-shift-k`), shown
+/// as `skin` prints chords and bound where `action`'s table chord is bound.
+/// `None` when `text` is not a chord, or is a key with no modifier other than
+/// Shift, which would take a key from the terminal.
+#[must_use]
+pub fn user_chord(action: ChromeAction, text: &str, skin: Skin) -> Option<KeyChord> {
+    let keystroke = Keystroke::parse_with_os(text.trim(), OperatingSystem::Mac).ok()?;
+    chord_for(action, keystroke.modifiers, &keystroke.key, skin)
+}
+
+/// The chord a key press records, or `None` for a modifier on its own, or a
+/// key with no modifier other than Shift (except the function keys).
+#[must_use]
+pub fn recorded_chord(action: ChromeAction, keystroke: &Keystroke, skin: Skin) -> Option<KeyChord> {
+    if keystroke.is_modifier_key() {
+        return None;
+    }
+    chord_for(action, keystroke.modifiers, &keystroke.key, skin)
+}
+
+fn chord_for(
+    action: ChromeAction,
+    modifiers: Modifiers,
+    key: &str,
+    skin: Skin,
+) -> Option<KeyChord> {
+    let function_key = key.len() > 1
+        && key.starts_with('f')
+        && key[1..].chars().all(|digit| digit.is_ascii_digit());
+    let modified = modifiers.control || modifiers.alt || modifiers.platform;
+    if key.is_empty() || !(modified || function_key) {
+        return None;
+    }
+    let mut gpui = String::new();
+    let mut display = String::new();
+    let parts = [
+        (modifiers.control, "ctrl-", "\u{2303}", "Ctrl+"),
+        (modifiers.alt, "alt-", "\u{2325}", "Alt+"),
+        (modifiers.shift, "shift-", "\u{21e7}", "Shift+"),
+        (modifiers.platform, "cmd-", "\u{2318}", "Win+"),
+    ];
+    for (held, name, mac, other) in parts {
+        if held {
+            gpui.push_str(name);
+            display.push_str(if skin == Skin::MacOs { mac } else { other });
+        }
+    }
+    gpui.push_str(key);
+    display.push_str(&key_label(key, skin));
+    Some(KeyChord {
+        gpui: intern(gpui),
+        display: intern(display),
+        context: shortcut(action, skin).and_then(|chord| chord.context),
+    })
+}
+
+/// How a key reads in a chord on `skin`.
+fn key_label(key: &str, skin: Skin) -> String {
+    let mac = skin == Skin::MacOs;
+    let named = match key {
+        "left" => Some("\u{2190}"),
+        "right" => Some("\u{2192}"),
+        "up" => Some("\u{2191}"),
+        "down" => Some("\u{2193}"),
+        "enter" => Some(if mac { "\u{21a9}" } else { "Enter" }),
+        "tab" => Some(if mac { "\u{21e5}" } else { "Tab" }),
+        "backspace" => Some(if mac { "\u{232b}" } else { "Backspace" }),
+        "delete" => Some(if mac { "\u{2326}" } else { "Delete" }),
+        "escape" => Some("Esc"),
+        "space" => Some("Space"),
+        "home" => Some("Home"),
+        "end" => Some("End"),
+        "pageup" => Some("PgUp"),
+        "pagedown" => Some("PgDn"),
+        _ => None,
+    };
+    named.map_or_else(|| key.to_uppercase(), str::to_owned)
+}
+
+/// Keep `text` for the rest of the run and return it as `'static`, so a user's
+/// chord is a [`KeyChord`] like the table's. Each distinct text is kept once:
+/// a run interns no more texts than the user records chords.
+fn intern(text: String) -> &'static str {
+    static INTERNED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut interned = INTERNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(found) = interned.get(text.as_str()) {
+        return found;
+    }
+    let kept: &'static str = Box::leak(text.into_boxed_str());
+    interned.insert(kept);
+    kept
 }
 
 /// Install the full menu description for `state`, replacing the earlier one.

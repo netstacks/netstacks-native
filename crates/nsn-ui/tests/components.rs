@@ -8,8 +8,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Feature modules: dialogs, views and the shell, which only lay out chrome.
-const FEATURE_ROOTS: &[&str] = &["src/dialogs", "src/views", "src/shell", "src/shell.rs"];
+/// Feature modules: dialogs, views, the shell and the settings window, which
+/// only lay out chrome.
+const FEATURE_ROOTS: &[&str] = &[
+    "src/dialogs",
+    "src/views",
+    "src/shell",
+    "src/shell.rs",
+    "src/settings",
+];
 
 /// Shared widgets that live outside `widgets/`: the terminal view and the
 /// virtualized table are in the widget set of `docs/06` §1 and draw their own

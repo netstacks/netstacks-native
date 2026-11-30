@@ -95,6 +95,18 @@ impl<'connection> SettingRepository<'connection> {
         )
     }
 
+    /// Insert a setting or replace the value of the one with the same key.
+    /// # Errors
+    /// Returns an error if SQLite rejects the operation.
+    pub fn put(&self, new: &NewSetting) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (&new.key, &new.value, new.updated_at),
+        )?;
+        Ok(())
+    }
+
     /// Delete a setting, returning whether it existed.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
@@ -173,5 +185,26 @@ mod tests {
         );
         assert!(repository.delete("appearance.theme").unwrap());
         assert_eq!(repository.get("appearance.theme").unwrap(), None);
+    }
+
+    #[test]
+    fn put_inserts_and_then_replaces() {
+        let store = test_store();
+        let repository = store.settings();
+        let put = |value: &str, updated_at| NewSetting {
+            key: "terminal.bell".into(),
+            value: value.into(),
+            updated_at,
+        };
+        repository.put(&put("none", 1)).unwrap();
+        repository.put(&put("visual", 2)).unwrap();
+        assert_eq!(
+            repository.list().unwrap(),
+            vec![Setting {
+                key: "terminal.bell".into(),
+                value: "visual".into(),
+                updated_at: 2,
+            }]
+        );
     }
 }

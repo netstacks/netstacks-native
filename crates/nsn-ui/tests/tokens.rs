@@ -538,6 +538,7 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     );
     line!(output, "layout.overlay_margin={}", layout.overlay_margin);
     line!(output, "layout.dialog_centered={}", layout.dialog_centered);
+    line!(output, "layout.settings_rows={:?}", layout.settings_rows);
     output
 }
 

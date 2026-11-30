@@ -147,6 +147,15 @@ impl HostKeySource for FakeTrust {
         self.keys.borrow_mut().retain(|stored| stored != key);
         answered(Ok(()))
     }
+
+    fn all(&self) -> SourceReply<Vec<HostKeyRecord>> {
+        answered(Ok(self.keys.borrow().clone()))
+    }
+
+    fn clear(&self) -> SourceReply<()> {
+        self.keys.borrow_mut().clear();
+        answered(Ok(()))
+    }
 }
 
 fn key(host: &str, port: i64, body: &str, first_seen: i64) -> HostKeyRecord {
@@ -189,6 +198,10 @@ struct FakeSpawner {
 }
 
 impl WindowSpawner for FakeSpawner {
+    fn open_settings(&self, _cx: &mut App) {
+        panic!("the pane tests never open the settings window");
+    }
+
     fn open_window(&self, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed> {
         if self.refuse.get() {
             return Err(seed);

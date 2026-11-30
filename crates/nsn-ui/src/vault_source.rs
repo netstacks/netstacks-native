@@ -46,6 +46,13 @@ pub trait VaultSource {
     /// [`VaultSource::create`].
     fn unlock(&self, password: Secret<String>, remember: bool) -> VaultReply<Option<VaultFailure>>;
 
+    /// Replace the master password; `current` must be the master password.
+    fn change_password(&self, current: Secret<String>, new: Secret<String>) -> VaultReply<()>;
+
+    /// Turn "Remember on this device" on or off. Turning it on needs the
+    /// vault unlocked.
+    fn set_remember(&self, remember: bool) -> VaultReply<()>;
+
     /// Lock the vault.
     fn lock(&self) -> VaultReply<()>;
 
@@ -131,6 +138,30 @@ impl VaultSource for BackendVaultSource {
             vault.unlock(&password).await?;
             drop(password);
             Ok(remember_device(&backend, remember).await)
+        })
+    }
+
+    fn change_password(&self, current: Secret<String>, new: Secret<String>) -> VaultReply<()> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move {
+            let Some(vault) = backend.vault() else {
+                return Err(unavailable());
+            };
+            vault.change_password(&current, &new).await
+        })
+    }
+
+    fn set_remember(&self, remember: bool) -> VaultReply<()> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move {
+            let Some(vault) = backend.vault() else {
+                return Err(unavailable());
+            };
+            if remember {
+                vault.enable_device_key().await
+            } else {
+                vault.disable_device_key().await
+            }
         })
     }
 

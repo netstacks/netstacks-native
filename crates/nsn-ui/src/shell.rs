@@ -38,13 +38,13 @@ use crate::inbox::{EventQueue, EventSender, event_channel};
 use crate::palette;
 use crate::panes::{Direction, Edge, PaneLayout};
 use crate::sessions_source::{CatalogData, SessionsSource};
-use crate::settings_source::SettingsSource;
+use crate::settings::{Registry, Settings, SettingsModel, keys as setting_keys};
 use crate::skin::actions;
 use crate::skin::{
     ActionSet, ActionState, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState,
-    TabStrip, TabStripEvent, context_items, install_menus, menu_tree, shortcut,
+    TabStrip, TabStripEvent, UserShortcuts, context_items, install_menus, menu_tree, shortcut,
 };
-use crate::terminal_settings::{PREFIX as TERMINAL_SETTINGS_PREFIX, TerminalSettings};
+use crate::terminal_settings::TerminalSettings;
 use crate::titles;
 use crate::tokens::{Skin, Theme};
 use crate::vault_source::{VaultInfo, VaultSource};
@@ -67,6 +67,7 @@ mod groups;
 mod snippets;
 
 pub use arrange::PaneHeaderAccessibility;
+pub(crate) use details::format_date;
 pub use groups::{MovedTab, WindowSeed, WindowSpawner};
 
 /// Events emitted by the application shell.
@@ -297,8 +298,8 @@ const INITIAL_SIZE: WindowSize = WindowSize {
     cell_height: 16,
 };
 
-fn new_model() -> Arc<FairMutex<TerminalModel>> {
-    Arc::new(FairMutex::new(TerminalModel::new(80, 24, 10_000)))
+fn new_model(scrollback: usize) -> Arc<FairMutex<TerminalModel>> {
+    Arc::new(FairMutex::new(TerminalModel::new(80, 24, scrollback)))
 }
 
 /// The paste the review modal is showing: the clipboard text, the hygiene
@@ -524,7 +525,12 @@ pub struct ShellView {
     pane_drop: Option<(u64, PaneDrop)>,
     /// The terminal-area settings every pane follows.
     terminal_settings: TerminalSettings,
-    settings_source: Option<Rc<dyn SettingsSource>>,
+    /// The application's settings, which the window follows as they change.
+    settings: Option<(Entity<SettingsModel>, Subscription)>,
+    /// The settings as last applied: the model's, or the defaults without one.
+    current: Settings,
+    /// The Appearance setting's terminal colours, for tabs that name none.
+    default_theme: Option<TerminalTheme>,
     action_focus: BTreeMap<ChromeAction, FocusHandle>,
     root_focus: FocusHandle,
     resolved_ui_font: SharedString,
@@ -597,7 +603,6 @@ impl ShellView {
         let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.focus_terminal_if_unclaimed(window, cx);
-                this.load_terminal_settings(window, cx);
             }
             cx.notify();
         });
@@ -613,6 +618,7 @@ impl ShellView {
                 })
                 .detach();
             });
+        let current = Settings::defaults(Rc::new(Registry::new(skin, &actions)));
         let mut shell = Self {
             skin,
             theme,
@@ -651,7 +657,9 @@ impl ShellView {
             pane_drop: None,
             context_link: None,
             terminal_settings: TerminalSettings::default(),
-            settings_source: None,
+            settings: None,
+            current,
+            default_theme: None,
             action_focus,
             root_focus,
             resolved_ui_font,
@@ -687,42 +695,80 @@ impl ShellView {
         cx.notify();
     }
 
-    /// Read the terminal-area settings from `source` now and whenever this
-    /// window becomes the active one, and apply them to every pane. Without a
-    /// source every setting has its default.
-    pub fn set_settings_source(
-        &mut self,
-        source: Rc<dyn SettingsSource>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.settings_source = Some(source);
-        self.load_terminal_settings(window, cx);
+    /// Follow the application's settings: apply them to every pane now, and
+    /// again whenever they change. Without a model every setting has its default.
+    pub fn set_settings(&mut self, model: Entity<SettingsModel>, cx: &mut Context<Self>) {
+        let subscription = cx.observe(&model, |this, _model, cx| {
+            this.apply_settings(cx);
+        });
+        self.settings = Some((model, subscription));
+        self.apply_settings(cx);
     }
 
-    fn load_terminal_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(source) = &self.settings_source else {
+    /// The settings model the window follows, when it has one.
+    #[must_use]
+    pub fn settings_model(&self) -> Option<Entity<SettingsModel>> {
+        self.settings.as_ref().map(|(model, _)| model.clone())
+    }
+
+    fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let Some((model, _)) = &self.settings else {
             return;
         };
-        let reply = source.with_prefix(TERMINAL_SETTINGS_PREFIX);
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(stored)) = reply.await {
-                let _ = this.update(cx, |shell, cx| {
-                    shell.apply_terminal_settings(TerminalSettings::from_stored(&stored), cx);
+        let settings = model.read(cx).settings().clone();
+        let terminal = TerminalSettings::from_settings(&settings);
+        let default_theme = settings.terminal_theme();
+        if default_theme != self.default_theme {
+            self.default_theme = default_theme;
+            let theme = self.default_terminal_theme();
+            let unsaved = self
+                .tabs
+                .iter()
+                .filter(|tab| self.saved_theme(&tab.target).is_none())
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>();
+            for tab in self.tabs.iter_mut().filter(|tab| unsaved.contains(&tab.id)) {
+                tab.theme = theme.clone();
+                tab.terminal.update(cx, |terminal, terminal_cx| {
+                    terminal.model().lock().set_theme(theme.clone());
+                    terminal_cx.notify();
                 });
             }
-        })
-        .detach();
+        }
+        self.current = settings;
+        self.apply_terminal_settings(terminal, cx);
+        cx.notify();
+    }
+
+    /// The terminal colours of a tab whose saved session names none: the
+    /// Appearance setting's, else the application's content colour.
+    fn default_terminal_theme(&self) -> TerminalTheme {
+        self.default_theme
+            .clone()
+            .unwrap_or_else(|| default_terminal_theme(&self.theme))
+    }
+
+    /// Scrollback lines for a new terminal on `target`: the saved session's,
+    /// else the Terminal setting's.
+    fn scrollback_for(&self, target: &ConnectTarget) -> usize {
+        let saved = match target {
+            ConnectTarget::Saved { id, .. } => {
+                self.session(id).map(|session| session.scrollback_lines)
+            }
+            _ => None,
+        };
+        let lines = saved.unwrap_or_else(|| self.current.number(setting_keys::SCROLLBACK));
+        usize::try_from(lines.clamp(0, crate::settings::MAX_SCROLLBACK)).unwrap_or_default()
     }
 
     /// Apply `settings` to every pane of the window, and to those opened later.
     pub fn apply_terminal_settings(&mut self, settings: TerminalSettings, cx: &mut Context<Self>) {
-        self.terminal_settings = settings;
         for tab in &self.tabs {
             tab.terminal.update(cx, |terminal, terminal_cx| {
-                terminal.set_settings(settings, terminal_cx);
+                terminal.set_settings(settings.clone(), terminal_cx);
             });
         }
+        self.terminal_settings = settings;
     }
 
     /// The clipboard history popover view, when the window has a history.
@@ -787,12 +833,12 @@ impl ShellView {
         self.next_tab_id = self.next_tab_id.saturating_add(1);
         let theme = self
             .saved_theme(&target)
-            .unwrap_or_else(|| default_terminal_theme(&self.theme));
-        let model = new_model();
+            .unwrap_or_else(|| self.default_terminal_theme());
+        let model = new_model(self.scrollback_for(&target));
         model.lock().set_theme(theme.clone());
         let terminal = cx.new(|terminal_cx| {
             let mut terminal = TerminalView::from_shared(model.clone(), self.theme, terminal_cx);
-            terminal.set_settings(self.terminal_settings, terminal_cx);
+            terminal.set_settings(self.terminal_settings.clone(), terminal_cx);
             terminal
         });
         let find = cx.new(|find_cx| FindBar::new(terminal.clone(), self.theme, find_cx));
@@ -1069,6 +1115,11 @@ impl ShellView {
                 }
             }
             ChromeAction::Snippets => self.toggle_snippets(window, cx),
+            ChromeAction::Settings => {
+                if let Some(spawner) = self.spawner.clone() {
+                    spawner.open_settings(cx);
+                }
+            }
             ChromeAction::ClipboardHistory => {
                 if let Some(history) = self.clip_history.clone() {
                     history.update(cx, |history, history_cx| history.toggle(window, history_cx));
@@ -1364,7 +1415,7 @@ impl ShellView {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
-        let model = new_model();
+        let model = new_model(self.scrollback_for(&tab.target));
         model.lock().set_theme(tab.theme.clone());
         tab.terminal
             .update(cx, |terminal, cx| terminal.attach_model(model.clone(), cx));
@@ -1415,7 +1466,9 @@ impl ShellView {
             ChromeAction::UnlockVault | ChromeAction::LockVault => {
                 vault.is_some_and(|info| info.state.exists)
             }
-            ChromeAction::PopOutTab | ChromeAction::NewWindow => self.spawner.is_some(),
+            ChromeAction::PopOutTab | ChromeAction::NewWindow | ChromeAction::Settings => {
+                self.spawner.is_some()
+            }
             _ => true,
         }
     }
@@ -1581,6 +1634,11 @@ impl ShellView {
                 EditTarget::Nothing => false,
             }
         })
+        .with_shortcuts(
+            &cx.try_global::<UserShortcuts>()
+                .cloned()
+                .unwrap_or_default(),
+        )
     }
 
     /// What the Edit actions act on with the keyboard where it is now. While
@@ -2343,6 +2401,15 @@ impl ShellView {
             .and_then(TerminalTheme::builtin)
     }
 
+    /// The credential profiles or snippets changed elsewhere (the settings
+    /// window): read them again.
+    pub fn catalog_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_sessions(window, cx);
+        if self.snippets.is_some() {
+            self.snippets_changed(window, cx);
+        }
+    }
+
     /// Read the catalogue again on the runtime and apply it when it arrives.
     fn reload_sessions(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(sessions) = &self.sessions else {
@@ -3088,7 +3155,11 @@ impl ShellView {
         let mut button = button
             .variant(look.variant)
             .on_chrome(look.on_chrome)
-            .shortcut(shortcut(action, self.skin).map(|chord| chord.display))
+            .shortcut(
+                self.menu_state
+                    .chord(action, self.skin)
+                    .map(|chord| chord.display),
+            )
             .on_click(cx.listener(move |this, _event, window, cx| {
                 this.perform(action, window, cx);
             }));
@@ -3283,25 +3354,27 @@ impl ShellView {
 
     /// The status line's button for the command palette, when the window has one.
     fn status_palette_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.actions
-            .contains(ChromeAction::CommandPalette)
-            .then(|| {
-                Button::icon(
-                    "status-command-palette",
-                    IconName::Command,
-                    "Open command palette",
-                    self.theme,
-                )
-                .variant(ButtonVariant::Quiet)
-                .height(px(f32::from(self.theme.size.button.saturating_sub(8))))
-                .shortcut(
-                    shortcut(ChromeAction::CommandPalette, self.skin).map(|chord| chord.display),
-                )
-                .on_click(cx.listener(|this, _event, window, cx| {
-                    this.perform(ChromeAction::CommandPalette, window, cx);
-                }))
-                .into_any_element()
-            })
+        (self.actions.contains(ChromeAction::CommandPalette)
+            && self.current.flag(setting_keys::PALETTE_BUTTON))
+        .then(|| {
+            Button::icon(
+                "status-command-palette",
+                IconName::Command,
+                "Open command palette",
+                self.theme,
+            )
+            .variant(ButtonVariant::Quiet)
+            .height(px(f32::from(self.theme.size.button.saturating_sub(8))))
+            .shortcut(
+                self.menu_state
+                    .chord(ChromeAction::CommandPalette, self.skin)
+                    .map(|chord| chord.display),
+            )
+            .on_click(cx.listener(|this, _event, window, cx| {
+                this.perform(ChromeAction::CommandPalette, window, cx);
+            }))
+            .into_any_element()
+        })
     }
 
     /// The macOS status line: a capsule at the bottom right.
@@ -4106,6 +4179,7 @@ impl Render for ShellView {
             .role(Role::Application)
             .aria_label("NetStacks")
             .track_focus(&self.root_focus)
+            .capture_any_mouse_down(|_event, _window, cx| crate::idle::note_input(cx))
             // A click on bare chrome (a gutter, the header's background) leaves the
             // keyboard with the window; give it back to the terminal.
             .on_mouse_up(

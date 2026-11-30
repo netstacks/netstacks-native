@@ -534,7 +534,7 @@ fn new_creates_through_the_dialog_that_warns_about_secrets(cx: &mut TestAppConte
     assert_eq!(accessibility.label.as_str(), "New snippet");
     assert!(
         cx.debug_bounds("text-field: Name").is_some()
-            && cx.debug_bounds("text-field: Text").is_some()
+            && cx.debug_bounds("text-area: Text").is_some()
             && cx.debug_bounds("text-field: Folder (optional)").is_some()
             && cx
                 .debug_bounds("text-field: Only on host (optional)")
@@ -569,11 +569,10 @@ fn new_creates_through_the_dialog_that_warns_about_secrets(cx: &mut TestAppConte
         "Interfaces",
         cx,
     );
-    set(
-        dialog.read_with(cx, |d, _| d.text_field()),
-        "show ip interface brief",
-        cx,
-    );
+    dialog
+        .read_with(cx, |d, _| d.text_field())
+        .expect("the text area")
+        .update(cx, |area, cx| area.set_text("show ip interface brief", cx));
     set(dialog.read_with(cx, |d, _| d.folder_field()), "Cisco", cx);
     set(dialog.read_with(cx, |d, _| d.host_field()), "core-rtr", cx);
     dialog.update_in(cx, nsn_ui::dialogs::SnippetDialog::submit);
@@ -597,9 +596,7 @@ fn new_creates_through_the_dialog_that_warns_about_secrets(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn e_edits_the_focused_snippet_and_keeps_its_line_breaks_when_the_text_is_untouched(
-    cx: &mut TestAppContext,
-) {
+fn e_edits_the_focused_snippet_in_a_text_area_that_keeps_its_line_breaks(cx: &mut TestAppContext) {
     let (h, cx) = harness(
         Skin::Gnome,
         vec![snippet("a", "Configure", "conf t\nhostname lab")],
@@ -630,11 +627,13 @@ fn e_edits_the_focused_snippet_and_keeps_its_line_breaks_when_the_text_is_untouc
     };
     let name = field(nsn_ui::dialogs::SnippetDialog::name_field, cx);
     assert_eq!(name.read_with(cx, |f, _| f.text().to_owned()), "Configure");
-    let text = field(nsn_ui::dialogs::SnippetDialog::text_field, cx);
+    let text = dialog
+        .read_with(cx, |dialog, _| dialog.text_field())
+        .expect("the text area");
     assert_eq!(
         text.read_with(cx, |f, _| f.text().to_owned()),
-        "conf t hostname lab",
-        "a line break shows as a space"
+        "conf t\nhostname lab",
+        "the text area shows every line"
     );
     name.update(cx, |f, cx| f.set_text("Configure lab", cx));
     dialog.update_in(cx, nsn_ui::dialogs::SnippetDialog::submit);

@@ -12,15 +12,17 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use gpui::{
-    ClipboardItem, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    TouchPhase, VisualContext as _, VisualTestContext, point, px,
+    AppContext as _, ClipboardItem, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
+    ScrollEvent, TestAppContext, TouchPhase, VisualContext as _, VisualTestContext, point, px,
 };
 use nsn_term::{CursorShape, TerminalModel};
+use nsn_ui::inbox::EventSender;
 use nsn_ui::sessions_source::SourceReply;
+use nsn_ui::settings::{Registry, SettingsModel, Value, keys};
 use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
 use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, menu_tree, shortcut};
-use nsn_ui::terminal_settings::{self, Bell, CursorStyle, RightClick, TerminalSettings};
+use nsn_ui::terminal_settings::{Bell, CursorStyle, RightClick, TerminalSettings, TextWeight};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::views::{TerminalView, TerminalViewEvent};
 use nsn_ui::widgets::ContextMenu;
@@ -650,13 +652,37 @@ impl FakeSource {
     }
 }
 
-struct FakeSettings(RefCell<Vec<(String, String)>>);
+/// A settings table held in memory that announces its writes, as the backend does.
+#[derive(Default)]
+struct FakeSettings {
+    rows: RefCell<Vec<(String, String)>>,
+    watchers: RefCell<Vec<EventSender<Vec<String>>>>,
+}
+
+impl FakeSettings {
+    fn with(rows: &[(&str, &str)]) -> Rc<Self> {
+        Rc::new(Self {
+            rows: RefCell::new(
+                rows.iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                    .collect(),
+            ),
+            watchers: RefCell::default(),
+        })
+    }
+
+    fn announce(&self, keys: &[String]) {
+        for watcher in self.watchers.borrow().iter() {
+            watcher.send(keys.to_vec());
+        }
+    }
+}
 
 impl SettingsSource for FakeSettings {
     fn with_prefix(&self, prefix: &str) -> SourceReply<Vec<(String, String)>> {
         let (reply, receiver) = oneshot::channel();
         let stored = self
-            .0
+            .rows
             .borrow()
             .iter()
             .filter(|(key, _)| key.starts_with(prefix))
@@ -664,6 +690,32 @@ impl SettingsSource for FakeSettings {
             .collect();
         assert!(reply.send(Ok(stored)).is_ok());
         receiver
+    }
+
+    fn set(&self, key: &str, value: &str) -> SourceReply<()> {
+        {
+            let mut rows = self.rows.borrow_mut();
+            rows.retain(|(stored, _)| stored != key);
+            rows.push((key.to_owned(), value.to_owned()));
+        }
+        self.announce(&[key.to_owned()]);
+        let (reply, receiver) = oneshot::channel();
+        assert!(reply.send(Ok(())).is_ok());
+        receiver
+    }
+
+    fn reset(&self, keys: Vec<String>) -> SourceReply<()> {
+        self.rows
+            .borrow_mut()
+            .retain(|(stored, _)| !keys.contains(stored));
+        self.announce(&keys);
+        let (reply, receiver) = oneshot::channel();
+        assert!(reply.send(Ok(())).is_ok());
+        receiver
+    }
+
+    fn watch(&self, changes: EventSender<Vec<String>>) {
+        self.watchers.borrow_mut().push(changes);
     }
 }
 
@@ -1140,50 +1192,88 @@ fn copy_on_select_puts_the_selection_on_the_clipboard(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn settings_are_read_from_the_source_and_default_without_one(cx: &mut TestAppContext) {
+fn settings_are_read_from_the_model_and_apply_live(cx: &mut TestAppContext) {
     let (s, cx) = shell(cx);
     let terminal = s.terminal(cx);
     assert_eq!(
-        terminal.read_with(cx, |view, _| view.settings()),
+        terminal.read_with(cx, |view, _| view.settings().clone()),
         TerminalSettings::default()
     );
-    let source = Rc::new(FakeSettings(RefCell::new(vec![
-        (
-            terminal_settings::COPY_ON_SELECT.to_owned(),
-            "true".to_owned(),
-        ),
-        (
-            terminal_settings::CURSOR_STYLE.to_owned(),
-            "underline".to_owned(),
-        ),
-        (terminal_settings::BELL.to_owned(), "none".to_owned()),
-        ("clips.max_count".to_owned(), "3".to_owned()),
-    ])));
-    s.shell.update_in(cx, |shell, window, cx| {
-        shell.set_settings_source(source.clone(), window, cx);
+    let source = FakeSettings::with(&[
+        (keys::COPY_ON_SELECT, "true"),
+        (keys::CURSOR_STYLE, "underline"),
+        (keys::BELL, "none"),
+        ("clips.max_count", "3"),
+    ]);
+    let model = cx.update(|_, app| {
+        let source: Rc<dyn SettingsSource> = source.clone();
+        let registry = Registry::new(SKIN, &ActionSet::local_shell(SKIN, false));
+        app.new(|cx| SettingsModel::new(Rc::new(registry), Some(source), cx))
     });
+    s.shell
+        .update(cx, |shell, cx| shell.set_settings(model.clone(), cx));
     flush(cx);
-    let settings = terminal.read_with(cx, |view, _| view.settings());
+    let settings = terminal.read_with(cx, |view, _| view.settings().clone());
     assert!(settings.copy_on_select);
     assert_eq!(settings.cursor_style, CursorStyle::Underline);
     assert_eq!(settings.bell, Bell::None);
     assert!(settings.middle_click_paste, "the rest keep their defaults");
 
-    // A tab opened later has them too, and a change is picked up live.
+    // A tab opened later has them too, and a change applies at once.
     s.perform(ChromeAction::NewTab, cx);
     let second = s.terminal(cx);
-    assert_eq!(second.read_with(cx, |view, _| view.settings()), settings);
-    source.0.borrow_mut().push((
-        terminal_settings::RIGHT_CLICK.to_owned(),
-        "paste".to_owned(),
-    ));
-    s.shell.update_in(cx, |shell, window, cx| {
-        shell.set_settings_source(source.clone(), window, cx);
+    assert_eq!(
+        second.read_with(cx, |view, _| view.settings().clone()),
+        settings
+    );
+    model.update(cx, |model, cx| {
+        model
+            .set(keys::RIGHT_CLICK, &Value::Text("paste".to_owned()), cx)
+            .expect("a right-click value");
+        model
+            .set(keys::FONT_SIZE, &Value::Int(18), cx)
+            .expect("a size");
+        model
+            .set(keys::FONT_WEIGHT, &Value::Text("bold".to_owned()), cx)
+            .expect("a weight");
+        model
+            .set(
+                keys::FONT_FAMILY,
+                &Value::Text("DejaVu Sans Mono".to_owned()),
+                cx,
+            )
+            .expect("a family");
+    });
+    flush(cx);
+    for view in [&terminal, &second] {
+        let applied = view.read_with(cx, |view, _| view.settings().clone());
+        assert_eq!(applied.right_click, RightClick::Paste);
+        assert_eq!(applied.weight, TextWeight::Bold);
+        assert_eq!(applied.font_family.as_deref(), Some("DejaVu Sans Mono"));
+        assert!((view.read_with(cx, |view, _| view.font_size()) - 18.).abs() < f32::EPSILON);
+    }
+    assert!(
+        source
+            .rows
+            .borrow()
+            .contains(&(keys::FONT_SIZE.to_owned(), "18".to_owned())),
+        "the write reached the table"
+    );
+    // A write by anything else arrives through the watch.
+    source.set(keys::CURSOR_STYLE, "bar");
+    flush(cx);
+    assert_eq!(
+        second.read_with(cx, |view, _| view.settings().cursor_style),
+        CursorStyle::Bar
+    );
+    // A reset returns the default.
+    model.update(cx, |model, cx| {
+        model.reset(vec![keys::RIGHT_CLICK.to_owned()], cx);
     });
     flush(cx);
     assert_eq!(
-        second.read_with(cx, |view, _| view.settings().right_click),
-        RightClick::Paste
+        terminal.read_with(cx, |view, _| view.settings().right_click),
+        RightClick::Menu
     );
 }
 

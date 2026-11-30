@@ -1,0 +1,810 @@
+//! The settings window (`docs/10` M1.5-T7, `docs/06` §4.4).
+//!
+//! One window for every setting, laid out as each platform lays out its own
+//! settings, from the shared widgets only:
+//!
+//! - **macOS**, like Xcode's settings: a toolbar of icon tabs, one per
+//!   section, under the page's title; the window resizes to each page; the
+//!   page is a centred form, labels right-aligned against the controls.
+//! - **Windows**, like Windows 11 Settings: a search field over a navigation
+//!   list with icons on the left; a page title and a card per setting.
+//! - **GNOME**, like a GNOME preferences window: a sidebar of sections; a
+//!   header bar with the page title; boxed groups of rows.
+//!
+//! The skins differ in where the navigation sits and in the shared Form's
+//! row layout (`layout.settings_rows`); every row, button, field, picker and
+//! switch is the shared one. The rows of the registry's settings are built
+//! from their declarations ([`super::Registry`]); the lists (credential
+//! profiles, trusted hosts, snippets) and the vault's actions reuse the
+//! application's dialogs.
+
+mod lists;
+mod rows;
+
+pub use lists::CLEAR_CONFIRMATION;
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, Render, Role, ScrollHandle, SharedString, Subscription, Window, WindowControlArea,
+    div, prelude::*, px, size,
+};
+use nsn_backend::Snippet;
+use nsn_core::{CredentialProfile, HostKeyRecord};
+
+use super::{Section, SettingsModel};
+use crate::dialogs::{
+    ChangePasswordDialog, DeleteDialog, ProfileDialog, SnippetDialog, UnpinDialog, VaultDialog,
+};
+use crate::host_key_source::HostKeySource;
+use crate::sessions_source::SessionsSource;
+use crate::skin::actions::{CloseWindow, OpenSettings, Quit};
+use crate::skin::{ActionSet, ChromeAction};
+use crate::snippets_source::SnippetsSource;
+use crate::tokens::{Skin, Theme};
+use crate::vault_source::{VaultInfo, VaultSource};
+use crate::views::resolve_font_family;
+use crate::widgets::{
+    Button, ButtonVariant, Form, Modal, Surface, TextField, TextFieldEvent, TextRole, surface, text,
+};
+
+/// The width of the macOS settings window; its height follows the page.
+const MACOS_WIDTH: f32 = 880.;
+/// The widest a page's column grows on macOS and GNOME, as their settings do.
+const PAGE_COLUMN: f32 = 640.;
+
+/// What the settings window reaches besides the settings: each list or
+/// action shows only when its source is there.
+#[derive(Clone, Default)]
+pub struct SettingsServices {
+    /// The credential profiles.
+    pub sessions: Option<Rc<dyn SessionsSource>>,
+    /// The trusted host keys.
+    pub host_keys: Option<Rc<dyn HostKeySource>>,
+    /// The snippets.
+    pub snippets: Option<Rc<dyn SnippetsSource>>,
+    /// The vault.
+    pub vault: Option<Rc<dyn VaultSource>>,
+}
+
+/// Events the settings window sends its owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SettingsWindowEvent {
+    /// The credential profiles or snippets changed: windows reload them.
+    CatalogChanged,
+}
+
+/// The modal the settings window is showing.
+enum Hosted {
+    Profile(Entity<ProfileDialog>),
+    Delete(Entity<DeleteDialog>),
+    Snippet(Entity<SnippetDialog>),
+    Unpin(Entity<UnpinDialog>),
+    Alert(Entity<Modal>),
+    Password(Entity<ChangePasswordDialog>),
+    Vault(Entity<VaultDialog>),
+}
+
+struct HostedDialog {
+    kind: Hosted,
+    _subscription: Subscription,
+}
+
+/// The settings window's view.
+pub struct SettingsWindow {
+    skin: Skin,
+    theme: Theme,
+    model: Entity<SettingsModel>,
+    actions: ActionSet,
+    services: SettingsServices,
+    section: Section,
+    search: Entity<TextField>,
+    controls: BTreeMap<SharedString, rows::RowControl>,
+    /// The action whose shortcut is being recorded.
+    recording: Option<ChromeAction>,
+    /// Why the last recorded shortcut was refused, by action.
+    chord_note: Option<(ChromeAction, String)>,
+    /// The custom theme's JSON as it was last refused.
+    theme_error: Option<String>,
+    profiles: Vec<CredentialProfile>,
+    host_keys: Vec<HostKeyRecord>,
+    snippets: Vec<Snippet>,
+    vault: Option<VaultInfo>,
+    list_error: Option<String>,
+    /// What the last dialog did, for the status line.
+    note: Option<SharedString>,
+    dialog: Option<HostedDialog>,
+    /// A form that waits behind the vault modal it asked for.
+    parked: Option<HostedDialog>,
+    root_focus: FocusHandle,
+    /// The Remember on this device switch.
+    remember_focus: FocusHandle,
+    font: SharedString,
+    page_scroll: ScrollHandle,
+    /// The macOS window resizes to the next page once it is laid out.
+    resize_pending: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SettingsWindowEvent> for SettingsWindow {}
+
+impl SettingsWindow {
+    /// The settings window over `model`, showing `section` first. `actions`
+    /// are the application's, for the Keyboard section and its conflicts.
+    pub fn new(
+        skin: Skin,
+        theme: Theme,
+        model: Entity<SettingsModel>,
+        actions: ActionSet,
+        services: SettingsServices,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = match skin {
+            Skin::MacOs => "Search",
+            Skin::Windows11 => "Find a setting",
+            Skin::Gnome => "Search settings",
+        };
+        let search = cx.new(|field_cx| {
+            TextField::new(
+                "settings-search",
+                "Search settings",
+                placeholder,
+                theme,
+                field_cx,
+            )
+        });
+        let mut subscriptions = vec![
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, field, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Changed => {
+                        this.resize_pending = true;
+                        cx.notify();
+                    }
+                    TextFieldEvent::Cancelled => {
+                        field.update(cx, TextField::clear);
+                        this.resize_pending = true;
+                        let focus = this.root_focus.clone();
+                        window.focus(&focus, cx);
+                    }
+                    TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
+                },
+            ),
+            cx.observe_in(&model, window, |this, _model, window, cx| {
+                this.sync_controls(window, cx);
+                cx.notify();
+            }),
+        ];
+        let font = resolve_font_family(
+            theme.typography.font_ui,
+            "sans-serif",
+            cx.text_system().as_ref(),
+        );
+        let mut this = Self {
+            skin,
+            theme,
+            model,
+            actions,
+            services,
+            section: Section::General,
+            search,
+            controls: BTreeMap::new(),
+            recording: None,
+            chord_note: None,
+            theme_error: None,
+            profiles: Vec::new(),
+            host_keys: Vec::new(),
+            snippets: Vec::new(),
+            vault: None,
+            list_error: None,
+            note: None,
+            dialog: None,
+            parked: None,
+            root_focus: cx.focus_handle().tab_stop(true),
+            remember_focus: cx.focus_handle().tab_stop(true),
+            font,
+            page_scroll: ScrollHandle::new(),
+            resize_pending: true,
+            _subscriptions: Vec::new(),
+        };
+        this.build_controls(window, cx);
+        subscriptions.push(Self::watch_keystrokes(window, cx));
+        this.watch_vault(window, cx);
+        let mut this = Self {
+            _subscriptions: subscriptions,
+            ..this
+        };
+        this.reload_lists(window, cx);
+        this
+    }
+
+    /// The section on show.
+    #[must_use]
+    pub const fn section(&self) -> Section {
+        self.section
+    }
+
+    /// The search field, for tests.
+    #[must_use]
+    pub fn search_field(&self) -> Entity<TextField> {
+        self.search.clone()
+    }
+
+    /// The sections the window lists: those with something to show.
+    #[must_use]
+    pub fn sections(&self) -> Vec<Section> {
+        Section::ALL
+            .into_iter()
+            .filter(|section| match section {
+                Section::Profiles => self.services.sessions.is_some(),
+                Section::TrustedHosts => self.services.host_keys.is_some(),
+                Section::Snippets => self.services.snippets.is_some(),
+                Section::Security => self.services.vault.is_some(),
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// Show `section`, leaving any search.
+    pub fn select(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search.read(cx).text().is_empty() {
+            self.search.update(cx, TextField::clear);
+        }
+        self.recording = None;
+        self.section = section;
+        self.resize_pending = true;
+        self.page_scroll.set_offset(gpui::Point::default());
+        window.set_window_title(&self.window_title());
+        cx.notify();
+    }
+
+    fn window_title(&self) -> String {
+        match self.skin {
+            // The macOS settings window is named after its page.
+            Skin::MacOs => self.section.label().to_owned(),
+            Skin::Windows11 | Skin::Gnome => "Settings".to_owned(),
+        }
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).text().trim().to_owned()
+    }
+
+    /// The status line's text: what the last dialog did, or why a list could
+    /// not be read.
+    #[must_use]
+    pub fn note(&self) -> Option<SharedString> {
+        self.list_error
+            .clone()
+            .map(SharedString::from)
+            .or_else(|| self.note.clone())
+    }
+
+    /// Whether a modal is open over the window.
+    #[must_use]
+    pub const fn has_dialog(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// The open modal, for the inert page.
+    fn open_modal(&self, cx: &App) -> Option<Entity<Modal>> {
+        self.dialog.as_ref().map(|hosted| match &hosted.kind {
+            Hosted::Profile(dialog) => dialog.read(cx).modal(),
+            Hosted::Delete(dialog) => dialog.read(cx).modal(),
+            Hosted::Snippet(dialog) => dialog.read(cx).modal(),
+            Hosted::Unpin(dialog) => dialog.read(cx).modal(),
+            Hosted::Alert(modal) => modal.clone(),
+            Hosted::Password(dialog) => dialog.read(cx).modal(),
+            Hosted::Vault(dialog) => dialog.read(cx).modal(),
+        })
+    }
+
+    fn dialog_element(&self) -> Option<AnyElement> {
+        self.dialog.as_ref().map(|hosted| match &hosted.kind {
+            Hosted::Profile(dialog) => dialog.clone().into_any_element(),
+            Hosted::Delete(dialog) => dialog.clone().into_any_element(),
+            Hosted::Snippet(dialog) => dialog.clone().into_any_element(),
+            Hosted::Unpin(dialog) => dialog.clone().into_any_element(),
+            Hosted::Alert(modal) => modal.clone().into_any_element(),
+            Hosted::Password(dialog) => dialog.clone().into_any_element(),
+            Hosted::Vault(dialog) => dialog.clone().into_any_element(),
+        })
+    }
+
+    /// The page's content as a form: the search results, or the section.
+    fn page_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Form {
+        let query = self.query(cx);
+        let form = if query.is_empty() {
+            self.section_form(self.section, window, cx)
+        } else {
+            self.search_form(&query, window, cx)
+        };
+        form.rows(self.theme.layout.settings_rows)
+    }
+
+    /// One section's page.
+    fn section_form(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Form {
+        let mut form = Form::new();
+        match section {
+            Section::Keyboard => form = form.help(self.keyboard_hint()),
+            Section::Profiles => return self.profiles_form(cx),
+            Section::TrustedHosts => return self.host_keys_form(cx),
+            Section::Snippets => return self.snippets_form(cx),
+            _ => {}
+        }
+        form = self.registry_groups(section, form, cx);
+        match section {
+            Section::Appearance => form = self.appearance_extras(form, window, cx),
+            Section::Clipboard => form = Self::clipboard_extras(form),
+            Section::Security => form = self.security_extras(form, cx),
+            _ => {}
+        }
+        self.reset_section_row(section, form, cx)
+    }
+
+    /// The settings and sections that match `query`, each under its section.
+    fn search_form(&mut self, query: &str, _window: &mut Window, cx: &mut Context<Self>) -> Form {
+        let registry = Rc::clone(self.model.read(cx).settings().registry());
+        let matches = registry.search(query);
+        let mut form = Form::new();
+        let mut found = 0;
+        for section in self.sections() {
+            let rows = matches
+                .iter()
+                .filter(|setting| setting.section == section)
+                .map(|setting| self.setting_field(setting, cx))
+                .collect::<Vec<_>>();
+            let named = section
+                .label()
+                .to_lowercase()
+                .contains(&query.to_lowercase())
+                || section
+                    .keywords()
+                    .iter()
+                    .any(|keyword| keyword.contains(&query.to_lowercase()));
+            if rows.is_empty() && !named {
+                continue;
+            }
+            found += rows.len().max(1);
+            let mut group = Form::new();
+            for row in rows {
+                group = group.field(row);
+            }
+            group = group.field(self.go_to_row(section, cx));
+            form = form.section(Some(section.label()), group);
+        }
+        if found == 0 {
+            form = form.status(
+                "settings-no-results",
+                crate::widgets::Tone::Muted,
+                format!("No settings match \u{201c}{query}\u{201d}."),
+            );
+        }
+        form
+    }
+
+    /// A row that opens `section`.
+    fn go_to_row(&self, section: Section, cx: &mut Context<Self>) -> crate::widgets::Field {
+        crate::widgets::Field::row(format!("All {} settings", section.label())).accessory(
+            Button::new(
+                SharedString::from(format!("settings-open-{}", section.id())),
+                "Show",
+                self.theme,
+            )
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.select(section, window, cx);
+            })),
+        )
+    }
+
+    /// The navigation entry of `section`.
+    fn nav_button(&self, section: Section, searching: bool, cx: &mut Context<Self>) -> Button {
+        let selected = !searching && self.section == section;
+        let button = match self.skin {
+            Skin::MacOs => Button::icon_label(
+                SharedString::from(format!("settings-tab-{}", section.id())),
+                section.icon(),
+                section.label(),
+                self.theme,
+            )
+            .stacked(true)
+            .variant(ButtonVariant::Quiet),
+            Skin::Windows11 | Skin::Gnome => Button::icon_label(
+                SharedString::from(format!("settings-nav-{}", section.id())),
+                section.icon(),
+                section.label(),
+                self.theme,
+            )
+            .row(true)
+            .variant(ButtonVariant::Quiet),
+        };
+        button
+            .selected(selected)
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.select(section, window, cx);
+            }))
+    }
+
+    fn page_title(&self, cx: &App) -> SharedString {
+        if self.query(cx).is_empty() {
+            SharedString::new_static(self.section.label())
+        } else {
+            SharedString::new_static("Search results")
+        }
+    }
+
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let form = self.page_form(window, cx).render(theme, window);
+        let spacing = theme.spacing;
+        let column = div().w_full().min_w_0().child(form);
+        let column = match self.skin {
+            Skin::MacOs | Skin::Gnome => column.max_w(px(PAGE_COLUMN)),
+            Skin::Windows11 => column,
+        };
+        div()
+            .id("settings-page")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .w_full()
+                    .px(px(f32::from(spacing.space_5)))
+                    .py(px(f32::from(spacing.space_4)))
+                    .when(self.skin == Skin::Windows11, gpui::Styled::items_start)
+                    .child(column),
+            )
+            .into_any_element()
+    }
+
+    fn status_line(&self) -> Option<AnyElement> {
+        self.note().map(|note| {
+            div()
+                .id("settings-status")
+                .role(Role::Status)
+                .aria_label(note.clone())
+                .px(px(f32::from(self.theme.spacing.space_3)))
+                .py(px(f32::from(self.theme.spacing.space_1)))
+                .child(text(TextRole::Caption, self.theme, note))
+                .into_any_element()
+        })
+    }
+
+    /// macOS: the title, the toolbar of icon tabs with the search field at
+    /// its end, a hairline, then the page.
+    fn render_macos(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let searching = !self.query(cx).is_empty();
+        let tabs = self
+            .sections()
+            .into_iter()
+            .map(|section| self.nav_button(section, searching, cx).into_any_element())
+            .collect::<Vec<_>>();
+        let title = self.page_title(cx);
+        let page = self.page(window, cx);
+        let status = self.status_line();
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                surface(Surface::Bar { top: false }, theme)
+                    .id("settings-toolbar")
+                    .window_control_area(WindowControlArea::Drag)
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .justify_center()
+                            .w_full()
+                            .h(px(f32::from(theme.spacing.space_5 + theme.spacing.space_1)))
+                            .items_center()
+                            .child(text(TextRole::Title, theme, title)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .w_full()
+                            .px(px(f32::from(theme.spacing.space_3)))
+                            .pb(px(f32::from(theme.spacing.space_1)))
+                            .gap(px(f32::from(theme.spacing.space_1)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .justify_center()
+                                    .gap(px(f32::from(theme.spacing.space_1)))
+                                    .children(tabs),
+                            )
+                            .child(div().flex_none().w(px(160.)).child(self.search.clone())),
+                    ),
+            )
+            .child(page)
+            .children(status)
+            .into_any_element()
+    }
+
+    /// Windows: the title bar, then the navigation column (the search field
+    /// over the sections) beside the page with its title.
+    fn render_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let spacing = theme.spacing;
+        let searching = !self.query(cx).is_empty();
+        let nav = self
+            .sections()
+            .into_iter()
+            .map(|section| self.nav_button(section, searching, cx).into_any_element())
+            .collect::<Vec<_>>();
+        let title = self.page_title(cx);
+        let page = self.page(window, cx);
+        let status = self.status_line();
+        let caption = |id: &'static str, area, icon, name| {
+            Button::icon(id, icon, name, theme)
+                .variant(ButtonVariant::Quiet)
+                .height(px(f32::from(theme.size.header)))
+                .hook(move |element| element.window_control_area(area))
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .id("settings-titlebar")
+                    .window_control_area(WindowControlArea::Drag)
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .h(px(f32::from(theme.size.header)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .px(px(f32::from(spacing.space_3)))
+                            .child(text(TextRole::Caption, theme, "Settings")),
+                    )
+                    .child(caption(
+                        "settings-minimize",
+                        WindowControlArea::Min,
+                        crate::widgets::IconName::Minimize,
+                        "Minimize",
+                    ))
+                    .child(caption(
+                        "settings-maximize",
+                        WindowControlArea::Max,
+                        crate::widgets::IconName::Maximize,
+                        "Maximize",
+                    ))
+                    .child(caption(
+                        "settings-close",
+                        WindowControlArea::Close,
+                        crate::widgets::IconName::Close,
+                        "Close",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .w(px(f32::from(theme.size.sidebar + spacing.space_6 * 2)))
+                            .px(px(f32::from(spacing.space_2)))
+                            .gap(px(f32::from(spacing.space_1)))
+                            .child(
+                                div()
+                                    .pb(px(f32::from(spacing.space_2)))
+                                    .child(self.search.clone()),
+                            )
+                            .children(nav),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .px(px(f32::from(spacing.space_5)))
+                                    .pt(px(f32::from(spacing.space_2)))
+                                    .child(text(TextRole::PageTitle, theme, title)),
+                            )
+                            .child(page)
+                            .children(status),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// GNOME: the sidebar of sections under its header bar, beside the page
+    /// under a header bar with its title and the close button.
+    fn render_gnome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let spacing = theme.spacing;
+        let searching = !self.query(cx).is_empty();
+        let nav = self
+            .sections()
+            .into_iter()
+            .map(|section| self.nav_button(section, searching, cx).into_any_element())
+            .collect::<Vec<_>>();
+        let title = self.page_title(cx);
+        let page = self.page(window, cx);
+        let status = self.status_line();
+        let header = |id: &'static str| {
+            surface(Surface::HeaderBar, theme)
+                .id(id)
+                .window_control_area(WindowControlArea::Drag)
+                .flex()
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .h(px(f32::from(theme.size.header)))
+                .px(px(f32::from(spacing.space_1)))
+        };
+        div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .child(
+                surface(Surface::DockedSidebar, theme)
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(f32::from(theme.size.sidebar - spacing.space_2)))
+                    .h_full()
+                    .child(
+                        header("settings-sidebar-header")
+                            .justify_center()
+                            .child(text(TextRole::Title, theme, "Settings")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .p(px(f32::from(spacing.space_1)))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .pb(px(f32::from(spacing.space_1)))
+                                    .child(self.search.clone()),
+                            )
+                            .children(nav),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        header("settings-header")
+                            .child(div().flex_none().w(px(f32::from(theme.size.icon_button))))
+                            .child(div().flex().flex_1().min_w_0().justify_center().child(text(
+                                TextRole::Title,
+                                theme,
+                                title,
+                            )))
+                            .child(
+                                Button::icon(
+                                    "settings-close",
+                                    crate::widgets::IconName::Close,
+                                    "Close",
+                                    theme,
+                                )
+                                .variant(ButtonVariant::Capsule)
+                                .height(px(f32::from(theme.spacing.space_4 + 8)))
+                                .on_click(|_event, window, _cx| window.remove_window()),
+                            ),
+                    )
+                    .child(page)
+                    .children(status),
+            )
+            .into_any_element()
+    }
+
+    /// On macOS the window takes each page's height, as Xcode's settings do:
+    /// once a new page has been laid out, measure it and resize.
+    fn schedule_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.skin != Skin::MacOs || !self.resize_pending {
+            return;
+        }
+        self.resize_pending = false;
+        cx.on_next_frame(window, Self::fit_to_page);
+    }
+
+    fn fit_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = self.page_scroll.bounds();
+        // The page's one child is its content, at its natural height.
+        let content = self
+            .page_scroll
+            .bounds_for_item(0)
+            .map(|item| item.size.height);
+        let Some(content) = content.filter(|_| bounds.size.height > px(0.)) else {
+            // Not laid out yet: measure on the next frame.
+            self.resize_pending = true;
+            cx.notify();
+            return;
+        };
+        let viewport = window.viewport_size();
+        let chrome = viewport.height - bounds.size.height;
+        let display = window
+            .display(cx)
+            .map_or(px(900.), |display| display.bounds().size.height);
+        let wanted = (chrome + content).clamp(px(320.), display - px(80.));
+        if (wanted - viewport.height).abs() > px(1.) {
+            window.resize(size(px(MACOS_WIDTH), wanted));
+        }
+    }
+}
+
+impl Focusable for SettingsWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.root_focus.clone()
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.skin {
+            Skin::MacOs => self.render_macos(window, cx),
+            Skin::Windows11 => self.render_windows(window, cx),
+            Skin::Gnome => self.render_gnome(window, cx),
+        };
+        self.schedule_fit(window, cx);
+        let page = match self.open_modal(cx) {
+            Some(modal) => modal
+                .read(cx)
+                .inert_page("settings-content", "Settings", body)
+                .size_full()
+                .into_any_element(),
+            None => body,
+        };
+        surface(Surface::Window, self.theme)
+            .id("settings-window")
+            .role(Role::Group)
+            .aria_label("Settings")
+            .track_focus(&self.root_focus)
+            .capture_any_mouse_down(|_event, _window, cx| crate::idle::note_input(cx))
+            .on_action(|_: &CloseWindow, window, _cx| window.remove_window())
+            .on_action(|_: &Quit, _window, cx| cx.quit())
+            .on_action(|_: &OpenSettings, window, _cx| window.activate_window())
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .font_family(self.font.clone())
+            .text_size(px(f32::from(self.theme.typography.body)))
+            .child(page)
+            .children(self.dialog_element())
+    }
+}

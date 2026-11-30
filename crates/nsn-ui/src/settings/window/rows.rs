@@ -1,0 +1,806 @@
+//! The rows of the registry's settings: one control per declaration, kept
+//! in step with the model, and the Keyboard section's shortcut recorder.
+
+use std::rc::Rc;
+
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, Focusable, Keystroke, SharedString, Subscription,
+    Window,
+};
+use nsn_term::TerminalTheme;
+
+use super::{Hosted, HostedDialog, SettingsWindow};
+use crate::settings::{CustomTheme, Kind, Section, Setting, Settings, Value, keys};
+use crate::skin::{ChromeAction, recorded_chord};
+use crate::tokens::{Color, Skin};
+use crate::widgets::{
+    Button, ButtonVariant, Checkbox, Code, Control, Field, Form, IconName, Modal, ModalEvent,
+    Picker, PickerEvent, PickerOption, TextArea, TextAreaEvent, TextField, TextFieldEvent,
+};
+
+/// The monospace families offered when installed, the old app's first
+/// (`components/SettingsPanel.tsx:158`), then the common ones of each system.
+const MONOSPACE_FAMILIES: &[&str] = &[
+    "Menlo",
+    "SF Mono",
+    "JetBrains Mono",
+    "Fira Code",
+    "Cascadia Code",
+    "Cascadia Mono",
+    "Source Code Pro",
+    "Consolas",
+    "Monaco",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "Ubuntu Mono",
+    "Hack",
+    "IBM Plex Mono",
+    "Roboto Mono",
+];
+
+/// A setting row's control, kept between frames.
+pub(super) enum RowControl {
+    /// A checkbox or switch.
+    Toggle(FocusHandle),
+    /// A whole number, written when Enter is pressed or the field is left.
+    Number {
+        field: Entity<TextField>,
+        error: Option<String>,
+        _subscriptions: [Subscription; 2],
+    },
+    /// A picker of the setting's values.
+    Choice {
+        picker: Entity<Picker>,
+        _subscription: Subscription,
+    },
+    /// The custom theme's JSON, stored by Import.
+    Json {
+        area: Entity<TextArea>,
+        _subscription: Subscription,
+    },
+    /// A shortcut, recorded from the keyboard.
+    Chord(FocusHandle),
+}
+
+fn id(prefix: &str, key: &str) -> SharedString {
+    SharedString::from(format!("{prefix}-{key}"))
+}
+
+fn rgb(color: nsn_term::Rgb) -> Color {
+    Color::rgb(color.r, color.g, color.b)
+}
+
+impl SettingsWindow {
+    pub(super) fn build_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.model.read(cx).settings().clone();
+        for setting in settings.registry().all() {
+            let control = self.control_for(setting, &settings, window, cx);
+            self.controls.insert(setting.key.clone(), control);
+        }
+    }
+
+    fn control_for(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        let theme = self.theme;
+        let key = setting.key.clone();
+        match setting.kind {
+            Kind::Bool => RowControl::Toggle(cx.focus_handle().tab_stop(true)),
+            Kind::Chord(_) => RowControl::Chord(cx.focus_handle().tab_stop(true)),
+            Kind::Int { .. } => {
+                let value = settings.value(setting).to_string();
+                let field = cx.new(|field_cx| {
+                    let mut field = TextField::new(
+                        id("setting", &key),
+                        setting.label.clone(),
+                        "",
+                        theme,
+                        field_cx,
+                    );
+                    field.set_text(&value, field_cx);
+                    field
+                });
+                let submit_key = key.clone();
+                let changed = cx.subscribe_in(
+                    &field,
+                    window,
+                    move |this, _field, event: &TextFieldEvent, _window, cx| match event {
+                        TextFieldEvent::Submit => this.commit_number(&submit_key, cx),
+                        TextFieldEvent::Changed => this.clear_number_error(&submit_key, cx),
+                        TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
+                    },
+                );
+                let focus = field.read(cx).focus_handle(cx);
+                let blur_key = key.clone();
+                let left = cx.on_blur(&focus, window, move |this, _window, cx| {
+                    this.commit_number(&blur_key, cx);
+                });
+                RowControl::Number {
+                    field,
+                    error: None,
+                    _subscriptions: [changed, left],
+                }
+            }
+            Kind::ThemeJson => {
+                let stored = settings.value(setting).to_string();
+                let area = cx.new(|area_cx| {
+                    let mut area = TextArea::new(
+                        id("setting", &key),
+                        setting.label.clone(),
+                        "{ \"base\": \"nord\", \"background\": \"#101820\" }",
+                        theme,
+                        area_cx,
+                    )
+                    .with_monospace(true)
+                    .with_rows(6);
+                    area.set_text(&stored, area_cx);
+                    area
+                });
+                let subscription = cx.subscribe_in(
+                    &area,
+                    window,
+                    |this, _area, event: &TextAreaEvent, _window, cx| {
+                        if *event == TextAreaEvent::Changed && this.theme_error.take().is_some() {
+                            cx.notify();
+                        }
+                    },
+                );
+                RowControl::Json {
+                    area,
+                    _subscription: subscription,
+                }
+            }
+            Kind::Choice(_) | Kind::FontFamily | Kind::TerminalTheme => {
+                self.choice_control(setting, settings, window, cx)
+            }
+        }
+    }
+
+    fn choice_control(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        let theme = self.theme;
+        let key = setting.key.clone();
+        let options = choice_options(setting, settings, cx);
+        let selected = settings.value(setting).to_string();
+        let label = setting.label.clone();
+        let picker = cx.new(|picker_cx| {
+            Picker::new(
+                id("setting", &key),
+                label,
+                options,
+                &selected,
+                theme,
+                picker_cx,
+            )
+        });
+        let subscription = cx.subscribe_in(
+            &picker,
+            window,
+            move |this, picker, _event: &PickerEvent, _window, cx| {
+                let value = picker.read(cx).selected().to_owned();
+                this.write(&key, &Value::Text(value), cx);
+            },
+        );
+        RowControl::Choice {
+            picker,
+            _subscription: subscription,
+        }
+    }
+
+    /// Store `value` for `key`; a refusal is logged, as the controls only
+    /// offer values their declarations accept.
+    pub(super) fn write(&mut self, key: &str, value: &Value, cx: &mut Context<Self>) {
+        let refused = self
+            .model
+            .update(cx, |model, model_cx| model.set(key, value, model_cx))
+            .err();
+        if let Some(reason) = refused {
+            nsn_log::warn!(setting = %key, reason = %reason, "a setting was refused");
+        }
+    }
+
+    pub(super) fn reset(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+        self.model
+            .update(cx, |model, model_cx| model.reset(keys, model_cx));
+    }
+
+    fn commit_number(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(RowControl::Number { field, .. }) = self.controls.get(key) else {
+            return;
+        };
+        let typed = field.read(cx).text().trim().to_owned();
+        let settings = self.model.read(cx).settings();
+        let Some(setting) = settings.registry().get(key).cloned() else {
+            return;
+        };
+        if typed == settings.value(&setting).to_string() {
+            return;
+        }
+        let outcome = setting.parse(&typed);
+        match outcome {
+            Ok(value) => {
+                self.write(key, &value, cx);
+                self.set_number_error(key, None, cx);
+            }
+            Err(reason) => self.set_number_error(key, Some(reason), cx),
+        }
+    }
+
+    fn clear_number_error(&mut self, key: &str, cx: &mut Context<Self>) {
+        if matches!(
+            self.controls.get(key),
+            Some(RowControl::Number { error: Some(_), .. })
+        ) {
+            self.set_number_error(key, None, cx);
+        }
+    }
+
+    fn set_number_error(&mut self, key: &str, reason: Option<String>, cx: &mut Context<Self>) {
+        if let Some(RowControl::Number { field, error, .. }) = self.controls.get_mut(key) {
+            let invalid = reason.is_some();
+            *error = reason;
+            field.update(cx, |field, field_cx| field.set_invalid(invalid, field_cx));
+            cx.notify();
+        }
+    }
+
+    /// Bring every control to the model's values: a change made elsewhere
+    /// (another window, a reset) shows here. A field being typed in keeps
+    /// its text.
+    pub(super) fn sync_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.model.read(cx).settings().clone();
+        let mut rebuild = Vec::new();
+        for setting in settings.registry().all() {
+            let value = settings.value(setting).to_string();
+            match self.controls.get(&setting.key) {
+                Some(RowControl::Number { field, .. }) => {
+                    let focused = field.read(cx).focus_handle(cx).is_focused(window);
+                    if !focused && field.read(cx).text() != value {
+                        field.update(cx, |field, field_cx| field.set_text(&value, field_cx));
+                    }
+                }
+                Some(RowControl::Choice { picker, .. }) => {
+                    let options = choice_options(setting, &settings, cx);
+                    if picker.read(cx).options() == options.as_slice() {
+                        picker.update(cx, |picker, picker_cx| {
+                            picker.set_selected(&value, picker_cx);
+                        });
+                    } else {
+                        rebuild.push(setting.clone());
+                    }
+                }
+                Some(RowControl::Json { area, .. }) => {
+                    let focused = area.read(cx).focus_handle(cx).is_focused(window);
+                    if !focused && area.read(cx).text() != value {
+                        area.update(cx, |area, area_cx| area.set_text(&value, area_cx));
+                    }
+                }
+                Some(RowControl::Toggle(_) | RowControl::Chord(_)) | None => {}
+            }
+        }
+        for setting in rebuild {
+            let control = self.choice_control(&setting, &settings, window, cx);
+            self.controls.insert(setting.key.clone(), control);
+        }
+    }
+
+    /// The row of `setting`: its control, its help, the reason its last
+    /// value was refused and, when it differs from its default, a reset.
+    pub(super) fn setting_field(&mut self, setting: &Setting, cx: &mut Context<Self>) -> Field {
+        let theme = self.theme;
+        let settings = self.model.read(cx).settings();
+        let changed = settings.is_changed(setting);
+        let value = settings.value(setting);
+        let label = setting.label.clone();
+        let key = setting.key.clone();
+        let mut field = match (self.controls.get(&key), setting.kind) {
+            (Some(RowControl::Toggle(focus)), _) => {
+                let on = value == Value::Bool(true);
+                let model = self.model.clone();
+                let toggle_key = key.clone();
+                Field::new(
+                    label.clone(),
+                    Control::Toggle(Checkbox::new(
+                        id("setting", &key),
+                        label.clone(),
+                        on,
+                        focus,
+                        move |_window, cx| {
+                            let refused = model
+                                .update(cx, |model, model_cx| {
+                                    model.set(&toggle_key, &Value::Bool(!on), model_cx)
+                                })
+                                .err();
+                            if let Some(reason) = refused {
+                                nsn_log::warn!(setting = %toggle_key, reason = %reason, "a setting was refused");
+                            }
+                        },
+                    )),
+                )
+            }
+            (Some(RowControl::Number { field, error, .. }), _) => {
+                Field::new(label.clone(), field.clone()).error(error.clone())
+            }
+            (Some(RowControl::Choice { picker, .. }), _) => {
+                Field::new(label.clone(), picker.clone())
+            }
+            (Some(RowControl::Json { area, .. }), _) => Field::new(label.clone(), area.clone())
+                .error(self.theme_error.clone())
+                .accessory(
+                    Button::new("settings-import-theme", "Import", theme)
+                        .on_click(cx.listener(|this, _event, _window, cx| this.import_theme(cx))),
+                ),
+            (Some(RowControl::Chord(focus)), Kind::Chord(action)) => {
+                let focus = focus.clone();
+                self.chord_field(action, &value, &focus, cx)
+            }
+            _ => Field::row(label.clone()),
+        };
+        if !setting.help.is_empty() {
+            field = field.help(setting.help.clone());
+        }
+        if changed {
+            let reset_key = key.to_string();
+            field = field.accessory(
+                Button::icon(
+                    id("settings-reset", &key),
+                    IconName::Reset,
+                    format!("Reset {label} to default"),
+                    theme,
+                )
+                .variant(ButtonVariant::Quiet)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    this.reset(vec![reset_key.clone()], cx);
+                })),
+            );
+        }
+        field
+    }
+
+    /// The groups of `section`'s declarations, in the registry's order.
+    pub(super) fn registry_groups(
+        &mut self,
+        section: Section,
+        mut form: Form,
+        cx: &mut Context<Self>,
+    ) -> Form {
+        let registry = Rc::clone(self.model.read(cx).settings().registry());
+        let mut groups: Vec<(&'static str, Vec<Setting>)> = Vec::new();
+        for setting in registry.section(section) {
+            match groups.last_mut() {
+                Some((group, members)) if *group == setting.group => members.push(setting.clone()),
+                _ => groups.push((setting.group, vec![setting.clone()])),
+            }
+        }
+        for (group, members) in groups {
+            let mut rows = Form::new();
+            for setting in &members {
+                rows = rows.field(self.setting_field(setting, cx));
+            }
+            form = form.section(Some(group), rows);
+        }
+        form
+    }
+
+    /// The last row of a section with settings: return them all to their
+    /// defaults, after a confirmation.
+    pub(super) fn reset_section_row(
+        &self,
+        section: Section,
+        form: Form,
+        cx: &mut Context<Self>,
+    ) -> Form {
+        let settings = self.model.read(cx).settings();
+        let mut declared = settings.registry().section(section).peekable();
+        if declared.peek().is_none() {
+            return form;
+        }
+        let changed = settings
+            .registry()
+            .section(section)
+            .any(|setting| settings.is_changed(setting));
+        form.section(
+            None::<SharedString>,
+            Form::new().field(
+                Field::row("Reset section")
+                    .help(format!(
+                        "Return every {} setting to its default.",
+                        section.label()
+                    ))
+                    .accessory(
+                        Button::new(
+                            id("settings-reset-section", section.id()),
+                            "Reset…",
+                            self.theme,
+                        )
+                        .enabled(changed)
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.confirm_reset_section(section, window, cx);
+                            },
+                        )),
+                    ),
+            ),
+        )
+    }
+
+    fn confirm_reset_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let consequence = format!(
+            "Every {} setting goes back to its default. Other sections stay as they are.",
+            section.label()
+        );
+        let modal = cx.new(|modal_cx| {
+            Modal::alert(
+                "settings-reset-section",
+                format!("Reset {} settings?", section.label()),
+                "Cancel",
+                "Reset",
+                move |_window, _cx| Form::new().text(consequence.clone()),
+                self.theme,
+                modal_cx,
+            )
+        });
+        let subscription = cx.subscribe_in(
+            &modal,
+            window,
+            move |this, _modal, event: &ModalEvent, window, cx| {
+                if *event == ModalEvent::Confirmed {
+                    let keys = this
+                        .model
+                        .read(cx)
+                        .settings()
+                        .registry()
+                        .section(section)
+                        .map(|setting| setting.key.to_string())
+                        .collect();
+                    this.reset(keys, cx);
+                    this.note = Some(SharedString::from(format!(
+                        "{} settings reset to their defaults",
+                        section.label()
+                    )));
+                }
+                if matches!(
+                    event,
+                    ModalEvent::Dismissed | ModalEvent::Closed | ModalEvent::Confirmed
+                ) {
+                    this.dialog_finished(window, cx);
+                }
+            },
+        );
+        let opener = self.root_focus.clone();
+        modal.update(cx, |modal, modal_cx| modal.open(&opener, window, modal_cx));
+        self.dialog = Some(HostedDialog {
+            kind: Hosted::Alert(modal),
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// The Keyboard section's hint on how to record a shortcut.
+    pub(super) const fn keyboard_hint(&self) -> &'static str {
+        match self.skin {
+            Skin::MacOs => {
+                "Click a shortcut and press the new keys, holding Command, Option or Control. \
+                 Backspace removes the shortcut and Esc keeps it."
+            }
+            Skin::Windows11 | Skin::Gnome => {
+                "Select a shortcut and press the new keys, holding Ctrl or Alt. Backspace \
+                 removes the shortcut and Esc keeps it."
+            }
+        }
+    }
+
+    fn chord_field(
+        &self,
+        action: ChromeAction,
+        value: &Value,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Field {
+        let recording = self.recording == Some(action);
+        let shown = self
+            .model
+            .read(cx)
+            .settings()
+            .shortcuts()
+            .chord(action, self.skin);
+        let caption: SharedString = if recording {
+            SharedString::new_static("Press keys…")
+        } else {
+            shown.map_or_else(
+                || SharedString::new_static("None"),
+                |chord| chord.display.into(),
+            )
+        };
+        let note = self
+            .chord_note
+            .as_ref()
+            .filter(|(noted, _)| *noted == action)
+            .map(|(_, note)| note.clone());
+        let label = action.menu_label();
+        let name = if value.as_text().is_empty() && !recording {
+            format!("{label}: no shortcut")
+        } else {
+            format!("{label}: {caption}")
+        };
+        Field::row(label.clone()).error(note).accessory(
+            Button::labelled(
+                SharedString::from(format!(
+                    "settings-chord-{}",
+                    action.id().unwrap_or_default()
+                )),
+                caption,
+                name,
+                self.theme,
+            )
+            .toggled(recording)
+            .focus(focus)
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.start_recording(action, window, cx);
+            })),
+        )
+    }
+
+    /// Wait for the next chord for `action`.
+    pub fn start_recording(
+        &mut self,
+        action: ChromeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recording = Some(action);
+        self.chord_note = None;
+        let key = self
+            .model
+            .read(cx)
+            .settings()
+            .registry()
+            .chord(action)
+            .map(|setting| setting.key.clone());
+        if let Some(RowControl::Chord(focus)) = key.and_then(|key| self.controls.get(&key)) {
+            let focus = focus.clone();
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// The action whose shortcut is being recorded.
+    #[must_use]
+    pub const fn recording(&self) -> Option<ChromeAction> {
+        self.recording
+    }
+
+    /// The warning shown for an action's refused shortcut.
+    #[must_use]
+    pub fn chord_note(&self, action: ChromeAction) -> Option<&str> {
+        self.chord_note
+            .as_ref()
+            .filter(|(noted, _)| *noted == action)
+            .map(|(_, note)| note.as_str())
+    }
+
+    /// Every keystroke reaches the recorder first while it records, so the
+    /// chord it records never runs the command it is bound to.
+    pub(super) fn watch_keystrokes(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let this = cx.weak_entity();
+        let own = window.window_handle().window_id();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != own {
+                return;
+            }
+            let consumed = this
+                .update(cx, |this, cx| this.record(&event.keystroke, cx))
+                .unwrap_or(false);
+            if consumed {
+                cx.stop_propagation();
+            }
+        })
+    }
+
+    /// Take `keystroke` as the recorded chord. Returns whether it was the
+    /// recorder's.
+    fn record(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(action) = self.recording else {
+            return false;
+        };
+        if keystroke.is_modifier_key() {
+            return true;
+        }
+        let modifiers = keystroke.modifiers;
+        let bare = !(modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift);
+        let settings = self.model.read(cx).settings().clone();
+        let Some(setting) = settings.registry().chord(action).cloned() else {
+            self.recording = None;
+            return true;
+        };
+        if bare && keystroke.key == "escape" {
+            self.recording = None;
+            cx.notify();
+            return true;
+        }
+        if bare && matches!(keystroke.key.as_str(), "backspace" | "delete") {
+            self.recording = None;
+            self.write(&setting.key, &Value::Text(String::new()), cx);
+            return true;
+        }
+        let Some(chord) = recorded_chord(action, keystroke, self.skin) else {
+            self.chord_note = Some((
+                action,
+                match self.skin {
+                    Skin::MacOs => "Hold Command, Option or Control with the key.",
+                    Skin::Windows11 | Skin::Gnome => "Hold Ctrl or Alt with the key.",
+                }
+                .to_owned(),
+            ));
+            cx.notify();
+            return true;
+        };
+        self.recording = None;
+        let shortcuts = settings.shortcuts();
+        if let Some(other) = shortcuts.conflict(action, &chord, self.skin, &self.actions) {
+            self.chord_note = Some((
+                action,
+                format!(
+                    "{} is already {}. Choose another shortcut, or change {} first.",
+                    chord.display,
+                    other.menu_label(),
+                    other.menu_label()
+                ),
+            ));
+        } else {
+            self.chord_note = None;
+            self.write(&setting.key, &Value::Text(chord.gpui.to_owned()), cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Check the custom theme's JSON and keep it, and use it for every tab
+    /// that names no theme of its own.
+    fn import_theme(&mut self, cx: &mut Context<Self>) {
+        let Some(RowControl::Json { area, .. }) = self.controls.get(keys::CUSTOM_THEME) else {
+            return;
+        };
+        let json = area.read(cx).text().trim().to_owned();
+        match CustomTheme::parse(&json) {
+            Ok(custom) => {
+                self.theme_error = None;
+                self.write(keys::CUSTOM_THEME, &Value::Text(json), cx);
+                self.write(
+                    keys::TERMINAL_THEME,
+                    &Value::Text(CustomTheme::ID.to_owned()),
+                    cx,
+                );
+                self.note = Some(SharedString::from(format!(
+                    "Imported the terminal theme {}",
+                    custom.name()
+                )));
+            }
+            Err(error) => self.theme_error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// The preview of the terminal colours in use.
+    pub(super) fn appearance_extras(
+        &self,
+        form: Form,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Form {
+        let settings = self.model.read(cx).settings();
+        let theme = settings
+            .terminal_theme()
+            .unwrap_or_else(|| crate::views::default_terminal_theme(&self.theme));
+        form.section(
+            Some("Preview"),
+            Form::new().code(None::<SharedString>, theme_preview(&theme)),
+        )
+    }
+
+    /// The scrubber, which is always on for the history.
+    pub(super) fn clipboard_extras(form: Form) -> Form {
+        form.section(
+            Some("Privacy"),
+            Form::new().field(
+                Field::new("Credential scrubbing", Control::Short("Always on".into()))
+                    .help("Passwords, secrets and keys are removed from a copy before it is kept."),
+            ),
+        )
+    }
+}
+
+/// The options of a picker setting, in the order they are offered.
+fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec<PickerOption> {
+    match setting.kind {
+        Kind::Choice(choices) => choices
+            .iter()
+            .map(|choice| PickerOption::new(choice.value, choice.label))
+            .collect(),
+        Kind::FontFamily => {
+            let installed = cx.text_system().all_font_names();
+            let stored = settings.value(setting).to_string();
+            let mut options = vec![PickerOption::new("", "System default")];
+            for family in MONOSPACE_FAMILIES {
+                if installed.iter().any(|name| name == family) {
+                    options.push(PickerOption::new(*family, *family));
+                }
+            }
+            if !stored.is_empty() && !options.iter().any(|option| option.value == stored) {
+                options.push(PickerOption::new(stored.clone(), stored));
+            }
+            options
+        }
+        Kind::TerminalTheme => {
+            let mut options = vec![PickerOption::new("", "Match the application")];
+            options.extend(
+                TerminalTheme::builtins()
+                    .into_iter()
+                    .map(|theme| PickerOption::new(theme.id, theme.name)),
+            );
+            if let Some(custom) = settings.custom_theme() {
+                options.push(PickerOption::new(
+                    CustomTheme::ID,
+                    format!("{} (imported)", custom.name()),
+                ));
+            }
+            options
+        }
+        Kind::Bool | Kind::Int { .. } | Kind::ThemeJson | Kind::Chord(_) => Vec::new(),
+    }
+}
+
+/// A prompt and the sixteen colours by name, each in its colour, on the
+/// theme's background.
+fn theme_preview(theme: &TerminalTheme) -> Code {
+    const NAMES: [&str; 8] = [
+        "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    ];
+    let foreground = rgb(theme.foreground);
+    let prompt = vec![
+        (
+            SharedString::new_static("admin@core-sw1"),
+            rgb(theme.palette[2]),
+        ),
+        (SharedString::new_static(":"), foreground),
+        (SharedString::new_static("~"), rgb(theme.palette[4])),
+        (SharedString::new_static("$ show version"), foreground),
+    ];
+    let row = |offset: usize| {
+        NAMES
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                (
+                    SharedString::from(format!("{name} ")),
+                    rgb(theme.palette[offset + index]),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    Code::new(
+        "settings-theme-preview",
+        format!("Preview of {}", theme.name),
+        format!("{}: a prompt and the sixteen terminal colours", theme.name),
+    )
+    .colors(rgb(theme.background), foreground)
+    .lines(vec![prompt, row(0), row(8)])
+}

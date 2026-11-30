@@ -73,6 +73,8 @@ pub struct Button {
     selected: bool,
     on_chrome: bool,
     fill_width: bool,
+    stacked: bool,
+    row: bool,
     height: Option<Pixels>,
     shortcut: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -140,11 +142,28 @@ impl Button {
             selected: false,
             on_chrome: false,
             fill_width: false,
+            stacked: false,
+            row: false,
             height: None,
             shortcut: None,
             on_click: None,
             hook: None,
         }
+    }
+
+    /// Put the icon above the label, as a toolbar tab does (macOS settings).
+    #[must_use]
+    pub const fn stacked(mut self, stacked: bool) -> Self {
+        self.stacked = stacked;
+        self
+    }
+
+    /// Fill the row, with the icon and label at its start, as an item of a
+    /// navigation list does.
+    #[must_use]
+    pub const fn row(mut self, row: bool) -> Self {
+        self.row = row;
+        self
     }
 
     /// Show `icon` before the visible label.
@@ -359,9 +378,15 @@ impl RenderOnce for Button {
             _ => px(f32::from(theme.radius.button)),
         };
         // An icon is a little larger than the text, and never crowds a small button.
-        let glyph = icon_size(theme.typography.body)
-            .min(height - px(6.))
-            .max(px(10.));
+        let glyph = if self.stacked {
+            // A toolbar tab's icon is the larger part of it.
+            icon_size(theme.typography.body) * 1.4
+        } else {
+            icon_size(theme.typography.body)
+                .min(height - px(6.))
+                .max(px(10.))
+        };
+        let stacked = self.stacked && !icon_only;
         let enabled = self.enabled;
         let tooltip_text = self.name.clone();
         let selector_name = self.name.clone();
@@ -384,26 +409,40 @@ impl RenderOnce for Button {
                 element.track_focus(focus)
             })
             .flex()
-            .flex_row()
+            .when(!stacked, gpui::Styled::flex_row)
+            .when(stacked, gpui::Styled::flex_col)
             .flex_none()
             .items_center()
             .justify_center()
             .gap(px(f32::from(theme.spacing.space_1) + 2.))
-            .h(height)
+            .when(!stacked, |element| element.h(height))
+            .when(stacked, |element| {
+                element
+                    .min_h(height)
+                    .gap(px(f32::from(theme.spacing.space_1) / 2.))
+                    .py(px(f32::from(theme.spacing.space_1)))
+                    .px(px(f32::from(theme.spacing.space_2)))
+            })
             .min_w(height)
             .when(icon_only, |element| element.w(height))
-            .when(!icon_only, |element| {
+            .when(!icon_only && !stacked, |element| {
                 element.px(px(f32::from(theme.spacing.space_3))).min_w_0()
             })
             .when(self.fill_width, |element| element.flex_1().min_w_0())
-            .when(field, |element| element.w_full().justify_start())
+            .when(field || self.row, |element| {
+                element.w_full().justify_start()
+            })
             .rounded(radius)
             .when_some(paint.fill, Styled::bg)
             .when_some(paint.border, |element, border| {
                 element.border_1().border_color(border)
             })
             .text_color(paint.text)
-            .text_size(px(f32::from(theme.typography.body)))
+            .text_size(px(f32::from(if stacked {
+                theme.typography.caption
+            } else {
+                theme.typography.body
+            })))
             .when(
                 matches!(self.variant, ButtonVariant::Primary | ButtonVariant::Danger),
                 |element| element.font_weight(FontWeight::SEMIBOLD),

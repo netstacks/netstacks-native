@@ -1,0 +1,312 @@
+//! Stored values read through their declarations.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::rc::Rc;
+
+use gpui::{Keystroke, OperatingSystem};
+use nsn_term::TerminalTheme;
+
+use super::theme::CustomTheme;
+use super::{Kind, Registry, Setting, keys};
+use crate::skin::{ChromeAction, KeyChord, UserShortcuts, user_chord};
+
+/// A setting's value, read from its stored text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Value {
+    /// On or off.
+    Bool(bool),
+    /// A whole number.
+    Int(i64),
+    /// A choice's value, a font family, a theme id, JSON or a chord.
+    Text(String),
+}
+
+impl Value {
+    /// The value as the `settings` table stores it.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        self.to_string()
+    }
+
+    /// The value as text, or the empty string for a flag or a number.
+    #[must_use]
+    pub fn as_text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Bool(_) | Self::Int(_) => "",
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bool(on) => write!(formatter, "{on}"),
+            Self::Int(number) => write!(formatter, "{number}"),
+            Self::Text(text) => formatter.write_str(text),
+        }
+    }
+}
+
+/// Why a value cannot be stored, in words for the setting's row.
+pub type Refusal = String;
+
+impl Setting {
+    /// Read `stored` as this setting's value, or say why it cannot be.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong with `stored` for this kind of setting.
+    pub fn parse(&self, stored: &str) -> Result<Value, Refusal> {
+        let trimmed = stored.trim();
+        match self.kind {
+            Kind::Bool => match trimmed {
+                "true" => Ok(Value::Bool(true)),
+                "false" => Ok(Value::Bool(false)),
+                _ => Err("Choose on or off.".to_owned()),
+            },
+            Kind::Int { min, max } => trimmed
+                .parse::<i64>()
+                .ok()
+                .filter(|number| (min..=max).contains(number))
+                .map(Value::Int)
+                .ok_or_else(|| format!("Enter a whole number from {min} to {max}.")),
+            Kind::Choice(choices) => choices
+                .iter()
+                .find(|choice| choice.value == trimmed)
+                .map(|choice| Value::Text(choice.value.to_owned()))
+                .ok_or_else(|| "Choose one of the listed values.".to_owned()),
+            Kind::FontFamily => Ok(Value::Text(trimmed.to_owned())),
+            Kind::TerminalTheme => {
+                if trimmed.is_empty()
+                    || trimmed == CustomTheme::ID
+                    || TerminalTheme::builtin(trimmed).is_some()
+                {
+                    Ok(Value::Text(trimmed.to_owned()))
+                } else {
+                    Err("Choose one of the listed themes.".to_owned())
+                }
+            }
+            Kind::ThemeJson => {
+                if trimmed.is_empty() {
+                    return Ok(Value::Text(String::new()));
+                }
+                CustomTheme::parse(trimmed)
+                    .map(|_| Value::Text(stored.to_owned()))
+                    .map_err(|error| error.to_string())
+            }
+            Kind::Chord(_) => {
+                if trimmed.is_empty()
+                    || Keystroke::parse_with_os(trimmed, OperatingSystem::Mac).is_ok()
+                {
+                    Ok(Value::Text(trimmed.to_owned()))
+                } else {
+                    Err("Record a shortcut with a modifier key.".to_owned())
+                }
+            }
+        }
+    }
+}
+
+/// The light or dark choice of the application's windows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AppTheme {
+    /// Whichever the system uses.
+    System,
+    /// Light windows.
+    Light,
+    /// Dark windows.
+    Dark,
+}
+
+/// The stored settings, each read through its declaration: an absent value,
+/// or one its declaration cannot read, is the declared default.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    registry: Rc<Registry>,
+    stored: BTreeMap<String, String>,
+}
+
+impl PartialEq for Settings {
+    fn eq(&self, other: &Self) -> bool {
+        self.stored == other.stored && self.registry == other.registry
+    }
+}
+
+impl Settings {
+    /// The settings in `stored`, as `(key, value)` rows of the `settings`
+    /// table. A declared value that cannot be read is logged once here and
+    /// reads as its default; rows nothing declares are kept for whoever owns
+    /// them (the session catalogue's recents).
+    #[must_use]
+    pub fn from_stored(registry: Rc<Registry>, stored: Vec<(String, String)>) -> Self {
+        for (key, value) in &stored {
+            if let Some(setting) = registry.get(key)
+                && setting.parse(value).is_err()
+            {
+                nsn_log::warn!(setting = %key, "a setting has an unreadable value; using the default");
+            }
+        }
+        Self {
+            registry,
+            stored: stored.into_iter().collect(),
+        }
+    }
+
+    /// Every setting at its default.
+    #[must_use]
+    pub fn defaults(registry: Rc<Registry>) -> Self {
+        Self {
+            registry,
+            stored: BTreeMap::new(),
+        }
+    }
+
+    /// The declarations these values are read through.
+    #[must_use]
+    pub fn registry(&self) -> &Rc<Registry> {
+        &self.registry
+    }
+
+    /// The value of `setting`: the stored one, else the default.
+    #[must_use]
+    pub fn value(&self, setting: &Setting) -> Value {
+        self.stored
+            .get(setting.key.as_ref())
+            .and_then(|stored| setting.parse(stored).ok())
+            .unwrap_or_else(|| setting.default.clone())
+    }
+
+    /// The value of the setting `key`, or `None` when nothing declares it.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<Value> {
+        self.registry.get(key).map(|setting| self.value(setting))
+    }
+
+    /// Whether `setting` has a readable value of its own that differs from
+    /// its default, so Reset would change something.
+    #[must_use]
+    pub fn is_changed(&self, setting: &Setting) -> bool {
+        self.value(setting) != setting.default
+    }
+
+    /// Whether the `settings` table has a row for `setting`, readable or not.
+    #[must_use]
+    pub fn is_stored(&self, setting: &Setting) -> bool {
+        self.stored.contains_key(setting.key.as_ref())
+    }
+
+    /// The flag `key`, or `false` when `key` is no flag.
+    #[must_use]
+    pub fn flag(&self, key: &str) -> bool {
+        matches!(self.get(key), Some(Value::Bool(true)))
+    }
+
+    /// The number `key`, or `0` when `key` is no number.
+    #[must_use]
+    pub fn number(&self, key: &str) -> i64 {
+        match self.get(key) {
+            Some(Value::Int(number)) => number,
+            _ => 0,
+        }
+    }
+
+    /// The text `key`, or the empty string when `key` is no text.
+    #[must_use]
+    pub fn text(&self, key: &str) -> String {
+        match self.get(key) {
+            Some(Value::Text(text)) => text,
+            _ => String::new(),
+        }
+    }
+
+    /// The application theme.
+    #[must_use]
+    pub fn app_theme(&self) -> AppTheme {
+        match self.text(keys::APP_THEME).as_str() {
+            "light" => AppTheme::Light,
+            "dark" => AppTheme::Dark,
+            _ => AppTheme::System,
+        }
+    }
+
+    /// The stored custom terminal theme, when there is a readable one.
+    #[must_use]
+    pub fn custom_theme(&self) -> Option<CustomTheme> {
+        CustomTheme::parse(&self.text(keys::CUSTOM_THEME)).ok()
+    }
+
+    /// The terminal colours of a tab whose saved session names no theme:
+    /// `None` matches the application's content colour.
+    #[must_use]
+    pub fn terminal_theme(&self) -> Option<TerminalTheme> {
+        match self.text(keys::TERMINAL_THEME).as_str() {
+            "" => None,
+            CustomTheme::ID => self.custom_theme().map(|custom| custom.theme()),
+            id => TerminalTheme::builtin(id),
+        }
+    }
+
+    /// The minutes without input after which the vault locks; `None` never.
+    #[must_use]
+    pub fn idle_lock_minutes(&self) -> Option<u64> {
+        self.text(keys::IDLE_LOCK_MINUTES)
+            .parse::<u64>()
+            .ok()
+            .filter(|minutes| *minutes > 0)
+    }
+
+    /// The chords the user chose, for the registry's skin.
+    #[must_use]
+    pub fn shortcuts(&self) -> UserShortcuts {
+        let skin = self.registry.skin();
+        let mut overrides: BTreeMap<ChromeAction, Option<KeyChord>> = BTreeMap::new();
+        for setting in self.registry.all() {
+            let Kind::Chord(action) = setting.kind else {
+                continue;
+            };
+            if !self.is_changed(setting) {
+                continue;
+            }
+            let chosen = self.value(setting);
+            let chord = match chosen.as_text() {
+                "" => None,
+                text => match user_chord(action, text, skin) {
+                    Some(chord) => Some(chord),
+                    None => continue,
+                },
+            };
+            overrides.insert(action, chord);
+        }
+        UserShortcuts::new(overrides)
+    }
+
+    /// Store `value` under `key`, as a write to the table does.
+    pub fn store(&mut self, key: &str, value: String) {
+        self.stored.insert(key.to_owned(), value);
+    }
+
+    /// Forget the stored values of `keys`, as a reset does.
+    pub fn forget(&mut self, keys: &[String]) {
+        for key in keys {
+            self.stored.remove(key);
+        }
+    }
+
+    /// The keys whose values differ between `self` and `other`.
+    #[must_use]
+    pub fn changed_keys(&self, other: &Self) -> BTreeSet<String> {
+        self.stored
+            .iter()
+            .filter(|(key, value)| other.stored.get(*key) != Some(*value))
+            .chain(
+                other
+                    .stored
+                    .iter()
+                    .filter(|(key, _)| !self.stored.contains_key(*key)),
+            )
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+}

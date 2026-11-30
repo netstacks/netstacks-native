@@ -94,3 +94,4 @@ layout.window_min_height=420
 layout.sidebar_breakpoint=900
 layout.overlay_margin=16
 layout.dialog_centered=false
+layout.settings_rows=Aligned

@@ -132,6 +132,15 @@ pub trait VaultService: Send + Sync {
     /// Unlock with the device key from the OS keychain.
     async fn unlock_with_device_key(&self) -> Result<(), VaultFailure>;
 
+    /// Replace the master password. The vault must be unlocked and `current`
+    /// must be the master password; only the key's password wrap changes
+    /// (`docs/03` §2.2). A wrong `current` counts toward the cooldown.
+    async fn change_password(
+        &self,
+        current: &Secret<String>,
+        new: &Secret<String>,
+    ) -> Result<(), VaultFailure>;
+
     /// Lock the vault, zeroizing its key and every cached secret.
     async fn lock(&self);
 

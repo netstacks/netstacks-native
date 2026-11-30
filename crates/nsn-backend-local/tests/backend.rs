@@ -1426,6 +1426,106 @@ async fn settings_are_read_by_key_prefix_in_key_order() {
 }
 
 #[tokio::test]
+async fn settings_writes_and_resets_persist_and_are_announced() {
+    let h = harness();
+    let settings = h
+        .backend
+        .settings()
+        .expect("the local backend keeps settings");
+    let mut changes = settings.changes();
+    settings
+        .set("terminal.bell", "none")
+        .await
+        .expect("set bell");
+    settings
+        .set("terminal.bell", "visual")
+        .await
+        .expect("replace bell");
+    settings
+        .set("terminal.font_size", "16")
+        .await
+        .expect("set size");
+    for expected in ["terminal.bell", "terminal.bell", "terminal.font_size"] {
+        assert_eq!(
+            changes.recv().await.expect("a change"),
+            nsn_backend::SettingsChanged {
+                keys: vec![expected.to_owned()]
+            }
+        );
+    }
+    assert_eq!(
+        settings.with_prefix("terminal.").await.expect("read"),
+        vec![
+            ("terminal.bell".to_owned(), "visual".to_owned()),
+            ("terminal.font_size".to_owned(), "16".to_owned()),
+        ]
+    );
+    // A reset forgets the stored values and names only the keys it removed.
+    settings
+        .reset(&["terminal.bell".to_owned(), "terminal.absent".to_owned()])
+        .await
+        .expect("reset");
+    assert_eq!(
+        changes.recv().await.expect("a change"),
+        nsn_backend::SettingsChanged {
+            keys: vec!["terminal.bell".to_owned()]
+        }
+    );
+    assert_eq!(
+        settings.with_prefix("terminal.").await.expect("read"),
+        vec![("terminal.font_size".to_owned(), "16".to_owned())]
+    );
+    // Resetting nothing that is stored announces nothing.
+    settings
+        .reset(&["terminal.bell".to_owned()])
+        .await
+        .expect("reset again");
+    assert!(changes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn the_master_password_changes_only_with_the_current_one() {
+    let h = harness();
+    h.vault()
+        .create(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("create vault");
+    let new = Secret::new("a different long passphrase".to_owned());
+    let wrong = h
+        .vault()
+        .change_password(&Secret::new("not the master password".to_owned()), &new)
+        .await
+        .expect_err("a wrong current password is refused");
+    assert_eq!(wrong.kind, nsn_backend::VaultFailureKind::PasswordWrong);
+    let weak = h
+        .vault()
+        .change_password(
+            &Secret::new(MASTER.to_owned()),
+            &Secret::new("short".to_owned()),
+        )
+        .await
+        .expect_err("a short password is refused");
+    assert!(matches!(
+        weak.kind,
+        nsn_backend::VaultFailureKind::PasswordWeak(_)
+    ));
+    h.vault()
+        .change_password(&Secret::new(MASTER.to_owned()), &new)
+        .await
+        .expect("change");
+    h.vault().lock().await;
+    assert_eq!(
+        h.vault()
+            .unlock(&Secret::new(MASTER.to_owned()))
+            .await
+            .expect_err("the old password no longer opens it")
+            .kind,
+        nsn_backend::VaultFailureKind::PasswordWrong
+    );
+    h.vault().unlock(&new).await.expect("the new one does");
+}
+
+#[tokio::test]
 async fn the_backend_serves_snippets_that_survive_in_the_store() {
     let h = harness();
     let snippets = h

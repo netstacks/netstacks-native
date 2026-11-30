@@ -97,6 +97,17 @@ impl VaultService for LocalVault {
         self.unlocked(self.vault.unlock_with_device_key().await)
     }
 
+    async fn change_password(
+        &self,
+        current: &Secret<String>,
+        new: &Secret<String>,
+    ) -> Result<(), VaultFailure> {
+        self.vault
+            .change_password(current, new)
+            .await
+            .map_err(|error| failure(&error))
+    }
+
     async fn lock(&self) {
         let was_unlocked = self.vault.is_unlocked();
         self.vault.lock();

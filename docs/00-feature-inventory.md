@@ -1304,29 +1304,29 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Old tab | New section | Verdict | Target | Source |
 |---|---|---|---|---|
-| General (Appearance + Terminal option groups, Status Bar, Panels, Hostname Display, Onboarding, Reset) | General, Terminal, Appearance (split) | Change | Terminal opts M1.5; rest M2 | `components/SettingsPanel.tsx:548` |
+| General (Appearance + Terminal option groups, Status Bar, Panels, Hostname Display, Onboarding, Reset) | General, Terminal, Appearance (split) | Change | Terminal opts, theme, palette button and restore windows M1.5-done (T7); rest M2 | `components/SettingsPanel.tsx:548` |
 | AI | AI | Change | AI / M3 (controller-managed in M5) | `components/AISettingsTab.tsx:1225` |
 | AI Engineer | AI | Keep (engineer profile) | AI / M3 | `components/AIEngineerSettingsTab.tsx:181` |
 | Prompts | AI (quick prompts only) | Change | AI / M3 | `components/PromptsSettingsTab.tsx:445` |
 | Snippets | General (snippets list) | Keep | M1.5-done | `components/SnippetsSettingsTab.tsx:113` |
 | Custom Actions | none | Drop (backed by scripts and quick actions) | Dropped | `components/CustomCommandsSettingsTab.tsx:515` |
-| Keyboard | Keyboard | Keep | Keyboard / M2 | `components/KeyboardSettings.tsx:130` |
+| Keyboard | Keyboard | Keep | Keyboard / M1.5-done (T7: rebinding per skin; mapped keys M2) | `components/KeyboardSettings.tsx:130` |
 | Mapped Keys | Keyboard (mapped keys sub-list) | Keep | Keyboard / M2 | `components/SettingsMappedKeys.tsx:221` |
-| Profiles | Profiles | Keep | Profiles / M2 (editor already exists as a modal, M1-done) | `components/ProfilesTab.tsx:116` |
+| Profiles | Profiles | Keep | Profiles / M1.5-done (T7: list, edit, duplicate, delete through the profile dialog) | `components/ProfilesTab.tsx:116` |
 | Jump Hosts | Jump hosts | Keep | Jump hosts / M2 | `components/JumpHostsTab.tsx:232` |
 | Tunnels | Tunnels | Change | Tunnels / M2 | `components/SettingsTunnels.tsx:286` |
 | Highlighting | Highlighting | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:701` |
 | Enrichment | Enrichment | Change | Enrichment / M2 | `components/SettingsEnrichment.tsx:173` |
 | Documents | none | Drop | Dropped | `components/SettingsDocuments.tsx:66` |
-| Security (vault) | Security | Keep / Change | Security / M2 (create, unlock, lock menus M1-done) | `components/VaultSettings.tsx:268` |
-| Trusted Hosts | Trusted hosts | Keep | Trusted hosts / M2 | `components/HostKeysTab.tsx:124` |
+| Security (vault) | Security | Keep / Change | Security / M1.5-done (T7: idle lock, lock now, change master password, remember on this device; wipe M2) | `components/VaultSettings.tsx:268` |
+| Trusted Hosts | Trusted hosts | Keep | Trusted hosts / M1.5-done (T7: list, unpin, clear all with typed confirm; filter M2) | `components/HostKeysTab.tsx:124` |
 | Recordings | Recordings | Keep | Recordings / M2 | `components/RecordingsTab.tsx:167` |
 | Layouts | General (saved layouts list) | Change | General / M2 | `components/LayoutsTab.tsx:127` |
 | Session Logs | Logs | Keep (files, not documents) | Logs / M2 | `components/SessionLogsTab.tsx:151` |
 | Workspaces | none | Drop | Dropped | `components/WorkspaceSettingsTab.tsx:107` |
 | Integrations (NetBox, LibreNMS, Crawler, session import/export, Backup and Seed, SMTP) | General (import/export/backup only) | Change | General / M2; sources Dropped | `components/IntegrationsTab.tsx:649,830,845` |
 | Troubleshooting | none | Drop (AI documents) | Dropped | `components/SettingsTroubleshooting.tsx:78` |
-| Clipboard | Clipboard | Keep | Clipboard / M2 (history and paste review modal M1-done) | `components/ClipboardSettingsTab.tsx:126` |
+| Clipboard | Clipboard | Keep | Clipboard / M1.5-done (T7: retention count and age, scrubbing shown; the rest M2) | `components/ClipboardSettingsTab.tsx:126` |
 | Enterprise (controller connection, TLS) | Controllers | Change | Controllers / M5 | `components/SettingsConnection.tsx:151` |
 | Account (enterprise only: sign out, profiles, SSH certs) | Controllers | Change | Controllers / M5 | `components/SettingsPanel.tsx:772` |
 
@@ -1334,7 +1334,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Theme (segmented: System, Light, Light (Deep), Dark; default System) | App theme; System follows OS. Light (Deep) is a slate-grey variant with dark activity bar. Applied live, persisted pre-paint | Change (light and dark plus system follow; Deep variant not in docs/06) | Appearance / M2 | `components/SettingsPanel.tsx:89`, `lib/appTheme.ts:9` |
+| Theme (segmented: System, Light, Light (Deep), Dark; default System) | App theme; System follows OS. Light (Deep) is a slate-grey variant with dark activity bar. Applied live, persisted pre-paint | Change (light and dark plus system follow; Deep variant not in docs/06) | Appearance / M1.5-done (T7: system, light, dark; no Deep variant; applies to windows opened after the change, the settings window at once) | `components/SettingsPanel.tsx:89`, `lib/appTheme.ts:9` |
 | Font Size (number 8-32, default 13; 14 on Windows) | Base UI font size in px for the whole app | Change (UI scale from skin tokens) | Appearance / M2 | `components/SettingsPanel.tsx:103` |
 | Font Family (select, default System Default) | UI font: System Default, VS Code (Segoe UI), Helvetica Neue, Inter, SF Mono, Menlo, JetBrains Mono, Fira Code | Change (skin-defined UI font; override optional) | Appearance / M2 | `components/SettingsPanel.tsx:117` |
 | Editor Font Size (number 8-32, default 13) | Size for document, script and config editors | Drop (editors dropped) | Dropped | `components/SettingsPanel.tsx:135` |
@@ -1345,18 +1345,18 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Terminal Font Size (number 8-32, default 14) | Terminal text size px; Ctrl/Cmd+scroll zooms one tab; session font overrides | Keep | Terminal / M1.5 | `components/SettingsPanel.tsx:147` |
-| Terminal Font Family (select, default System Default) | Monospace face: System Default, Menlo, SF Mono, JetBrains Mono, Fira Code, Cascadia Code, Source Code Pro, Consolas; session font overrides | Keep | Terminal / M1.5 | `components/SettingsPanel.tsx:158` |
-| Font Weight (select Normal or Bold, default Normal) | Bolder terminal text | Keep | Terminal / M1.5 | `components/SettingsPanel.tsx:221` |
-| Default Theme (select of the 12 terminal themes, default "Default Dark") | Color theme for new sessions; per session and per profile override | Keep | Terminal / M2 (themes UI not built) | `components/SettingsPanel.tsx:176` |
-| Copy on Select (toggle, default off) | Copy selection to clipboard automatically (SecureCRT style) | Keep | Terminal / M1.5 | `components/SettingsPanel.tsx:185` |
-| Middle-Click Paste (toggle, default on) | Paste on middle click; ignored while remote app uses the mouse | Keep | Terminal / M1.5 | `components/SettingsPanel.tsx:193` |
+| Terminal Font Size (number 8-32, default 14) | Terminal text size px; Ctrl/Cmd+scroll zooms one tab; session font overrides | Keep | Terminal / M1.5-done (T7) | `components/SettingsPanel.tsx:147` |
+| Terminal Font Family (select, default System Default) | Monospace face: System Default, Menlo, SF Mono, JetBrains Mono, Fira Code, Cascadia Code, Source Code Pro, Consolas; session font overrides | Keep | Terminal / M1.5-done (T7; installed monospace families of the old list) | `components/SettingsPanel.tsx:158` |
+| Font Weight (select Normal or Bold, default Normal) | Bolder terminal text | Keep | Terminal / M1.5-done (T7) | `components/SettingsPanel.tsx:221` |
+| Default Theme (select of the 12 terminal themes, default "Default Dark") | Color theme for new sessions; per session and per profile override | Keep | Appearance / M1.5-done (T7: terminal colours with preview and custom JSON import; per-session theme M1-done) | `components/SettingsPanel.tsx:176` |
+| Copy on Select (toggle, default off) | Copy selection to clipboard automatically (SecureCRT style) | Keep | Terminal / M1.5-done (T7) | `components/SettingsPanel.tsx:185` |
+| Middle-Click Paste (toggle, default on) | Paste on middle click; ignored while remote app uses the mouse | Keep | Terminal / M1.5-done (T7) | `components/SettingsPanel.tsx:193` |
 | Line Numbers (toggle, default off) | Gutter with line numbers beside terminal | Undecided (propose Drop; not in docs) | Terminal / M2 if kept | `components/SettingsPanel.tsx:253` |
 | GPU-Accelerated Rendering (toggle, default on) | WebGL renderer on or off if text garbles | Drop (GPUI renders on the GPU always) | Dropped | `components/SettingsPanel.tsx:261` |
 | Hover Lookups (toggle, default on) | Popup with MAC vendor and reverse DNS on hover | Keep (merges with Enrichment enable switch) | Enrichment / M2 | `components/SettingsPanel.tsx:269` |
 | Session Guard (toggle, default off) | Recognise commands that would sever own SSH session; applies to new sessions; IOS flavor, standalone only | Change (keep predicate and hold modal, drop probe login) | Security / M2 | `components/SettingsPanel.tsx:201` |
 | Session Guard Mode (select: Dry run trace only, Enforce hold and ask; default Dry run) | Dry run logs trace only; Enforce holds the command and asks | Change | Security / M2 | `components/SettingsPanel.tsx:209` |
-| (gap) Scrollback lines, cursor style, cursor blink, bell, right-click behaviour | No global setting in old app; scrollback is only per profile/session (default 10000, see 16.15.9); the rest do not exist | Undecided (new options the terminal needs now) | Terminal / M1.5 | `components/ProfileEditorDialog.tsx:124` |
+| (gap) Scrollback lines, cursor style, cursor blink, bell, right-click behaviour | No global setting in old app; scrollback is only per profile/session (default 10000, see 16.15.9); the rest do not exist | Undecided (new options the terminal needs now) | Terminal / M1.5-done (T3 behaviour, T7 rows: scrollback for tabs that are not saved sessions) | `components/ProfileEditorDialog.tsx:124` |
 
 #### 16.15.3 General tab: Status Bar section
 
@@ -1372,7 +1372,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Snippets (toggle, default on) | Snippets button | Drop (fixed status line, as the toggles above) | Dropped | `components/StatusBarSettings.tsx:27` |
 | Quick Prompts (toggle, default on) | Quick prompts button | Change (inside AI popover) | AI / M3 | `components/StatusBarSettings.tsx:28` |
 | AI Button (toggle, default on) | AI toolbar button | Change (popover anchor) | AI / M3 | `components/StatusBarSettings.tsx:29` |
-| Command Palette (toggle, default on) | Palette button | Keep | General / M1.5 (with palette) | `components/StatusBarSettings.tsx:30` |
+| Command Palette (toggle, default on) | Palette button | Keep | General / M1.5-done (T7) | `components/StatusBarSettings.tsx:30` |
 | Scratchpad Button (toggle, default on) | Scratchpad button | Drop | Dropped | `components/StatusBarSettings.tsx:31` |
 | Settings Button (toggle, default on) | Settings button | Keep | General / M2 | `components/StatusBarSettings.tsx:32` |
 | Quick Calls (toggle, default on) | Quick calls (API quick actions) button | Drop | Dropped | `components/StatusBarSettings.tsx:33` |
@@ -1392,29 +1392,29 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Hostname Display: Strip patterns (ordered list of regex text fields with move up, move down, remove, add) | Case-insensitive regexes applied in order | Undecided (propose Keep) | General / M2 | `components/SettingsHostnames.tsx:61-101` |
 | Hostname Display: Live test (text field) | Shows result of patterns on a sample hostname | Undecided (propose Keep) | General / M2 | `components/SettingsHostnames.tsx:113` |
 | Onboarding: Re-run Setup Wizard (button; standalone only) | Re-opens first-run wizard for AI and NetBox setup | Drop (wizard set up NetBox and AI keys; AI key entry lives in AI section) | Dropped | `components/SettingsPanel.tsx:567` |
-| Reset: Reset to defaults... (danger button, confirm) | Restores every General-tab setting; AI keys, sessions, profiles untouched | Keep | General / M2 | `components/SettingsPanel.tsx:586` |
+| Reset: Reset to defaults... (danger button, confirm) | Restores every General-tab setting; AI keys, sessions, profiles untouched | Keep | General / M1.5-done (T7: Reset section on every section, after a confirmation) | `components/SettingsPanel.tsx:586` |
 
 #### 16.15.5 Keyboard tab
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Reset All (button) | Restores every binding | Keep | Keyboard / M2 | `components/KeyboardSettings.tsx:132` |
-| Search shortcuts (search field) | Filters actions by text | Keep | Keyboard / M2 | `components/KeyboardSettings.tsx:135` |
-| Per-action row: label, current chord, Edit button | Edit captures the next key chord (text input); conflicting chord is refused; Save applies | Keep (per-skin defaults, docs/06 §4) | Keyboard / M2 | `components/KeyboardSettings.tsx:148-172` |
-| Per-action Reset (button, shows default chord in tooltip) | Restores one binding; shown only when changed | Keep | Keyboard / M2 | `components/KeyboardSettings.tsx:158` |
-| Platform hint (description) | Notes modifier names (Cmd vs Ctrl) | Keep | Keyboard / M2 | `components/KeyboardSettings.tsx:131` |
-| Terminal category: New Terminal (Mod+T), Close Tab (Mod+W), Reconnect Session (Mod+Shift+R), Toggle Multi-Send (Mod+Shift+M), Find in Terminal (Mod+F), Clipboard History (Mod+Shift+H), Copy Selection (Mod+Shift+C), Paste with preset and confirm (Mod+V), Paste Passthrough raw (Mod+Shift+V) | Rebindable terminal actions; Mod is Cmd on macOS, Ctrl elsewhere | Keep | Keyboard / M2 (actions exist M1-done; rebinding M2; multi-send M2) | `hooks/useKeyboard.ts:128-137` |
+| Reset All (button) | Restores every binding | Keep | Keyboard / M1.5-done (T7: Reset section) | `components/KeyboardSettings.tsx:132` |
+| Search shortcuts (search field) | Filters actions by text | Keep | Keyboard / M1.5-done (T7: the settings search finds actions) | `components/KeyboardSettings.tsx:135` |
+| Per-action row: label, current chord, Edit button | Edit captures the next key chord (text input); conflicting chord is refused; Save applies | Keep (per-skin defaults, docs/06 §4) | Keyboard / M1.5-done (T7: record a chord, a conflict is refused with a warning) | `components/KeyboardSettings.tsx:148-172` |
+| Per-action Reset (button, shows default chord in tooltip) | Restores one binding; shown only when changed | Keep | Keyboard / M1.5-done (T7: shown only when changed) | `components/KeyboardSettings.tsx:158` |
+| Platform hint (description) | Notes modifier names (Cmd vs Ctrl) | Keep | Keyboard / M1.5-done (T7) | `components/KeyboardSettings.tsx:131` |
+| Terminal category: New Terminal (Mod+T), Close Tab (Mod+W), Reconnect Session (Mod+Shift+R), Toggle Multi-Send (Mod+Shift+M), Find in Terminal (Mod+F), Clipboard History (Mod+Shift+H), Copy Selection (Mod+Shift+C), Paste with preset and confirm (Mod+V), Paste Passthrough raw (Mod+Shift+V) | Rebindable terminal actions; Mod is Cmd on macOS, Ctrl elsewhere | Keep | Keyboard / M1.5-done (T7 rebinding; multi-send M2) | `hooks/useKeyboard.ts:128-137` |
 | Terminal category: Save Terminal Output to Docs (Mod+Shift+S) | Saves output as a document | Drop (documents dropped) | Dropped | `hooks/useKeyboard.ts:132` |
-| Navigation category: Command Palette (Mod+Shift+P), Toggle Sidebar (Mod+B), Next Tab (Mod+Shift+]), Previous Tab (Mod+Shift+[), Close All Tabs (Mod+Shift+W), Reopen Closed Tab (Mod+Shift+T) | Rebindable navigation | Keep | Keyboard / M2 (palette, reopen closed tab M1.5) | `hooks/useKeyboard.ts:140-145` |
+| Navigation category: Command Palette (Mod+Shift+P), Toggle Sidebar (Mod+B), Next Tab (Mod+Shift+]), Previous Tab (Mod+Shift+[), Close All Tabs (Mod+Shift+W), Reopen Closed Tab (Mod+Shift+T) | Rebindable navigation | Keep | Keyboard / M1.5-done (T7) | `hooks/useKeyboard.ts:140-145` |
 | Navigation: Group Selected Tabs (Mod+G), Save Tabs as Group (Mod+Shift+D; standalone only) | Tab groups | Change (groups fold into folders; Mod+Shift+D is split in the new app) | Keyboard / M2 | `hooks/useKeyboard.ts:146-148` |
-| View category: Open Settings (Mod+,), Zoom In (Mod+=), Zoom Out (Mod+-), Actual Size (Mod+0) | Rebindable view actions | Keep | Keyboard / M1.5 (zoom), M2 (settings) | `hooks/useKeyboard.ts:151-154` |
+| View category: Open Settings (Mod+,), Zoom In (Mod+=), Zoom Out (Mod+-), Actual Size (Mod+0) | Rebindable view actions | Keep | Keyboard / M1.5-done (zoom T3, Settings and rebinding T7) | `hooks/useKeyboard.ts:151-154` |
 | View: Quick Look Notes (Mod+Shift+E), Templates (Mod+Shift+L), Outputs (Mod+Shift+U), Open Scratchpad (Mod+Shift+J) | Quick look and scratchpad | Drop | Dropped | `hooks/useKeyboard.ts:155-158` |
-| Sessions category: New Session (Mod+N), Quick Connect (Mod+Shift+Q), Connect Selected Sessions (Mod+Shift+Enter) | Rebindable session actions | Keep (new app quick connect is Cmd+Shift+K) | Keyboard / M2 | `hooks/useKeyboard.ts:161-163` |
+| Sessions category: New Session (Mod+N), Quick Connect (Mod+Shift+Q), Connect Selected Sessions (Mod+Shift+Enter) | Rebindable session actions | Keep (new app quick connect is Cmd+Shift+K) | Keyboard / M1.5-done (T7) | `hooks/useKeyboard.ts:161-163` |
 | Sessions: Start Troubleshooting Session (Mod+Shift+K) | Starts AI troubleshooting recorder | Drop | Dropped | `hooks/useKeyboard.ts:164` |
 | AI category: AI Assistant (Mod+I), Toggle AI Chat Panel (Mod+J), AI: Open Chat Tab (Mod+Shift+A) | Open or toggle AI | Change (one popover action) | Keyboard / M3 | `hooks/useKeyboard.ts:167-169` |
 | AI: AI Generate Script (Mod+Shift+G) | Generates a script | Drop (scripts dropped) | Dropped | `hooks/useKeyboard.ts:170` |
 | Documents category: New Document (Mod+Shift+N), Save Document (Mod+S), Run Script (Mod+Enter) | Document and script actions | Drop | Dropped | `hooks/useKeyboard.ts:173-175` |
-| Fixed shortcuts (not rebindable): Go to Tab 1-9 (Mod+1..9), New Window (Alt+N), Copy, Cut, Select All, Undo, Redo, Quit, Hide, Minimize; Ctrl+Insert and Shift+Insert as copy and paste aliases | Reserved chords offered to the conflict check | Keep | Keyboard / M2 | `hooks/useKeyboard.ts:185-200` |
+| Fixed shortcuts (not rebindable): Go to Tab 1-9 (Mod+1..9), New Window (Alt+N), Copy, Cut, Select All, Undo, Redo, Quit, Hide, Minimize; Ctrl+Insert and Shift+Insert as copy and paste aliases | Reserved chords offered to the conflict check | Keep | Keyboard / M1.5-done (T7: kept fixed and offered to the conflict check) | `hooks/useKeyboard.ts:185-200` |
 
 #### 16.15.6 Mapped Keys tab
 
@@ -1429,8 +1429,8 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | Record copies in history (toggle, default on) | Enables clipboard history | Keep | Clipboard / M2 (history popover M1-done) | `components/ClipboardSettingsTab.tsx:138` |
-| Keep unpinned clips for (number hours 1-720, default 24) | Expiry for unpinned clips; pinned never expire | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:145` |
-| Maximum unpinned clips (number 10-5000, default 500) | Cap on stored clips | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:148` |
+| Keep unpinned clips for (number hours 1-720, default 24) | Expiry for unpinned clips; pinned never expire | Keep | Clipboard / M1.5-done (T7: in days, 1-365, default 30, as the store already kept it) | `components/ClipboardSettingsTab.tsx:145` |
+| Maximum unpinned clips (number 10-5000, default 500) | Cap on stored clips | Keep | Clipboard / M1.5-done (T7: default 200, as the store already kept it) | `components/ClipboardSettingsTab.tsx:148` |
 | Clear history (danger button "Delete N unpinned clips") | Deletes unpinned clips; disabled at zero | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:151` |
 | Enable advanced paste (toggle, default on) | Off: every paste chord is plain paste, no preset, no dialog | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:181` |
 | Confirm multi-line pastes (toggle, default on) | Opens paste dialog before sending | Keep (review modal at 2 lines M1-done) | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:191` |
@@ -1444,8 +1444,8 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Add profile (button in section header) | Opens Credential Profile editor dialog | Keep | Profiles / M2 (profile modal exists M1-done) | `components/ProfilesTab.tsx:116` |
-| List row: name, "default" badge on first, auth badge, username and port, session count; Edit, Clone, Delete | Reusable auth and connection settings; delete asks confirmation | Keep (Clone is new vs. modal) | Profiles / M2 | `components/ProfilesTab.tsx:134-153` |
+| Add profile (button in section header) | Opens Credential Profile editor dialog | Keep | Profiles / M1.5-done (T7: New Profile… in Settings) | `components/ProfilesTab.tsx:116` |
+| List row: name, "default" badge on first, auth badge, username and port, session count; Edit, Clone, Delete | Reusable auth and connection settings; delete asks confirmation | Keep (Clone is new vs. modal) | Profiles / M1.5-done (T7: name, kind and user; Edit, Duplicate, Delete; no default badge or session count) | `components/ProfilesTab.tsx:134-153` |
 | Editor: Profile name (text), Username (text) | Identity | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:451-475` |
 | Editor: Auth Type (radio Password, Public Key) | Chooses secret fields | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:483` |
 | Editor: Password (password text; blank keeps existing when editing) | Stored in vault | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:515` |
@@ -1455,15 +1455,15 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Editor: Connection Timeout (seconds, default 30) | Connect timeout | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:582` |
 | Editor: Default Jump (select: none, Sessions, Jump Hosts) | Default jump hop or session-as-jump | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:598-616` |
 | Editor: Auto-Reconnect (toggle, default on), Reconnect Delay (seconds, default 5) | Reconnect on drop | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:646-660` |
-| Editor: Scrollback Lines (number, default 10000) | Terminal history length | Keep | Profiles / M1.5 | `components/ProfileEditorDialog.tsx:666` |
+| Editor: Scrollback Lines (number, default 10000) | Terminal history length | Keep | Profiles / M2 (moved from M1.5: per-profile terminal fields come with the M2 profile editor; T7 built the global scrollback) | `components/ProfileEditorDialog.tsx:666` |
 | Editor: Local Echo (toggle, default off) | Echo typed characters locally | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:685` |
 | Editor: CLI Flavor (select, default auto) | Drives paste preset, highlighting, guard | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:690` |
 | Editor: Terminal Theme (select: Default or one of 12) | Per-profile theme | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:712` |
-| Editor: Font Family (select), Font Size (slider 8-32, null = inherit) | Per-profile font | Keep | Profiles / M1.5 | `components/ProfileEditorDialog.tsx:730-760` |
+| Editor: Font Family (select), Font Size (slider 8-32, null = inherit) | Per-profile font | Keep | Profiles / M2 (moved from M1.5: per-profile font comes with the M2 profile editor; T7 built the global font) | `components/ProfileEditorDialog.tsx:730-760` |
 | Editor: Auto Commands on Connect (list with text field, Add, remove) | Commands run after connect | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:773-827` |
 | Editor: SNMP Community Strings (list with text field, Add, remove; existing ones hidden) | Communities for topology SNMP | Keep | Profiles / M3 (topology) | `components/ProfileEditorDialog.tsx:839-899` |
 | Editor: Save (primary), Cancel/close with unsaved-changes guard | Persists profile | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:916` |
-| Delete confirmation modal | Confirms profile delete | Keep | Profiles / M2 | `components/ProfilesTab.tsx:174` |
+| Delete confirmation modal | Confirms profile delete | Keep | Profiles / M1.5-done (T7: the shared delete confirmation) | `components/ProfilesTab.tsx:174` |
 
 #### 16.15.9 Jump Hosts tab
 
@@ -1529,23 +1529,23 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Status badge Unlocked or Locked; Lock Vault (button) | Shows state; locks vault | Keep (Vault menu lock M1-done) | Security / M2 | `components/VaultSettings.tsx:272-280` |
+| Status badge Unlocked or Locked; Lock Vault (button) | Shows state; locks vault | Keep (Vault menu lock M1-done) | Security / M1.5-done (T7: state, Lock Now, Unlock…) | `components/VaultSettings.tsx:272-280` |
 | Create: Master Password, Confirm Password (password fields; no master yet) | Sets master password (old min 8; new design 12+) | Keep (12+ chars) | Security / M2 (modal M1-done) | `components/VaultSettings.tsx:293-308` |
 | Unlock: Master Password (password), Unlock Vault (button) | Unlocks vault | Keep | Security / M2 (modal M1-done) | `components/VaultSettings.tsx:327,340` |
-| Change Master Password: Current, New, Confirm New (password fields) | Re-encrypts everything under new key | Keep | Security / M2 | `components/VaultSettings.tsx:356-393` |
-| Touch ID Unlock: Enable (needs master password confirm), Enabled badge, Disable | Stores master password in OS keychain for biometric unlock | Change (OS key with ACL; macOS only) | Security / M2 | `components/VaultSettings.tsx:421-445` |
+| Change Master Password: Current, New, Confirm New (password fields) | Re-encrypts everything under new key | Keep | Security / M1.5-done (T7: re-wraps the key; secrets are not re-encrypted) | `components/VaultSettings.tsx:356-393` |
+| Touch ID Unlock: Enable (needs master password confirm), Enabled badge, Disable | Stores master password in OS keychain for biometric unlock | Change (OS key with ACL; macOS only) | Security / M1.5-done (T7: Remember on this device, the OS keychain device key on every OS where it exists) | `components/VaultSettings.tsx:421-445` |
 | Wipe Vault (danger button, confirm) | Deletes all secrets and master password | Keep (wipe) | Security / M2 | `components/VaultSettings.tsx:470` |
-| (not in tab) Idle lock timeout and warning dialog | Auto-lock after idle with countdown | Keep; needs a setting for the timeout | Security / M2 | `components/auth/AuthProvider.tsx:195` |
+| (not in tab) Idle lock timeout and warning dialog | Auto-lock after idle with countdown | Keep; needs a setting for the timeout | Security / M1.5-done (T7: timeout setting, default 15 min; no countdown warning) | `components/auth/AuthProvider.tsx:195` |
 | (not in tab) Session Guard toggle and mode | See 16.15.2 | Change | Security / M2 | `components/SettingsPanel.tsx:201` |
 
 #### 16.15.14 Trusted Hosts tab
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Refresh (button) | Reloads list | Keep | Trusted hosts / M2 | `components/HostKeysTab.tsx:128` |
-| Purge All (danger button, confirm; shown when list not empty) | Removes all trusted keys | Keep (delete, clear all) | Trusted hosts / M2 | `components/HostKeysTab.tsx:137` |
+| Refresh (button) | Reloads list | Keep | Trusted hosts / M1.5-done (T7: the list reads again after every change; no button) | `components/HostKeysTab.tsx:128` |
+| Purge All (danger button, confirm; shown when list not empty) | Removes all trusted keys | Keep (delete, clear all) | Trusted hosts / M1.5-done (T7: typed confirmation) | `components/HostKeysTab.tsx:137` |
 | Filter by host, port, key type, fingerprint (search field) | Filters list; shows "Showing N of M" | Keep | Trusted hosts / M2 | `components/HostKeysTab.tsx:158` |
-| Row: host:port, key type badge, fingerprint; Revoke (button) | Next connection re-prompts | Keep | Trusted hosts / M2 | `components/HostKeysTab.tsx:168-183` |
+| Row: host:port, key type badge, fingerprint; Revoke (button) | Next connection re-prompts | Keep | Trusted hosts / M1.5-done (T7: Unpin… through the shared unpin dialog) | `components/HostKeysTab.tsx:168-183` |
 
 #### 16.15.15 Recordings tab
 

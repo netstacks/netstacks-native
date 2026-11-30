@@ -7,6 +7,7 @@
 //! only opens a dialog and reacts to its [`DialogEvent`]; the focus, Enter and
 //! inert-page rules are the modal's (`docs/06` §6).
 
+mod change_password;
 mod delete;
 mod folder;
 mod form;
@@ -21,6 +22,7 @@ mod snippet;
 mod unpin;
 mod vault;
 
+pub use change_password::ChangePasswordDialog;
 pub use delete::{DeleteDialog, DeleteTarget};
 pub use folder::FolderDialog;
 pub use host_key::HostKeyDialog;

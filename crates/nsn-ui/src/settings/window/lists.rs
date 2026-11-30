@@ -1,0 +1,753 @@
+//! The sections that are lists or actions rather than values: credential
+//! profiles, trusted hosts, snippets and the vault. Each reuses the
+//! application's dialogs, hosted by the settings window.
+
+use std::rc::Rc;
+
+use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Window};
+use nsn_backend::{DeviceKeyAvailability, Snippet};
+use nsn_core::{CredentialKind, CredentialProfile, HostKeyRecord};
+
+use super::{Hosted, HostedDialog, SettingsWindow, SettingsWindowEvent};
+use crate::dialogs::{
+    ChangePasswordDialog, DeleteDialog, DeleteTarget, DialogEvent, ProfileDialog, SnippetDialog,
+    UnpinDialog, VaultDialog, VaultDialogKind,
+};
+use crate::inbox::event_channel;
+use crate::shell::format_date;
+use crate::widgets::{
+    Button, ButtonVariant, Checkbox, Control, Field, Form, Modal, ModalEvent, Tone,
+};
+
+/// What the user types to clear every trusted host key.
+pub const CLEAR_CONFIRMATION: &str = "clear all";
+
+const fn kind_label(kind: CredentialKind) -> &'static str {
+    match kind {
+        CredentialKind::Password => "Password",
+        CredentialKind::Key => "Private key",
+        CredentialKind::Agent => "SSH agent",
+        CredentialKind::Certificate => "Certificate",
+    }
+}
+
+impl SettingsWindow {
+    /// Read the profiles, the trusted keys, the snippets and the vault's
+    /// state again.
+    pub fn reload_lists(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(sessions) = &self.services.sessions {
+            let reply = sessions.load();
+            cx.spawn_in(window, async move |this, cx| {
+                let outcome = reply.await;
+                let _ = this.update(cx, |this, cx| {
+                    match outcome {
+                        Ok(Ok(data)) => this.profiles = data.profiles,
+                        Ok(Err(failure)) => this.list_error = Some(failure.text),
+                        Err(_) => {}
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if let Some(host_keys) = &self.services.host_keys {
+            let reply = host_keys.all();
+            cx.spawn_in(window, async move |this, cx| {
+                let outcome = reply.await;
+                let _ = this.update(cx, |this, cx| {
+                    match outcome {
+                        Ok(Ok(keys)) => this.host_keys = keys,
+                        Ok(Err(failure)) => this.list_error = Some(failure.text),
+                        Err(_) => {}
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if let Some(snippets) = &self.services.snippets {
+            let reply = snippets.list();
+            cx.spawn_in(window, async move |this, cx| {
+                let outcome = reply.await;
+                let _ = this.update(cx, |this, cx| {
+                    match outcome {
+                        Ok(Ok(snippets)) => this.snippets = snippets,
+                        Ok(Err(failure)) => this.list_error = Some(failure.text),
+                        Err(_) => {}
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        self.refresh_vault(window, cx);
+    }
+
+    fn refresh_vault(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = &self.services.vault else {
+            return;
+        };
+        let reply = vault.info();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(info)) = reply.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.vault = Some(info);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Follow the vault as it locks and unlocks, by this window or any other.
+    pub(super) fn watch_vault(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = self.services.vault.as_ref() else {
+            return;
+        };
+        let (sender, queue) = event_channel();
+        vault.watch(sender);
+        let queue = Rc::new(queue);
+        cx.spawn_in(window, async move |this, cx| {
+            while queue.next().await.is_ok() {
+                if this
+                    .update_in(cx, |this, window, cx| this.refresh_vault(window, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn present<D: EventEmitter<DialogEvent>>(
+        &mut self,
+        dialog: &Entity<D>,
+        kind: Hosted,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription = cx.subscribe_in(
+            dialog,
+            window,
+            |this, _dialog, event: &DialogEvent, window, cx| {
+                this.on_dialog_event(event, window, cx);
+            },
+        );
+        self.dialog = Some(HostedDialog {
+            kind,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn on_dialog_event(
+        &mut self,
+        event: &DialogEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let DialogEvent::NeedsVault(kind) = event {
+            self.park_for_vault(*kind, window, cx);
+            return;
+        }
+        let finished = self.dialog.take();
+        if let DialogEvent::Answered { note } = event {
+            self.note = note.clone().map(SharedString::from);
+            if matches!(
+                finished.as_ref().map(|hosted| &hosted.kind),
+                Some(Hosted::Profile(_) | Hosted::Delete(_) | Hosted::Snippet(_))
+            ) {
+                cx.emit(SettingsWindowEvent::CatalogChanged);
+            }
+        }
+        if matches!(
+            finished.as_ref().map(|hosted| &hosted.kind),
+            Some(Hosted::Vault(_))
+        ) && let Some(parked) = self.parked.take()
+        {
+            // The form that asked for the vault comes back, and saves again
+            // when the vault is open now.
+            let opened = matches!(event, DialogEvent::Answered { .. });
+            if let Hosted::Profile(profile) = &parked.kind {
+                profile.update(cx, |profile, profile_cx| {
+                    profile.resume(opened, window, profile_cx);
+                });
+            }
+            self.dialog = Some(parked);
+        }
+        self.dialog_finished(window, cx);
+    }
+
+    /// A modal closed: read what it may have changed and take the keyboard back.
+    pub(super) fn dialog_finished(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|hosted| matches!(hosted.kind, Hosted::Alert(_)))
+        {
+            self.dialog = None;
+        }
+        if self.dialog.is_none() {
+            let focus = self.root_focus.clone();
+            window.focus(&focus, cx);
+        }
+        self.reload_lists(window, cx);
+        cx.notify();
+    }
+
+    fn park_for_vault(
+        &mut self,
+        kind: VaultDialogKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.dialog.take() else {
+            return;
+        };
+        self.parked = Some(active);
+        self.open_vault_dialog(kind, window, cx);
+        if self.dialog.is_none() {
+            // The vault modal could not open; the form stays and shows its message.
+            self.dialog = self.parked.take();
+        }
+    }
+
+    fn open_vault_dialog(
+        &mut self,
+        kind: VaultDialogKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(source), Some(info)) = (self.services.vault.clone(), self.vault.clone()) else {
+            return;
+        };
+        let theme = self.theme;
+        let dialog =
+            cx.new(|dialog_cx| VaultDialog::new(kind, &info, source, theme, window, dialog_cx));
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::Vault(dialog.clone()), window, cx);
+    }
+
+    fn can_open(&self) -> bool {
+        self.dialog.is_none()
+    }
+
+    // ----- credential profiles -----------------------------------------
+
+    fn open_profile(
+        &mut self,
+        edit: Option<&CredentialProfile>,
+        duplicate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.services.sessions.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let dialog = cx.new(|dialog_cx| match (edit, duplicate) {
+            (Some(original), true) => {
+                ProfileDialog::duplicate(original, source, theme, window, dialog_cx)
+            }
+            (edit, _) => ProfileDialog::new(edit, source, theme, window, dialog_cx),
+        });
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::Profile(dialog.clone()), window, cx);
+    }
+
+    fn delete_profile(
+        &mut self,
+        profile: &CredentialProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.services.sessions.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let target = DeleteTarget::Profile {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+        };
+        let dialog =
+            cx.new(|dialog_cx| DeleteDialog::new(target, source, theme, window, dialog_cx));
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::Delete(dialog.clone()), window, cx);
+    }
+
+    pub(super) fn profiles_form(&mut self, cx: &mut Context<Self>) -> Form {
+        let theme = self.theme;
+        let mut rows = Form::new();
+        if self.profiles.is_empty() {
+            rows = rows.status(
+                "settings-no-profiles",
+                Tone::Muted,
+                "No credential profiles yet. A profile keeps a user and a password or key for many sessions.",
+            );
+        }
+        for profile in self.profiles.clone() {
+            let detail = match &profile.username {
+                Some(user) => format!("{} \u{b7} {user}", kind_label(profile.kind)),
+                None => kind_label(profile.kind).to_owned(),
+            };
+            let (edit, copy, delete) = (profile.clone(), profile.clone(), profile.clone());
+            rows = rows.field(
+                Field::row(profile.name.clone())
+                    .help(detail)
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("profile-edit-{}", profile.id)),
+                            "Edit…",
+                            theme,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.open_profile(Some(&edit), false, window, cx);
+                            },
+                        )),
+                    )
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("profile-duplicate-{}", profile.id)),
+                            "Duplicate…",
+                            theme,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.open_profile(Some(&copy), true, window, cx);
+                            },
+                        )),
+                    )
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("profile-delete-{}", profile.id)),
+                            "Delete…",
+                            theme,
+                        )
+                        .variant(ButtonVariant::Danger)
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.delete_profile(&delete, window, cx);
+                            },
+                        )),
+                    ),
+            );
+        }
+        Form::new()
+            .section(Some("Credential profiles"), rows)
+            .section(
+                None::<SharedString>,
+                Form::new().field(
+                    Field::row("New credential profile")
+                        .help("Secrets are stored in the vault, never in the session list.")
+                        .accessory(Button::new("profile-new", "New Profile…", theme).on_click(
+                            cx.listener(|this, _event, window, cx| {
+                                this.open_profile(None, false, window, cx);
+                            }),
+                        )),
+                ),
+            )
+    }
+
+    // ----- trusted hosts ---------------------------------------------
+
+    fn unpin(&mut self, key: HostKeyRecord, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.services.host_keys.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let dialog = cx.new(|dialog_cx| UnpinDialog::new(key, source, theme, window, dialog_cx));
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::Unpin(dialog.clone()), window, cx);
+    }
+
+    /// Ask, with a typed confirmation, before forgetting every trusted key.
+    pub fn confirm_clear_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.services.host_keys.clone() else {
+            return;
+        };
+        if !self.can_open() || self.host_keys.is_empty() {
+            return;
+        }
+        let count = self.host_keys.len();
+        let consequence = format!(
+            "All {count} trusted host keys are forgotten. Every host asks about its key again at the next connection. Type \u{201c}{CLEAR_CONFIRMATION}\u{201d} to confirm."
+        );
+        let modal = cx.new(|modal_cx| {
+            Modal::alert(
+                "settings-clear-hosts",
+                "Clear all trusted host keys?",
+                "Cancel",
+                "Clear All",
+                move |_window, _cx| Form::new().text(consequence.clone()),
+                self.theme,
+                modal_cx,
+            )
+            .with_danger()
+            .with_typed_confirmation(CLEAR_CONFIRMATION)
+        });
+        let subscription = cx.subscribe_in(
+            &modal,
+            window,
+            move |this, _modal, event: &ModalEvent, window, cx| {
+                if *event == ModalEvent::Confirmed {
+                    let reply = source.clear();
+                    cx.spawn_in(window, async move |this, cx| {
+                        let outcome = reply.await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.note = Some(SharedString::from(match outcome {
+                                Ok(Ok(())) => "Cleared every trusted host key".to_owned(),
+                                Ok(Err(failure)) => failure.text,
+                                Err(_) => "The trust store did not answer.".to_owned(),
+                            }));
+                            this.reload_lists(window, cx);
+                        });
+                    })
+                    .detach();
+                }
+                this.dialog_finished(window, cx);
+            },
+        );
+        let opener = self.root_focus.clone();
+        modal.update(cx, |modal, modal_cx| modal.open(&opener, window, modal_cx));
+        self.dialog = Some(HostedDialog {
+            kind: Hosted::Alert(modal),
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// The typed-confirmation alert that is open, for tests.
+    #[must_use]
+    pub fn alert(&self) -> Option<Entity<Modal>> {
+        match self.dialog.as_ref().map(|hosted| &hosted.kind) {
+            Some(Hosted::Alert(modal)) => Some(modal.clone()),
+            _ => None,
+        }
+    }
+
+    /// The trusted keys as last read.
+    #[must_use]
+    pub fn host_keys(&self) -> &[HostKeyRecord] {
+        &self.host_keys
+    }
+
+    pub(super) fn host_keys_form(&mut self, cx: &mut Context<Self>) -> Form {
+        let theme = self.theme;
+        let mut rows = Form::new();
+        if self.host_keys.is_empty() {
+            rows = rows.status(
+                "settings-no-host-keys",
+                Tone::Muted,
+                "No host keys are trusted yet. A host's key is trusted when you accept it at the first connection.",
+            );
+        }
+        for key in self.host_keys.clone() {
+            let id = format!(
+                "host-unpin-{}-{}-{}",
+                key.endpoint_host,
+                key.endpoint_port,
+                key.fingerprint_sha256.as_str()
+            );
+            let unpin = key.clone();
+            rows = rows.field(
+                Field::row(format!("{}:{}", key.endpoint_host, key.endpoint_port))
+                    .help(format!(
+                        "{} {} \u{b7} first seen {}",
+                        key.key_type,
+                        key.fingerprint_sha256.as_str(),
+                        format_date(key.first_seen)
+                    ))
+                    .accessory(
+                        Button::new(SharedString::from(id), "Unpin…", theme).on_click(cx.listener(
+                            move |this, _event, window, cx| this.unpin(unpin.clone(), window, cx),
+                        )),
+                    ),
+            );
+        }
+        let mut form = Form::new().section(Some("Trusted host keys"), rows);
+        if !self.host_keys.is_empty() {
+            form = form.section(
+                None::<SharedString>,
+                Form::new().field(
+                    Field::row("Clear all")
+                        .help("Forget every trusted key; each host asks again at its next connection.")
+                        .accessory(
+                            Button::new("hosts-clear", "Clear All…", theme)
+                                .variant(ButtonVariant::Danger)
+                                .on_click(cx.listener(|this, _event, window, cx| {
+                                    this.confirm_clear_hosts(window, cx);
+                                })),
+                        ),
+                ),
+            );
+        }
+        form
+    }
+
+    // ----- snippets --------------------------------------------------
+
+    fn open_snippet(
+        &mut self,
+        edit: Option<Snippet>,
+        delete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.services.snippets.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let dialog = cx.new(|dialog_cx| match (edit, delete) {
+            (Some(snippet), true) => {
+                SnippetDialog::delete(snippet, source, theme, window, dialog_cx)
+            }
+            (edit, _) => SnippetDialog::edit(edit, source, theme, window, dialog_cx),
+        });
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::Snippet(dialog.clone()), window, cx);
+    }
+
+    pub(super) fn snippets_form(&mut self, cx: &mut Context<Self>) -> Form {
+        let theme = self.theme;
+        let mut rows = Form::new();
+        if self.snippets.is_empty() {
+            rows = rows.status(
+                "settings-no-snippets",
+                Tone::Muted,
+                "No snippets yet. A snippet is text you insert at the prompt.",
+            );
+        }
+        for snippet in self.snippets.clone() {
+            let first_line = snippet.body.lines().next().unwrap_or_default().to_owned();
+            let mut detail = first_line;
+            if let Some(folder) = &snippet.folder {
+                detail = format!("{folder} \u{b7} {detail}");
+            }
+            if let Some(host) = &snippet.host_filter {
+                detail = format!("{detail} \u{b7} only on {host}");
+            }
+            let (edit, delete) = (snippet.clone(), snippet.clone());
+            rows = rows.field(
+                Field::row(snippet.name.clone())
+                    .help(detail)
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("snippet-edit-{}", snippet.id)),
+                            "Edit…",
+                            theme,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.open_snippet(Some(edit.clone()), false, window, cx);
+                            },
+                        )),
+                    )
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("snippet-delete-{}", snippet.id)),
+                            "Delete…",
+                            theme,
+                        )
+                        .variant(ButtonVariant::Danger)
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.open_snippet(Some(delete.clone()), true, window, cx);
+                            },
+                        )),
+                    ),
+            );
+        }
+        Form::new().section(Some("Snippets"), rows).section(
+            None::<SharedString>,
+            Form::new().field(
+                Field::row("New snippet")
+                    .help("Snippets are stored unencrypted. Do not put passwords in them.")
+                    .accessory(Button::new("snippet-new", "New Snippet…", theme).on_click(
+                        cx.listener(|this, _event, window, cx| {
+                            this.open_snippet(None, false, window, cx);
+                        }),
+                    )),
+            ),
+        )
+    }
+
+    // ----- security ----------------------------------------------------
+
+    /// Open the Change master password dialog.
+    pub fn open_change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.services.vault.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let dialog =
+            cx.new(|dialog_cx| ChangePasswordDialog::new(source, theme, window, dialog_cx));
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::Password(dialog.clone()), window, cx);
+    }
+
+    /// The open Change master password dialog, for tests.
+    #[must_use]
+    pub fn change_password_dialog(&self) -> Option<Entity<ChangePasswordDialog>> {
+        match self.dialog.as_ref().map(|hosted| &hosted.kind) {
+            Some(Hosted::Password(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    fn lock_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = &self.services.vault else {
+            return;
+        };
+        let reply = vault.lock();
+        cx.spawn_in(window, async move |this, cx| {
+            let _ = reply.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.note = Some(SharedString::new_static("Vault locked"));
+                this.refresh_vault(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn set_remember(&mut self, remember: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = &self.services.vault else {
+            return;
+        };
+        let reply = vault.set_remember(remember);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = reply.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.note = Some(SharedString::from(match outcome {
+                    Ok(Ok(())) if remember => "This device remembers the vault".to_owned(),
+                    Ok(Ok(())) => "This device no longer remembers the vault".to_owned(),
+                    Ok(Err(failure)) => nsn_core::UserFacing::detail(&failure),
+                    Err(_) => "The vault did not answer.".to_owned(),
+                }));
+                this.refresh_vault(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn security_extras(&mut self, form: Form, cx: &mut Context<Self>) -> Form {
+        let theme = self.theme;
+        let Some(info) = self.vault.clone() else {
+            return form;
+        };
+        let state = info.state;
+        let mut vault = Form::new();
+        if !state.exists {
+            return form.section(
+                Some("Master password"),
+                vault.field(
+                    Field::new("Vault", Control::Short("Not created".into()))
+                        .help("Create the vault to keep passwords and key passphrases encrypted.")
+                        .accessory(
+                            Button::new("vault-create", "Create Vault…", theme).on_click(
+                                cx.listener(|this, _event, window, cx| {
+                                    this.open_vault_dialog(VaultDialogKind::Create, window, cx);
+                                }),
+                            ),
+                        ),
+                ),
+            );
+        }
+        let status = if state.unlocked { "Unlocked" } else { "Locked" };
+        let mut status_row = Field::new("Vault", Control::Short(status.into()));
+        status_row = if state.unlocked {
+            status_row.accessory(
+                Button::new("vault-lock-now", "Lock Now", theme)
+                    .on_click(cx.listener(|this, _event, window, cx| this.lock_now(window, cx))),
+            )
+        } else {
+            status_row.accessory(Button::new("vault-unlock", "Unlock…", theme).on_click(
+                cx.listener(|this, _event, window, cx| {
+                    this.open_vault_dialog(VaultDialogKind::Unlock, window, cx);
+                }),
+            ))
+        };
+        vault = vault.field(status_row).field(
+            Field::row("Master password")
+                .help(if state.unlocked {
+                    "Choose a new master password of at least 12 characters."
+                } else {
+                    "Unlock the vault to change its master password."
+                })
+                .accessory(
+                    Button::new("vault-change-password", "Change…", theme)
+                        .enabled(state.unlocked)
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.open_change_password(window, cx);
+                        })),
+                ),
+        );
+        vault = match &info.device_key {
+            DeviceKeyAvailability::Available => {
+                let on = state.device_key_enabled;
+                let this = cx.weak_entity();
+                vault.field(
+                    Field::new(
+                        "Remember on this device",
+                        Control::Toggle(Checkbox::new(
+                            "vault-remember",
+                            "Remember on this device",
+                            on,
+                            &self.remember_focus,
+                            move |window, cx| {
+                                let _ = this.update(cx, |this, cx| this.set_remember(!on, window, cx));
+                            },
+                        )),
+                    )
+                    .help(if state.unlocked || on {
+                        "Unlock without the master password on this computer, with the key in the system keychain."
+                    } else {
+                        "Unlock the vault first to turn this on."
+                    }),
+                )
+            }
+            DeviceKeyAvailability::Unavailable { reason } => vault.field(
+                Field::new(
+                    "Remember on this device",
+                    Control::Short("Unavailable".into()),
+                )
+                .help(reason.clone()),
+            ),
+        };
+        form.section(Some("Master password"), vault)
+    }
+}
