@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetStacks on Windows 11, enterprise mode</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+pre{margin:0;font:13px/20px 'JetBrains Mono',monospace;color:#d6d9df}
+.g{color:#6fd08c}.b{color:#6fb1ff}.m{color:#9aa0aa}
+.nav{display:flex;align-items:center;gap:12px;height:36px;padding:0 12px;border-radius:5px;color:#1b2430}
+.tr{display:grid;grid-template-columns:28px 1.5fr 1.1fr 1fr 1.2fr 0.9fr 0.9fr;align-items:center;height:34px;padding:0 16px;border-bottom:1px solid #e6ebf2;color:#1b2430}
+.mu{color:#55606e}
+.ok{color:#0b6b3a}.wn{color:#8a4b00}
+.cb{width:14px;height:14px;border:1px solid #7b8694;border-radius:3px;box-sizing:border-box}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; box-sizing: border-box; display: flex; flex-direction: column; background: #f3f6fb; color: #1b2430; font-family: 'Segoe UI Variable', 'Segoe UI', Inter, sans-serif; font-size: 13px; border-radius: 8px; overflow: hidden; border: 1px solid #b9c2ce">
+
+<div style="height: 40px; flex: none; display: flex; align-items: stretch; background: #e4ebf5">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 14px">
+<span aria-hidden="true" style="width: 16px; height: 16px; border-radius: 4px; background: #0b5fd9"></span>
+<span style="font-size: 12px">NetStacks</span>
+</div>
+<div style="display: flex; align-items: flex-end; gap: 2px; padding-left: 8px; font-size: 12px">
+<div style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: #f3f6fb; border-radius: 7px 7px 0 0; font-weight: 600">Devices</div>
+<div style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 14px; color: #55606e">pe-avl-01 · console</div>
+<div style="height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 14px; color: #55606e">core-rtr-02</div>
+<button aria-label="New tab" style="width: 32px; height: 32px; color: #55606e; font-size: 16px">+</button>
+</div>
+<div style="flex: 1"></div>
+<button style="align-self: center; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 10px; margin-right: 12px; border-radius: 13px; background: #ffffff; border: 1px solid #c9d2de; font-size: 12px">
+<span style="width: 7px; height: 7px; border-radius: 50%; background: #0b6b3a"></span>prod-ctl-01 · signed in
+<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#55606e" stroke-width="1.4"><path d="M2 3.5l3 3 3-3"/></svg>
+</button>
+<div style="display: flex">
+<button aria-label="Minimize" style="width: 46px; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" stroke="#1b2430"><path d="M0 5h10"/></svg></button>
+<button aria-label="Maximize" style="width: 46px; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#1b2430"><rect x="0.5" y="0.5" width="9" height="9"/></svg></button>
+<button aria-label="Close" style="width: 46px; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" stroke="#1b2430"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+</div>
+</div>
+
+<div style="flex: 1; display: flex; min-height: 0">
+<div style="width: 220px; flex: none; padding: 8px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px">
+<div class="nav" style="background: #dfe8f5; font-weight: 600; box-shadow: inset 3px 0 0 #0b5fd9">Devices</div>
+<div class="nav">Sessions</div>
+<div class="nav">Topology</div>
+<div class="nav">Credentials</div>
+<div class="nav">Audit trail</div>
+<div style="flex: 1"></div>
+<div style="padding: 10px 12px; border-radius: 6px; background: #ffffff; border: 1px solid #d6dde7; font-size: 12px; line-height: 18px">
+<div style="font-weight: 600">Enterprise mode</div>
+<div class="mu">Token renews in 11 min. Local vault and personal hosts are hidden by controller capabilities.</div>
+</div>
+<div class="nav">Settings</div>
+</div>
+
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; background: #ffffff; border-top-left-radius: 8px; border: 1px solid #d6dde7; border-right: 0; border-bottom: 0">
+<div style="height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px">
+<div style="font-size: 18px; font-weight: 600">Devices</div>
+<div class="mu">10,482 from prod-ctl-01</div>
+<div style="flex: 1"></div>
+<div style="width: 260px; height: 30px; box-sizing: border-box; display: flex; align-items: center; padding: 0 10px; border: 1px solid #c9d2de; border-bottom: 2px solid #0b5fd9; border-radius: 4px; color: #1b2430">role:pe site:avl</div>
+<button style="height: 30px; padding: 0 12px; border: 1px solid #c9d2de; border-radius: 4px; background: #ffffff">Columns</button>
+<button style="height: 30px; padding: 0 14px; border-radius: 4px; background: #0b5fd9; color: #ffffff; font-weight: 600">Open console</button>
+</div>
+
+<div style="flex: none">
+<div class="tr" style="height: 30px; font-size: 12px; font-weight: 600; color: #55606e; background: #f6f8fc; border-top: 1px solid #e6ebf2"><span class="cb"></span><span>Hostname</span><span>Mgmt address</span><span>Platform</span><span>Site</span><span>Reachability</span><span>Access</span></div>
+<div class="tr" style="background: #e8f0fd"><span class="cb" style="background: #0b5fd9; border-color: #0b5fd9"></span><span style="font-weight: 600">pe-avl-01</span><span class="mu">192.0.2.31</span><span>IOS-XR 7.11</span><span>Asheville</span><span class="ok">Up · 9 ms</span><span>Brokered</span></div>
+<div class="tr"><span class="cb"></span><span>pe-avl-02</span><span class="mu">192.0.2.32</span><span>IOS-XR 7.11</span><span>Asheville</span><span class="ok">Up · 9 ms</span><span>Brokered</span></div>
+<div class="tr"><span class="cb"></span><span>pe-avl-03</span><span class="mu">192.0.2.33</span><span>Junos 23.4</span><span>Asheville</span><span class="ok">Up · 11 ms</span><span>Brokered</span></div>
+<div class="tr"><span class="cb"></span><span>pe-avl-04</span><span class="mu">192.0.2.34</span><span>Junos 23.4</span><span>Asheville</span><span class="wn">Degraded · 240 ms</span><span>Brokered</span></div>
+<div class="tr"><span class="cb"></span><span>pe-avl-05</span><span class="mu">192.0.2.35</span><span>IOS-XR 7.9</span><span>Asheville</span><span class="ok">Up · 10 ms</span><span>Read-only</span></div>
+<div class="tr"><span class="cb"></span><span>pe-avl-06</span><span class="mu">192.0.2.36</span><span>EOS 4.32</span><span>Asheville</span><span class="ok">Up · 8 ms</span><span>Brokered</span></div>
+<div class="tr"><span class="cb"></span><span>pe-avl-07</span><span class="mu">192.0.2.37</span><span>EOS 4.32</span><span>Asheville</span><span class="mu">No policy grant</span><span class="mu">None</span></div>
+<div style="height: 30px; display: flex; align-items: center; gap: 16px; padding: 0 16px; font-size: 12px; color: #55606e; border-bottom: 1px solid #d6dde7"><span>Rows 1–7 of 212 matching</span><span>1 selected</span><span style="margin-left: auto">Virtualized · 10,482 loaded</span></div>
+</div>
+
+<div style="height: 34px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px; font-size: 12px; background: #f6f8fc; border-bottom: 1px solid #d6dde7">
+<span style="font-weight: 600">pe-avl-01 · device console</span>
+<span class="mu">brokered by prod-ctl-01 · no device credential on this laptop</span>
+<span style="margin-left: auto; padding: 2px 8px; border-radius: 10px; background: #fdecea; color: #8f1d14; font-weight: 600">Recording for audit</span>
+</div>
+<div style="flex: 1; min-height: 0; overflow: hidden; background: #16171a; padding: 12px 16px">
+<pre><span class="g">RP/0/RP0/CPU0:pe-avl-01#</span> show l2vpn xconnect summary
+<span class="m">Sun Nov 29 16:04:40.102 UTC</span>
+Number of groups: 14
+Number of xconnects: 1182
+  Up: <span class="g">1179</span>  Down: 3  Unresolved: 0  Partially-programmed: 0
+  AC-PW: 1182  AC-AC: 0  PW-PW: 0  Monitor-Session-PW: 0
+Number of Admin Down segments: 2
+Number of MP2MP xconnects: 0
+<span class="g">RP/0/RP0/CPU0:pe-avl-01#</span> show l2vpn xconnect state down brief
+<span class="b">Group            Name               ST   Segment 1            ST   Segment 2        ST</span>
+CUST-EVPL        evpl-204417        DN   Te0/0/0/14.2044      UP   192.0.2.71  2044  DN
+CUST-EVPL        evpl-204902        DN   Te0/0/0/14.2049      AD   192.0.2.71  2049  DN
+CUST-EPL         epl-118030         DN   Hu0/1/0/3            DN   192.0.2.88  1180  DN
+<span class="g">RP/0/RP0/CPU0:pe-avl-01#</span> <span style="background: #d6d9df; color: #16171a"> </span></pre>
+</div>
+<div style="height: 26px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 16px; font-size: 12px; color: #55606e; background: #f6f8fc; border-top: 1px solid #d6dde7">
+<span>cwdavis@prod-ctl-01</span><span>WebSocket · 31 ms</span><span style="margin-left: auto">Ctrl+Shift+P command palette</span><span>Alt+1…9 switch tab</span>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

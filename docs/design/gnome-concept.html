@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetStacks on Linux, unknown host key dialog</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+pre{margin:0;font:13px/20px 'JetBrains Mono',monospace;color:#d6d9df}
+.g{color:#6fd08c}.m{color:#9aa0aa}
+.it{display:flex;align-items:center;gap:10px;height:38px;padding:0 12px;border-radius:8px;color:#e8e8ea}
+.dot{width:8px;height:8px;border-radius:50%;background:#6fd08c;flex:none}
+.off{background:#6b7079}
+.pill{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; box-sizing: border-box; position: relative; display: flex; background: #242424; color: #e8e8ea; font-family: Cantarell, Inter, sans-serif; font-size: 14px; border-radius: 14px; overflow: hidden; border: 1px solid #3d3d3d">
+
+<div style="width: 280px; flex: none; display: flex; flex-direction: column; background: #2e2e32; border-right: 1px solid #1a1a1a">
+<div style="height: 48px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px">
+<button aria-label="Search hosts" class="pill"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#e8e8ea" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></button>
+<div style="flex: 1; text-align: center; font-weight: 700">NetStacks</div>
+<button aria-label="Main menu" class="pill"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" stroke="#e8e8ea" stroke-width="1.6"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
+</div>
+<div style="flex: 1; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px">
+<div style="padding: 8px 12px 4px; font-size: 12px; font-weight: 700; color: #b4b4b8">Open sessions</div>
+<div class="it"><span class="dot"></span>core-rtr-01</div>
+<div class="it"><span class="dot"></span>core-rtr-02</div>
+<div class="it" style="background: #45454b; font-weight: 700"><span class="dot" style="background: #e6c468"></span>pe-clt-01<span style="margin-left: auto; font-size: 12px; font-weight: 400; color: #b4b4b8">connecting</span></div>
+<div style="padding: 14px 12px 4px; font-size: 12px; font-weight: 700; color: #b4b4b8">Hosts</div>
+<div class="it"><span class="dot off"></span>pe-avl-01</div>
+<div class="it"><span class="dot off"></span>pe-avl-02</div>
+<div class="it"><span class="dot off"></span>xrd-lab-1</div>
+<div class="it"><span class="dot off"></span>xrd-lab-2</div>
+<div class="it"><span class="dot off"></span>console-ts-01<span style="margin-left: auto; font-size: 12px; color: #b4b4b8">serial</span></div>
+</div>
+<div style="padding: 12px; font-size: 12px; line-height: 18px; color: #b4b4b8; border-top: 1px solid #1a1a1a">Vault unlocked through Secret Service. Locks in 14 min.</div>
+</div>
+
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; background: #303034; border-bottom: 1px solid #1a1a1a">
+<button style="height: 34px; padding: 0 14px; border-radius: 8px; background: #45454b; font-weight: 700">New session</button>
+<div style="flex: 1; display: flex; justify-content: center">
+<div style="display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: #242424">
+<div style="height: 28px; display: flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #45454b; font-weight: 700">Terminal</div>
+<div style="height: 28px; display: flex; align-items: center; padding: 0 16px; color: #b4b4b8">Files</div>
+<div style="height: 28px; display: flex; align-items: center; padding: 0 16px; color: #b4b4b8">Topology</div>
+</div>
+</div>
+<button style="height: 34px; padding: 0 14px; border-radius: 8px; background: #45454b">Assistant</button>
+<button aria-label="Close window" style="width: 24px; height: 24px; border-radius: 50%; background: #4a4a50; display: flex; align-items: center; justify-content: center; margin: 0 6px"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8" stroke="#e8e8ea" stroke-width="1.4"><path d="M0 0l8 8M8 0L0 8"/></svg></button>
+</div>
+<div style="height: 38px; flex: none; display: flex; background: #2a2a2d; border-bottom: 1px solid #1a1a1a; font-size: 13px">
+<div style="flex: 1; display: flex; align-items: center; justify-content: center; color: #b4b4b8; border-right: 1px solid #1a1a1a">core-rtr-01</div>
+<div style="flex: 1; display: flex; align-items: center; justify-content: center; color: #b4b4b8; border-right: 1px solid #1a1a1a">core-rtr-02</div>
+<div style="flex: 1; display: flex; align-items: center; justify-content: center; background: #1e1e1e; font-weight: 700">pe-clt-01</div>
+</div>
+<div style="flex: 1; min-height: 0; background: #1e1e1e; padding: 14px 18px">
+<pre><span class="m">[16:06:02]</span> Resolving pe-clt-01.net.example ... 192.0.2.51
+<span class="m">[16:06:02]</span> Connecting through jump host bastion-east ... <span class="g">ok</span>
+<span class="m">[16:06:03]</span> SSH-2.0 handshake, kex curve25519-sha256
+<span class="m">[16:06:03]</span> Host key received: ssh-ed25519
+<span class="m">[16:06:03]</span> Waiting for host key decision ...</pre>
+</div>
+<div style="height: 30px; flex: none; display: flex; align-items: center; gap: 18px; padding: 0 14px; background: #2a2a2d; border-top: 1px solid #1a1a1a; font-size: 12px; color: #b4b4b8">
+<span>Standalone · offline-capable</span><span>Wayland · 2× scale</span><span style="margin-left: auto">Ctrl+K command palette</span>
+</div>
+</div>
+
+<div style="position: absolute; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center">
+<div style="width: 500px; box-sizing: border-box; padding: 28px 28px 20px; background: #38383c; border-radius: 16px; box-shadow: 0 24px 64px rgba(0,0,0,0.6); display: flex; flex-direction: column; gap: 14px">
+<div style="font-size: 20px; font-weight: 700; text-align: center">Unknown host key</div>
+<div style="line-height: 21px; text-align: center; color: #d4d4d8">NetStacks has not connected to <b>pe-clt-01</b> before. Compare this fingerprint with one from a source you trust before continuing.</div>
+<div style="padding: 12px 14px; border-radius: 10px; background: #242424; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; font-size: 12px; color: #b4b4b8"><span>ssh-ed25519 · SHA256</span><button style="margin-left: auto; color: #8fbcff; font-weight: 700">Copy</button></div>
+<div style="font: 13px/20px 'JetBrains Mono', monospace; word-break: break-all">[HOST KEY FINGERPRINT]</div>
+<div style="font-size: 12px; color: #b4b4b8">192.0.2.51 : 22, reached through bastion-east</div>
+</div>
+<div style="display: flex; align-items: center; gap: 10px; font-size: 13px; color: #d4d4d8"><span style="width: 16px; height: 16px; border-radius: 4px; background: #3584e4; flex: none"></span>Pin this key and warn me if it ever changes</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 6px">
+<button style="height: 44px; border-radius: 10px; background: #4d4d53; font-weight: 700">Cancel</button>
+<button style="height: 44px; border-radius: 10px; background: #3584e4; color: #ffffff; font-weight: 700">Trust and connect</button>
+</div>
+<div style="font-size: 12px; text-align: center; color: #b4b4b8">Esc cancels. Enter does nothing here, so a key is never trusted by accident.</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

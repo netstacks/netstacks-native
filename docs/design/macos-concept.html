@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NetStacks on macOS, Liquid Glass workspace</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+pre{margin:0;font:13px/20px 'JetBrains Mono',monospace;color:#d6d9df}
+.g{color:#6fd08c}.b{color:#6fb1ff}.y{color:#e6c468}.m{color:#9aa0aa}.r{color:#ff8f85}
+.glass{background:rgba(255,255,255,0.10);border:1px solid rgba(255,255,255,0.16);box-shadow:inset 0 1px 0 rgba(255,255,255,0.28),0 8px 28px rgba(0,0,0,0.35);backdrop-filter:blur(36px) saturate(180%);-webkit-backdrop-filter:blur(36px) saturate(180%)}
+.row{display:flex;align-items:center;gap:9px;height:30px;padding:0 10px;border-radius:9px;color:#f2f3f5}
+.dot{width:7px;height:7px;border-radius:50%;background:#6fd08c;flex:none}
+.off{background:rgba(255,255,255,0.38)}
+.sec{height:26px;display:flex;align-items:center;padding:0 10px;margin-top:10px;font-size:11px;font-weight:600;color:rgba(255,255,255,0.72)}
+.ic{width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; box-sizing: border-box; position: relative; background: #131417; color: #f2f3f5; font-family: -apple-system, 'SF Pro Text', Inter, sans-serif; font-size: 13px; border-radius: 26px; overflow: hidden; border: 1px solid rgba(255,255,255,0.18)">
+
+<div aria-hidden="true" style="position: absolute; left: -80px; top: -60px; width: 420px; height: 520px; border-radius: 50%; background: #1f4f9c; filter: blur(70px); opacity: 0.85"></div>
+<div aria-hidden="true" style="position: absolute; left: -60px; bottom: -120px; width: 400px; height: 460px; border-radius: 50%; background: #0f6a66; filter: blur(80px); opacity: 0.8"></div>
+
+<div style="position: absolute; left: 272px; right: 0; top: 0; bottom: 0; background: #131417; padding: 72px 24px 20px 24px; box-sizing: border-box; overflow: hidden">
+<pre><span class="g">RP/0/RP0/CPU0:core-rtr-01#</span> show bgp ipv4 unicast summary
+<span class="m">Sun Nov 29 16:02:11.418 UTC</span>
+BGP router identifier 192.0.2.11, local AS number 64512
+BGP generic scan interval 60 secs
+BGP table state: <span class="g">Active</span>
+Table ID: 0xe0000000   RD version: 418822
+BGP main routing table version 418822
+
+Process       RcvTblVer   bRIB/RIB   LabelVer  ImportVer  SendTblVer  StandbyVer
+Speaker          418822     418822     418822     418822      418822      418822
+
+Neighbor        Spk    AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down  St/PfxRcd
+192.0.2.12        0 64512  884120  871003   418822    0    0     6w2d      <span class="b">412906</span>
+192.0.2.21        0 64512  201877  640112   418822    0    0     6w2d       <span class="b">18240</span>
+192.0.2.22        0 64512  201902  640120   418822    0    0     3d04h      <span class="b">18240</span>
+198.51.100.1      0 64496 1204418   90211   418822    0    0     2w5d      <span class="b">931175</span>
+198.51.100.9      0 64497       0       0        0    0    0 00:04:12 <span class="r">Idle</span>
+203.0.113.5       0 64499  610233   90188   418822    0    0     1w0d      <span class="b">204811</span>
+
+<span class="g">RP/0/RP0/CPU0:core-rtr-01#</span> show bgp neighbor 198.51.100.9 | include "state|Last reset"
+  BGP state = <span class="r">Idle</span> (No route to multi-hop neighbor)
+  Last reset 00:04:12, due to <span class="y">BGP Notification sent: hold time expired</span>
+<span class="g">RP/0/RP0/CPU0:core-rtr-01#</span> <span style="background: #d6d9df; color: #131417"> </span></pre>
+</div>
+
+<div class="glass" style="position: absolute; left: 8px; top: 8px; bottom: 8px; width: 256px; box-sizing: border-box; border-radius: 20px; padding: 0 10px 10px; display: flex; flex-direction: column">
+<div style="height: 52px; flex: none; display: flex; align-items: center; padding: 0 8px">
+<div aria-hidden="true" style="display: flex; gap: 9px">
+<span style="width: 14px; height: 14px; border-radius: 50%; background: #ff5f57"></span>
+<span style="width: 14px; height: 14px; border-radius: 50%; background: #febc2e"></span>
+<span style="width: 14px; height: 14px; border-radius: 50%; background: #28c840"></span>
+</div>
+<button aria-label="Hide sidebar" class="ic" style="margin-left: auto; width: 30px; height: 30px">
+<svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#f2f3f5" stroke-width="1.4"><rect x="2" y="3.5" width="14" height="11" rx="3"/><path d="M6.5 3.5v11"/></svg>
+</button>
+</div>
+<div style="height: 32px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: 16px; background: rgba(0,0,0,0.22); color: rgba(255,255,255,0.72)">
+<svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>Search
+</div>
+<div class="sec">Core</div>
+<div class="row" style="background: #2f7cf6; color: #ffffff; font-weight: 500"><span class="dot" style="background: #ffffff"></span>core-rtr-01</div>
+<div class="row"><span class="dot"></span>core-rtr-02</div>
+<div class="row"><span class="dot off"></span>core-rr-01</div>
+<div class="sec">Edge</div>
+<div class="row"><span class="dot"></span>pe-avl-01</div>
+<div class="row"><span class="dot off"></span>pe-avl-02</div>
+<div class="row"><span class="dot off"></span>pe-clt-01</div>
+<div class="sec">Lab</div>
+<div class="row"><span class="dot off"></span>xrd-lab-1</div>
+<div class="row"><span class="dot off"></span>xrd-lab-2</div>
+<div class="row"><span class="dot off"></span>console-ts-01<span style="margin-left: auto; font-size: 11px; color: rgba(255,255,255,0.72)">telnet</span></div>
+<div class="sec">Library</div>
+<div class="row">Vault</div>
+<div class="row">Topology</div>
+<div style="flex: 1"></div>
+<div style="padding: 10px 12px; border-radius: 14px; background: rgba(0,0,0,0.22); font-size: 12px; line-height: 17px">
+<div style="font-weight: 600">Vault unlocked</div>
+<div style="color: rgba(255,255,255,0.72)">Locks in 14 min · Standalone, no controller</div>
+</div>
+</div>
+
+<div style="position: absolute; left: 288px; right: 16px; top: 12px; height: 40px; display: flex; align-items: center; gap: 12px">
+<div style="display: flex; flex-direction: column; line-height: 16px">
+<span style="font-size: 14px; font-weight: 600">core-rtr-01</span>
+<span style="font-size: 11px; color: #a9adb6">SSH · via bastion-east · 12 ms</span>
+</div>
+<div style="flex: 1; display: flex; justify-content: center">
+<div class="glass" style="height: 36px; display: flex; align-items: center; gap: 2px; padding: 0 4px; border-radius: 18px; font-size: 12px">
+<div style="height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 14px; border-radius: 14px; background: rgba(255,255,255,0.18); font-weight: 500"><span class="dot"></span>core-rtr-01</div>
+<div style="height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 14px; color: #d6d9df"><span class="dot"></span>core-rtr-02</div>
+<div style="height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 14px; color: #d6d9df"><span class="dot"></span>pe-avl-01 · SFTP</div>
+</div>
+</div>
+<button aria-label="New session" class="glass ic">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#f2f3f5" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg>
+</button>
+<div class="glass" style="height: 36px; display: flex; align-items: center; border-radius: 18px; padding: 0 4px">
+<button aria-label="Search scrollback" class="ic" style="width: 34px; height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#f2f3f5" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></button>
+<button aria-label="Session info and host key" class="ic" style="width: 34px; height: 30px"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#f2f3f5" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v4M8 4.8v.4"/></svg></button>
+</div>
+<button style="height: 36px; padding: 0 16px; border-radius: 18px; background: #2f7cf6; color: #ffffff; font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 6px 18px rgba(20,80,200,0.45)">Assistant</button>
+</div>
+
+<div class="glass" style="position: absolute; top: 60px; right: 16px; width: 372px; box-sizing: border-box; padding: 16px; border-radius: 24px; background: rgba(60,64,74,0.62); display: flex; flex-direction: column; gap: 11px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="font-size: 14px; font-weight: 600">Assistant</span>
+<span style="margin-left: auto; font-size: 11px; padding: 3px 9px; border-radius: 11px; background: rgba(40,200,100,0.2); color: #9bf0b6">Sanitizer on · 4 redactions</span></div>
+<div style="font-size: 12.5px; line-height: 18px; color: #eceef1">Neighbor 198.51.100.9 (AS 64497) dropped 4 minutes ago on hold-time expiry and is now Idle with no route to the multi-hop peer. Check the path to its loopback before the session itself.</div>
+<div style="font: 12px/18px 'JetBrains Mono', monospace; padding: 9px 12px; border-radius: 12px; background: rgba(0,0,0,0.38); color: #e4e6ea">show route 198.51.100.9<br>show cef 198.51.100.9 detail</div>
+<div style="display: flex; gap: 8px; align-items: center">
+<button style="height: 30px; padding: 0 14px; border-radius: 15px; background: #2f7cf6; color: #ffffff; font-size: 12px; font-weight: 600">Insert at prompt</button>
+<button style="height: 30px; padding: 0 14px; border-radius: 15px; background: rgba(255,255,255,0.16); font-size: 12px">Copy</button>
+<span style="margin-left: auto; font-size: 11px; color: #c9ccd3">Never runs without Return</span>
+</div>
+</div>
+
+<div class="glass" style="position: absolute; right: 16px; bottom: 14px; height: 30px; display: flex; align-items: center; gap: 14px; padding: 0 14px; border-radius: 15px; font-size: 11px; color: #d6d9df">
+<span>132 × 34</span><span>48,210 lines</span><span style="display: flex; align-items: center; gap: 6px"><span class="dot" style="background: #ff8f85"></span>Recording</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
