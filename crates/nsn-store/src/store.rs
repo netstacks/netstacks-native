@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
-use crate::error::{Result, io};
+use crate::error::{Result, StoreError, io};
 use crate::repository::{
     ClipRepository, ControllerProfileRepository, CredentialProfileRepository, FolderRepository,
     HighlightRuleRepository, HostKeyRepository, JumpHostRepository, RecordingRepository,
@@ -145,6 +145,32 @@ impl Store {
         VaultRecordRepository::new(&self.connection)
     }
 
+    /// Run `operation` against the vault repositories inside one immediate
+    /// transaction. It commits when the closure returns `Ok` and rolls back,
+    /// leaving every row unchanged, when it returns `Err` or panics.
+    ///
+    /// # Errors
+    /// Returns the closure's error, or a [`StoreError`] converted into `E` if the
+    /// transaction cannot begin or commit.
+    pub fn vault_transaction<T, E: From<StoreError>>(
+        &mut self,
+        operation: impl FnOnce(
+            VaultMetaRepository<'_>,
+            VaultRecordRepository<'_>,
+        ) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(StoreError::from)?;
+        let value = operation(
+            VaultMetaRepository::new(&transaction),
+            VaultRecordRepository::new(&transaction),
+        )?;
+        transaction.commit().map_err(StoreError::from)?;
+        Ok(value)
+    }
+
     /// Access sanitized clipboard-history entries.
     #[must_use]
     pub fn clips(&self) -> ClipRepository<'_> {
@@ -260,6 +286,23 @@ fn set_private_file_permissions(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn vault_transaction_commits_on_ok_and_rolls_back_on_err() {
+        let mut store = Store::open_in_memory().unwrap();
+        let committed: std::result::Result<(), StoreError> = store
+            .vault_transaction(|meta, _| meta.create(&crate::NewVaultMeta { envelope: vec![1] }));
+        committed.unwrap();
+        let rolled_back: std::result::Result<(), StoreError> =
+            store.vault_transaction(|meta, _| {
+                meta.update(crate::VaultMetaPatch {
+                    envelope: crate::RequiredPatch::Set(vec![2]),
+                })?;
+                Err(StoreError::MissingEnvironment { variable: "x" })
+            });
+        assert!(rolled_back.is_err());
+        assert_eq!(store.vault_meta().get().unwrap().unwrap().envelope, vec![1]);
+    }
 
     #[test]
     fn every_file_connection_uses_wal_and_foreign_keys() {

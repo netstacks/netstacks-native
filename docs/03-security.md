@@ -20,13 +20,13 @@ master password ──Argon2id(m=128 MiB, t=3, p=1, salt 16 B)──▶ KEK_pw
                                              │
 vault data key VDK (random 32 B) ◀── unwrapped by KEK_pw or KEK_dev (XChaCha, AAD "vdk-wrap/v1")
                                              │
-per-record key = HKDF-SHA256(VDK, info = kind || record_id)  ─▶ XChaCha20-Poly1305 per value
+per-record key = HKDF-SHA256(VDK, info = len(kind) || kind || len(record_id) || record_id)  ─▶ XChaCha20-Poly1305 per value
 ```
 
 - `KEK_pw` is derived from the master password with stored parameters. Parameters are stored with the envelope so they can be raised later; unlock re-wraps when they differ (spec 04 §1 does the same for password hashes).
 - `VDK` never leaves the process and is zeroized on lock. Changing the master password re-wraps the VDK only; records are not rewritten. Rotating the VDK (settings → "Re-encrypt vault") rewrites every record in one transaction.
 - `KEK_dev` exists only when the user turns on **Remember on this device**. It is 32 random bytes stored in the OS keychain through the `keyring-core` store crates (macOS Keychain, Windows Credential Manager, Linux Secret Service). The keychain holds a key, never the password, so a same-user read of the keychain item yields nothing useful without the vault file, and the vault file yields nothing without the keychain. Biometric gating of that item is v2 (needs platform code).
-- Per-record keys bind the ciphertext to its record: AAD is `kind || record_id || revision`. Moving a blob to another row fails authentication.
+- Per-record keys bind the ciphertext to its record: AAD is `len(kind) || kind || len(record_id) || record_id || revision`. Moving a blob to another row fails authentication.
 
 ### 2.3 Envelope
 
@@ -39,12 +39,12 @@ vault_records.envelope (binary):
   u8 version=1 | u8 alg=1 (xchacha20poly1305) | [u8;24] nonce | ciphertext || tag
 ```
 
-`check` is the constant `netstacks-native vault v1` encrypted under the VDK; a wrong password fails there before any record is touched. Record kinds: `credential-profile`, `session-override`, `ssh-key` (imported private keys, OpenSSH format, passphrase stripped on import or kept encrypted as the user chooses), `api-key`, `mapped-key`, `controller-profile-secret` (nothing today; reserved for a remembered controller password if the owner ever wants it; default is never).
+`check` is the constant `netstacks-native vault v1` encrypted under the VDK (AAD `vault-check/v1`); a wrong password fails before any record is touched: the first failure signal is the authentication tag of the password wrap, and `check` then confirms the unwrapped VDK. Both wraps use AAD `vdk-wrap/v1`. The record AAD is `len(kind) || kind || len(record_id) || record_id || revision` and the HKDF info is `len(kind) || kind || len(record_id) || record_id`. Lengths are 4 big-endian bytes and the revision is 8, so the encoding is unambiguous for any kind or id. Nonces are 24 random bytes. Record kinds: `credential-profile`, `session-override`, `ssh-key` (imported private keys, OpenSSH format, passphrase stripped on import or kept encrypted as the user chooses), `api-key`, `mapped-key`, `controller-profile-secret` (nothing today; reserved for a remembered controller password if the owner ever wants it; default is never).
 
 ### 2.4 Lifecycle
 
-- **Create:** 12 characters minimum (same as the controller), checked against the embedded common-password list the controller uses (same SecLists derivation), no composition rules.
-- **Unlock:** password, or the device key when remembered. Five failures start a 60 s cooldown; the cooldown doubles up to 15 minutes. Argon2 runs on the blocking pool; the UI shows progress.
+- **Create:** 12 characters minimum (same as the controller), checked case-insensitively against the embedded common-password list the controller uses (same SecLists derivation), no composition rules. The list is `crates/nsn-vault/data/common-passwords.txt`, copied unchanged from the controller repository file `server/crates/netstacks-auth/data/common-passwords.txt` (`netstacks_auth::password::COMMON_PASSWORDS`): SecLists `xato-net-10-million-passwords-1000000.txt` at revision `e6b76a2dcacb52442672399a549f44947548b30d` (MIT, licence beside it), entries of 12 or more characters only, lowercased, deduplicated, control-character lines dropped; 46,146 entries, SHA-256 `463363d6be260dec0b2bb9cbad7a808811cfadc55436afb245312f3c336528a1`. Length counts characters, not bytes.
+- **Unlock:** password, or the device key when remembered. Five consecutive wrong passwords start a 60 s cooldown; each further wrong password after it doubles the cooldown, up to 15 minutes. The count lives in memory, resets on a correct password, and attempts during a cooldown are refused without running Argon2. Argon2 runs on the blocking pool; the UI shows progress.
 - **Lock:** on idle (default 15 min, configurable), on OS sleep where the toolkit reports it, on explicit lock, and on sign-out of the last controller profile when the user chose that. Lock zeroizes the VDK and every cached `Secret`.
 - **Wipe:** typed confirmation, deletes `vault_meta` and all records and the keychain item.
 - **Linux without a Secret Service:** "Remember on this device" is unavailable and says why; everything else works.

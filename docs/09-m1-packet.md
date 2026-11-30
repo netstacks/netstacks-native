@@ -25,9 +25,9 @@
 |---|---|---|
 | SSH client and test server | `russh` 0.65 (`ring`) | `docs/01` §6.2. |
 | Key parsing, fingerprints, `known_hosts` lines | `ssh-key` | `docs/01` §6.2. |
-| Vault primitives | `argon2` 0.6, `chacha20poly1305` 0.11, `hkdf`, `sha2`, `rand_core` (OS RNG) | `docs/03` §2.1. |
+| Vault primitives | `argon2` 0.6, `chacha20poly1305` 0.11, `hkdf`, `sha2`, `getrandom` (OS RNG) | `docs/03` §2.1. |
 | Vault envelope (CBOR, versioned) | `ciborium` | `docs/03` §2.3 specifies CBOR and names no crate. `ciborium` is the maintained serde CBOR crate, Apache-2.0, pure Rust. |
-| Keychain | `keyring-core` 0.5 line plus `apple-native-keyring-store`, `windows-native-keyring-store`, `zbus-secret-service-keyring-store` | `docs/01` §6.7. |
+| Keychain | `keyring-core` 1.x plus `apple-native-keyring-store`, `windows-native-keyring-store`, `zbus-secret-service-keyring-store` | `docs/01` §6.7. |
 | Logging | `tracing`, `tracing-subscriber`, `tracing-appender` | `docs/03` §3. |
 | Runtime | `tokio` (rt-multi-thread, net, time, sync, macros) | `docs/01` §5. |
 

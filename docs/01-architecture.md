@@ -260,13 +260,15 @@ Single-user, single-process, local: synchronous `rusqlite` on the blocking pool 
 
 `reqwest` with `rustls-tls`, `cookies` (in-memory store per profile), `json`, `stream`; a custom `ServerCertVerifier` that enforces the pinned fingerprint for profiles that trust a self-signed controller certificate. `tokio-tungstenite` with the same rustls config for the terminal stream, headers set on the handshake (T-02).
 
-### 6.7 Keychain: `keyring-core` 0.5 line + platform stores
+### 6.7 Keychain: `keyring-core` 1.x + platform stores
+
+Decided in M1-T1: the 0.5 line has no matching store crates (the stores 0.2 to 0.5 need `keyring-core` 0.7, the 1.x stores need 1.x), so the vault uses `keyring-core` 1 with `apple-native-keyring-store` 1, `windows-native-keyring-store` 1 and `zbus-secret-service-keyring-store` 1 (feature `crypto-rust`, which `secret-service` requires and which keeps OpenSSL out). The vault reaches the keychain through its own small `Keychain` trait so tests use a fake.
 
 `keyring` 4.2 split the API into `keyring-core` plus store crates: `apple-native-keyring-store` (Keychain), `windows-native-keyring-store` (Credential Manager), `zbus-secret-service-keyring-store` (Secret Service over pure-Rust D-Bus). Each is a published crate; none needs code from us. Linux without a Secret Service daemon degrades to "no keychain" and the vault asks for the master password at start (`docs/03` §2.4).
 
 ### 6.8 Crypto: RustCrypto
 
-`chacha20poly1305` 0.11 (XChaCha20-Poly1305), `argon2` 0.6, `hkdf`, `sha2`, `zeroize` 1.9, `secrecy` 0.10, `rand_core` with the OS RNG. Same primitives the controller specifies in spec 04 §1. The vault envelope's CBOR (`docs/03` §2.3) is encoded with `ciborium` (Apache-2.0, pure Rust, serde-based), decided in `docs/09`.
+`chacha20poly1305` 0.11 (XChaCha20-Poly1305), `argon2` 0.6, `hkdf`, `sha2`, `zeroize` 1.9, `secrecy` 0.10, `getrandom` 0.4 for the OS RNG (`rand_core` 0.10 no longer ships an OS RNG itself; `getrandom` is its source). Same primitives the controller specifies in spec 04 §1. The vault envelope's CBOR (`docs/03` §2.3) is encoded with `ciborium` (Apache-2.0, pure Rust, serde-based), decided in `docs/09`, through `serde` with derive.
 
 ## 7. Errors
 

@@ -41,13 +41,24 @@ publish = false
 license = "Apache-2.0"
 
 [workspace.dependencies]
+apple-native-keyring-store = "1"
+argon2 = "0.6"
 async-trait = "0.1"
 bitflags = "2"
+chacha20poly1305 = "0.11"
+ciborium = "0.2"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", features = ["font-kit", "wayland", "x11"] }
+getrandom = "0.4"
+hkdf = "0.13"
+keyring-core = "1"
 secrecy = "0.10"
+serde = "1"
+sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
+windows-native-keyring-store = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 zeroize = "1.9"
 
 [workspace.lints.rust]
