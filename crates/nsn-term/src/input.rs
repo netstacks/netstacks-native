@@ -233,6 +233,71 @@ pub fn encode_paste(text: &str, bracketed: bool) -> String {
     encoded
 }
 
+/// Whether pasting `text` needs the paste-review modal (`docs/03` §7).
+///
+/// Any line break counts: a break is what makes a shell run the pasted line, so a
+/// single line with a trailing newline is reviewed as well.
+#[must_use]
+pub fn paste_needs_review(text: &str) -> bool {
+    text.contains(['\n', '\r'])
+}
+
+/// Number of lines the review modal reports for `text`, counting `\n`, `\r` and
+/// `\r\n` as one break each and ignoring one trailing break.
+#[must_use]
+pub fn paste_line_count(text: &str) -> usize {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.strip_suffix('\n').unwrap_or(&normalized);
+    if trimmed.is_empty() && normalized.is_empty() {
+        0
+    } else {
+        trimmed.split('\n').count()
+    }
+}
+
+/// The paste-hygiene presets that exist today (`docs/03` §7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PasteHygiene {
+    /// Remove spaces and tabs at the end of every line.
+    pub trim: bool,
+    /// Remove line breaks at the very end so the last line is not run at once.
+    pub strip_trailing_newline: bool,
+}
+
+impl PasteHygiene {
+    /// Apply the enabled presets to `text`. Line breaks are kept as they came.
+    #[must_use]
+    pub fn apply(self, text: &str) -> String {
+        let mut cleaned = if self.trim {
+            let mut out = String::with_capacity(text.len());
+            let mut pending = String::new();
+            for character in text.chars() {
+                match character {
+                    ' ' | '\t' => pending.push(character),
+                    '\n' | '\r' => {
+                        pending.clear();
+                        out.push(character);
+                    }
+                    _ => {
+                        out.push_str(&pending);
+                        pending.clear();
+                        out.push(character);
+                    }
+                }
+            }
+            out
+        } else {
+            text.to_owned()
+        };
+        if self.strip_trailing_newline {
+            while cleaned.ends_with(['\n', '\r']) {
+                cleaned.pop();
+            }
+        }
+        cleaned
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,6 +421,41 @@ mod tests {
         let pasted = encode_paste("one\x1b[201~two\nthree\x1b[2J", true);
         assert_eq!(pasted, "\x1b[200~one[201~two\nthree[2J\x1b[201~");
         assert_eq!(pasted.matches("\x1b[201~").count(), 1);
+    }
+
+    #[test]
+    fn review_threshold_and_line_count() {
+        assert!(!paste_needs_review("ls -la"));
+        assert!(paste_needs_review("a\nb"));
+        assert!(paste_needs_review("ls\n"));
+        assert_eq!(paste_line_count(""), 0);
+        assert_eq!(paste_line_count("one"), 1);
+        assert_eq!(paste_line_count("a\nb"), 2);
+        assert_eq!(paste_line_count("a\r\nb\r\n"), 2);
+        assert_eq!(paste_line_count("a\rb\rc"), 3);
+    }
+
+    #[test]
+    fn hygiene_presets_trim_and_strip() {
+        let text = "a  \t\nb \n\n";
+        let none = PasteHygiene::default();
+        assert_eq!(none.apply(text), text);
+        let trim = PasteHygiene {
+            trim: true,
+            strip_trailing_newline: false,
+        };
+        assert_eq!(trim.apply(text), "a\nb\n\n");
+        let strip = PasteHygiene {
+            trim: false,
+            strip_trailing_newline: true,
+        };
+        assert_eq!(strip.apply(text), "a  \t\nb ");
+        let both = PasteHygiene {
+            trim: true,
+            strip_trailing_newline: true,
+        };
+        assert_eq!(both.apply(text), "a\nb");
+        assert_eq!(both.apply("  keep leading  "), "  keep leading");
     }
 
     #[test]

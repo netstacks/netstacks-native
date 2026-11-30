@@ -407,14 +407,15 @@ impl Modal {
     ///
     /// GPUI has no high-level `aria_hidden` builder at this revision. Its public
     /// `A11ySubtreeBuilder` exposes the raw AccessKit node, which does support
-    /// `set_hidden`; this method uses that supported escape hatch.
+    /// `set_hidden`; this method uses that supported escape hatch. The returned
+    /// wrapper is unstyled so the caller can size it.
     #[must_use]
     pub fn inert_page(
         &self,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         content: impl IntoElement,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<gpui::Div> {
         let hidden = self.open;
         let this = self.this.clone();
         div()

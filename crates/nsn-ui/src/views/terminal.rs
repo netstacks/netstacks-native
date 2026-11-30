@@ -14,9 +14,10 @@ use gpui::{
     fill, outline, point, prelude::*, px, relative, rgb, size,
 };
 use nsn_term::{
-    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, RenderRun,
-    Scroll as TerminalScroll, SelectionSide, TermMode, TerminalModel, TerminalSize,
-    TerminalSnapshot as ModelSnapshot, TerminalTheme, UnderlineStyle as TerminalUnderlineStyle,
+    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, PatternError, RenderRun,
+    Scroll as TerminalScroll, SearchOptions, SearchStatus, SelectionSide, TermMode, TerminalModel,
+    TerminalSize, TerminalSnapshot as ModelSnapshot, TerminalTheme,
+    UnderlineStyle as TerminalUnderlineStyle,
 };
 
 use crate::tokens::{Color, Theme};
@@ -242,10 +243,54 @@ impl TerminalView {
         }
     }
 
-    /// Copy the current local selection as plain text.
+    /// Copy the current local selection as plain text. An empty selection is none.
     #[must_use]
     pub fn copy_selection(&self) -> Option<String> {
-        self.lock_model().copy_selection()
+        self.lock_model()
+            .copy_selection()
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Replace the search with a find-bar query and repaint the highlights.
+    ///
+    /// # Errors
+    /// Returns [`PatternError`] when a regex query does not compile.
+    pub fn set_search(
+        &mut self,
+        query: &str,
+        options: SearchOptions,
+        cx: &mut Context<Self>,
+    ) -> Result<SearchStatus, PatternError> {
+        let result = self.lock_model().set_search_query(query, options);
+        cx.notify();
+        result
+    }
+
+    /// Move to the next or previous match, scrolling it into view.
+    pub fn search_step(&mut self, forward: bool, cx: &mut Context<Self>) -> SearchStatus {
+        let status = {
+            let mut model = self.lock_model();
+            if forward {
+                let _ = model.search_next();
+            } else {
+                let _ = model.search_previous();
+            }
+            model.search_status()
+        };
+        cx.notify();
+        status
+    }
+
+    /// Match count and current match of the active search.
+    #[must_use]
+    pub fn search_status(&self) -> SearchStatus {
+        self.lock_model().search_status()
+    }
+
+    /// Remove the search and its highlights.
+    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.lock_model().clear_search();
+        cx.notify();
     }
 
     fn lock_model(&self) -> MutexGuard<'_, TerminalModel> {

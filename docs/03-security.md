@@ -133,7 +133,7 @@ A controller profile stores the URL and, when the certificate is not chain-valid
 
 ## 7. Device output as input
 
-The terminal model is the only interpreter of device bytes. OSC 52 (clipboard write) is off unless the session enables it. OSC 8 links open only on an explicit modifier-click and show the URL first. Title changes (OSC 0/2) are shown in the tab but never used as a file name. Paste of two or more lines opens the paste-hygiene modal. Bracketed paste is on where the device supports it. The Guard predicate inspects only the line about to be sent, never executes anything itself.
+The terminal model is the only interpreter of device bytes. OSC 52 (clipboard write) is off unless the session enables it. OSC 8 links open only on an explicit modifier-click and show the URL first. Title changes (OSC 0/2) are shown in the tab but never used as a file name. A paste containing any line break (two or more lines, or one line ending in a newline, which a device would execute) opens the paste-hygiene modal (Paste review: trim trailing spaces, remove the final line break; `docs/06` §10). Bracketed paste is on where the device supports it. The Guard predicate inspects only the line about to be sent, never executes anything itself.
 
 ## 8. Verification list
 

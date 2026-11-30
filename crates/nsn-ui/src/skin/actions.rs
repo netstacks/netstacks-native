@@ -39,6 +39,10 @@ actions!(
         CopySelection,
         /// Paste clipboard text into the focused terminal.
         Paste,
+        /// Paste clipboard text without the paste-hygiene presets.
+        PasteRaw,
+        /// Open the focused terminal's find bar.
+        Find,
         /// Toggle a sidebar that has rows.
         ToggleSidebar,
         /// Toggle full-screen mode.
@@ -73,6 +77,10 @@ pub enum ChromeAction {
     Copy,
     /// Paste into the active terminal.
     Paste,
+    /// Paste into the active terminal without the paste-hygiene presets.
+    PasteRaw,
+    /// Open the active terminal's find bar.
+    Find,
     /// Toggle the sidebar when it has content.
     ToggleSidebar,
     /// Toggle full-screen mode.
@@ -101,6 +109,8 @@ impl ChromeAction {
             Self::GoToTab(_) => "Go to Tab",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
+            Self::PasteRaw => "Paste Raw",
+            Self::Find => "Find",
             Self::ToggleSidebar => "Toggle Sidebar",
             Self::FullScreen => "Full Screen",
             Self::Minimize => "Minimize",
@@ -139,6 +149,8 @@ impl ChromeAction {
             Self::GoToTab(9) => Some(Box::new(GoToTab9)),
             Self::Copy => Some(Box::new(CopySelection)),
             Self::Paste => Some(Box::new(Paste)),
+            Self::PasteRaw => Some(Box::new(PasteRaw)),
+            Self::Find => Some(Box::new(Find)),
             Self::ToggleSidebar => Some(Box::new(ToggleSidebar)),
             Self::FullScreen => Some(Box::new(FullScreen)),
             Self::Minimize => Some(Box::new(Minimize)),
@@ -168,6 +180,8 @@ impl ActionSet {
             ChromeAction::PreviousTab,
             ChromeAction::Copy,
             ChromeAction::Paste,
+            ChromeAction::PasteRaw,
+            ChromeAction::Find,
             ChromeAction::FullScreen,
             ChromeAction::Minimize,
             ChromeAction::Maximize,
@@ -274,6 +288,13 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::Paste, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-v", "Ctrl+Shift+V"))
         }
+        (ChromeAction::PasteRaw, Skin::MacOs) => Some(chord("cmd-shift-v", "⌘⇧V")),
+        (ChromeAction::PasteRaw, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-alt-shift-v", "Ctrl+Alt+Shift+V"))
+        }
+        (ChromeAction::Find, Skin::MacOs) => Some(chord("cmd-f", "⌘F")),
+        (ChromeAction::Find, Skin::Windows11) => Some(chord("ctrl-f", "Ctrl+F")),
+        (ChromeAction::Find, Skin::Gnome) => Some(chord("ctrl-shift-f", "Ctrl+Shift+F")),
         (ChromeAction::ToggleSidebar, Skin::MacOs) => Some(chord("cmd-b", "⌘B")),
         (ChromeAction::ToggleSidebar, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-b", "Ctrl+B"))
@@ -336,7 +357,12 @@ pub fn menu_tree(actions: &ActionSet, skin: Skin) -> Vec<MenuGroup> {
             "Edit",
             actions,
             skin,
-            &[ChromeAction::Copy, ChromeAction::Paste],
+            &[
+                ChromeAction::Copy,
+                ChromeAction::Paste,
+                ChromeAction::PasteRaw,
+                ChromeAction::Find,
+            ],
         ),
         menu_group(
             "View",

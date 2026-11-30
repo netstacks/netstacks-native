@@ -1,5 +1,6 @@
 //! Skinned application shell backed by real local-shell tabs.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
@@ -18,8 +19,8 @@ use gpui::{
 };
 use nsn_term::local_shell::LocalShell;
 use nsn_term::{
-    ChildEvent, ClipboardType, LocalShellOptions, Osc52Policy, Shell, TerminalEvent, TerminalModel,
-    WindowSize,
+    ChildEvent, ClipboardType, LocalShellOptions, Osc52Policy, PasteHygiene, Shell, TerminalEvent,
+    TerminalModel, WindowSize, paste_line_count, paste_needs_review,
 };
 
 use crate::skin::actions;
@@ -28,8 +29,10 @@ use crate::skin::{
     TabStripEvent, menu_tree, shortcut,
 };
 use crate::tokens::{Skin, Theme};
-use crate::views::{TerminalView, TerminalViewEvent, resolve_font_family};
-use crate::widgets::{Popover, PopoverItem, PopoverKind, gpui_color, gpui_shadow};
+use crate::views::{FindBar, FindBarEvent, TerminalView, TerminalViewEvent, resolve_font_family};
+use crate::widgets::{
+    Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind, gpui_color, gpui_shadow,
+};
 
 /// Events emitted by the application shell.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,8 +47,35 @@ const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(100);
 struct LocalTab {
     id: u64,
     terminal: Entity<TerminalView>,
+    find: Entity<FindBar>,
     input: mpsc::Sender<TabCommand>,
     _subscription: Subscription,
+    _find_subscription: Subscription,
+}
+
+/// The paste the review modal is showing: the clipboard text, the hygiene
+/// presets applied to it and the tab it will go to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PasteReview {
+    /// The clipboard text as copied.
+    pub text: String,
+    /// The hygiene presets currently applied.
+    pub hygiene: PasteHygiene,
+    tab: u64,
+}
+
+impl PasteReview {
+    /// The text that will be sent, after the hygiene presets.
+    #[must_use]
+    pub fn cleaned(&self) -> String {
+        self.hygiene.apply(&self.text)
+    }
+
+    /// The number of lines in [`PasteReview::cleaned`].
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        paste_line_count(&self.cleaned())
+    }
 }
 
 /// A request from the shell to a tab's I/O source.
@@ -212,10 +242,13 @@ pub struct ShellView {
     sidebar: Option<Entity<Sidebar>>,
     sidebar_visible: bool,
     menu_popover: Entity<Popover>,
+    paste_modal: Entity<Modal>,
+    paste_review: Rc<RefCell<Option<PasteReview>>>,
     action_focus: BTreeMap<ChromeAction, FocusHandle>,
     root_focus: FocusHandle,
     resolved_ui_font: SharedString,
     _tab_strip_subscription: Subscription,
+    _paste_modal_subscription: Subscription,
 }
 
 impl ShellView {
@@ -246,6 +279,13 @@ impl ShellView {
             "sans-serif",
             cx.text_system().as_ref(),
         );
+        let root_focus = cx.focus_handle().tab_stop(true);
+        let paste_review = Rc::new(RefCell::new(None));
+        let paste_modal = build_paste_modal(theme, &paste_review, &root_focus, cx);
+        let paste_modal_subscription =
+            cx.subscribe_in(&paste_modal, window, |this, _modal, event, window, cx| {
+                this.on_paste_modal_event(*event, window, cx);
+            });
         let mut shell = Self {
             skin,
             theme,
@@ -257,10 +297,13 @@ impl ShellView {
             sidebar: None,
             sidebar_visible: true,
             menu_popover,
+            paste_modal,
+            paste_review,
             action_focus,
-            root_focus: cx.focus_handle().tab_stop(true),
+            root_focus,
             resolved_ui_font,
             _tab_strip_subscription: tab_strip_subscription,
+            _paste_modal_subscription: paste_modal_subscription,
         };
         shell.new_local_tab(initial_shell, window, cx);
         shell
@@ -281,6 +324,14 @@ impl ShellView {
         let subscription = cx.subscribe(&terminal, move |this, terminal, event, cx| {
             this.on_terminal_event(id, &terminal, event, cx);
         });
+        let find = cx.new(|find_cx| FindBar::new(terminal.clone(), self.theme, find_cx));
+        let find_subscription =
+            cx.subscribe_in(&find, window, move |this, _find, event, window, cx| {
+                let FindBarEvent::Closed = event;
+                if this.tab_strip.read(cx).active_id() == Some(id) {
+                    this.focus_active_terminal_unchecked(window, cx);
+                }
+            });
         let (events, event_queue) = tab_event_channel();
         let title = format!("Local shell {id}");
         let initial_size = WindowSize {
@@ -303,8 +354,10 @@ impl ShellView {
         self.tabs.push(LocalTab {
             id,
             terminal: terminal.clone(),
+            find,
             input,
             _subscription: subscription,
+            _find_subscription: find_subscription,
         });
         self.tab_strip.update(cx, |strip, cx| {
             strip.add(TabData::new(id, title, TabConnectionState::Connecting), cx);
@@ -363,13 +416,18 @@ impl ShellView {
         {
             return true;
         }
+        if self.paste_modal.read(cx).is_open() {
+            return false;
+        }
         let menu = self.menu_popover.read(cx);
         if menu.focused_item(window).is_some() || menu.anchor_focus_handle() == focused {
             return true;
         }
         self.tabs.iter().any(|tab| {
             let terminal_focus = tab.terminal.read(cx).focus_handle(cx);
-            terminal_focus == focused || terminal_focus.contains(&focused, window)
+            terminal_focus == focused
+                || terminal_focus.contains(&focused, window)
+                || tab.find.read(cx).owns_focus(window, cx)
         })
     }
 
@@ -411,7 +469,15 @@ impl ShellView {
                     .update(cx, |strip, cx| strip.go_to(number, cx));
             }
             ChromeAction::Copy => self.copy_selection(cx),
-            ChromeAction::Paste => Self::paste_clipboard(window, cx),
+            ChromeAction::Paste => Self::paste_clipboard(false, window, cx),
+            ChromeAction::PasteRaw => Self::paste_clipboard(true, window, cx),
+            ChromeAction::Find => {
+                if let Some(active) = self.tab_strip.read(cx).active_id()
+                    && let Some(find) = self.tabs.iter().find(|tab| tab.id == active)
+                {
+                    find.find.update(cx, |find, cx| find.open(window, cx));
+                }
+            }
             ChromeAction::ToggleSidebar => {
                 self.sidebar_visible = !self.sidebar_visible;
                 cx.notify();
@@ -548,11 +614,12 @@ impl ShellView {
                 cx.notify();
             }
             TabStripEvent::Closed(id) => {
-                let closed_terminal_had_focus = self.terminal(id).is_some_and(|terminal| {
-                    let terminal_focus = terminal.read(cx).focus_handle(cx);
-                    window.focused(cx).is_some_and(|focused| {
-                        focused == terminal_focus || terminal_focus.contains(&focused, window)
-                    })
+                let closed_terminal_had_focus = self.tabs.iter().any(|tab| {
+                    let terminal_focus = tab.terminal.read(cx).focus_handle(cx);
+                    tab.id == id
+                        && (window.focused(cx).is_some_and(|focused| {
+                            focused == terminal_focus || terminal_focus.contains(&focused, window)
+                        }) || tab.find.read(cx).owns_focus(window, cx))
                 });
                 self.tabs.retain(|tab| tab_terminal_id(tab) != id);
                 if closed_terminal_had_focus {
@@ -603,28 +670,63 @@ impl ShellView {
         let selection = self
             .terminal(active)
             .and_then(|terminal| terminal.read(cx).copy_selection());
-        if let Some(selection) = selection {
+        if let Some(selection) = selection.filter(|text| !text.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(selection));
         }
     }
 
-    fn paste_clipboard(window: &Window, cx: &mut Context<Self>) {
+    fn paste_clipboard(raw: bool, window: &Window, cx: &mut Context<Self>) {
         let clipboard = cx.read_from_clipboard_async();
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Some(item)) = clipboard.await
                 && let Some(text) = item.text()
             {
-                let _ = this.update(cx, |shell, cx| shell.paste_text(&text, cx));
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    shell.paste_text(text, raw, window, cx);
+                });
             }
         })
         .detach();
     }
 
-    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+    /// Paste text into the active tab. A single line goes straight through the
+    /// model's paste encoding. Text with a line break opens the paste review;
+    /// `raw` starts it with both hygiene presets off.
+    fn paste_text(&mut self, text: String, raw: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = self.tab_strip.read(cx).active_id() else {
             return;
         };
-        let Some(tab) = self.tabs.iter().find(|tab| tab_terminal_id(tab) == active) else {
+        if text.is_empty() || self.paste_modal.read(cx).is_open() {
+            return;
+        }
+        if !paste_needs_review(&text) {
+            self.send_paste(active, &text, cx);
+            return;
+        }
+        let Some(terminal) = self.terminal(active) else {
+            return;
+        };
+        let hygiene = if raw {
+            PasteHygiene::default()
+        } else {
+            PasteHygiene {
+                trim: true,
+                strip_trailing_newline: true,
+            }
+        };
+        *self.paste_review.borrow_mut() = Some(PasteReview {
+            text,
+            hygiene,
+            tab: active,
+        });
+        let opener = terminal.read(cx).focus_handle(cx);
+        self.paste_modal
+            .update(cx, |modal, modal_cx| modal.open(&opener, window, modal_cx));
+        cx.notify();
+    }
+
+    fn send_paste(&self, tab_id: u64, text: &str, cx: &App) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
             return;
         };
         let model = tab.terminal.read(cx).model();
@@ -633,6 +735,41 @@ impl ShellView {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .encode_paste(text);
         let _ = tab.input.send(TabCommand::Write(encoded.into_bytes()));
+    }
+
+    fn on_paste_modal_event(
+        &mut self,
+        event: ModalEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let review = self.paste_review.borrow_mut().take();
+        if let (ModalEvent::Confirmed, Some(review)) = (event, review) {
+            self.send_paste(review.tab, &review.cleaned(), cx);
+        }
+        cx.notify();
+    }
+
+    /// The paste the review modal is showing, if it is open.
+    #[must_use]
+    pub fn paste_review(&self) -> Option<PasteReview> {
+        self.paste_review.borrow().clone()
+    }
+
+    /// The paste-review modal entity.
+    #[must_use]
+    pub fn paste_modal(&self) -> Entity<Modal> {
+        self.paste_modal.clone()
+    }
+
+    /// The find bar of the active tab, if a tab remains.
+    #[must_use]
+    pub fn active_find_bar(&self, cx: &App) -> Option<Entity<FindBar>> {
+        let active = self.tab_strip.read(cx).active_id();
+        self.tabs
+            .iter()
+            .find(|tab| Some(tab.id) == active)
+            .map(|tab| tab.find.clone())
     }
 
     fn action_button(
@@ -767,12 +904,20 @@ impl ShellView {
                 self.terminal(id).map_or_else(
                     || gpui::Empty.into_any_element(),
                     |terminal| {
+                        let find = self
+                            .tabs
+                            .iter()
+                            .find(|tab| tab.id == id)
+                            .map(|tab| tab.find.clone());
                         div()
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
                             .size_full()
-                            .child(terminal)
+                            .children(find)
+                            .child(div().flex_1().min_h_0().min_w_0().child(terminal))
                             .into_any_element()
                     },
                 )
@@ -868,6 +1013,7 @@ impl ShellView {
             .child(self.action_button(ChromeAction::NewTab, "+", true, false, cx))
             .child(self.action_button(ChromeAction::Copy, "⧉", true, false, cx))
             .child(self.action_button(ChromeAction::Paste, "▣", true, false, cx))
+            .child(self.action_button(ChromeAction::Find, "⌕", true, false, cx))
             .child(self.action_button(ChromeAction::FullScreen, "⛶", true, false, cx))
             .child(self.menu_popover.clone());
         let content = div()
@@ -1028,6 +1174,8 @@ impl Render for ShellView {
         register!(GoToTab9, ChromeAction::GoToTab(9));
         register!(CopySelection, ChromeAction::Copy);
         register!(Paste, ChromeAction::Paste);
+        register!(PasteRaw, ChromeAction::PasteRaw);
+        register!(Find, ChromeAction::Find);
         register!(ToggleSidebar, ChromeAction::ToggleSidebar);
         register!(FullScreen, ChromeAction::FullScreen);
         register!(Minimize, ChromeAction::Minimize);
@@ -1035,15 +1183,26 @@ impl Render for ShellView {
         register!(CloseWindow, ChromeAction::CloseWindow);
         register!(Quit, ChromeAction::Quit);
         register!(OpenMenu, ChromeAction::OpenMenu);
-        root.flex()
+        let page = self
+            .paste_modal
+            .read(cx)
+            .inert_page("shell-page", "NetStacks", gpui::Empty)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(body)
+            .child(self.status_line(cx));
+        root.relative()
+            .flex()
             .flex_col()
             .size_full()
             .bg(gpui_color(self.theme.colors.bg.app))
             .text_color(gpui_color(self.theme.colors.fg.text))
             .text_size(px(f32::from(self.theme.typography.body)))
             .font_family(font)
-            .child(body)
-            .child(self.status_line(cx))
+            .child(page)
+            .child(self.paste_modal.clone())
     }
 }
 
@@ -1084,6 +1243,135 @@ fn build_menu_popover(
         .with_anchor_text("☰")
         .with_items(items)
     })
+}
+
+fn build_paste_modal(
+    theme: Theme,
+    review: &Rc<RefCell<Option<PasteReview>>>,
+    fallback: &FocusHandle,
+    cx: &mut Context<ShellView>,
+) -> Entity<Modal> {
+    let trim_focus = cx.focus_handle().tab_stop(true);
+    let strip_focus = cx.focus_handle().tab_stop(true);
+    let mono = resolve_font_family(
+        theme.typography.font_mono,
+        "monospace",
+        cx.text_system().as_ref(),
+    );
+    let body_review = review.clone();
+    let body_trim = trim_focus.clone();
+    let body_strip = strip_focus.clone();
+    cx.new(|modal_cx| {
+        Modal::alert(
+            "paste-review",
+            "Paste review",
+            "Cancel",
+            "Paste",
+            move |_window, _cx| {
+                paste_review_body(&body_review, &body_trim, &body_strip, &mono, theme)
+            },
+            theme,
+            modal_cx,
+        )
+        .with_size(ModalSize::Medium)
+        .with_description("Review multi-line text before it is sent to the terminal")
+        .with_action(trim_focus)
+        .with_action(strip_focus)
+        .with_fallback_focus(fallback)
+    })
+}
+
+fn paste_review_body(
+    review: &Rc<RefCell<Option<PasteReview>>>,
+    trim_focus: &FocusHandle,
+    strip_focus: &FocusHandle,
+    mono: &SharedString,
+    theme: Theme,
+) -> AnyElement {
+    let Some(current) = review.borrow().clone() else {
+        return gpui::Empty.into_any_element();
+    };
+    let colors = theme.colors;
+    let lines = current.line_count();
+    let summary = if lines == 1 {
+        "1 line".to_owned()
+    } else {
+        format!("{lines} lines")
+    };
+    let toggle = |id: &'static str,
+                  label: &'static str,
+                  on: bool,
+                  focus: &FocusHandle,
+                  flip: fn(&mut PasteHygiene)| {
+        let review = review.clone();
+        let focus_color = gpui_color(theme.focus.color);
+        div()
+            .id(id)
+            .role(Role::CheckBox)
+            .aria_label(label)
+            .aria_toggled(gpui::accesskit::Toggled::from(on))
+            .track_focus(focus)
+            .flex()
+            .flex_row()
+            .gap(px(f32::from(theme.spacing.space_2)))
+            .px(px(f32::from(theme.spacing.space_2)))
+            .py(px(f32::from(theme.spacing.space_1)))
+            .rounded(px(f32::from(theme.radius.control)))
+            .border(px(f32::from(theme.focus.width)))
+            .border_color(gpui_color(colors.bg.panel))
+            .focus(move |style| style.border_color(focus_color))
+            .cursor_pointer()
+            .on_click(move |_event, window, _cx| {
+                if let Some(current) = review.borrow_mut().as_mut() {
+                    flip(&mut current.hygiene);
+                }
+                window.refresh();
+            })
+            .child(if on { "☑" } else { "☐" })
+            .child(label)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(f32::from(theme.spacing.space_2)))
+        .child(
+            div()
+                .id("paste-review-lines")
+                .role(Role::Status)
+                .aria_label(summary.clone())
+                .text_color(gpui_color(colors.fg.muted))
+                .child(summary),
+        )
+        .child(toggle(
+            "paste-trim",
+            "Trim trailing spaces on each line",
+            current.hygiene.trim,
+            trim_focus,
+            |hygiene| hygiene.trim = !hygiene.trim,
+        ))
+        .child(toggle(
+            "paste-strip-newline",
+            "Remove the final line break",
+            current.hygiene.strip_trailing_newline,
+            strip_focus,
+            |hygiene| hygiene.strip_trailing_newline = !hygiene.strip_trailing_newline,
+        ))
+        .child(
+            div()
+                .id("paste-review-text")
+                .role(Role::Document)
+                .aria_label("Text to paste")
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .p(px(f32::from(theme.spacing.space_2)))
+                .rounded(px(f32::from(theme.radius.control)))
+                .border_1()
+                .border_color(gpui_color(colors.border.control))
+                .bg(gpui_color(colors.bg.panel_tint))
+                .font_family(mono.clone())
+                .child(current.cleaned()),
+        )
+        .into_any_element()
 }
 
 fn menu_items(groups: Vec<MenuGroup>, shell: &WeakEntity<ShellView>, cx: &App) -> Vec<PopoverItem> {

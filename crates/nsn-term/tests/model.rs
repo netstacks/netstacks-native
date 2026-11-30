@@ -4,8 +4,8 @@
 #![allow(clippy::unreadable_literal)]
 
 use nsn_term::{
-    Damage, HighlightRule, HighlightStyle, Osc52Policy, Scroll, SelectionSide, TerminalEvent,
-    TerminalModel, TerminalTheme, rgb,
+    Damage, HighlightRule, HighlightStyle, Osc52Policy, Scroll, SearchOptions, SelectionSide,
+    TerminalEvent, TerminalModel, TerminalTheme, rgb,
 };
 
 fn run_containing<'a>(
@@ -390,4 +390,90 @@ fn sgr_dim_scales_only_foreground_channels() {
     assert!(red_dim.style.dim);
     assert_eq!(red_dim.style.foreground, rgb(0x882020));
     assert_eq!(red_dim.style.background, rgb(0xcd3131));
+}
+
+#[test]
+fn search_query_options_cover_case_regex_and_literals() {
+    let mut terminal = TerminalModel::new(40, 4, 10);
+    terminal.feed(b"Foo foo FOO a.b axb");
+    let insensitive = SearchOptions::default();
+    let sensitive = SearchOptions {
+        case_sensitive: true,
+        regex: false,
+    };
+    let regex = SearchOptions {
+        case_sensitive: true,
+        regex: true,
+    };
+    assert_eq!(
+        terminal
+            .set_search_query("foo", insensitive)
+            .expect("literal")
+            .match_count,
+        3
+    );
+    assert_eq!(
+        terminal
+            .set_search_query("foo", sensitive)
+            .expect("literal")
+            .match_count,
+        1
+    );
+    assert_eq!(
+        terminal
+            .set_search_query("a.b", sensitive)
+            .expect("literal")
+            .match_count,
+        1,
+        "a literal query does not treat the dot as a wildcard"
+    );
+    assert_eq!(
+        terminal
+            .set_search_query("a.b", regex)
+            .expect("regex")
+            .match_count,
+        2
+    );
+    assert!(terminal.set_search_query("(", regex).is_err());
+    assert_eq!(
+        terminal
+            .set_search_query("(", sensitive)
+            .expect("literal paren")
+            .match_count,
+        0
+    );
+    assert_eq!(
+        terminal
+            .set_search_query("", insensitive)
+            .expect("empty")
+            .match_count,
+        0
+    );
+    assert_eq!(terminal.search_pattern(), None);
+}
+
+#[test]
+fn search_marks_matches_and_the_current_match_in_the_snapshot() {
+    let mut terminal = TerminalModel::new(20, 2, 10);
+    terminal.feed(b"ab ab");
+    let plain = terminal.snapshot().lines[0].runs.clone();
+    assert_eq!(plain.len(), 1);
+    terminal
+        .set_search_query("ab", SearchOptions::default())
+        .expect("literal");
+    let marked = terminal.snapshot().lines[0].runs.clone();
+    assert!(marked.iter().any(|run| run.column == 0 && run.text == "ab"));
+    assert_ne!(marked[0].style, plain[0].style, "matches are highlighted");
+    let first = marked[0].style.clone();
+    terminal.search_next();
+    let navigated = terminal.snapshot().lines[0].runs.clone();
+    assert_ne!(navigated[0].style, first, "the current match differs");
+    assert_eq!(
+        navigated
+            .iter()
+            .find(|run| run.column == 3)
+            .map(|run| run.style.clone()),
+        Some(first),
+        "the other match keeps the plain match style"
+    );
 }

@@ -224,6 +224,15 @@ pub struct SearchMatch {
     pub end: GridPoint,
 }
 
+/// How a find-bar query is turned into a search.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    /// Match letter case exactly.
+    pub case_sensitive: bool,
+    /// Treat the query as a regular expression instead of literal text.
+    pub regex: bool,
+}
+
 /// Current search cardinality and selected match.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SearchStatus {
@@ -587,6 +596,40 @@ impl TerminalModel {
         }
     }
 
+    /// Replace the active search with a user query and its find-bar options.
+    ///
+    /// A literal query is escaped before compiling. Case is decided by
+    /// [`SearchOptions::case_sensitive`], never by the query's letters. An empty
+    /// query clears the search.
+    ///
+    /// # Errors
+    /// Returns [`PatternError`] when a regex query does not compile.
+    pub fn set_search_query(
+        &mut self,
+        query: &str,
+        options: SearchOptions,
+    ) -> Result<SearchStatus, PatternError> {
+        if query.is_empty() {
+            self.clear_search();
+            return Ok(SearchStatus::default());
+        }
+        let mut pattern = String::with_capacity(query.len() + 4);
+        // Alacritty's search is smart-case: a pattern with no uppercase letter is
+        // case-insensitive. `(?U:)` is an empty group whose only effect is the
+        // uppercase flag letter, which forces the exact-case compile.
+        pattern.push_str(if options.case_sensitive {
+            "(?U:)"
+        } else {
+            "(?i)"
+        });
+        if options.regex {
+            pattern.push_str(query);
+        } else {
+            escape_literal(query, &mut pattern);
+        }
+        self.set_search(&pattern)
+    }
+
     /// Clear the active search.
     pub fn clear_search(&mut self) {
         if self.search.take().is_some() {
@@ -660,6 +703,7 @@ impl TerminalModel {
         };
         search.current = Some(index);
         let found = search.matches[index];
+        self.overlay_damage = true;
         self.term.scroll_to_point(to_point(found.start));
         Some(found)
     }
@@ -718,6 +762,7 @@ impl TerminalModel {
     #[must_use]
     pub fn snapshot(&mut self) -> TerminalSnapshot {
         let overlays = self.visible_highlights();
+        let search_marks = self.visible_search_marks();
         let content = self.term.renderable_content();
         let mut lines: Vec<SnapshotLine> = (0..self.size.lines)
             .map(|_| SnapshotLine { runs: Vec::new() })
@@ -766,24 +811,18 @@ impl TerminalModel {
             if cell.flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut style.foreground, &mut style.background);
             }
+            apply_search_mark(
+                &mut style,
+                search_marks.get(line_index).map_or(0, |row| row[column]),
+                &self.theme,
+            );
             if selection.is_some_and(|range| {
                 range.contains_cell(&indexed, content.cursor.point, content.cursor.shape)
             }) {
                 style.background = self.theme.selection;
             }
 
-            let mut text = String::new();
-            let hidden = cell.flags.contains(Flags::HIDDEN);
-            text.push(if hidden || cell.c == '\0' {
-                ' '
-            } else {
-                cell.c
-            });
-            if !hidden {
-                for character in cell.zerowidth().into_iter().flatten() {
-                    text.push(*character);
-                }
-            }
+            let text = cell_text(cell);
             let width = if cell.flags.contains(Flags::WIDE_CHAR) {
                 2
             } else {
@@ -818,6 +857,52 @@ impl TerminalModel {
             display_offset: content.display_offset,
             mode: content.mode,
         }
+    }
+
+    /// Per-cell search marks for the viewport. Empty when no search has matches.
+    fn visible_search_marks(&mut self) -> Vec<Vec<u8>> {
+        self.refresh_search();
+        let Some(search) = self
+            .search
+            .as_ref()
+            .filter(|search| !search.matches.is_empty())
+        else {
+            return Vec::new();
+        };
+        let offset = i32::try_from(self.display_offset()).unwrap_or(i32::MAX);
+        let mut marks = vec![vec![0_u8; self.size.columns]; self.size.lines];
+        for (index, found) in search.matches.iter().enumerate() {
+            let mark = if search.current == Some(index) {
+                SEARCH_CURRENT
+            } else {
+                SEARCH_MATCH
+            };
+            for logical_line in found.start.line..=found.end.line {
+                let Some(viewport_line) = logical_line.checked_add(offset) else {
+                    continue;
+                };
+                let Ok(viewport_line) = usize::try_from(viewport_line) else {
+                    continue;
+                };
+                let Some(row) = marks.get_mut(viewport_line) else {
+                    continue;
+                };
+                let first = if logical_line == found.start.line {
+                    found.start.column
+                } else {
+                    0
+                };
+                let last = if logical_line == found.end.line {
+                    found.end.column
+                } else {
+                    self.size.columns - 1
+                };
+                for cell in row.iter_mut().take(last + 1).skip(first) {
+                    *cell = mark;
+                }
+            }
+        }
+        marks
     }
 
     fn visible_highlights(&mut self) -> Vec<Vec<HighlightStyle>> {
@@ -896,6 +981,51 @@ fn push_render_run(
         }),
     }
     *previous_hyperlink = hyperlink;
+}
+
+/// Search mark for a cell inside a match.
+const SEARCH_MATCH: u8 = 1;
+/// Search mark for a cell inside the current match.
+const SEARCH_CURRENT: u8 = 2;
+
+/// Recolour a cell inside a search match: matches swap colours, the current match
+/// takes the cursor colours.
+fn apply_search_mark(style: &mut CellStyle, mark: u8, theme: &TerminalTheme) {
+    match mark {
+        SEARCH_MATCH => std::mem::swap(&mut style.foreground, &mut style.background),
+        SEARCH_CURRENT => {
+            style.background = theme.cursor;
+            style.foreground = theme.cursor_accent;
+        }
+        _ => {}
+    }
+}
+
+/// The glyph text of one cell: a space for hidden or empty cells, with combining marks.
+fn cell_text(cell: &alacritty_terminal::term::cell::Cell) -> String {
+    let hidden = cell.flags.contains(Flags::HIDDEN);
+    let mut text = String::new();
+    text.push(if hidden || cell.c == '\0' {
+        ' '
+    } else {
+        cell.c
+    });
+    if !hidden {
+        for character in cell.zerowidth().into_iter().flatten() {
+            text.push(*character);
+        }
+    }
+    text
+}
+
+/// Escape regex metacharacters so a query matches as literal text.
+fn escape_literal(query: &str, out: &mut String) {
+    for character in query.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(character) {
+            out.push('\\');
+        }
+        out.push(character);
+    }
 }
 
 fn absolute_search_match(found: SearchMatch, history_size: usize) -> (i64, usize, i64, usize) {

@@ -15,9 +15,10 @@ pub use alacritty_terminal::tty::{ChildEvent, Options as LocalShellOptions, Shel
 pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 pub use generator::OutputGenerator;
 pub use highlight::{HighlightRule, HighlightStyle, PatternError};
+pub use input::{PasteHygiene, paste_line_count, paste_needs_review};
 pub use model::{
     CellStyle, CursorSnapshot, Damage, GridPoint, LineDamage, Osc52Policy, RenderRun, Scroll,
-    SearchMatch, SearchStatus, SelectionSide, SnapshotLine, TerminalModel, TerminalSize,
-    TerminalSnapshot, UnderlineStyle,
+    SearchMatch, SearchOptions, SearchStatus, SelectionSide, SnapshotLine, TerminalModel,
+    TerminalSize, TerminalSnapshot, UnderlineStyle,
 };
 pub use theme::{TerminalTheme, rgb};

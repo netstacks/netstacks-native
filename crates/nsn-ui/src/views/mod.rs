@@ -1,5 +1,6 @@
 //! Virtualized terminal and data-table views.
 
+pub mod find_bar;
 pub mod table;
 pub mod terminal;
 
@@ -7,6 +8,7 @@ use std::sync::Arc;
 
 use gpui::{SharedString, TextSystem};
 
+pub use find_bar::{FindBar, FindBarEvent, FindState};
 pub use table::{
     TableCellAccessibility, TableColumn, TableCursor, TableGridAccessibility,
     TableHeaderAccessibility, TablePage, TablePageRequest, TablePageResult, TableRow,

@@ -121,7 +121,6 @@ fn menu_tree_has_exactly_available_menu_actions_and_no_unavailable_features() {
             "Topology",
             "Settings",
             "Command palette",
-            "Find",
         ] {
             assert!(!labels.contains(&unavailable), "showed {unavailable}");
         }
@@ -694,4 +693,363 @@ fn tab_source_output_reaches_the_model_and_writes_reach_the_source(cx: &mut Test
         .try_iter()
         .any(|command| matches!(command, TabCommand::Write(bytes) if bytes == b"a"));
     assert!(wrote, "typed input reaches the source");
+}
+
+/// Open a shell on a fake source and return the pieces the find, copy and paste tests drive.
+fn fake_shell(
+    skin: Skin,
+    cx: &mut TestAppContext,
+) -> (Entity<ShellView>, Rc<FakeSource>, &mut VisualTestContext) {
+    let source = Rc::new(FakeSource::default());
+    let shell_source = source.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ShellView::new(
+            skin,
+            theme(skin),
+            ActionSet::local_shell(skin, false),
+            shell_source,
+            None,
+            window,
+            cx,
+        )
+    });
+    (shell, source, cx)
+}
+
+fn feed_tab(source: &FakeSource, bytes: &[u8]) {
+    let tabs = source.tabs.borrow();
+    let tab = tabs.first().expect("the shell opened one tab");
+    tab.model
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .feed(bytes);
+    assert!(tab.events.send(TabEvent::Output));
+}
+
+fn written(source: &FakeSource) -> Vec<Vec<u8>> {
+    source.tabs.borrow()[0]
+        .commands
+        .try_iter()
+        .filter_map(|command| match command {
+            TabCommand::Write(bytes) => Some(bytes),
+            TabCommand::Resize(_) => None,
+        })
+        .collect()
+}
+
+fn set_clipboard(text: &str, cx: &mut VisualTestContext) {
+    let text = text.to_owned();
+    cx.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
+}
+
+fn clipboard_text(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))
+}
+
+#[gpui::test]
+fn find_navigates_matches_and_reports_the_count(cx: &mut TestAppContext) {
+    let (shell, source, cx) = fake_shell(Skin::Gnome, cx);
+    feed_tab(&source, b"alpha beta alpha\r\nbeta alpha");
+    flush(cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::Find, window, cx);
+    });
+    flush(cx);
+    let find = shell.read_with(cx, |shell, cx| shell.active_find_bar(cx).expect("find bar"));
+    assert!(find.read_with(cx, |find, _| find.is_open()));
+    cx.update(|window, app| {
+        assert!(find.read(app).field_focus_handle(app).is_focused(window));
+    });
+
+    cx.simulate_input("alpha");
+    flush(cx);
+    let state = find.read_with(cx, |find, _| find.state());
+    assert_eq!(state.match_count, 3);
+    assert_eq!(state.current, Some(0), "typing selects the first match");
+    assert_eq!(state.label(), "1 of 3");
+
+    let step = |forward: bool, cx: &mut VisualTestContext| {
+        find.update(cx, |find, cx| find.step(forward, cx));
+        flush(cx);
+        find.read_with(cx, |find, cx| {
+            let _ = find.query(cx);
+            find.state()
+        })
+    };
+    assert_eq!(step(true, cx).current, Some(1));
+    assert_eq!(step(true, cx).current, Some(2));
+    assert_eq!(step(true, cx).current, Some(0), "next wraps");
+    assert_eq!(step(false, cx).current, Some(2), "previous wraps");
+
+    cx.simulate_keystrokes("backspace");
+    flush(cx);
+    assert_eq!(
+        find.read_with(cx, |find, cx| find.query(cx).to_owned()),
+        "alph"
+    );
+
+    find.update(cx, |find, cx| {
+        find.set_query("ALPHA", cx);
+    });
+    flush(cx);
+    assert_eq!(find.read_with(cx, |find, _| find.state().match_count), 3);
+    find.update(cx, nsn_ui::views::FindBar::toggle_case);
+    flush(cx);
+    assert_eq!(
+        find.read_with(cx, |find, _| find.state().label()),
+        "No matches"
+    );
+    find.update(cx, |find, cx| {
+        find.toggle_case(cx);
+        find.set_query("al.ha", cx);
+    });
+    flush(cx);
+    assert_eq!(find.read_with(cx, |find, _| find.state().match_count), 0);
+    find.update(cx, nsn_ui::views::FindBar::toggle_regex);
+    flush(cx);
+    assert_eq!(find.read_with(cx, |find, _| find.state().match_count), 3);
+    find.update(cx, |find, cx| find.set_query("(", cx));
+    flush(cx);
+    assert_eq!(
+        find.read_with(cx, |find, _| find.state().label()),
+        "Invalid regular expression"
+    );
+}
+
+#[gpui::test]
+fn escape_closes_find_clears_highlights_and_focuses_the_terminal(cx: &mut TestAppContext) {
+    let (shell, source, cx) = fake_shell(Skin::MacOs, cx);
+    feed_tab(&source, b"needle in hay");
+    flush(cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::Find, window, cx);
+    });
+    flush(cx);
+    cx.simulate_input("needle");
+    flush(cx);
+    let terminal = active_terminal(&shell, cx);
+    let model = terminal.read_with(cx, |terminal, _| terminal.model());
+    assert!(
+        model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .search_pattern()
+            .is_some()
+    );
+
+    cx.simulate_keystrokes("escape");
+    flush(cx);
+    let find = shell.read_with(cx, |shell, cx| shell.active_find_bar(cx).expect("find bar"));
+    assert!(!find.read_with(cx, |find, _| find.is_open()));
+    assert_terminal_focused(&terminal, cx);
+    assert!(
+        model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .search_pattern()
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn copy_places_the_selection_text_on_the_clipboard(cx: &mut TestAppContext) {
+    let (shell, source, cx) = fake_shell(Skin::Windows11, cx);
+    feed_tab(&source, b"alpha beta");
+    flush(cx);
+    set_clipboard("old", cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::Copy, window, cx);
+    });
+    flush(cx);
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("old"),
+        "copy without a selection leaves the clipboard alone"
+    );
+
+    let terminal = active_terminal(&shell, cx);
+    let model = terminal.read_with(cx, |terminal, _| terminal.model());
+    {
+        let mut model = model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        model.select_click(0, 0, 1, nsn_term::SelectionSide::Left);
+        model.update_selection(4, 0, nsn_term::SelectionSide::Right);
+    }
+    shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::Copy, window, cx);
+    });
+    flush(cx);
+    assert_eq!(clipboard_text(cx).as_deref(), Some("alpha"));
+}
+
+#[gpui::test]
+fn a_single_line_pastes_directly_without_the_modal(cx: &mut TestAppContext) {
+    let (shell, source, cx) = fake_shell(Skin::Gnome, cx);
+    set_clipboard("ls -la", cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::Paste, window, cx);
+    });
+    flush(cx);
+    assert_eq!(written(&source), vec![b"ls -la".to_vec()]);
+    assert!(
+        shell
+            .read_with(cx, |shell, _| shell.paste_review())
+            .is_none()
+    );
+    let modal = shell.read_with(cx, |shell, _| shell.paste_modal());
+    assert!(!modal.read_with(cx, |modal, _| modal.is_open()));
+}
+
+fn open_paste_review(
+    shell: &Entity<ShellView>,
+    action: ChromeAction,
+    text: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<Modal> {
+    set_clipboard(text, cx);
+    shell.update_in(cx, |shell, window, cx| shell.perform(action, window, cx));
+    flush(cx);
+    let modal = shell.read_with(cx, |shell, _| shell.paste_modal());
+    assert!(modal.read_with(cx, |modal, _| modal.is_open()));
+    modal
+}
+
+#[gpui::test]
+fn two_lines_open_the_review_with_cancel_focused_and_enter_on_cancel_sends_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (shell, source, cx) = fake_shell(Skin::Gnome, cx);
+    let modal = open_paste_review(&shell, ChromeAction::Paste, "echo a  \necho b\n", cx);
+    let initial = modal.read_with(cx, |modal, _| modal.initial_focus_handle());
+    cx.update(|window, _| assert!(initial.is_focused(window), "Cancel is focused"));
+    let review = shell
+        .read_with(cx, |shell, _| shell.paste_review())
+        .expect("review state");
+    assert_eq!(review.line_count(), 2);
+    assert_eq!(review.cleaned(), "echo a\necho b");
+
+    press_enter(cx);
+    assert!(!modal.read_with(cx, |modal, _| modal.is_open()));
+    assert!(written(&source).is_empty(), "Enter on Cancel sends nothing");
+    assert!(
+        shell
+            .read_with(cx, |shell, _| shell.paste_review())
+            .is_none()
+    );
+    assert_active_terminal_focused(&shell, cx);
+}
+
+#[gpui::test]
+fn toggling_presets_changes_the_preview_and_confirm_sends_the_encoded_bytes(
+    cx: &mut TestAppContext,
+) {
+    let (shell, source, cx) = fake_shell(Skin::Gnome, cx);
+    let text = "echo a  \necho b\n";
+    let _modal = open_paste_review(&shell, ChromeAction::Paste, text, cx);
+    let cleaned = |cx: &mut VisualTestContext| {
+        shell
+            .read_with(cx, |shell, _| shell.paste_review())
+            .expect("review state")
+            .cleaned()
+    };
+    assert_eq!(cleaned(cx), "echo a\necho b");
+
+    // Shift+Tab from Cancel reaches the strip toggle, then the trim toggle.
+    cx.simulate_keystrokes("shift-tab");
+    flush(cx);
+    press_enter(cx);
+    assert_eq!(cleaned(cx), "echo a\necho b\n", "final line break kept");
+    cx.simulate_keystrokes("shift-tab");
+    flush(cx);
+    press_enter(cx);
+    assert_eq!(cleaned(cx), text, "both presets off gives the raw text");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").expect("Enter keystroke"),
+    });
+    flush(cx);
+    assert_eq!(cleaned(cx), "echo a\necho b\n", "trim back on");
+
+    // Trim, strip, Cancel, Paste: three Tabs reach Paste.
+    for _ in 0..3 {
+        cx.simulate_keystrokes("tab");
+        flush(cx);
+    }
+    press_enter(cx);
+    assert_eq!(written(&source), vec![b"echo a\recho b\r".to_vec()]);
+    assert!(
+        shell
+            .read_with(cx, |shell, _| shell.paste_review())
+            .is_none()
+    );
+    assert_active_terminal_focused(&shell, cx);
+}
+
+#[gpui::test]
+fn confirm_uses_bracketed_paste_when_the_device_asked_for_it(cx: &mut TestAppContext) {
+    let (shell, source, cx) = fake_shell(Skin::MacOs, cx);
+    feed_tab(&source, b"\x1b[?2004h");
+    flush(cx);
+    let _modal = open_paste_review(&shell, ChromeAction::Paste, "one\ntwo\n", cx);
+    cx.simulate_keystrokes("tab");
+    flush(cx);
+    press_enter(cx);
+    assert_eq!(
+        written(&source),
+        vec![b"\x1b[200~one\ntwo\x1b[201~".to_vec()]
+    );
+}
+
+#[gpui::test]
+fn raw_paste_skips_the_presets_but_not_the_modal(cx: &mut TestAppContext) {
+    let (shell, source, cx) = fake_shell(Skin::Windows11, cx);
+    let text = "echo a  \necho b\n";
+    let _modal = open_paste_review(&shell, ChromeAction::PasteRaw, text, cx);
+    let review = shell
+        .read_with(cx, |shell, _| shell.paste_review())
+        .expect("review state");
+    assert_eq!(review.hygiene, nsn_term::PasteHygiene::default());
+    assert_eq!(review.cleaned(), text);
+    cx.simulate_keystrokes("tab");
+    flush(cx);
+    press_enter(cx);
+    assert_eq!(written(&source), vec![b"echo a  \recho b\r".to_vec()]);
+
+    set_clipboard("pwd", cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::PasteRaw, window, cx);
+    });
+    flush(cx);
+    assert_eq!(
+        written(&source),
+        vec![b"pwd".to_vec()],
+        "one line is direct"
+    );
+}
+
+#[test]
+fn find_and_paste_shortcuts_follow_the_skin_table() {
+    let gpui = |action, skin| shortcut(action, skin).expect("a chord").gpui;
+    assert_eq!(gpui(ChromeAction::Find, Skin::MacOs), "cmd-f");
+    assert_eq!(gpui(ChromeAction::Find, Skin::Windows11), "ctrl-f");
+    assert_eq!(gpui(ChromeAction::Find, Skin::Gnome), "ctrl-shift-f");
+    assert_eq!(gpui(ChromeAction::PasteRaw, Skin::MacOs), "cmd-shift-v");
+    assert_eq!(
+        gpui(ChromeAction::PasteRaw, Skin::Gnome),
+        "ctrl-alt-shift-v"
+    );
+    for skin in SKINS {
+        let tree = menu_tree(&ActionSet::local_shell(skin, false), skin);
+        let edit = tree
+            .iter()
+            .find(|group| group.name == "Edit")
+            .expect("Edit menu");
+        let labels = edit
+            .items
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Copy", "Paste", "Paste Raw", "Find"]);
+    }
 }
