@@ -1,6 +1,6 @@
 //! Ordered, transactional SQLite schema migrations.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::{Result, StoreError};
 
@@ -144,7 +144,7 @@ CREATE TABLE clips (
     id TEXT PRIMARY KEY,
     content TEXT NOT NULL,
     source TEXT NOT NULL,
-    session_id TEXT,
+    session_id TEXT REFERENCES saved_sessions(id) ON DELETE SET NULL,
     created_at INTEGER NOT NULL,
     pinned INTEGER NOT NULL
 );
@@ -152,7 +152,7 @@ CREATE TABLE clips (
 CREATE TABLE recordings (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    session_id TEXT,
+    session_id TEXT REFERENCES saved_sessions(id) ON DELETE SET NULL,
     path TEXT NOT NULL,
     started_at INTEGER NOT NULL,
     ended_at INTEGER,
@@ -207,22 +207,34 @@ CREATE INDEX highlight_rules_position ON highlight_rules(position);
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<()> {
     let current = schema_version(connection)?;
-    if current > SCHEMA_VERSION {
-        return Err(StoreError::FutureSchema {
-            found: current,
-            supported: SCHEMA_VERSION,
-        });
-    }
+    refuse_future_schema(current)?;
 
     for migration in MIGRATIONS
         .iter()
         .filter(|migration| migration.version > current)
     {
-        let transaction = connection.transaction()?;
+        // A deferred transaction lets another opener migrate between our initial
+        // version read and its first write. Take the write lock first and re-read.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = schema_version(&transaction)?;
+        refuse_future_schema(current)?;
+        if migration.version <= current {
+            continue;
+        }
         transaction.execute_batch(migration.sql)?;
         // The version is a compile-time integer, never caller-controlled SQL.
         transaction.execute_batch(&format!("PRAGMA user_version = {}", migration.version))?;
         transaction.commit()?;
+    }
+    Ok(())
+}
+
+fn refuse_future_schema(current: u32) -> Result<()> {
+    if current > SCHEMA_VERSION {
+        return Err(StoreError::FutureSchema {
+            found: current,
+            supported: SCHEMA_VERSION,
+        });
     }
     Ok(())
 }
@@ -432,6 +444,35 @@ mod tests {
              VALUES ('invalid', 'invalid', 'session', 'reverse', '127.0.0.1', 8080, 1, 1, 1)",
             [],
         ));
+    }
+
+    #[test]
+    fn deleting_a_saved_session_nulls_clip_and_recording_references() {
+        let store = crate::Store::open_in_memory().unwrap();
+        insert_session(&store.connection, "session", "ssh", None, None, "disabled").unwrap();
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO clips (id, content, source, session_id, created_at, pinned) \
+                 VALUES ('clip', 'show version', 'selection', 'session', 1, 0); \
+                 INSERT INTO recordings \
+                 (id, name, session_id, path, started_at, ended_at, size_bytes) \
+                 VALUES ('recording', 'Session', 'session', 'session.cast', 1, NULL, 0); \
+                 DELETE FROM saved_sessions WHERE id = 'session';",
+            )
+            .unwrap();
+
+        for (table, id) in [("clips", "clip"), ("recordings", "recording")] {
+            let session_id = store
+                .connection
+                .query_row(
+                    &format!("SELECT session_id FROM {table} WHERE id = ?1"),
+                    [id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .unwrap();
+            assert_eq!(session_id, None);
+        }
     }
 
     #[test]

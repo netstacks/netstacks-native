@@ -50,7 +50,7 @@ pub struct NewJumpHost {
     pub updated_at: i64,
 }
 
-/// Mutable jump-host fields. An all-`Keep` patch executes no SQL.
+/// Mutable jump-host fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JumpHostPatch {
     /// Replace or retain the display name.
@@ -65,8 +65,6 @@ pub struct JumpHostPatch {
     pub parent_jump_host_id: Patch<String>,
     /// Replace or retain the display position.
     pub position: RequiredPatch<i64>,
-    /// Replace or retain the modification timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for `jump_hosts`.
@@ -127,10 +125,11 @@ impl<'connection> JumpHostRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing host.
+    /// Apply a typed update and return whether the jump host exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, id: &str, patch: JumpHostPatch) -> Result<bool> {
+    pub fn update(&self, id: &str, patch: JumpHostPatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
         push_required(&mut assignments, &mut values, "name = ?", patch.name);
@@ -156,13 +155,14 @@ impl<'connection> JumpHostRepository<'connection> {
             "position = ?",
             patch.position,
         );
-        push_required(
-            &mut assignments,
+        update_by_id(
+            self.connection,
+            "jump_hosts",
+            &assignments,
             &mut values,
-            "updated_at = ?",
-            patch.updated_at,
-        );
-        update_by_id(self.connection, "jump_hosts", &assignments, &mut values, id)
+            id,
+            Some(updated_at),
+        )
     }
 
     /// Delete a jump host. References from sessions and other hops become `NULL`.
@@ -263,8 +263,13 @@ mod tests {
         assert_eq!(repository.get("inner").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap().len(), 2);
         assert!(
+            repository
+                .update("inner", JumpHostPatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
             !repository
-                .update("inner", JumpHostPatch::default())
+                .update("missing", JumpHostPatch::default(), 99)
                 .unwrap()
         );
         assert_eq!(repository.get("inner").unwrap(), Some(original.clone()));
@@ -279,8 +284,8 @@ mod tests {
                     credential_profile_id: Patch::Clear,
                     parent_jump_host_id: Patch::Clear,
                     position: RequiredPatch::Set(2),
-                    updated_at: RequiredPatch::Set(12),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(
@@ -307,13 +312,14 @@ mod tests {
                     credential_profile_id: Patch::Set("credential".into()),
                     parent_jump_host_id: Patch::Set("outer".into()),
                     position: RequiredPatch::Keep,
-                    updated_at: RequiredPatch::Keep,
                 },
+                13,
             )
             .unwrap();
         let restored = repository.get("inner").unwrap().unwrap();
         assert_eq!(restored.credential_profile_id, Some("credential".into()));
         assert_eq!(restored.parent_jump_host_id, Some("outer".into()));
+        assert_eq!(restored.updated_at, 13);
         assert!(repository.delete("inner").unwrap());
     }
 }

@@ -75,9 +75,12 @@ impl HighlightRule {
     /// Compile a highlight rule.
     ///
     /// # Errors
-    /// Returns [`PatternError`] when Alacritty rejects the regex.
+    /// Returns [`PatternError`] when the pattern is empty or Alacritty rejects the regex.
     pub fn new(pattern: impl Into<String>, style: HighlightStyle) -> Result<Self, PatternError> {
         let pattern = pattern.into();
+        if pattern.is_empty() {
+            return Err(PatternError::new("highlight pattern must not be empty"));
+        }
         let regex =
             RegexSearch::new(&pattern).map_err(|error| PatternError::new(error.to_string()))?;
         Ok(Self {
@@ -105,8 +108,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invalid_rule_is_an_error() {
+    fn invalid_or_empty_rule_is_an_error() {
         assert!(HighlightRule::new("(", HighlightStyle::default()).is_err());
+        assert!(HighlightRule::new("", HighlightStyle::default()).is_err());
     }
 
     #[test]

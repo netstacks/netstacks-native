@@ -1,6 +1,7 @@
 //! A migrated SQLite connection and access to typed repositories.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -32,6 +33,10 @@ pub struct Store {
 
 impl Store {
     /// Open and migrate a file-backed database, creating it when absent.
+    ///
+    /// Concurrent openers are safe: migrations use immediate transactions and re-read
+    /// `user_version`, while a racing initial WAL conversion retries `SQLITE_BUSY` for
+    /// up to the configured busy timeout.
     ///
     /// On Unix the database and SQLite WAL/shared-memory sidecars are restricted
     /// to mode `0600`. The parent directory must already exist; use
@@ -177,13 +182,47 @@ impl Store {
     }
 }
 
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const BUSY_RETRY_DELAY: Duration = Duration::from_millis(10);
+
 fn configure_file_connection(connection: &Connection) -> Result<()> {
-    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
-    let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    connection.execute_batch("PRAGMA foreign_keys = ON")?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+
+    let started = Instant::now();
+    let mode = loop {
+        let result = connection.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        });
+        match result {
+            Ok(mode) => break mode,
+            Err(error) if is_database_busy(&error) => {
+                // SQLite skips the busy handler when invoking it could deadlock
+                // (https://www.sqlite.org/c3ref/busy_handler.html). Two fresh-file
+                // openers can hit that path while upgrading SHARED locks for the
+                // rollback-to-WAL conversion, so retry this pragma within the same
+                // total busy-timeout budget.
+                let remaining = BUSY_TIMEOUT.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(error.into());
+                }
+                std::thread::sleep(BUSY_RETRY_DELAY.min(remaining));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(rusqlite::Error::InvalidQuery.into());
     }
     Ok(())
+}
+
+fn is_database_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(sqlite_error, _)
+            if sqlite_error.code == rusqlite::ErrorCode::DatabaseBusy
+    )
 }
 
 fn prepare_database_file(path: &Path) -> Result<()> {
@@ -255,6 +294,38 @@ mod tests {
                     if message.contains("FOREIGN KEY")
             ));
         }
+    }
+
+    #[test]
+    fn a_second_open_of_the_same_new_file_succeeds() {
+        let temp = TempDir::new();
+        let path = temp.path().join("store.db");
+        let first = Store::open(&path).unwrap();
+        let second = Store::open(&path).unwrap();
+        assert_eq!(first.schema_version().unwrap(), crate::SCHEMA_VERSION);
+        assert_eq!(second.schema_version().unwrap(), crate::SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn concurrent_opens_of_one_new_file_both_succeed() {
+        let temp = TempDir::new();
+        let path = temp.path().join("store.db");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let path = &path;
+                let barrier = &barrier;
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    Store::open(path)
+                }));
+            }
+            for handle in handles {
+                let store = handle.join().unwrap().unwrap();
+                assert_eq!(store.schema_version().unwrap(), crate::SCHEMA_VERSION);
+            }
+        });
     }
 
     #[cfg(unix)]

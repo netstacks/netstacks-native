@@ -64,7 +64,7 @@ pub struct NewHighlightRule {
     pub updated_at: i64,
 }
 
-/// Mutable highlight-rule fields. An all-`Keep` patch executes no SQL.
+/// Mutable highlight-rule fields. An all-`Keep` patch performs no write.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HighlightRulePatch {
@@ -86,8 +86,6 @@ pub struct HighlightRulePatch {
     pub enabled: RequiredPatch<bool>,
     /// Replace or retain the position.
     pub position: RequiredPatch<i64>,
-    /// Replace or retain the modification timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for `highlight_rules`.
@@ -152,10 +150,11 @@ impl<'connection> HighlightRuleRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing rule.
+    /// Apply a typed update and return whether the rule exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, id: &str, patch: HighlightRulePatch) -> Result<bool> {
+    pub fn update(&self, id: &str, patch: HighlightRulePatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
         push_required(&mut assignments, &mut values, "name = ?", patch.name);
@@ -189,18 +188,13 @@ impl<'connection> HighlightRuleRepository<'connection> {
             "position = ?",
             patch.position,
         );
-        push_required(
-            &mut assignments,
-            &mut values,
-            "updated_at = ?",
-            patch.updated_at,
-        );
         update_by_id(
             self.connection,
             "highlight_rules",
             &assignments,
             &mut values,
             id,
+            Some(updated_at),
         )
     }
 
@@ -271,8 +265,13 @@ mod tests {
         assert_eq!(repository.get("rule-1").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
         assert!(
+            repository
+                .update("rule-1", HighlightRulePatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
             !repository
-                .update("rule-1", HighlightRulePatch::default())
+                .update("missing", HighlightRulePatch::default(), 99)
                 .unwrap()
         );
         assert_eq!(repository.get("rule-1").unwrap(), Some(original.clone()));
@@ -290,8 +289,8 @@ mod tests {
                     underline: RequiredPatch::Set(false),
                     enabled: RequiredPatch::Set(false),
                     position: RequiredPatch::Set(3),
-                    updated_at: RequiredPatch::Set(12),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(
@@ -324,13 +323,14 @@ mod tests {
                     underline: RequiredPatch::Keep,
                     enabled: RequiredPatch::Keep,
                     position: RequiredPatch::Keep,
-                    updated_at: RequiredPatch::Keep,
                 },
+                13,
             )
             .unwrap();
         let changed = repository.get("rule-1").unwrap().unwrap();
         assert_eq!(changed.foreground, Some("yellow".into()));
         assert_eq!(changed.background, Some("black".into()));
+        assert_eq!(changed.updated_at, 13);
         assert!(repository.delete("rule-1").unwrap());
     }
 }

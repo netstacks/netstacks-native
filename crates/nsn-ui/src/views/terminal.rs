@@ -6,27 +6,29 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Context, Element, ElementId, FocusHandle, Focusable,
-    Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Render, Role, ScrollEvent, ShapedLine, SharedString, Size, StrikethroughStyle, Style,
-    TextAlign, TextRun, UnderlineStyle, Window, div, fill, outline, point, prelude::*, px,
-    relative, rgb, size,
+    App, BorderStyle, Bounds, ContentMask, Context, Element, ElementId, EntityId, EventEmitter,
+    FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, Role, ScrollEvent, ShapedLine, SharedString, Size,
+    StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, div, fill, outline,
+    point, prelude::*, px, relative, rgb, size,
 };
 use nsn_term::{
-    CursorShape as TerminalCursorShape, Damage, RenderRun, Scroll as TerminalScroll, TermMode,
-    TerminalModel, TerminalSnapshot as ModelSnapshot, TerminalTheme,
-    UnderlineStyle as TerminalUnderlineStyle,
+    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, RenderRun,
+    Scroll as TerminalScroll, SelectionSide, TermMode, TerminalModel, TerminalSize,
+    TerminalSnapshot as ModelSnapshot, TerminalTheme, UnderlineStyle as TerminalUnderlineStyle,
 };
 
 use crate::tokens::{Color, Theme};
-use crate::views::select_font_family;
+use crate::views::resolve_font_family;
 
 #[derive(Clone, Copy, Debug)]
 struct TerminalGeometry {
     bounds: Bounds<Pixels>,
     cell_width: Pixels,
     line_height: Pixels,
+    fitted_size: Option<TerminalSize>,
+    pending_size: Option<TerminalSize>,
 }
 
 impl Default for TerminalGeometry {
@@ -35,6 +37,8 @@ impl Default for TerminalGeometry {
             bounds: Bounds::default(),
             cell_width: px(1.),
             line_height: px(1.),
+            fitted_size: None,
+            pending_size: None,
         }
     }
 }
@@ -77,15 +81,58 @@ impl TerminalAccessibility {
     }
 }
 
+/// Events produced by a terminal viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalViewEvent {
+    /// The model was resized to fit newly computed view geometry.
+    Resized {
+        /// New terminal column count.
+        columns: usize,
+        /// New terminal visible-line count.
+        lines: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ScrollAccumulator {
+    remainder: Pixels,
+}
+
+impl ScrollAccumulator {
+    #[allow(clippy::cast_possible_truncation)]
+    fn push(&mut self, delta: Pixels, line_height: Pixels) -> i32 {
+        if !f32::from(delta).is_finite()
+            || !f32::from(line_height).is_finite()
+            || line_height <= px(0.)
+        {
+            self.remainder = px(0.);
+            return 0;
+        }
+        let total = self.remainder + delta;
+        let whole = (total / line_height).trunc();
+        if !whole.is_finite() {
+            self.remainder = px(0.);
+            return 0;
+        }
+        let consumed = whole.clamp(-1_000_000., 1_000_000.);
+        let lines = consumed as i32;
+        self.remainder = total - line_height * consumed;
+        lines
+    }
+}
+
 /// A terminal viewport that renders owned [`nsn_term`] snapshots.
 ///
-/// Feeding and resizing are explicit operations so neither happens in [`Render::render`].
+/// Feeding is explicit. Bounds-fitted resizing is queued during prepaint and
+/// applied once in a subsequent render context, where its event can be emitted.
 /// Call [`TerminalView::notify_damage`] after mutating a shared model elsewhere.
 pub struct TerminalView {
     model: Arc<Mutex<TerminalModel>>,
     theme: Theme,
+    resolved_font_family: SharedString,
     focus: FocusHandle,
     geometry: Rc<RefCell<TerminalGeometry>>,
+    scroll: ScrollAccumulator,
     selecting: bool,
     ligatures: bool,
 }
@@ -104,11 +151,18 @@ impl TerminalView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Self {
+        let resolved_font_family = resolve_font_family(
+            theme.typography.font_mono,
+            "monospace",
+            cx.text_system().as_ref(),
+        );
         Self {
             model,
             theme,
+            resolved_font_family,
             focus: cx.focus_handle(),
             geometry: Rc::new(RefCell::new(TerminalGeometry::default())),
+            scroll: ScrollAccumulator::default(),
             selecting: false,
             ligatures: false,
         }
@@ -118,6 +172,29 @@ impl TerminalView {
     #[must_use]
     pub fn model(&self) -> Arc<Mutex<TerminalModel>> {
         self.model.clone()
+    }
+
+    /// Current terminal grid dimensions.
+    #[must_use]
+    pub fn grid_size(&self) -> TerminalSize {
+        self.lock_model().size()
+    }
+
+    /// Replace the UI theme and resolve its monospace family once for subsequent renders.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.resolved_font_family = resolve_font_family(
+            theme.typography.font_mono,
+            "monospace",
+            cx.text_system().as_ref(),
+        );
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// Font family cached at construction or by the latest explicit theme change.
+    #[must_use]
+    pub const fn resolved_font_family(&self) -> &SharedString {
+        &self.resolved_font_family
     }
 
     /// Enable or disable font ligatures. Ligatures are disabled by default.
@@ -171,6 +248,27 @@ impl TerminalView {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn flush_pending_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(size) = self.geometry.borrow_mut().pending_size.take() else {
+            return;
+        };
+        let changed = {
+            let mut model = self.lock_model();
+            if model.size() == size {
+                false
+            } else {
+                model.resize(size.columns, size.lines);
+                true
+            }
+        };
+        if changed {
+            cx.emit(TerminalViewEvent::Resized {
+                columns: size.columns,
+                lines: size.lines,
+            });
+        }
+    }
+
     fn scroll(&mut self, scroll: TerminalScroll, cx: &mut Context<Self>) {
         let mut model = self.lock_model();
         let previous = model.display_offset();
@@ -198,12 +296,9 @@ impl TerminalView {
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let line_height = self.geometry.borrow().line_height;
         let delta = event.delta.pixel_delta(line_height).y;
-        if delta > px(0.) {
-            let lines = scroll_lines(delta, line_height);
+        let lines = self.scroll.push(delta, line_height);
+        if lines != 0 {
             self.scroll(TerminalScroll::Delta(lines), cx);
-        } else if delta < px(0.) {
-            let lines = scroll_lines(-delta, line_height);
-            self.scroll(TerminalScroll::Delta(-lines), cx);
         }
     }
 
@@ -214,7 +309,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        let Some((column, line)) = self.grid_point(event.position) else {
+        let Some((column, line, side)) = self.grid_point(event.position) else {
             return;
         };
         let mut model = self.lock_model();
@@ -225,6 +320,7 @@ impl TerminalView {
             column,
             line,
             u8::try_from(event.click_count.min(3)).unwrap_or(3),
+            side,
         );
         drop(model);
         self.selecting = true;
@@ -235,10 +331,10 @@ impl TerminalView {
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let Some((column, line)) = self.grid_point(event.position) else {
+        let Some((column, line, side)) = self.grid_point(event.position) else {
             return;
         };
-        self.lock_model().select_drag(column, line);
+        self.lock_model().select_drag(column, line, side);
         cx.notify();
     }
 
@@ -249,15 +345,12 @@ impl TerminalView {
         }
     }
 
-    fn grid_point(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
-        let geometry = *self.geometry.borrow();
-        let local = geometry.bounds.localize(&position)?;
-        Some((
-            grid_coordinate(local.x / geometry.cell_width),
-            grid_coordinate(local.y / geometry.line_height),
-        ))
+    fn grid_point(&self, position: Point<Pixels>) -> Option<(usize, usize, SelectionSide)> {
+        grid_position(*self.geometry.borrow(), position)
     }
 }
+
+impl EventEmitter<TerminalViewEvent> for TerminalView {}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -266,7 +359,8 @@ impl Focusable for TerminalView {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.flush_pending_resize(cx);
         let (snapshot, terminal_theme) = {
             let mut model = self.lock_model();
             (model.snapshot(), model.theme().clone())
@@ -274,7 +368,8 @@ impl Render for TerminalView {
         let accessibility = TerminalAccessibility::from_snapshot(&snapshot);
         let focus_color = gpui_token_color(self.theme.focus.color);
         let unfocused_color = gpui_token_color(self.theme.colors.bg.app);
-        let font_families = self.theme.typography.font_mono;
+        let font_family = self.resolved_font_family.clone();
+        let focused = self.focus.is_focused(window);
         let font_size = px(f32::from(self.theme.typography.body));
         let line_height = font_size * 1.4;
         let geometry = self.geometry.clone();
@@ -299,15 +394,17 @@ impl Render for TerminalView {
             .border(px(f32::from(self.theme.focus.width)))
             .border_color(unfocused_color)
             .focus(move |style| style.border_color(focus_color))
-            .child(TerminalElement::new(
+            .child(TerminalElement {
                 snapshot,
-                terminal_theme,
-                font_families,
+                theme: terminal_theme,
+                font_family,
+                focused,
+                entity_id: cx.entity_id(),
                 font_size,
                 line_height,
-                self.ligatures,
+                ligatures: self.ligatures,
                 geometry,
-            ))
+            })
     }
 }
 
@@ -318,13 +415,29 @@ fn has_damage(damage: Damage) -> bool {
     }
 }
 
-#[allow(clippy::cast_possible_truncation)] // The explicit clamp bounds this pixel-derived cast.
-fn scroll_lines(delta: Pixels, line_height: Pixels) -> i32 {
-    let lines = delta / line_height;
-    if !lines.is_finite() {
-        return 0;
+fn grid_position(
+    geometry: TerminalGeometry,
+    position: Point<Pixels>,
+) -> Option<(usize, usize, SelectionSide)> {
+    let local = geometry.bounds.localize(&position)?;
+    let horizontal = local.x / geometry.cell_width;
+    let side = if horizontal.is_finite() && horizontal.fract() >= 0.5 {
+        SelectionSide::Right
+    } else {
+        SelectionSide::Left
+    };
+    Some((
+        grid_coordinate(horizontal),
+        grid_coordinate(local.y / geometry.line_height),
+        side,
+    ))
+}
+
+fn fitted_grid(bounds: Bounds<Pixels>, cell_width: Pixels, line_height: Pixels) -> TerminalSize {
+    TerminalSize {
+        columns: grid_coordinate(bounds.size.width / cell_width).max(2),
+        lines: grid_coordinate(bounds.size.height / line_height).max(1),
     }
-    lines.round().clamp(1., 1_000_000.) as i32
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -354,33 +467,13 @@ fn gpui_terminal_color(color: nsn_term::Rgb) -> Hsla {
 struct TerminalElement {
     snapshot: ModelSnapshot,
     theme: TerminalTheme,
-    font_families: &'static [&'static str],
+    font_family: SharedString,
+    focused: bool,
+    entity_id: EntityId,
     font_size: Pixels,
     line_height: Pixels,
     ligatures: bool,
     geometry: Rc<RefCell<TerminalGeometry>>,
-}
-
-impl TerminalElement {
-    fn new(
-        snapshot: ModelSnapshot,
-        theme: TerminalTheme,
-        font_families: &'static [&'static str],
-        font_size: Pixels,
-        line_height: Pixels,
-        ligatures: bool,
-        geometry: Rc<RefCell<TerminalGeometry>>,
-    ) -> Self {
-        Self {
-            snapshot,
-            theme,
-            font_families,
-            font_size,
-            line_height,
-            ligatures,
-            geometry,
-        }
-    }
 }
 
 struct PaintedRun {
@@ -434,7 +527,7 @@ impl Element for TerminalElement {
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Self::PrepaintState {
         let features = if self.ligatures {
             FontFeatures::default()
@@ -442,11 +535,8 @@ impl Element for TerminalElement {
             FontFeatures::disable_ligatures()
         };
         let text_system = window.text_system();
-        let available_fonts = text_system.all_font_names();
-        let font_family =
-            select_font_family(self.font_families, &available_fonts).unwrap_or("monospace");
         let font = Font {
-            family: SharedString::from(font_family),
+            family: self.font_family.clone(),
             features,
             ..Font::default()
         };
@@ -454,21 +544,29 @@ impl Element for TerminalElement {
         let cell_width = text_system
             .advance(font_id, self.font_size, 'M')
             .map_or(self.font_size * 0.6, |advance| advance.width);
-        self.geometry.replace(TerminalGeometry {
-            bounds,
-            cell_width,
-            line_height: self.line_height,
-        });
+        let grid_size = fitted_grid(bounds, cell_width, self.line_height);
+        let size_changed = {
+            let mut geometry = self.geometry.borrow_mut();
+            let size_changed = geometry.fitted_size != Some(grid_size);
+            *geometry = TerminalGeometry {
+                bounds,
+                cell_width,
+                line_height: self.line_height,
+                fitted_size: Some(grid_size),
+                pending_size: size_changed.then_some(grid_size).or(geometry.pending_size),
+            };
+            size_changed
+        };
+        if size_changed {
+            cx.notify(self.entity_id);
+        }
 
         let default_background = gpui_terminal_color(self.theme.background);
         let mut backgrounds = Vec::new();
         let mut text = Vec::new();
         for (line_index, line) in self.snapshot.lines.iter().enumerate() {
             for run in &line.runs {
-                let origin = point(
-                    bounds.origin.x + cell_width * run.column,
-                    bounds.origin.y + self.line_height * line_index,
-                );
+                let origin = run_origin(bounds, cell_width, self.line_height, run, line_index);
                 let background = gpui_terminal_color(run.style.background);
                 if background != default_background {
                     backgrounds.push((
@@ -484,7 +582,7 @@ impl Element for TerminalElement {
                     SharedString::from(run.text.clone()),
                     self.font_size,
                     &[text_run],
-                    Some(cell_width),
+                    Some(run_force_width(run, cell_width)),
                 );
                 text.push(PaintedRun {
                     origin,
@@ -498,15 +596,15 @@ impl Element for TerminalElement {
             .filter(|cursor| cursor.shape != TerminalCursorShape::Hidden)
             .map(|cursor| {
                 (
-                    Bounds::new(
-                        point(
-                            bounds.origin.x + cell_width * cursor.column,
-                            bounds.origin.y + self.line_height * cursor.line,
-                        ),
-                        size(cell_width, self.line_height),
+                    cursor_bounds(
+                        &self.snapshot,
+                        &cursor,
+                        bounds,
+                        cell_width,
+                        self.line_height,
                     ),
                     gpui_terminal_color(self.theme.cursor),
-                    cursor.shape,
+                    focused_cursor_shape(cursor.shape, self.focused),
                 )
             });
         TerminalPaintState {
@@ -548,11 +646,67 @@ impl Element for TerminalElement {
     }
 }
 
-fn text_run(run: &RenderRun, font: &Font) -> TextRun {
-    let mut foreground = gpui_terminal_color(run.style.foreground);
-    if run.style.dim {
-        foreground.a *= 0.7;
+fn run_origin(
+    bounds: Bounds<Pixels>,
+    cell_width: Pixels,
+    line_height: Pixels,
+    run: &RenderRun,
+    line_index: usize,
+) -> Point<Pixels> {
+    point(
+        bounds.origin.x + cell_width * run.column,
+        bounds.origin.y + line_height * line_index,
+    )
+}
+
+fn run_force_width(run: &RenderRun, cell_width: Pixels) -> Pixels {
+    if run.style.wide {
+        cell_width * 2
+    } else {
+        cell_width
     }
+}
+
+fn focused_cursor_shape(shape: TerminalCursorShape, focused: bool) -> TerminalCursorShape {
+    match (shape, focused) {
+        (TerminalCursorShape::Block, false) => TerminalCursorShape::HollowBlock,
+        _ => shape,
+    }
+}
+
+fn cursor_bounds(
+    snapshot: &ModelSnapshot,
+    cursor: &CursorSnapshot,
+    bounds: Bounds<Pixels>,
+    cell_width: Pixels,
+    line_height: Pixels,
+) -> Bounds<Pixels> {
+    let wide = snapshot
+        .lines
+        .get(cursor.line)
+        .into_iter()
+        .flat_map(|line| &line.runs)
+        .any(|run| {
+            run.style.wide
+                && (run.column..run.column.saturating_add(run.columns)).contains(&cursor.column)
+        });
+    Bounds::new(
+        point(
+            bounds.origin.x + cell_width * cursor.column,
+            bounds.origin.y + line_height * cursor.line,
+        ),
+        size(run_force_width_for_cursor(wide, cell_width), line_height),
+    )
+}
+
+fn run_force_width_for_cursor(wide: bool, cell_width: Pixels) -> Pixels {
+    if wide { cell_width * 2 } else { cell_width }
+}
+
+fn text_run(run: &RenderRun, font: &Font) -> TextRun {
+    let foreground = gpui_terminal_color(run.style.foreground);
+    // GPUI has only straight and wavy underlines at this revision; Dotted,
+    // Dashed and Double therefore retain their straight-underline fallback.
     let underline = (run.style.underline != TerminalUnderlineStyle::None).then(|| UnderlineStyle {
         color: Some(
             run.style
@@ -623,5 +777,113 @@ fn paint_cursor(
                 color,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_wide_runs_advance_two_cells_and_narrow_runs_keep_grid_width() {
+        let mut model = TerminalModel::new(20, 4, 100);
+        model.feed("界界x".as_bytes());
+        let snapshot = model.snapshot();
+        let runs: Vec<_> = snapshot.lines[0]
+            .runs
+            .iter()
+            .filter(|run| !run.text.is_empty())
+            .collect();
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].column, 0);
+        assert_eq!(runs[1].column, 2);
+        assert_eq!(runs[2].column, 4);
+
+        let bounds = Bounds::default();
+        let cell_width = px(7.);
+        let origins: Vec<_> = runs
+            .iter()
+            .map(|run| run_origin(bounds, cell_width, px(19.), run, 0).x)
+            .collect();
+        let widths: Vec<_> = runs
+            .iter()
+            .map(|run| run_force_width(run, cell_width))
+            .collect();
+        assert_eq!(origins, [px(0.), px(14.), px(28.)]);
+        assert_eq!(widths, [px(14.), px(14.), px(7.)]);
+    }
+
+    #[test]
+    fn fractional_scroll_accumulates_ten_small_events_into_one_line() {
+        let mut accumulator = ScrollAccumulator::default();
+        let lines: i32 = (0..10).map(|_| accumulator.push(px(2.), px(19.))).sum();
+        assert_eq!(lines, 1);
+        assert_eq!(accumulator.push(-px(1.), px(19.)), 0);
+    }
+
+    #[test]
+    fn pointer_cell_half_selects_left_or_right_for_clicks_and_drags() {
+        let geometry = TerminalGeometry {
+            bounds: Bounds::new(point(px(10.), px(20.)), size(px(100.), px(38.))),
+            cell_width: px(10.),
+            line_height: px(19.),
+            fitted_size: None,
+            pending_size: None,
+        };
+        assert_eq!(
+            grid_position(geometry, point(px(14.9), px(20.))),
+            Some((0, 0, SelectionSide::Left))
+        );
+        assert_eq!(
+            grid_position(geometry, point(px(15.), px(20.))),
+            Some((0, 0, SelectionSide::Right))
+        );
+        assert_eq!(
+            grid_position(geometry, point(px(24.9), px(39.))),
+            Some((1, 1, SelectionSide::Left))
+        );
+        assert_eq!(
+            grid_position(geometry, point(px(25.), px(39.))),
+            Some((1, 1, SelectionSide::Right))
+        );
+    }
+
+    #[test]
+    fn block_cursor_tracks_focus_and_covers_a_wide_glyph() {
+        assert_eq!(
+            focused_cursor_shape(TerminalCursorShape::Block, false),
+            TerminalCursorShape::HollowBlock
+        );
+        assert_eq!(
+            focused_cursor_shape(TerminalCursorShape::Block, true),
+            TerminalCursorShape::Block
+        );
+        assert_eq!(
+            focused_cursor_shape(TerminalCursorShape::Beam, false),
+            TerminalCursorShape::Beam
+        );
+
+        let mut model = TerminalModel::new(20, 4, 100);
+        model.feed("界\x1b[1;1H".as_bytes());
+        let snapshot = model.snapshot();
+        let cursor = snapshot.cursor.expect("block cursor snapshot");
+        assert_eq!(cursor.column, 0);
+        let bounds = cursor_bounds(&snapshot, &cursor, Bounds::default(), px(7.), px(19.));
+        assert_eq!(bounds.size, size(px(14.), px(19.)));
+    }
+
+    #[test]
+    fn sgr_dim_does_not_reduce_text_alpha() {
+        let mut model = TerminalModel::new(20, 4, 100);
+        model.feed(b"\x1b[2mdim");
+        let snapshot = model.snapshot();
+        let run = snapshot.lines[0]
+            .runs
+            .iter()
+            .find(|run| run.text == "dim")
+            .expect("dim run");
+        assert!(run.style.dim);
+        let styled = text_run(run, &Font::default());
+        assert_eq!(styled.color.a, 1.);
     }
 }

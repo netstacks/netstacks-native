@@ -42,7 +42,7 @@ pub struct NewControllerProfile {
     pub last_signed_in: Option<i64>,
 }
 
-/// Mutable controller-profile fields. An all-`Keep` patch executes no SQL.
+/// Mutable controller-profile fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ControllerProfilePatch {
     /// Replace or retain the display name.
@@ -117,7 +117,8 @@ impl<'connection> ControllerProfileRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing profile.
+    /// Apply a typed update and return whether the profile exists.
+    /// An all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn update(&self, id: &str, patch: ControllerProfilePatch) -> Result<bool> {
@@ -162,6 +163,7 @@ impl<'connection> ControllerProfileRepository<'connection> {
             &assignments,
             &mut values,
             id,
+            None,
         )
     }
 
@@ -220,8 +222,13 @@ mod tests {
         );
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
         assert!(
-            !repository
+            repository
                 .update("controller-1", ControllerProfilePatch::default())
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .update("missing", ControllerProfilePatch::default())
                 .unwrap()
         );
         assert_eq!(

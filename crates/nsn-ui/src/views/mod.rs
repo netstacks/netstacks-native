@@ -3,12 +3,31 @@
 pub mod table;
 pub mod terminal;
 
+use std::sync::Arc;
+
+use gpui::{SharedString, TextSystem};
+
 pub use table::{
     TableCellAccessibility, TableColumn, TableCursor, TableGridAccessibility,
     TableHeaderAccessibility, TablePage, TablePageRequest, TablePageResult, TableRow,
     TableRowAccessibility, TableSource, TableView,
 };
-pub use terminal::{TerminalAccessibility, TerminalView};
+pub use terminal::{TerminalAccessibility, TerminalView, TerminalViewEvent};
+
+pub(crate) fn resolve_font_family(
+    families: &[&str],
+    fallback: &str,
+    text_system: &TextSystem,
+) -> SharedString {
+    // The pinned GPUI Linux CosmicTextSystem compares requested families with
+    // font-face names directly; resolve_font does not expand fontconfig aliases.
+    // Resolving "monospace" to the configured font therefore needs a later
+    // text-system change. Keep the documented alias in the preference list and
+    // use exact installed-name matching for now rather than claiming otherwise.
+    let available = text_system.all_font_names();
+    let family = select_font_family(families, &available).unwrap_or(fallback);
+    SharedString::from(Arc::<str>::from(family))
+}
 
 pub(crate) fn select_font_family<'a, S: AsRef<str>>(
     families: &[&'a str],
@@ -38,5 +57,14 @@ mod tests {
         );
         assert_eq!(select_font_family(&["Missing"], &available), None);
         assert_eq!(select_font_family(&[], &available), None);
+    }
+
+    #[test]
+    fn unexpanded_fontconfig_alias_falls_through_to_an_installed_name() {
+        let available = ["DejaVu Sans Mono"];
+        assert_eq!(
+            select_font_family(&["monospace", "DejaVu Sans Mono"], &available),
+            Some("DejaVu Sans Mono")
+        );
     }
 }

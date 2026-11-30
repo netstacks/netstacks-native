@@ -11,7 +11,7 @@ pub struct Recording {
     pub id: String,
     /// Display name.
     pub name: String,
-    /// Optional live-session correlation identifier; intentionally not a saved-session FK.
+    /// Optional saved-session reference, cleared when that session is deleted.
     pub session_id: Option<String>,
     /// Recording path supplied by the recording service.
     pub path: String,
@@ -30,7 +30,7 @@ pub struct NewRecording {
     pub id: String,
     /// Display name.
     pub name: String,
-    /// Optional live-session correlation identifier.
+    /// Optional saved-session reference, cleared when that session is deleted.
     pub session_id: Option<String>,
     /// Recording path.
     pub path: String,
@@ -42,12 +42,12 @@ pub struct NewRecording {
     pub size_bytes: i64,
 }
 
-/// Mutable recording metadata. An all-`Keep` patch executes no SQL.
+/// Mutable recording metadata. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordingPatch {
     /// Replace or retain the display name.
     pub name: RequiredPatch<String>,
-    /// Set, clear, or retain the live-session correlation identifier.
+    /// Set, clear, or retain the saved-session reference.
     pub session_id: Patch<String>,
     /// Replace or retain the path.
     pub path: RequiredPatch<String>,
@@ -114,7 +114,8 @@ impl<'connection> RecordingRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing recording.
+    /// Apply a typed update and return whether the recording exists.
+    /// An all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn update(&self, id: &str, patch: RecordingPatch) -> Result<bool> {
@@ -148,7 +149,14 @@ impl<'connection> RecordingRepository<'connection> {
             "size_bytes = ?",
             patch.size_bytes,
         );
-        update_by_id(self.connection, "recordings", &assignments, &mut values, id)
+        update_by_id(
+            self.connection,
+            "recordings",
+            &assignments,
+            &mut values,
+            id,
+            None,
+        )
     }
 
     /// Delete recording metadata. The caller owns deletion of the recording file.
@@ -174,11 +182,13 @@ fn map_recording(row: &Row<'_>) -> rusqlite::Result<Recording> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::test_store;
+    use crate::repository::{create_test_session, test_store};
 
     #[test]
     fn recording_round_trip_and_set_clear_keep() {
         let store = test_store();
+        create_test_session(&store, "live-session");
+        create_test_session(&store, "other-session");
         let repository = store.recordings();
         let original = Recording {
             id: "recording-1".into(),
@@ -206,8 +216,13 @@ mod tests {
         );
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
         assert!(
-            !repository
+            repository
                 .update("recording-1", RecordingPatch::default())
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .update("missing", RecordingPatch::default())
                 .unwrap()
         );
         assert_eq!(

@@ -34,15 +34,13 @@ pub struct NewWindowLayout {
     pub updated_at: i64,
 }
 
-/// Mutable window-layout fields. An all-`Keep` patch executes no SQL.
+/// Mutable window-layout fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowLayoutPatch {
     /// Replace or retain the display name.
     pub name: RequiredPatch<String>,
     /// Replace or retain the opaque JSON definition.
     pub definition: RequiredPatch<String>,
-    /// Replace or retain the modification timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for `window_layouts`.
@@ -97,10 +95,11 @@ impl<'connection> WindowLayoutRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing layout.
+    /// Apply a typed update and return whether the layout exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, id: &str, patch: WindowLayoutPatch) -> Result<bool> {
+    pub fn update(&self, id: &str, patch: WindowLayoutPatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
         push_required(&mut assignments, &mut values, "name = ?", patch.name);
@@ -110,18 +109,13 @@ impl<'connection> WindowLayoutRepository<'connection> {
             "definition = ?",
             patch.definition,
         );
-        push_required(
-            &mut assignments,
-            &mut values,
-            "updated_at = ?",
-            patch.updated_at,
-        );
         update_by_id(
             self.connection,
             "window_layouts",
             &assignments,
             &mut values,
             id,
+            Some(updated_at),
         )
     }
 
@@ -171,8 +165,13 @@ mod tests {
         assert_eq!(repository.get("layout-1").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
         assert!(
+            repository
+                .update("layout-1", WindowLayoutPatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
             !repository
-                .update("layout-1", WindowLayoutPatch::default())
+                .update("missing", WindowLayoutPatch::default(), 99)
                 .unwrap()
         );
         assert_eq!(repository.get("layout-1").unwrap(), Some(original));
@@ -183,8 +182,8 @@ mod tests {
                 WindowLayoutPatch {
                     name: RequiredPatch::Set("Three panes".into()),
                     definition: RequiredPatch::Set("opaque".into()),
-                    updated_at: RequiredPatch::Set(12),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(

@@ -38,7 +38,7 @@ pub struct NewFolder {
     pub updated_at: i64,
 }
 
-/// Mutable folder fields. An all-`Keep` patch executes no SQL.
+/// Mutable folder fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderPatch {
     /// Replace or retain the display name.
@@ -47,8 +47,6 @@ pub struct FolderPatch {
     pub parent_id: Patch<String>,
     /// Replace or retain the sibling position.
     pub position: RequiredPatch<i64>,
-    /// Replace or retain the modification timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for the `folders` table.
@@ -105,10 +103,11 @@ impl<'connection> FolderRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing folder.
+    /// Apply a typed update and return whether the folder exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, id: &str, patch: FolderPatch) -> Result<bool> {
+    pub fn update(&self, id: &str, patch: FolderPatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
         push_required(&mut assignments, &mut values, "name = ?", patch.name);
@@ -125,16 +124,17 @@ impl<'connection> FolderRepository<'connection> {
             "position = ?",
             patch.position,
         );
-        push_required(
-            &mut assignments,
+        update_by_id(
+            self.connection,
+            "folders",
+            &assignments,
             &mut values,
-            "updated_at = ?",
-            patch.updated_at,
-        );
-        update_by_id(self.connection, "folders", &assignments, &mut values, id)
+            id,
+            Some(updated_at),
+        )
     }
 
-    /// Delete a folder. Children and sessions retain no dangling parent reference.
+    /// Delete a folder, moving its direct subfolders and saved sessions to the root.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn delete(&self, id: &str) -> Result<bool> {
@@ -187,7 +187,16 @@ mod tests {
         assert_eq!(repository.get("child").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap().len(), 2);
 
-        assert!(!repository.update("child", FolderPatch::default()).unwrap());
+        assert!(
+            repository
+                .update("child", FolderPatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .update("missing", FolderPatch::default(), 99)
+                .unwrap()
+        );
         assert_eq!(repository.get("child").unwrap(), Some(original.clone()));
 
         repository
@@ -197,8 +206,8 @@ mod tests {
                     name: RequiredPatch::Set("Routers".into()),
                     parent_id: Patch::Clear,
                     position: RequiredPatch::Set(3),
-                    updated_at: RequiredPatch::Set(12),
                 },
+                12,
             )
             .unwrap();
         let cleared = Folder {
@@ -218,14 +227,13 @@ mod tests {
                     parent_id: Patch::Set("root".into()),
                     name: RequiredPatch::Keep,
                     position: RequiredPatch::Keep,
-                    updated_at: RequiredPatch::Set(13),
                 },
+                13,
             )
             .unwrap();
-        assert_eq!(
-            repository.get("child").unwrap().unwrap().parent_id,
-            Some("root".into())
-        );
+        let restored = repository.get("child").unwrap().unwrap();
+        assert_eq!(restored.parent_id, Some("root".into()));
+        assert_eq!(restored.updated_at, 13);
         assert!(repository.delete("child").unwrap());
     }
 }

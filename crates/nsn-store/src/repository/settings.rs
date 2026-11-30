@@ -26,13 +26,11 @@ pub struct NewSetting {
     pub updated_at: i64,
 }
 
-/// Mutable setting fields. An all-`Keep` patch executes no SQL.
+/// Mutable setting fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SettingPatch {
     /// Replace or retain the value.
     pub value: RequiredPatch<String>,
-    /// Replace or retain the timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for the `settings` table.
@@ -78,32 +76,23 @@ impl<'connection> SettingRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing key.
+    /// Apply a typed update and return whether the setting exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, key: &str, patch: SettingPatch) -> Result<bool> {
+    pub fn update(&self, key: &str, patch: SettingPatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
         push_required(&mut assignments, &mut values, "value = ?", patch.value);
-        push_required(
-            &mut assignments,
+        super::update_by_key(
+            self.connection,
+            "settings",
+            "key",
+            &assignments,
             &mut values,
-            "updated_at = ?",
-            patch.updated_at,
-        );
-        // The settings primary key is named `key`, so use its fixed statement.
-        if assignments.is_empty() {
-            return Ok(false);
-        }
-        let sql = format!(
-            "UPDATE settings SET {} WHERE key = ?",
-            assignments.join(", ")
-        );
-        values.push(rusqlite::types::Value::Text(key.to_owned()));
-        Ok(self
-            .connection
-            .execute(&sql, rusqlite::params_from_iter(values.iter()))?
-            > 0)
+            key,
+            Some(updated_at),
+        )
     }
 
     /// Delete a setting, returning whether it existed.
@@ -154,8 +143,13 @@ mod tests {
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
 
         assert!(
+            repository
+                .update(&original.key, SettingPatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
             !repository
-                .update(&original.key, SettingPatch::default())
+                .update("missing", SettingPatch::default(), 99)
                 .unwrap()
         );
         assert_eq!(repository.get(&original.key).unwrap(), Some(original));
@@ -165,8 +159,8 @@ mod tests {
                 "appearance.theme",
                 SettingPatch {
                     value: RequiredPatch::Set("plain-text".into()),
-                    updated_at: RequiredPatch::Set(11),
                 },
+                11,
             )
             .unwrap();
         assert_eq!(

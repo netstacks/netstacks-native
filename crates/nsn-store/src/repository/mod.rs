@@ -91,15 +91,49 @@ fn update_by_id(
     assignments: &[&'static str],
     values: &mut Vec<Value>,
     id: &str,
+    updated_at: Option<i64>,
+) -> Result<bool> {
+    update_by_key(connection, table, "id", assignments, values, id, updated_at)
+}
+
+fn update_by_key(
+    connection: &Connection,
+    table: &'static str,
+    key_column: &'static str,
+    assignments: &[&'static str],
+    values: &mut Vec<Value>,
+    key: &str,
+    updated_at: Option<i64>,
 ) -> Result<bool> {
     if assignments.is_empty() {
-        return Ok(false);
+        return row_exists(connection, table, key_column, key);
     }
-    // `table` and every assignment fragment are fixed by repository code. Only
-    // values and the caller's identifier are bound parameters.
-    let sql = format!("UPDATE {table} SET {} WHERE id = ?", assignments.join(", "));
-    values.push(Value::Text(id.to_owned()));
+    let timestamp_assignment = if updated_at.is_some() {
+        ", updated_at = ?"
+    } else {
+        ""
+    };
+    // `table`, `key_column`, and every assignment fragment are fixed by
+    // repository code. Only values and the caller's key are bound parameters.
+    let sql = format!(
+        "UPDATE {table} SET {}{timestamp_assignment} WHERE {key_column} = ?",
+        assignments.join(", ")
+    );
+    if let Some(updated_at) = updated_at {
+        values.push(Value::Integer(updated_at));
+    }
+    values.push(Value::Text(key.to_owned()));
     Ok(connection.execute(&sql, params_from_iter(values.iter()))? > 0)
+}
+
+fn row_exists(
+    connection: &Connection,
+    table: &'static str,
+    key_column: &'static str,
+    key: &str,
+) -> Result<bool> {
+    let sql = format!("SELECT 1 FROM {table} WHERE {key_column} = ?1");
+    Ok(optional(connection.query_row(&sql, [key], |_| Ok(())))?.is_some())
 }
 
 fn delete_by_id(connection: &Connection, table: &'static str, id: &str) -> Result<bool> {
@@ -148,4 +182,17 @@ fn invalid_text_enum(index: usize, field: &'static str, value: &str) -> rusqlite
 #[cfg(test)]
 pub(crate) fn test_store() -> crate::Store {
     crate::Store::open_in_memory().unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn create_test_session(store: &crate::Store, id: &str) {
+    store
+        .connection
+        .execute(
+            "INSERT INTO saved_sessions \
+             (id, name, position, protocol, scrollback_lines, auto_reconnect, created_at, updated_at) \
+             VALUES (?1, ?1, 0, 'ssh', 1000, 0, 1, 1)",
+            [id],
+        )
+        .unwrap();
 }

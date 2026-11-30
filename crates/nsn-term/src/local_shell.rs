@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::thread;
+use std::time::Duration;
 
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, EventedReadWrite};
@@ -50,6 +52,26 @@ impl LocalShell {
     /// Returns the underlying PTY read error.
     pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.pty.reader().read(buffer)
+    }
+
+    /// Read PTY bytes, waiting for output instead of returning [`io::ErrorKind::WouldBlock`].
+    ///
+    /// This method is intended for a dedicated reader thread. It sleeps for at most one
+    /// millisecond between non-blocking reads while idle and never creates a thread or global
+    /// state itself. Callers on latency-sensitive threads must use [`LocalShell::read`] instead.
+    ///
+    /// # Errors
+    /// Returns the underlying PTY read error other than `WouldBlock` or `Interrupted`.
+    pub fn read_blocking(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.read(buffer) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
     }
 
     /// Write user input to the PTY.
@@ -96,5 +118,34 @@ mod tests {
         );
         assert!(options.drain_on_exit);
         assert!(options.shell.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocking_read_receives_local_shell_output() {
+        let options = LocalShell::options(Some(tty::Shell::new(
+            "/bin/sh".to_owned(),
+            vec!["-c".to_owned(), "echo hi".to_owned()],
+        )));
+        let size = WindowSize {
+            num_lines: 24,
+            num_cols: 80,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut shell = LocalShell::spawn(&options, size, 0).expect("spawn local shell");
+        let mut output = Vec::new();
+        let mut buffer = [0; 64];
+        for _ in 0..8 {
+            let count = shell.read_blocking(&mut buffer).expect("read local shell");
+            if count == 0 {
+                break;
+            }
+            output.extend_from_slice(&buffer[..count]);
+            if output.windows(2).any(|window| window == b"hi") {
+                break;
+            }
+        }
+        assert!(String::from_utf8_lossy(&output).contains("hi"));
     }
 }

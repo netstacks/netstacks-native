@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::tokens::{Color, Theme};
-use crate::views::select_font_family;
+use crate::views::resolve_font_family;
 
 const PAGE_SIZE: usize = 64;
 const PAGE_CACHE_LIMIT: usize = 32;
@@ -75,6 +75,11 @@ pub enum TablePageResult {
 /// Every method must return immediately using memory or an existing UI-side
 /// cache. Implementations must not perform synchronous network, file, database,
 /// lock-waiting, or other blocking work. No backend types cross this boundary.
+///
+/// A pure cursor source cannot seek to a non-neighbouring page: it must walk the
+/// intervening pages in order and use each returned continuation. Rows whose
+/// page is still [`TablePageResult::Pending`] have a visible and accessible
+/// `Loading…` label rather than blank cells with empty accessible names.
 pub trait TableSource: 'static {
     /// Total logical row count, used for virtualization and accessibility.
     fn row_count(&self) -> usize;
@@ -176,6 +181,7 @@ pub struct TableView {
     columns: Vec<TableColumn>,
     label: SharedString,
     theme: Theme,
+    resolved_font_family: SharedString,
     row_height: Pixels,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -199,11 +205,17 @@ impl TableView {
         cx: &mut Context<Self>,
     ) -> Self {
         let selected = (source.row_count() > 0).then_some(0);
+        let resolved_font_family = resolve_font_family(
+            theme.typography.font_ui,
+            "sans-serif",
+            cx.text_system().as_ref(),
+        );
         Self {
             source,
             columns,
             label: label.into(),
             theme,
+            resolved_font_family,
             row_height,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -214,6 +226,23 @@ impl TableView {
             cursors: BTreeMap::new(),
             cache_clock: 0,
         }
+    }
+
+    /// Replace the UI theme and resolve its font family once for subsequent renders.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.resolved_font_family = resolve_font_family(
+            theme.typography.font_ui,
+            "sans-serif",
+            cx.text_system().as_ref(),
+        );
+        self.theme = theme;
+        cx.notify();
+    }
+
+    /// Font family cached at construction or by the latest explicit theme change.
+    #[must_use]
+    pub const fn resolved_font_family(&self) -> &SharedString {
+        &self.resolved_font_family
     }
 
     /// Currently selected logical row.
@@ -285,7 +314,7 @@ impl TableView {
                     let label = row
                         .and_then(|row| row.cells.get(column))
                         .cloned()
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| SharedString::new_static("Loading…"));
                     TableCellAccessibility {
                         role: Role::GridCell,
                         column_index: column + 1,
@@ -511,11 +540,9 @@ impl Focusable for TableView {
 }
 
 impl Render for TableView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.theme.colors;
-        let available_fonts = window.text_system().all_font_names();
-        let font_family = select_font_family(self.theme.typography.font_ui, &available_fonts)
-            .unwrap_or("sans-serif");
+        let font_family = self.resolved_font_family.clone();
         let focus_color = gpui_color(self.theme.focus.color);
         let unfocused_color = gpui_color(colors.border.normal);
         let header_background = gpui_color(colors.bg.panel_tint);

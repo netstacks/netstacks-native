@@ -202,12 +202,29 @@ fn push_position(message: &mut Vec<u8>, position: usize, utf8: bool) -> Option<(
 
 /// Encode user paste text, optionally protecting it with bracketed-paste markers.
 ///
-/// Escape characters are removed from bracketed payloads so pasted text cannot
-/// terminate the bracket early or inject another control sequence.
+/// Non-bracketed payloads convert CRLF and LF to CR and strip C0 controls other
+/// than CR and TAB. Escape characters are removed from bracketed payloads so
+/// pasted text cannot terminate the bracket early or inject another control sequence.
 #[must_use]
 pub fn encode_paste(text: &str, bracketed: bool) -> String {
     if !bracketed {
-        return text.to_owned();
+        let mut encoded = String::with_capacity(text.len());
+        let mut characters = text.chars().peekable();
+        while let Some(character) = characters.next() {
+            match character {
+                '\r' => {
+                    if characters.peek() == Some(&'\n') {
+                        let _ = characters.next();
+                    }
+                    encoded.push('\r');
+                }
+                '\n' => encoded.push('\r'),
+                '\t' => encoded.push('\t'),
+                '\0'..='\u{1f}' => {}
+                _ => encoded.push(character),
+            }
+        }
+        return encoded;
     }
     let mut encoded = String::with_capacity(text.len() + 12);
     encoded.push_str("\x1b[200~");
@@ -339,6 +356,11 @@ mod tests {
         let pasted = encode_paste("one\x1b[201~two\nthree\x1b[2J", true);
         assert_eq!(pasted, "\x1b[200~one[201~two\nthree[2J\x1b[201~");
         assert_eq!(pasted.matches("\x1b[201~").count(), 1);
-        assert_eq!(encode_paste("raw\x1b[2J", false), "raw\x1b[2J");
+    }
+
+    #[test]
+    fn non_bracketed_paste_normalizes_newlines_and_strips_c0_controls() {
+        let pasted = encode_paste("a\r\nb\nc\x03d\x1b[2Je\tf\0g", false);
+        assert_eq!(pasted, "a\rb\rcd[2Je\tfg");
     }
 }

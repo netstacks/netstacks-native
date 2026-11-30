@@ -375,7 +375,8 @@ pub enum Skin {
 /// Applies one skin's exact value overrides to a light or dark base theme.
 #[must_use]
 pub fn tokens(skin: Skin, theme: Theme) -> Theme {
-    match skin {
+    let reduced_motion = theme.motion.fast.is_zero() && theme.motion.normal.is_zero();
+    let themed = match skin {
         Skin::MacOs => theme,
         Skin::Windows11 => Theme {
             typography: TypographyTokens {
@@ -443,5 +444,10 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
             },
             ..theme
         },
+    };
+    if reduced_motion {
+        themed.with_reduced_motion()
+    } else {
+        themed
     }
 }

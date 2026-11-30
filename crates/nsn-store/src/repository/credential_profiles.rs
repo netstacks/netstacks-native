@@ -104,7 +104,7 @@ pub struct NewCredentialProfile {
     pub updated_at: i64,
 }
 
-/// Mutable credential metadata. An all-`Keep` patch executes no SQL.
+/// Mutable credential metadata. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CredentialProfilePatch {
     /// Replace or retain the display name.
@@ -123,8 +123,6 @@ pub struct CredentialProfilePatch {
     pub auto_commands: Patch<String>,
     /// Set, clear, or retain the jump-host reference.
     pub jump_host_id: Patch<String>,
-    /// Replace or retain the modification timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for non-secret `credential_profiles` metadata.
@@ -184,10 +182,11 @@ impl<'connection> CredentialProfileRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing profile.
+    /// Apply a typed update and return whether the profile exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, id: &str, patch: CredentialProfilePatch) -> Result<bool> {
+    pub fn update(&self, id: &str, patch: CredentialProfilePatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
 
@@ -221,13 +220,13 @@ impl<'connection> CredentialProfileRepository<'connection> {
         nullable!(snmp_community_record_id);
         nullable!(auto_commands);
         nullable!(jump_host_id);
-        required!(updated_at);
         update_by_id(
             self.connection,
             "credential_profiles",
             &assignments,
             &mut values,
             id,
+            Some(updated_at),
         )
     }
 
@@ -325,8 +324,13 @@ mod tests {
         );
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
         assert!(
+            repository
+                .update("credential-1", CredentialProfilePatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
             !repository
-                .update("credential-1", CredentialProfilePatch::default())
+                .update("missing", CredentialProfilePatch::default(), 99)
                 .unwrap()
         );
         assert_eq!(
@@ -346,8 +350,8 @@ mod tests {
                     snmp_community_record_id: Patch::Clear,
                     auto_commands: Patch::Clear,
                     jump_host_id: Patch::Clear,
-                    updated_at: RequiredPatch::Set(12),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(
@@ -378,8 +382,8 @@ mod tests {
                     snmp_community_record_id: Patch::Set("snmp-secret".into()),
                     auto_commands: Patch::Set(r#"["show version"]"#.into()),
                     jump_host_id: Patch::Set("jump".into()),
-                    updated_at: RequiredPatch::Keep,
                 },
+                13,
             )
             .unwrap();
         assert_eq!(
@@ -393,7 +397,7 @@ mod tests {
                 snmp_community_record_id: Some("snmp-secret".into()),
                 auto_commands: Some(r#"["show version"]"#.into()),
                 jump_host_id: Some("jump".into()),
-                updated_at: 12,
+                updated_at: 13,
                 ..original
             })
         );

@@ -185,7 +185,8 @@ impl<'connection> HostKeyRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing key.
+    /// Apply a typed update and return whether the composite key exists.
+    /// An all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn update(
@@ -209,7 +210,19 @@ impl<'connection> HostKeyRepository<'connection> {
             values.push(rusqlite::types::Value::Text(source.as_str().to_owned()));
         }
         if assignments.is_empty() {
-            return Ok(false);
+            return Ok(optional(self.connection.query_row(
+                "SELECT 1 FROM host_keys \
+                 WHERE endpoint_host = ?1 AND endpoint_port = ?2 AND key_type = ?3 \
+                   AND fingerprint_sha256 = ?4",
+                params![
+                    endpoint_host.to_lowercase(),
+                    endpoint_port,
+                    key_type,
+                    fingerprint_sha256
+                ],
+                |_| Ok(()),
+            ))?
+            .is_some());
         }
         let sql = format!(
             "UPDATE host_keys SET {} WHERE endpoint_host = ? AND endpoint_port = ? \
@@ -335,12 +348,23 @@ mod tests {
         assert_eq!(original.source, HostKeySource::FirstUse);
 
         assert!(
-            !repository
+            repository
                 .update(
                     "CORE.EXAMPLE.COM",
                     22,
                     "ssh-ed25519",
                     "SHA256:one",
+                    HostKeyPatch::default(),
+                )
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .update(
+                    "core.example.com",
+                    22,
+                    "ssh-ed25519",
+                    "SHA256:missing",
                     HostKeyPatch::default(),
                 )
                 .unwrap()

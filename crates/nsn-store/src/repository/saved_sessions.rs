@@ -307,7 +307,7 @@ pub struct NewSavedSession {
     pub updated_at: i64,
 }
 
-/// Mutable saved-session fields. An all-`Keep` patch executes no SQL.
+/// Mutable saved-session fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedSessionPatch {
     /// Replace or retain the display name.
@@ -368,8 +368,6 @@ pub struct SavedSessionPatch {
     pub record: RequiredPatch<bool>,
     /// Replace or retain SSH agent forwarding.
     pub agent_forwarding: RequiredPatch<bool>,
-    /// Replace or retain the modification timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for `saved_sessions`.
@@ -457,10 +455,11 @@ impl<'connection> SavedSessionRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing session.
+    /// Apply a typed update and return whether the session exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, id: &str, patch: SavedSessionPatch) -> Result<bool> {
+    pub fn update(&self, id: &str, patch: SavedSessionPatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
 
@@ -515,13 +514,13 @@ impl<'connection> SavedSessionRepository<'connection> {
         required!(log_to_file);
         required!(record);
         required!(agent_forwarding);
-        required!(updated_at);
         update_by_id(
             self.connection,
             "saved_sessions",
             &assignments,
             &mut values,
             id,
+            Some(updated_at),
         )
     }
 
@@ -732,8 +731,13 @@ mod tests {
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
 
         assert!(
+            repository
+                .update("session", SavedSessionPatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
             !repository
-                .update("session", SavedSessionPatch::default())
+                .update("missing", SavedSessionPatch::default(), 99)
                 .unwrap()
         );
         assert_eq!(repository.get("session").unwrap(), Some(original.clone()));
@@ -771,8 +775,8 @@ mod tests {
                     log_to_file: RequiredPatch::Set(false),
                     record: RequiredPatch::Set(false),
                     agent_forwarding: RequiredPatch::Set(false),
-                    updated_at: RequiredPatch::Set(12),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(
@@ -845,8 +849,8 @@ mod tests {
                     log_to_file: RequiredPatch::Set(true),
                     record: RequiredPatch::Set(true),
                     agent_forwarding: RequiredPatch::Set(true),
-                    updated_at: RequiredPatch::Keep,
                 },
+                13,
             )
             .unwrap();
         assert_eq!(
@@ -881,7 +885,7 @@ mod tests {
                 log_to_file: true,
                 record: true,
                 agent_forwarding: true,
-                updated_at: 12,
+                updated_at: 13,
                 ..original
             })
         );

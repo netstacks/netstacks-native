@@ -153,6 +153,21 @@ fn reduced_motion_zeroes_both_durations_for_every_combination() {
 }
 
 #[test]
+fn reduced_motion_survives_skin_overrides_in_either_order() {
+    for (skin, _) in SKINS {
+        for base in [Theme::light(), Theme::dark()] {
+            for reduced in [
+                tokens(skin, base.with_reduced_motion()),
+                tokens(skin, base).with_reduced_motion(),
+            ] {
+                assert_eq!(reduced.motion.fast, Duration::ZERO, "{skin:?}");
+                assert_eq!(reduced.motion.normal, Duration::ZERO, "{skin:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn token_snapshots_match_checked_in_fixtures() {
     for (skin, skin_name) in SKINS {
         for (mode, base) in [("light", Theme::light()), ("dark", Theme::dark())] {

@@ -7,7 +7,7 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll as AlacScroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Flags, Hyperlink};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::{
@@ -248,9 +248,15 @@ struct SearchState {
     regex: RegexSearch,
     matches: Vec<SearchMatch>,
     current: Option<usize>,
+    history_size: usize,
     revision: u64,
 }
 
+const EVENT_QUEUE_CAPACITY: usize = 1024;
+
+/// A bounded queue that coalesces consecutive `PtyWrite` events in order. `PtyWrite` bytes are
+/// never dropped; `Wakeup`s are the first to go, and other events are dropped oldest-first only
+/// under sustained overflow. If only writes remain, an incoming non-write event is dropped.
 #[derive(Clone, Default)]
 struct EventQueue {
     events: Arc<Mutex<VecDeque<Event>>>,
@@ -266,7 +272,29 @@ impl EventQueue {
 
 impl EventListener for EventQueue {
     fn send_event(&self, event: Event) {
-        self.lock().push_back(event);
+        let mut events = self.lock();
+        if let Event::PtyWrite(text) = &event
+            && let Some(Event::PtyWrite(back)) = events.back_mut()
+        {
+            back.push_str(text);
+            return;
+        }
+        if events.len() >= EVENT_QUEUE_CAPACITY {
+            let disposable = events
+                .iter()
+                .position(|queued| matches!(queued, Event::Wakeup))
+                .or_else(|| {
+                    events
+                        .iter()
+                        .position(|queued| !matches!(queued, Event::PtyWrite(..)))
+                });
+            if let Some(index) = disposable {
+                let _ = events.remove(index);
+            } else {
+                return;
+            }
+        }
+        events.push_back(event);
     }
 }
 
@@ -321,7 +349,6 @@ impl TerminalModel {
             return;
         }
         self.parser.advance(&mut self.term, bytes);
-        self.events.send_event(Event::Wakeup);
         self.bytes_fed = self.bytes_fed.saturating_add(bytes.len() as u64);
         self.revision = self.revision.wrapping_add(1);
     }
@@ -452,34 +479,37 @@ impl TerminalModel {
         encode_paste(text, self.term.mode().contains(TermMode::BRACKETED_PASTE))
     }
 
-    /// Start a click selection; click count two selects a word and three or more selects a line.
-    pub fn select_click(&mut self, column: usize, line: usize, click_count: u8) {
+    /// Start a click selection at the supplied cell edge.
+    ///
+    /// Click count two selects a word and three or more selects a line. The side should
+    /// correspond to the pointer's left or right half of the cell.
+    pub fn select_click(
+        &mut self,
+        column: usize,
+        line: usize,
+        click_count: u8,
+        side: SelectionSide,
+    ) {
         let kind = match click_count {
             2 => SelectionType::Semantic,
             3.. => SelectionType::Lines,
             _ => SelectionType::Simple,
         };
         let point = self.viewport_point(column, line);
-        self.term.selection = Some(Selection::new(kind, point, Side::Left));
+        self.term.selection = Some(Selection::new(kind, point, to_side(side)));
         self.overlay_damage = true;
     }
 
-    /// Extend the active selection through the supplied cell.
-    pub fn select_drag(&mut self, column: usize, line: usize) {
-        self.update_selection(column, line, SelectionSide::Right);
+    /// Extend the active selection through the supplied cell edge.
+    pub fn select_drag(&mut self, column: usize, line: usize, side: SelectionSide) {
+        self.update_selection(column, line, side);
     }
 
     /// Extend the active selection to an explicit cell edge.
     pub fn update_selection(&mut self, column: usize, line: usize, side: SelectionSide) {
         let point = self.viewport_point(column, line);
         if let Some(selection) = self.term.selection.as_mut() {
-            selection.update(
-                point,
-                match side {
-                    SelectionSide::Left => Side::Left,
-                    SelectionSide::Right => Side::Right,
-                },
-            );
+            selection.update(point, to_side(side));
             self.overlay_damage = true;
         }
     }
@@ -519,6 +549,7 @@ impl TerminalModel {
                     regex,
                     matches: Vec::new(),
                     current: None,
+                    history_size: self.term.grid().history_size(),
                     revision: u64::MAX,
                 });
                 self.refresh_search();
@@ -618,9 +649,11 @@ impl TerminalModel {
         if search.revision == revision {
             return;
         }
+        let history_size = self.term.grid().history_size();
         let previous = search
             .current
-            .and_then(|current| search.matches.get(current).copied());
+            .and_then(|current| search.matches.get(current).copied())
+            .map(|found| absolute_search_match(found, search.history_size));
         let start = Point::new(self.term.grid().topmost_line(), Column(0));
         let end = Point::new(
             self.term.grid().bottommost_line(),
@@ -633,8 +666,13 @@ impl TerminalModel {
                     end: from_point(*found.end()),
                 })
                 .collect();
-        search.current =
-            previous.and_then(|old| search.matches.iter().position(|found| *found == old));
+        search.current = previous.and_then(|old| {
+            search
+                .matches
+                .iter()
+                .position(|found| absolute_search_match(*found, history_size) == old)
+        });
+        search.history_size = history_size;
         search.revision = revision;
     }
 
@@ -661,6 +699,8 @@ impl TerminalModel {
         let mut lines: Vec<SnapshotLine> = (0..self.size.lines)
             .map(|_| SnapshotLine { runs: Vec::new() })
             .collect();
+        let mut previous_line = usize::MAX;
+        let mut previous_hyperlink: Option<Hyperlink> = None;
         let selection = content.selection;
         for indexed in content.display_iter {
             let line = indexed.point.line.0;
@@ -668,7 +708,11 @@ impl TerminalModel {
             if column >= self.size.columns {
                 continue;
             }
-            let Ok(line_index) = usize::try_from(line) else {
+            let display_offset = i32::try_from(content.display_offset).unwrap_or(i32::MAX);
+            let Some(viewport_line) = line.checked_add(display_offset) else {
+                continue;
+            };
+            let Ok(line_index) = usize::try_from(viewport_line) else {
                 continue;
             };
             if line_index >= self.size.lines {
@@ -682,7 +726,11 @@ impl TerminalModel {
                 continue;
             }
 
-            let overlay = overlays[line_index][column];
+            let overlay = if overlays.is_empty() {
+                HighlightStyle::default()
+            } else {
+                overlays[line_index][column]
+            };
             let mut style = resolved_style(
                 cell.fg,
                 cell.bg,
@@ -718,25 +766,19 @@ impl TerminalModel {
             } else {
                 1
             };
-            let hyperlink = cell.hyperlink().map(|link| link.uri().to_owned());
-            let runs = &mut lines[line_index].runs;
-            match runs.last_mut() {
-                Some(run)
-                    if run.style == style
-                        && run.hyperlink == hyperlink
-                        && run.column + run.columns == column =>
-                {
-                    run.text.push_str(&text);
-                    run.columns += width;
-                }
-                _ => runs.push(RenderRun {
-                    column,
-                    text,
-                    columns: width,
-                    style,
-                    hyperlink,
-                }),
+            if previous_line != line_index {
+                previous_line = line_index;
+                previous_hyperlink = None;
             }
+            push_render_run(
+                &mut lines[line_index].runs,
+                column,
+                text,
+                width,
+                style,
+                cell.hyperlink(),
+                &mut previous_hyperlink,
+            );
         }
 
         let cursor = point_to_viewport(content.display_offset, content.cursor.point)
@@ -756,11 +798,11 @@ impl TerminalModel {
     }
 
     fn visible_highlights(&mut self) -> Vec<Vec<HighlightStyle>> {
+        if self.highlight_rules.is_empty() {
+            return Vec::new();
+        }
         let mut overlays =
             vec![vec![HighlightStyle::default(); self.size.columns]; self.size.lines];
-        if self.highlight_rules.is_empty() {
-            return overlays;
-        }
         let offset = i32::try_from(self.display_offset()).unwrap_or(i32::MAX);
         let top = Line(-offset);
         let last_line = i32::try_from(self.size.lines - 1).unwrap_or(i32::MAX);
@@ -797,6 +839,60 @@ impl TerminalModel {
             }
         }
         overlays
+    }
+}
+
+fn push_render_run(
+    runs: &mut Vec<RenderRun>,
+    column: usize,
+    text: String,
+    width: usize,
+    style: CellStyle,
+    hyperlink: Option<Hyperlink>,
+    previous_hyperlink: &mut Option<Hyperlink>,
+) {
+    let hyperlink_uri = hyperlink.as_ref().map(|link| link.uri().to_owned());
+    match runs.last_mut() {
+        Some(run)
+            if run.style == style
+                && run.hyperlink == hyperlink_uri
+                && *previous_hyperlink == hyperlink
+                && !run.style.wide
+                && !style.wide
+                && run.column + run.columns == column =>
+        {
+            run.text.push_str(&text);
+            run.columns += width;
+        }
+        _ => runs.push(RenderRun {
+            column,
+            text,
+            columns: width,
+            style,
+            hyperlink: hyperlink_uri,
+        }),
+    }
+    *previous_hyperlink = hyperlink;
+}
+
+fn absolute_search_match(found: SearchMatch, history_size: usize) -> (i64, usize, i64, usize) {
+    let absolute_line = |line| {
+        i64::try_from(history_size)
+            .unwrap_or(i64::MAX)
+            .saturating_add(i64::from(line))
+    };
+    (
+        absolute_line(found.start.line),
+        found.start.column,
+        absolute_line(found.end.line),
+        found.end.column,
+    )
+}
+
+fn to_side(side: SelectionSide) -> Side {
+    match side {
+        SelectionSide::Left => Side::Left,
+        SelectionSide::Right => Side::Right,
     }
 }
 
@@ -854,12 +950,17 @@ fn resolved_style(
     } else {
         UnderlineStyle::None
     };
+    let dim = flags.contains(Flags::DIM);
+    let mut resolved_foreground = resolve_color(foreground, colors, theme);
+    if dim {
+        resolved_foreground = dim_color(resolved_foreground);
+    }
     CellStyle {
-        foreground: resolve_color(foreground, colors, theme),
+        foreground: resolved_foreground,
         background: resolve_color(background, colors, theme),
         underline_color: underline_color.map(|color| resolve_color(color, colors, theme)),
         bold: flags.contains(Flags::BOLD),
-        dim: flags.contains(Flags::DIM),
+        dim,
         italic: flags.contains(Flags::ITALIC),
         hidden: flags.contains(Flags::HIDDEN),
         strikeout: flags.contains(Flags::STRIKEOUT),
@@ -901,6 +1002,15 @@ fn indexed_color(index: u8, theme: &TerminalTheme) -> Rgb {
     }
 }
 
+fn dim_color(color: Rgb) -> Rgb {
+    let channel = |value| u8::try_from(u16::from(value) * 2 / 3).unwrap_or(u8::MAX);
+    Rgb {
+        r: channel(color.r),
+        g: channel(color.g),
+        b: channel(color.b),
+    }
+}
+
 fn named_color(named: NamedColor, theme: &TerminalTheme) -> Rgb {
     match named {
         NamedColor::Black
@@ -919,9 +1029,8 @@ fn named_color(named: NamedColor, theme: &TerminalTheme) -> Rgb {
         | NamedColor::BrightMagenta
         | NamedColor::BrightCyan
         | NamedColor::BrightWhite => theme.palette[named as usize],
-        NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::DimForeground => {
-            theme.foreground
-        }
+        NamedColor::Foreground | NamedColor::BrightForeground => theme.foreground,
+        NamedColor::DimForeground => dim_color(theme.foreground),
         NamedColor::Background => theme.background,
         NamedColor::Cursor => theme.cursor,
         NamedColor::DimBlack
@@ -931,6 +1040,65 @@ fn named_color(named: NamedColor, theme: &TerminalTheme) -> Rgb {
         | NamedColor::DimBlue
         | NamedColor::DimMagenta
         | NamedColor::DimCyan
-        | NamedColor::DimWhite => theme.palette[named as usize - NamedColor::DimBlack as usize],
+        | NamedColor::DimWhite => {
+            dim_color(theme.palette[named as usize - NamedColor::DimBlack as usize])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_highlight_rules_allocate_no_overlay_grid() {
+        let mut terminal = TerminalModel::new(80, 24, 100);
+        assert_eq!(
+            terminal.visible_highlights(),
+            Vec::<Vec<HighlightStyle>>::new()
+        );
+    }
+
+    #[test]
+    fn event_queue_is_capped_and_drops_oldest_wakeups_first() {
+        let queue = EventQueue::default();
+        queue.send_event(Event::PtyWrite("first".to_owned()));
+        for _ in 0..1100 {
+            queue.send_event(Event::Wakeup);
+            assert!(queue.lock().len() <= EVENT_QUEUE_CAPACITY);
+        }
+        queue.send_event(Event::PtyWrite("last".to_owned()));
+
+        let events = queue.lock();
+        assert_eq!(events.len(), EVENT_QUEUE_CAPACITY);
+        let writes = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PtyWrite(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        assert_eq!(writes, "firstlast");
+    }
+
+    #[test]
+    fn named_dim_colors_use_two_thirds_channel_scaling() {
+        let theme = TerminalTheme::default();
+        assert_eq!(
+            named_color(NamedColor::DimRed, &theme),
+            Rgb {
+                r: 136,
+                g: 32,
+                b: 32,
+            }
+        );
+        assert_eq!(
+            named_color(NamedColor::DimForeground, &theme),
+            Rgb {
+                r: 136,
+                g: 136,
+                b: 136,
+            }
+        );
     }
 }

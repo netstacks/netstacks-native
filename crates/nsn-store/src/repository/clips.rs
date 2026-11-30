@@ -13,7 +13,7 @@ pub struct Clip {
     pub content: String,
     /// Provenance such as `selection`, `paste`, or `osc52`.
     pub source: String,
-    /// Optional live-session correlation identifier; intentionally not a saved-session FK.
+    /// Optional saved-session reference, cleared when that session is deleted.
     pub session_id: Option<String>,
     /// Creation timestamp used for retention.
     pub created_at: i64,
@@ -30,7 +30,7 @@ pub struct NewClip {
     pub content: String,
     /// Provenance string.
     pub source: String,
-    /// Optional live-session correlation identifier.
+    /// Optional saved-session reference, cleared when that session is deleted.
     pub session_id: Option<String>,
     /// Creation timestamp.
     pub created_at: i64,
@@ -38,14 +38,14 @@ pub struct NewClip {
     pub pinned: bool,
 }
 
-/// Mutable clip fields. An all-`Keep` patch executes no SQL.
+/// Mutable clip fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClipPatch {
     /// Replace or retain sanitized content.
     pub content: RequiredPatch<String>,
     /// Replace or retain provenance.
     pub source: RequiredPatch<String>,
-    /// Set, clear, or retain the live-session correlation identifier.
+    /// Set, clear, or retain the saved-session reference.
     pub session_id: Patch<String>,
     /// Replace or retain the pin state.
     pub pinned: RequiredPatch<bool>,
@@ -104,7 +104,8 @@ impl<'connection> ClipRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing clip.
+    /// Apply a typed update and return whether the clip exists.
+    /// An all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn update(&self, id: &str, patch: ClipPatch) -> Result<bool> {
@@ -120,7 +121,14 @@ impl<'connection> ClipRepository<'connection> {
             patch.session_id,
         );
         push_required(&mut assignments, &mut values, "pinned = ?", patch.pinned);
-        update_by_id(self.connection, "clips", &assignments, &mut values, id)
+        update_by_id(
+            self.connection,
+            "clips",
+            &assignments,
+            &mut values,
+            id,
+            None,
+        )
     }
 
     /// Delete a clip.
@@ -145,11 +153,13 @@ fn map_clip(row: &Row<'_>) -> rusqlite::Result<Clip> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository::test_store;
+    use crate::repository::{create_test_session, test_store};
 
     #[test]
     fn clip_round_trip_and_set_clear_keep() {
         let store = test_store();
+        create_test_session(&store, "live-session");
+        create_test_session(&store, "other-session");
         let repository = store.clips();
         let original = Clip {
             id: "clip-1".into(),
@@ -171,7 +181,8 @@ mod tests {
             .unwrap();
         assert_eq!(repository.get("clip-1").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
-        assert!(!repository.update("clip-1", ClipPatch::default()).unwrap());
+        assert!(repository.update("clip-1", ClipPatch::default()).unwrap());
+        assert!(!repository.update("missing", ClipPatch::default()).unwrap());
         assert_eq!(repository.get("clip-1").unwrap(), Some(original.clone()));
 
         repository

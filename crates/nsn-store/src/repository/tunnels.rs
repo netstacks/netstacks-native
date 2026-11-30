@@ -97,7 +97,7 @@ pub struct NewTunnel {
     pub updated_at: i64,
 }
 
-/// Mutable tunnel fields. An all-`Keep` patch executes no SQL.
+/// Mutable tunnel fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TunnelPatch {
     /// Replace or retain the display name.
@@ -116,8 +116,6 @@ pub struct TunnelPatch {
     pub target_port: Patch<i64>,
     /// Replace or retain the enabled state.
     pub enabled: RequiredPatch<bool>,
-    /// Replace or retain the modification timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for `tunnels`.
@@ -181,10 +179,11 @@ impl<'connection> TunnelRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing tunnel.
+    /// Apply a typed update and return whether the tunnel exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, id: &str, patch: TunnelPatch) -> Result<bool> {
+    pub fn update(&self, id: &str, patch: TunnelPatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
         push_required(&mut assignments, &mut values, "name = ?", patch.name);
@@ -227,13 +226,14 @@ impl<'connection> TunnelRepository<'connection> {
             patch.target_port,
         );
         push_required(&mut assignments, &mut values, "enabled = ?", patch.enabled);
-        push_required(
-            &mut assignments,
+        update_by_id(
+            self.connection,
+            "tunnels",
+            &assignments,
             &mut values,
-            "updated_at = ?",
-            patch.updated_at,
-        );
-        update_by_id(self.connection, "tunnels", &assignments, &mut values, id)
+            id,
+            Some(updated_at),
+        )
     }
 
     /// Delete a tunnel.
@@ -343,8 +343,13 @@ mod tests {
         assert_eq!(repository.get("tunnel-1").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
         assert!(
+            repository
+                .update("tunnel-1", TunnelPatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
             !repository
-                .update("tunnel-1", TunnelPatch::default())
+                .update("missing", TunnelPatch::default(), 99)
                 .unwrap()
         );
         assert_eq!(repository.get("tunnel-1").unwrap(), Some(original.clone()));
@@ -361,8 +366,8 @@ mod tests {
                     target_host: Patch::Clear,
                     target_port: Patch::Clear,
                     enabled: RequiredPatch::Set(false),
-                    updated_at: RequiredPatch::Set(12),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(
@@ -393,13 +398,14 @@ mod tests {
                     target_host: Patch::Set("target".into()),
                     target_port: Patch::Set(443),
                     enabled: RequiredPatch::Keep,
-                    updated_at: RequiredPatch::Keep,
                 },
+                13,
             )
             .unwrap();
         let changed = repository.get("tunnel-1").unwrap().unwrap();
         assert_eq!(changed.target_host, Some("target".into()));
         assert_eq!(changed.target_port, Some(443));
+        assert_eq!(changed.updated_at, 13);
         assert!(repository.delete("tunnel-1").unwrap());
     }
 

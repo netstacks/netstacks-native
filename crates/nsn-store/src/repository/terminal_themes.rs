@@ -38,7 +38,7 @@ pub struct NewTerminalTheme {
     pub updated_at: i64,
 }
 
-/// Mutable terminal-theme fields. An all-`Keep` patch executes no SQL.
+/// Mutable terminal-theme fields. An all-`Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TerminalThemePatch {
     /// Replace or retain the display name.
@@ -47,8 +47,6 @@ pub struct TerminalThemePatch {
     pub definition: RequiredPatch<String>,
     /// Replace or retain the built-in marker.
     pub is_builtin: RequiredPatch<bool>,
-    /// Replace or retain the modification timestamp.
-    pub updated_at: RequiredPatch<i64>,
 }
 
 /// Repository for `terminal_themes`.
@@ -105,10 +103,11 @@ impl<'connection> TerminalThemeRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing theme.
+    /// Apply a typed update and return whether the theme exists.
+    /// Any assignment also writes `updated_at`; an all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
-    pub fn update(&self, id: &str, patch: TerminalThemePatch) -> Result<bool> {
+    pub fn update(&self, id: &str, patch: TerminalThemePatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
         push_required(&mut assignments, &mut values, "name = ?", patch.name);
@@ -124,18 +123,13 @@ impl<'connection> TerminalThemeRepository<'connection> {
             "is_builtin = ?",
             patch.is_builtin,
         );
-        push_required(
-            &mut assignments,
-            &mut values,
-            "updated_at = ?",
-            patch.updated_at,
-        );
         update_by_id(
             self.connection,
             "terminal_themes",
             &assignments,
             &mut values,
             id,
+            Some(updated_at),
         )
     }
 
@@ -188,8 +182,13 @@ mod tests {
         assert_eq!(repository.get("theme-1").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
         assert!(
+            repository
+                .update("theme-1", TerminalThemePatch::default(), 99)
+                .unwrap()
+        );
+        assert!(
             !repository
-                .update("theme-1", TerminalThemePatch::default())
+                .update("missing", TerminalThemePatch::default(), 99)
                 .unwrap()
         );
         assert_eq!(repository.get("theme-1").unwrap(), Some(original));
@@ -201,8 +200,8 @@ mod tests {
                     name: RequiredPatch::Set("Built in".into()),
                     definition: RequiredPatch::Set("opaque-not-parsed".into()),
                     is_builtin: RequiredPatch::Set(true),
-                    updated_at: RequiredPatch::Set(12),
                 },
+                12,
             )
             .unwrap();
         assert_eq!(

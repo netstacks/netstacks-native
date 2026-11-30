@@ -4,8 +4,8 @@
 #![allow(clippy::unreadable_literal)]
 
 use nsn_term::{
-    Damage, HighlightRule, HighlightStyle, Osc52Policy, Scroll, TerminalEvent, TerminalModel,
-    TerminalTheme, rgb,
+    Damage, HighlightRule, HighlightStyle, Osc52Policy, Scroll, SelectionSide, TerminalEvent,
+    TerminalModel, TerminalTheme, rgb,
 };
 
 fn run_containing<'a>(
@@ -35,12 +35,6 @@ fn emits_parser_events_and_secure_osc52_policy() {
             .iter()
             .any(|event| matches!(event, TerminalEvent::PtyWrite(reply) if reply == "\x1b[1;6R"))
     );
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, TerminalEvent::Wakeup))
-    );
-
     terminal.feed(b"\x1b]52;c;aGVsbG8=\x07");
     assert!(
         !terminal
@@ -138,6 +132,20 @@ fn resize_scroll_and_damage_remain_consistent() {
 }
 
 #[test]
+fn scrollback_snapshot_translates_history_lines_into_viewport_rows() {
+    let mut terminal = TerminalModel::new(16, 3, 50);
+    terminal.feed(b"zero\r\none\r\ntwo\r\nthree\r\nfour\r\nfive");
+    assert_eq!(terminal.snapshot().plain_text(), "three\nfour\nfive");
+
+    terminal.scroll(Scroll::Top);
+    assert_eq!(terminal.display_offset(), 3);
+    assert_eq!(terminal.snapshot().plain_text(), "zero\none\ntwo");
+
+    terminal.scroll(Scroll::Delta(-1));
+    assert_eq!(terminal.snapshot().plain_text(), "one\ntwo\nthree");
+}
+
+#[test]
 fn partial_damage_is_owned_and_coalesced() {
     let mut terminal = TerminalModel::new(20, 3, 100);
     assert_eq!(terminal.take_damage(), Damage::Full);
@@ -191,8 +199,8 @@ fn selection_supports_drag_word_line_and_plain_text_copy() {
     let mut terminal = TerminalModel::new(40, 4, 100);
     terminal.feed(b"alpha beta gamma\r\nsecond line");
 
-    terminal.select_click(6, 0, 1);
-    terminal.select_drag(9, 0);
+    terminal.select_click(6, 0, 1, SelectionSide::Left);
+    terminal.select_drag(9, 0, SelectionSide::Right);
     assert_eq!(terminal.copy_selection().as_deref(), Some("beta"));
     let snapshot = terminal.snapshot();
     let selected = run_containing(&snapshot, "beta");
@@ -201,9 +209,9 @@ fn selection_supports_drag_word_line_and_plain_text_copy() {
         TerminalTheme::default().selection
     );
 
-    terminal.select_click(7, 0, 2);
+    terminal.select_click(7, 0, 2, SelectionSide::Left);
     assert_eq!(terminal.copy_selection().as_deref(), Some("beta"));
-    terminal.select_click(4, 1, 3);
+    terminal.select_click(4, 1, 3, SelectionSide::Left);
     assert_eq!(terminal.copy_selection().as_deref(), Some("second line\n"));
     terminal.clear_selection();
     assert_eq!(terminal.copy_selection(), None);
@@ -245,9 +253,141 @@ fn search_handles_invalid_empty_navigation_wrap_and_invalidation() {
 #[test]
 fn model_paste_follows_device_mode() {
     let mut terminal = TerminalModel::new(20, 2, 10);
-    assert_eq!(terminal.encode_paste("a\x1bb"), "a\x1bb");
+    assert_eq!(terminal.encode_paste("a\x1bb"), "ab");
     terminal.feed(b"\x1b[?2004h");
     assert_eq!(terminal.encode_paste("a\x1bb"), "\x1b[200~ab\x1b[201~");
     terminal.feed(b"\x1b[?2004l");
-    assert_eq!(terminal.encode_paste("a\x1bb"), "a\x1bb");
+    assert_eq!(terminal.encode_paste("a\x1bb"), "ab");
+}
+
+#[test]
+fn backward_drag_uses_pointer_cell_edges() {
+    let mut terminal = TerminalModel::new(40, 2, 100);
+    terminal.feed(b"alpha beta gamma");
+    terminal.select_click(9, 0, 1, SelectionSide::Right);
+    terminal.select_drag(6, 0, SelectionSide::Left);
+    assert_eq!(terminal.copy_selection().as_deref(), Some("beta"));
+}
+
+#[test]
+fn search_current_match_survives_grid_scrolling() {
+    let mut terminal = TerminalModel::new(20, 3, 100);
+    terminal.feed(b"alpha beta alpha\r\nbeta alpha");
+    terminal.set_search("alpha").expect("valid regex");
+    assert_eq!(terminal.search_next().expect("first").start.column, 0);
+    assert_eq!(terminal.search_next().expect("second").start.column, 11);
+
+    for line in 0..8 {
+        terminal.feed(format!("line-{line}\r\n").as_bytes());
+    }
+    assert!(terminal.history_lines() > 0);
+    let expected = terminal.search_matches()[2];
+    assert_eq!(terminal.search_next(), Some(expected));
+}
+
+#[test]
+fn adjacent_wide_glyphs_have_independent_two_column_runs() {
+    let mut terminal = TerminalModel::new(20, 2, 100);
+    terminal.feed("界界".as_bytes());
+    let snapshot = terminal.snapshot();
+    let wide: Vec<_> = snapshot.lines[0]
+        .runs
+        .iter()
+        .filter(|run| run.style.wide)
+        .collect();
+    assert_eq!(wide.len(), 2);
+    assert_eq!(wide[0].text, "界");
+    assert_eq!(wide[0].column, 0);
+    assert_eq!(wide[0].columns, 2);
+    assert_eq!(wide[1].text, "界");
+    assert_eq!(wide[1].column, 2);
+    assert_eq!(wide[1].columns, 2);
+}
+
+#[test]
+fn feed_adds_no_synthetic_wakeup_and_retains_all_pty_writes() {
+    let mut terminal = TerminalModel::new(20, 2, 100);
+    terminal.feed(b"plain");
+    assert!(
+        !terminal
+            .drain_events()
+            .iter()
+            .any(|event| matches!(event, TerminalEvent::Wakeup))
+    );
+
+    let query_count = 1100;
+    terminal.feed("\x1b[6n".repeat(query_count).as_bytes());
+    let events = terminal.drain_events();
+    assert!(events.len() <= 1024);
+    let writes = events
+        .iter()
+        .filter_map(|event| match event {
+            TerminalEvent::PtyWrite(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(writes, "\x1b[1;6R".repeat(query_count));
+}
+
+#[test]
+fn cursor_position_burst_stays_capped_and_retains_ordered_replies() {
+    let mut terminal = TerminalModel::new(20, 2, 100);
+    let query_count = 5000;
+    terminal.feed("\x1b[6n".repeat(query_count).as_bytes());
+
+    let events = terminal.drain_events();
+    assert!(events.len() <= 1024);
+    let writes = events
+        .iter()
+        .filter_map(|event| match event {
+            TerminalEvent::PtyWrite(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(writes.matches("\x1b[1;1R").count(), query_count);
+    assert_eq!(writes, "\x1b[1;1R".repeat(query_count));
+}
+
+#[test]
+fn hyperlinks_with_same_uri_and_different_ids_do_not_coalesce() {
+    let mut terminal = TerminalModel::new(40, 2, 100);
+    terminal.feed(
+        b"\x1b]8;id=first;https://example.com\x1b\\one\x1b]8;id=second;https://example.com\x1b\\two\x1b]8;;\x1b\\",
+    );
+    let snapshot = terminal.snapshot();
+    let linked: Vec<_> = snapshot.lines[0]
+        .runs
+        .iter()
+        .filter(|run| run.hyperlink.is_some())
+        .collect();
+    assert_eq!(linked.len(), 2);
+    assert_eq!(linked[0].text, "one");
+    assert_eq!(linked[1].text, "two");
+    assert!(
+        linked
+            .iter()
+            .all(|run| run.hyperlink.as_deref() == Some("https://example.com"))
+    );
+}
+
+#[test]
+fn sgr_dim_scales_only_foreground_channels() {
+    let mut terminal = TerminalModel::new(20, 2, 100);
+    terminal.set_theme(TerminalTheme {
+        foreground: rgb(0xcc9966),
+        background: rgb(0x102030),
+        ..TerminalTheme::default()
+    });
+    terminal.feed(b"\x1b[2mD\x1b[0m\x1b[2;31;41mR");
+    let snapshot = terminal.snapshot();
+
+    let default_dim = run_containing(&snapshot, "D");
+    assert!(default_dim.style.dim);
+    assert_eq!(default_dim.style.foreground, rgb(0x886644));
+    assert_eq!(default_dim.style.background, rgb(0x102030));
+
+    let red_dim = run_containing(&snapshot, "R");
+    assert!(red_dim.style.dim);
+    assert_eq!(red_dim.style.foreground, rgb(0x882020));
+    assert_eq!(red_dim.style.background, rgb(0xcd3131));
 }

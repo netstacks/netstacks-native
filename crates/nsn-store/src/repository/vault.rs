@@ -18,7 +18,7 @@ pub struct NewVaultMeta {
     pub envelope: Vec<u8>,
 }
 
-/// Mutable vault metadata. An all-`Keep` patch executes no SQL.
+/// Mutable vault metadata. A `Keep` patch performs no write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VaultMetaPatch {
     /// Replace or retain the encrypted metadata envelope.
@@ -61,12 +61,18 @@ impl<'connection> VaultMetaRepository<'connection> {
         ))
     }
 
-    /// Replace vault metadata. Returns `false` for `Keep` or an uncreated vault.
+    /// Replace vault metadata and return whether the singleton row exists.
+    /// A `Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn update(&self, patch: VaultMetaPatch) -> Result<bool> {
         let RequiredPatch::Set(envelope) = patch.envelope else {
-            return Ok(false);
+            return Ok(optional(self.connection.query_row(
+                "SELECT 1 FROM vault_meta WHERE id = 1",
+                [],
+                |_| Ok(()),
+            ))?
+            .is_some());
         };
         Ok(self.connection.execute(
             "UPDATE vault_meta SET envelope = ?1 WHERE id = 1",
@@ -164,7 +170,8 @@ impl<'connection> VaultRecordRepository<'connection> {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Apply a typed update. Returns `false` for an all-`Keep` patch or a missing record.
+    /// Apply a typed update and return whether the record exists.
+    /// An all-`Keep` patch performs no write.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn update(&self, id: &str, patch: VaultRecordPatch) -> Result<bool> {
@@ -188,10 +195,12 @@ impl<'connection> VaultRecordRepository<'connection> {
             &assignments,
             &mut values,
             id,
+            None,
         )
     }
 
-    /// Delete an encrypted record.
+    /// Delete an encrypted record, clearing every credential-profile reference
+    /// (including SNMP communities) and every saved-session override reference.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn delete(&self, id: &str) -> Result<bool> {
@@ -218,6 +227,7 @@ mod tests {
         let store = test_store();
         let repository = store.vault_meta();
         assert_eq!(repository.get().unwrap(), None);
+        assert!(!repository.update(VaultMetaPatch::default()).unwrap());
         repository
             .create(&NewVaultMeta {
                 envelope: vec![0, 1, 255],
@@ -234,7 +244,7 @@ mod tests {
                 .create(&NewVaultMeta { envelope: vec![9] })
                 .is_err()
         );
-        assert!(!repository.update(VaultMetaPatch::default()).unwrap());
+        assert!(repository.update(VaultMetaPatch::default()).unwrap());
         assert_eq!(repository.get().unwrap().unwrap().envelope, vec![0, 1, 255]);
         repository
             .update(VaultMetaPatch {
@@ -266,8 +276,13 @@ mod tests {
         assert_eq!(repository.get("record-1").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
         assert!(
-            !repository
+            repository
                 .update("record-1", VaultRecordPatch::default())
+                .unwrap()
+        );
+        assert!(
+            !repository
+                .update("missing", VaultRecordPatch::default())
                 .unwrap()
         );
         assert_eq!(repository.get("record-1").unwrap(), Some(original));

@@ -21,7 +21,7 @@ pub enum Platform {
 /// process environment variables. Empty values are treated as absent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DataDirEnv {
-    /// Linux's `XDG_DATA_HOME` override.
+    /// Linux's `XDG_DATA_HOME` override. Relative values are ignored per the XDG specification.
     pub xdg_data_home: Option<PathBuf>,
     /// The user's home directory.
     pub home: Option<PathBuf>,
@@ -80,6 +80,7 @@ impl DataDir {
 
         let root = match platform {
             Platform::Linux => present(environment.xdg_data_home.as_ref())
+                .filter(|base| base.is_absolute())
                 .map(|base| base.join("netstacks-native"))
                 .or_else(|| {
                     present(environment.home.as_ref())
@@ -185,27 +186,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linux_honours_xdg_and_falls_back_to_home() {
+    fn linux_honours_absolute_xdg_and_ignores_relative_or_empty_values() {
+        let absolute = if cfg!(windows) { "C:/xdg" } else { "/xdg" };
         let xdg = DataDirEnv {
-            xdg_data_home: Some("/xdg".into()),
+            xdg_data_home: Some(absolute.into()),
             home: Some("/home/alice".into()),
             local_app_data: None,
         };
         assert_eq!(
             DataDir::for_platform(Platform::Linux, &xdg).unwrap().root(),
-            Path::new("/xdg/netstacks-native")
+            Path::new(absolute).join("netstacks-native")
         );
 
-        let fallback = DataDirEnv {
-            xdg_data_home: Some(PathBuf::new()),
-            ..xdg
-        };
-        assert_eq!(
-            DataDir::for_platform(Platform::Linux, &fallback)
-                .unwrap()
-                .root(),
-            Path::new("/home/alice/.local/share/netstacks-native")
-        );
+        for ignored in [PathBuf::from("relative/xdg"), PathBuf::new()] {
+            let fallback = DataDirEnv {
+                xdg_data_home: Some(ignored),
+                ..xdg.clone()
+            };
+            assert_eq!(
+                DataDir::for_platform(Platform::Linux, &fallback)
+                    .unwrap()
+                    .root(),
+                Path::new("/home/alice/.local/share/netstacks-native")
+            );
+        }
     }
 
     #[test]
