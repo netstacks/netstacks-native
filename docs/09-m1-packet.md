@@ -4,7 +4,7 @@
 
 ## Stop line
 
-**Stop after M1-T9 is on `main`.** Do not start M2 (`docs/05` §1): jump chains, forwards, SFTP, Telnet, serial, recordings, importers and the settings window. If a task seems to need one of them, record the need in the task's commit message and here, and stop.
+**Stop after M1-T9 is on `main` and the owner has a test build to download** (M1-T9). Do not start M2 (`docs/05` §1): jump chains, forwards, SFTP, Telnet, serial, recordings, importers and the settings window. If a task seems to need one of them, record the need in the task's commit message and here, and stop.
 
 ## Ground rules for every task
 
@@ -15,6 +15,8 @@
   - SSH tests run against an in-process `russh` server fixture (`docs/01` §10). M1-T9 also runs against a real OpenSSH `sshd` started as the user on a high port.
   - UI tests use `#[gpui::test]`.
   - A visual check under `xvfb-run` with `LIBGL_ALWAYS_SOFTWARE=1` is required for every task that changes what the window shows.
+- **CI is part of done.** After every push to `main`, check the GitHub Actions run (`gh run list`, `gh run view --log-failed`) on Linux, macOS and Windows. A red run is fixed before the next task merges. Local gates on this Linux host do not prove the other two platforms.
+- **GPUI tests stay deterministic.** No real threads, PTYs or sockets inside a `#[gpui::test]`: GPUI's test scheduler panics on activity from another thread. UI tests use fakes (a fake backend or tab source). Real I/O is tested at the crate level or in a plain `#[test]`.
 - **New dependencies:** the ones listed per task are approved here and recorded in `docs/01` §6. Any other new dependency needs a written reason in the task's commit and an entry in `docs/01` §6.
 
 ## Dependency decisions for M1
@@ -192,3 +194,4 @@ Tests: pane layout and focus; restore round trip; each popover's content and key
 - **Canary:** green.
 - **Record:** M1's exit evidence goes in `docs/05` §1.
 - **Not testable here:** anything that cannot run on this headless Linux host, such as macOS and Windows keychains and native menus. Record it as owed, with how to check it.
+- **A test build for the owner.** Add a GitHub Actions workflow, `test-build.yml`, that runs on manual dispatch and on `m1-*` tags. It builds `--release` for macOS arm64, Windows x86_64 and Linux x86_64, and uploads each as a workflow artifact: a `.zip` holding the binary, or for macOS a minimal unsigned `.app`, plus a short `TRY-ME.txt`. `TRY-ME.txt` says how to run an unsigned build: on macOS, right-click Open or `xattr -dr com.apple.quarantine`; on Windows, More info then Run anyway; on Linux, the runtime packages. It also says what to try (Quick connect to a device, saved sessions, host-key prompts, find, paste review, splits) and where the logs are. Signing, notarization and installers stay M4 (`cargo-packager`). The task is done when a dispatched run is green on all three platforms and its artifact links are recorded in `docs/05` §1 with M1's exit evidence.
