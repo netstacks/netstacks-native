@@ -12,12 +12,12 @@ use nsn_backend::{
     SessionCloseReason, SessionEvent, SessionPrompt, TermInput,
 };
 use nsn_core::{BackendError, ConnectError, HostKeyEndpoint, PresentedHostKey, Secret, TermSize};
+use nsn_log::{info, warn};
 use nsn_ssh::{
     ConnectConfig, HostKeyHook, PtyRequest, SecretSource, ShellEvent, ShellSession, SshError,
     connect,
 };
 use tokio::sync::{broadcast, mpsc};
-use tracing::{info, warn};
 
 use crate::host_keys::LocalHostKeys;
 use crate::local_shell::signal_byte;

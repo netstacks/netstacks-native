@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backend_source;
+pub mod clip_source;
 pub mod shell;
 pub mod skin;
 pub mod tokens;
@@ -13,6 +14,7 @@ use gpui::{App, AppContext, Bounds, WindowBounds, px, size};
 use std::rc::Rc;
 
 use backend_source::BackendTabSource;
+use clip_source::{BackendClipSource, ClipSource};
 use nsn_backend::AppCore;
 use shell::ShellView;
 use skin::{ActionSet, install_chrome, window_options};
@@ -29,10 +31,15 @@ pub fn run(core: &AppCore) {
         std::process::exit(1);
     };
     let source = Rc::new(source);
+    // The history control exists only when the backend keeps a history.
+    let clips = BackendClipSource::local(core).map(|clips| Rc::new(clips) as Rc<dyn ClipSource>);
     gpui_platform::application().run(move |cx: &mut App| {
         let skin = Skin::current();
         let theme = tokens(skin, Theme::dark());
-        let actions = ActionSet::local_shell(skin, false);
+        let mut actions = ActionSet::local_shell(skin, false);
+        if clips.is_some() {
+            actions = actions.with_clipboard_history();
+        }
         if let Err(error) = install_chrome(cx, skin, &actions) {
             eprintln!("failed to install NetStacks chrome: {error}");
             std::process::exit(1);
@@ -44,7 +51,14 @@ pub fn run(core: &AppCore) {
             cx,
         )));
         if let Err(error) = cx.open_window(options, |window, cx| {
-            cx.new(|cx| ShellView::new(skin, theme, actions, source.clone(), None, window, cx))
+            cx.new(|cx| {
+                let mut shell =
+                    ShellView::new(skin, theme, actions, source.clone(), None, window, cx);
+                if let Some(clips) = &clips {
+                    shell.set_clip_source(clips.clone(), cx);
+                }
+                shell
+            })
         }) {
             eprintln!("failed to open the NetStacks window: {error}");
             std::process::exit(1);

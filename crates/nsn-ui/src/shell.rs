@@ -16,17 +16,21 @@ use gpui::{
     WeakEntity, Window, WindowButton, WindowButtonLayout, WindowControlArea, div, prelude::*, px,
     size,
 };
+use nsn_backend::{ClipCopy, ClipOrigin};
 use nsn_term::{
     FairMutex, PasteHygiene, Shell, TerminalModel, WindowSize, paste_line_count, paste_needs_review,
 };
 
+use crate::clip_source::ClipSource;
 use crate::skin::actions;
 use crate::skin::{
     ActionSet, ChromeAction, MenuGroup, Sidebar, TabConnectionState, TabData, TabStrip,
     TabStripEvent, menu_tree, shortcut,
 };
 use crate::tokens::{Skin, Theme};
-use crate::views::{FindBar, FindBarEvent, TerminalView, TerminalViewEvent, resolve_font_family};
+use crate::views::{
+    ClipHistoryView, FindBar, FindBarEvent, TerminalView, TerminalViewEvent, resolve_font_family,
+};
 use crate::widgets::{
     Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind, gpui_color, gpui_shadow,
 };
@@ -220,6 +224,7 @@ pub struct ShellView {
     sidebar: Option<Entity<Sidebar>>,
     sidebar_visible: bool,
     menu_popover: Entity<Popover>,
+    clip_history: Option<Entity<ClipHistoryView>>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
     action_focus: BTreeMap<ChromeAction, FocusHandle>,
@@ -275,6 +280,7 @@ impl ShellView {
             sidebar: None,
             sidebar_visible: true,
             menu_popover,
+            clip_history: None,
             paste_modal,
             paste_review,
             action_focus,
@@ -285,6 +291,25 @@ impl ShellView {
         };
         shell.new_local_tab(initial_shell, window, cx);
         shell
+    }
+
+    /// Give the window a clipboard history. Copies from terminal tabs are stored
+    /// through `source`, and the history popover appears in the chrome.
+    ///
+    /// Call it once, right after [`ShellView::new`], only when the history works:
+    /// a window without one shows no history control (`docs/06` §10).
+    pub fn set_clip_source(&mut self, source: Rc<dyn ClipSource>, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let shell = cx.weak_entity();
+        self.clip_history =
+            Some(cx.new(|history_cx| ClipHistoryView::new(theme, source, shell, history_cx)));
+        cx.notify();
+    }
+
+    /// The clipboard history popover view, when the window has a history.
+    #[must_use]
+    pub fn clip_history(&self) -> Option<Entity<ClipHistoryView>> {
+        self.clip_history.clone()
     }
 
     /// Open another real local shell, optionally with a specific program.
@@ -449,6 +474,11 @@ impl ShellView {
             ChromeAction::Copy => self.copy_selection(cx),
             ChromeAction::Paste => Self::paste_clipboard(false, window, cx),
             ChromeAction::PasteRaw => Self::paste_clipboard(true, window, cx),
+            ChromeAction::ClipboardHistory => {
+                if let Some(history) = self.clip_history.clone() {
+                    history.update(cx, |history, history_cx| history.toggle(window, history_cx));
+                }
+            }
             ChromeAction::Find => {
                 if let Some(active) = self.tab_strip.read(cx).active_id()
                     && let Some(find) = self.tabs.iter().find(|tab| tab.id == active)
@@ -560,6 +590,7 @@ impl ShellView {
                 });
             }
             TabEvent::Clipboard(text) => {
+                self.record_clip(id, text.clone(), ClipOrigin::Osc52, cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         }
@@ -654,7 +685,41 @@ impl ShellView {
             .terminal(active)
             .and_then(|terminal| terminal.read(cx).copy_selection());
         if let Some(selection) = selection.filter(|text| !text.is_empty()) {
+            self.record_clip(active, selection.clone(), ClipOrigin::Selection, cx);
             cx.write_to_clipboard(ClipboardItem::new_string(selection));
+        }
+    }
+
+    /// Hand text copied from tab `tab_id` to the clipboard history, if there is one.
+    fn record_clip(&self, tab_id: u64, text: String, origin: ClipOrigin, cx: &App) {
+        let Some(history) = &self.clip_history else {
+            return;
+        };
+        let tab = self
+            .tab_strip
+            .read(cx)
+            .tabs()
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map_or_else(String::new, |tab| tab.title.to_string());
+        history.read(cx).record(ClipCopy {
+            content: text,
+            origin,
+            tab,
+        });
+    }
+
+    /// Insert a history entry into the active tab through the paste path, so a
+    /// multi-line entry still opens Paste review.
+    pub(crate) fn insert_history_text(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paste_text(text, false, window, cx);
+        if !self.paste_modal.read(cx).is_open() {
+            self.focus_active_terminal_unchecked(window, cx);
         }
     }
 
@@ -945,7 +1010,8 @@ impl ShellView {
                     .items_center()
                     .gap(px(f32::from(self.theme.spacing.space_1)))
                     .child(self.tab_strip.clone())
-                    .child(self.action_button(ChromeAction::NewTab, "+", false, false, cx)),
+                    .child(self.action_button(ChromeAction::NewTab, "+", false, false, cx))
+                    .children(self.clip_history.clone()),
             );
         div()
             .relative()
@@ -993,6 +1059,7 @@ impl ShellView {
             .child(self.action_button(ChromeAction::NewTab, "+", true, false, cx))
             .child(self.action_button(ChromeAction::Copy, "⧉", true, false, cx))
             .child(self.action_button(ChromeAction::Paste, "▣", true, false, cx))
+            .children(self.clip_history.clone())
             .child(self.action_button(ChromeAction::Find, "⌕", true, false, cx))
             .child(self.action_button(ChromeAction::FullScreen, "⛶", true, false, cx))
             .child(self.menu_popover.clone());
@@ -1079,6 +1146,7 @@ impl ShellView {
             .children(left_controls.map(|button| self.gnome_control(button, on_chrome, cx)))
             .child(self.action_button(ChromeAction::NewTab, "+", true, on_chrome, cx))
             .child(div().flex_1().min_w_0().child(self.tab_strip.clone()))
+            .children(self.clip_history.clone())
             .child(self.menu_popover.clone())
             .children(right_controls.map(|button| self.gnome_control(button, on_chrome, cx)));
         div()
@@ -1155,6 +1223,7 @@ impl Render for ShellView {
         register!(CopySelection, ChromeAction::Copy);
         register!(Paste, ChromeAction::Paste);
         register!(PasteRaw, ChromeAction::PasteRaw);
+        register!(ShowClipboardHistory, ChromeAction::ClipboardHistory);
         register!(Find, ChromeAction::Find);
         register!(ToggleSidebar, ChromeAction::ToggleSidebar);
         register!(FullScreen, ChromeAction::FullScreen);

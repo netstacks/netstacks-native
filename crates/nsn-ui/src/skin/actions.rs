@@ -41,6 +41,8 @@ actions!(
         Paste,
         /// Paste clipboard text without the paste-hygiene presets.
         PasteRaw,
+        /// Open the clipboard history popover.
+        ShowClipboardHistory,
         /// Open the focused terminal's find bar.
         Find,
         /// Toggle a sidebar that has rows.
@@ -79,6 +81,8 @@ pub enum ChromeAction {
     Paste,
     /// Paste into the active terminal without the paste-hygiene presets.
     PasteRaw,
+    /// Open the clipboard history popover.
+    ClipboardHistory,
     /// Open the active terminal's find bar.
     Find,
     /// Toggle the sidebar when it has content.
@@ -110,6 +114,7 @@ impl ChromeAction {
             Self::Copy => "Copy",
             Self::Paste => "Paste",
             Self::PasteRaw => "Paste Raw",
+            Self::ClipboardHistory => "Clipboard History",
             Self::Find => "Find",
             Self::ToggleSidebar => "Toggle Sidebar",
             Self::FullScreen => "Full Screen",
@@ -150,6 +155,7 @@ impl ChromeAction {
             Self::Copy => Some(Box::new(CopySelection)),
             Self::Paste => Some(Box::new(Paste)),
             Self::PasteRaw => Some(Box::new(PasteRaw)),
+            Self::ClipboardHistory => Some(Box::new(ShowClipboardHistory)),
             Self::Find => Some(Box::new(Find)),
             Self::ToggleSidebar => Some(Box::new(ToggleSidebar)),
             Self::FullScreen => Some(Box::new(FullScreen)),
@@ -193,6 +199,14 @@ impl ActionSet {
             actions.insert(ChromeAction::ToggleSidebar);
         }
         Self { actions }
+    }
+
+    /// Add the clipboard history action. Call it only when a history exists, so
+    /// the action never appears without a working invocation path.
+    #[must_use]
+    pub fn with_clipboard_history(mut self) -> Self {
+        self.actions.insert(ChromeAction::ClipboardHistory);
+        self
     }
 
     /// Build an explicit set for a data-driven chrome host or test.
@@ -292,6 +306,10 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::PasteRaw, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-alt-shift-v", "Ctrl+Alt+Shift+V"))
         }
+        (ChromeAction::ClipboardHistory, Skin::MacOs) => Some(chord("cmd-shift-h", "⌘⇧H")),
+        (ChromeAction::ClipboardHistory, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-h", "Ctrl+Shift+H"))
+        }
         (ChromeAction::Find, Skin::MacOs) => Some(chord("cmd-f", "⌘F")),
         (ChromeAction::Find, Skin::Windows11) => Some(chord("ctrl-f", "Ctrl+F")),
         (ChromeAction::Find, Skin::Gnome) => Some(chord("ctrl-shift-f", "Ctrl+Shift+F")),
@@ -361,6 +379,7 @@ pub fn menu_tree(actions: &ActionSet, skin: Skin) -> Vec<MenuGroup> {
                 ChromeAction::Copy,
                 ChromeAction::Paste,
                 ChromeAction::PasteRaw,
+                ChromeAction::ClipboardHistory,
                 ChromeAction::Find,
             ],
         ),

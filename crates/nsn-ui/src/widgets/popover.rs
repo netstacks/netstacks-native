@@ -36,8 +36,19 @@ pub struct PopoverItem {
     label: SharedString,
     group: Option<SharedString>,
     accelerator: Option<SharedString>,
+    detail: Option<SharedString>,
+    actions: Vec<ItemAction>,
     focus: FocusHandle,
     on_select: SelectionCallback,
+}
+
+/// A secondary action of one item: a small button in the row and, while the
+/// row has focus, one or more keys. Unlike selecting the item, running it
+/// leaves the popover open.
+struct ItemAction {
+    label: SharedString,
+    keys: &'static [&'static str],
+    run: SelectionCallback,
 }
 
 impl PopoverItem {
@@ -51,6 +62,8 @@ impl PopoverItem {
             label: label.into(),
             group: None,
             accelerator: None,
+            detail: None,
+            actions: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
             on_select: Rc::new(on_select),
         }
@@ -60,6 +73,31 @@ impl PopoverItem {
     #[must_use]
     pub fn with_group(mut self, group: impl Into<SharedString>) -> Self {
         self.group = Some(group.into());
+        self
+    }
+
+    /// Show a muted second line under the label.
+    #[must_use]
+    pub fn with_detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// Add a secondary action: a button in the row, and `keys` (GPUI key names
+    /// without modifiers, such as `"delete"`) that run it while the row has
+    /// focus. The popover stays open when it runs.
+    #[must_use]
+    pub fn with_action(
+        mut self,
+        label: impl Into<SharedString>,
+        keys: &'static [&'static str],
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.actions.push(ItemAction {
+            label: label.into(),
+            keys,
+            run: Rc::new(run),
+        });
         self
     }
 
@@ -206,6 +244,29 @@ impl Popover {
         self
     }
 
+    /// Replace the items of an open or closed popover.
+    ///
+    /// When the popover is open, focus moves to the item at the same position as
+    /// the one that had it (or the last item, or the anchor when none remain), so
+    /// a keyboard user who removed an item keeps their place.
+    pub fn set_items(
+        &mut self,
+        items: impl IntoIterator<Item = PopoverItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.focused_item(window);
+        self.items = items.into_iter().collect();
+        if self.open {
+            let target = focused
+                .map(|index| index.min(self.items.len().saturating_sub(1)))
+                .and_then(|index| self.items.get(index))
+                .map_or_else(|| self.anchor_focus.clone(), |item| item.focus.clone());
+            self.schedule_focus(&target, window, cx);
+        }
+        cx.notify();
+    }
+
     /// Open this popover, closing any other popover in the same window.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
@@ -349,7 +410,22 @@ impl Popover {
                 cx.stop_propagation();
                 self.move_item_focus(event.keystroke.key.as_str(), window, cx);
             }
-            _ => {}
+            key => {
+                let focused = self.focused_item(window);
+                let run = focused
+                    .and_then(|index| self.items.get(index))
+                    .filter(|_| !event.keystroke.modifiers.modified())
+                    .and_then(|item| {
+                        item.actions
+                            .iter()
+                            .find(|action| action.keys.contains(&key))
+                    })
+                    .map(|action| action.run.clone());
+                if let Some(run) = run {
+                    cx.stop_propagation();
+                    run(window, cx);
+                }
+            }
         }
     }
 
@@ -434,7 +510,10 @@ impl Popover {
                             .text_size(px(f32::from(self.theme.typography.caption)))
                             .child(accelerator.clone())
                     })),
-            );
+            )
+            .when(item.detail.is_some() || !item.actions.is_empty(), |row| {
+                row.child(self.detail_row(index))
+            });
         if let Some(accelerator) = &item.accelerator {
             row = row.aria_keyshortcuts(accelerator.clone());
         }
@@ -457,6 +536,53 @@ impl Popover {
             );
         }
         wrapper.child(row).into_any_element()
+    }
+}
+
+impl Popover {
+    /// The muted second line of an item: its detail and its action buttons.
+    fn detail_row(&self, index: usize) -> AnyElement {
+        let item = &self.items[index];
+        let colors = self.theme.colors;
+        let caption = px(f32::from(self.theme.typography.caption));
+        let buttons = item.actions.iter().enumerate().map(|(position, action)| {
+            let run = action.run.clone();
+            div()
+                .id((self.id.clone(), format!("action-{index}-{position}")))
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!(
+                    "{}: {}",
+                    action.label, item.label
+                )))
+                .cursor_pointer()
+                .rounded(px(f32::from(self.theme.radius.control)))
+                .px(px(f32::from(self.theme.spacing.space_2)))
+                .text_color(gpui_color(colors.fg.muted))
+                .hover(move |style| style.text_color(gpui_color(colors.fg.text)))
+                .on_click(move |_event, window, cx| {
+                    // The row's own click would select the item.
+                    cx.stop_propagation();
+                    run(window, cx);
+                })
+                .child(action.label.clone())
+        });
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(f32::from(self.theme.spacing.space_4)))
+            .text_size(caption)
+            .text_color(gpui_color(colors.fg.muted))
+            .child(item.detail.clone().unwrap_or_default())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(f32::from(self.theme.spacing.space_1)))
+                    .children(buttons),
+            )
+            .into_any_element()
     }
 }
 

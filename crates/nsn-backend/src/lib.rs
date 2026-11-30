@@ -4,6 +4,7 @@
 
 pub mod assistant;
 pub mod catalog;
+pub mod clips;
 pub mod core;
 pub mod credentials;
 pub mod files;
@@ -20,6 +21,7 @@ use tokio::sync::broadcast;
 
 pub use assistant::*;
 pub use catalog::*;
+pub use clips::*;
 pub use core::*;
 pub use credentials::*;
 pub use files::*;
@@ -88,6 +90,13 @@ pub trait Backend: Send + Sync {
 
     /// Vault lifecycle, absent when the backend keeps no local secrets.
     fn vault(&self) -> Option<&dyn VaultService>;
+
+    /// Clipboard history, absent when the backend keeps none.
+    ///
+    /// Defaults to absent so a backend that has no history says nothing.
+    fn clips(&self) -> Option<&dyn ClipboardHistory> {
+        None
+    }
 
     /// Backend-wide capability, sign-out, expiry, and reachability events.
     fn events(&self) -> broadcast::Receiver<BackendEvent>;

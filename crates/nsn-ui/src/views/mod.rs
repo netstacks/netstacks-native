@@ -1,5 +1,6 @@
 //! Virtualized terminal and data-table views.
 
+pub mod clip_history;
 pub mod find_bar;
 pub mod table;
 pub mod terminal;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 
 use gpui::{SharedString, TextSystem};
 
+pub use clip_history::ClipHistoryView;
 pub use find_bar::{FindBar, FindBarEvent, FindState};
 pub use table::{
     TableCellAccessibility, TableColumn, TableCursor, TableGridAccessibility,

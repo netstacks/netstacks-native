@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+nsn-ai = { path = "../nsn-ai" }
 nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }
 nsn-ssh = { path = "../nsn-ssh" }
@@ -15,7 +16,7 @@ nsn-store = { path = "../nsn-store" }
 nsn-term = { path = "../nsn-term" }
 nsn-vault = { path = "../nsn-vault" }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
-tracing.workspace = true
+nsn-log = { path = "../nsn-log" }
 zeroize.workspace = true
 
 [dev-dependencies]

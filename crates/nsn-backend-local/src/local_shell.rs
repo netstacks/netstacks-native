@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use nsn_backend::{SessionCloseReason, SessionEvent, TermInput, TermSignal};
 use nsn_core::{ConnectError, TermSize};
+use nsn_log::{info, warn};
 use nsn_term::local_shell::LocalShell;
 use nsn_term::{LocalShellOptions, WindowSize};
 use tokio::sync::mpsc::error::TryRecvError;
-use tracing::{info, warn};
 
 use crate::db::correlation_id;
 use crate::session::{SessionTask, window_size};
@@ -45,10 +45,11 @@ pub(crate) fn start(
 
 /// A panic ends only this session, with a correlation id in the log.
 fn run_guarded(mut task: SessionTask, options: &LocalShellOptions, size: TermSize) {
+    let _span = nsn_log::span!(session = %task.id, "local_shell").entered();
     let outcome = catch_unwind(AssertUnwindSafe(|| run(&mut task, options, size)));
     if outcome.is_err() {
         let correlation_id = correlation_id();
-        warn!(session = %task.id, %correlation_id, "the local-shell worker panicked");
+        warn!(session = %task.id, correlation_id = %correlation_id, "the local-shell worker panicked");
         task.publish(SessionEvent::Closed(SessionCloseReason::Internal {
             correlation_id,
         }));
@@ -61,7 +62,7 @@ fn run(task: &mut SessionTask, options: &LocalShellOptions, size: TermSize) {
         Ok(shell) => shell,
         Err(error) => {
             let correlation_id = correlation_id();
-            warn!(session = %task.id, %correlation_id, %error, "the local shell could not start");
+            warn!(session = %task.id, correlation_id = %correlation_id, error = %error, "the local shell could not start");
             task.complete(Err(ConnectError::Internal {
                 target: "local shell".to_owned(),
                 correlation_id,

@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use nsn_backend::SessionCloseReason;
 use nsn_core::TermSize;
+use nsn_log::{debug, warn};
 use russh::client::{Handle, Msg};
 use russh::{Channel, ChannelMsg, ChannelWriteHalf, Disconnect};
 use tokio::sync::{Notify, mpsc, oneshot};
-use tracing::{debug, warn};
 
 use crate::error::SshError;
 use crate::handler::Handler;
@@ -178,7 +178,7 @@ async fn transport_reason(handle: &mut Handle<Handler>) -> SessionCloseReason {
     match tokio::time::timeout(TRANSPORT_STATUS_WAIT, handle).await {
         Ok(Ok(())) => SessionCloseReason::RemoteClosed,
         Ok(Err(error)) => {
-            warn!(?error, "SSH transport ended with an error");
+            warn!(error = ?error, "SSH transport ended with an error");
             SessionCloseReason::ConnectionLost
         }
         Err(_) => SessionCloseReason::ConnectionLost,

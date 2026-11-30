@@ -137,6 +137,49 @@ impl<'connection> ClipRepository<'connection> {
     pub fn delete(&self, id: &str) -> Result<bool> {
         delete_by_id(self.connection, "clips", id)
     }
+
+    /// Whether a pinned clip already holds exactly `content`.
+    /// # Errors
+    /// Returns an error if SQLite rejects the operation.
+    pub fn has_pinned_content(&self, content: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM clips WHERE pinned = 1 AND content = ?1)",
+            [content],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Delete the unpinned clips that hold exactly `content`, so a repeated copy
+    /// replaces its earlier entry instead of crowding the history.
+    /// # Errors
+    /// Returns an error if SQLite rejects the operation.
+    pub fn delete_unpinned_content(&self, content: &str) -> Result<usize> {
+        Ok(self.connection.execute(
+            "DELETE FROM clips WHERE pinned = 0 AND content = ?1",
+            [content],
+        )?)
+    }
+
+    /// Apply retention and return how many clips were deleted.
+    ///
+    /// Unpinned clips created before `oldest_kept` are deleted, then every
+    /// unpinned clip beyond the newest `keep_unpinned`. Pinned clips are never
+    /// deleted and do not count toward `keep_unpinned`.
+    /// # Errors
+    /// Returns an error if SQLite rejects the operation.
+    pub fn prune(&self, keep_unpinned: usize, oldest_kept: i64) -> Result<usize> {
+        let keep = i64::try_from(keep_unpinned).unwrap_or(i64::MAX);
+        let aged = self.connection.execute(
+            "DELETE FROM clips WHERE pinned = 0 AND created_at < ?1",
+            [oldest_kept],
+        )?;
+        let surplus = self.connection.execute(
+            "DELETE FROM clips WHERE pinned = 0 AND id NOT IN \
+             (SELECT id FROM clips WHERE pinned = 0 ORDER BY created_at DESC, id LIMIT ?1)",
+            [keep],
+        )?;
+        Ok(aged + surplus)
+    }
 }
 
 fn map_clip(row: &Row<'_>) -> rusqlite::Result<Clip> {
@@ -223,5 +266,70 @@ mod tests {
             Some("other-session".into())
         );
         assert!(repository.delete("clip-1").unwrap());
+    }
+
+    fn clip(id: &str, content: &str, created_at: i64, pinned: bool) -> NewClip {
+        NewClip {
+            id: id.into(),
+            content: content.into(),
+            source: "selection".into(),
+            session_id: None,
+            created_at,
+            pinned,
+        }
+    }
+
+    fn ids(repository: &ClipRepository<'_>) -> Vec<String> {
+        repository
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|clip| clip.id)
+            .collect()
+    }
+
+    #[test]
+    fn retention_drops_old_and_surplus_unpinned_clips_but_never_pinned_ones() {
+        let store = test_store();
+        let repository = store.clips();
+        repository
+            .create(&clip("pinned-old", "keep me", 1, true))
+            .unwrap();
+        for (id, at) in [("a", 10), ("b", 20), ("c", 30), ("d", 40)] {
+            repository.create(&clip(id, id, at, false)).unwrap();
+        }
+
+        // Age: everything before 15 goes, pinned or not counted.
+        assert_eq!(repository.prune(10, 15).unwrap(), 1);
+        assert_eq!(ids(&repository), ["d", "c", "b", "pinned-old"]);
+
+        // Count: keep the newest two unpinned clips.
+        assert_eq!(repository.prune(2, 0).unwrap(), 1);
+        assert_eq!(ids(&repository), ["d", "c", "pinned-old"]);
+
+        // A zero count and a future cutoff still leave the pinned clip.
+        assert_eq!(repository.prune(0, i64::MAX).unwrap(), 2);
+        assert_eq!(ids(&repository), ["pinned-old"]);
+        assert_eq!(repository.prune(0, i64::MAX).unwrap(), 0);
+    }
+
+    #[test]
+    fn repeated_content_is_found_for_replacement() {
+        let store = test_store();
+        let repository = store.clips();
+        repository
+            .create(&clip("old", "show version", 1, false))
+            .unwrap();
+        repository
+            .create(&clip("pin", "show clock", 2, true))
+            .unwrap();
+        assert!(repository.has_pinned_content("show clock").unwrap());
+        assert!(!repository.has_pinned_content("show version").unwrap());
+        assert_eq!(
+            repository.delete_unpinned_content("show version").unwrap(),
+            1
+        );
+        assert_eq!(repository.delete_unpinned_content("show clock").unwrap(), 0);
+        assert_eq!(ids(&repository), ["pin"]);
     }
 }

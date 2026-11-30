@@ -4,11 +4,11 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 
 use nsn_backend::HOST_KEY_PROMPT_TIMEOUT;
+use nsn_log::{debug, warn};
 use russh::client::{self, Handle};
 use russh::{Channel, ChannelMsg, client::Msg};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-use tracing::{debug, warn};
 
 use crate::auth::Chain;
 use crate::config::{ConnectConfig, PtyRequest, preferred};

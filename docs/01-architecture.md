@@ -39,6 +39,7 @@ Workspace `netstacks-native/` (Rust 1.100.1, edition 2024, `#![forbid(unsafe_cod
 | `nsn-serial` | lib | Serial sessions on `serialport`, port enumeration, blocking I/O on dedicated threads | `nsn-core` |
 | `nsn-vault` | lib | Vault format, key hierarchy, keychain integration, old-format importer (`docs/03` §2) | `nsn-core` |
 | `nsn-store` | lib | SQLite (`rusqlite`, bundled) schema, versioned migrations, repositories for sessions, profiles, host keys, settings, clips, recordings | `nsn-core` |
+| `nsn-log` | lib | The logging macros, `LogField` and the rotating log file (`docs/03` §3). The only crate that depends on `tracing`; every crate that logs depends on it | — |
 | `nsn-ai` | lib | Provider clients (Anthropic, OpenAI-compatible, Ollama), the sanitizer, the read-only classifier, conversation storage adapters | `nsn-core` |
 | `nsn-backend-local` | lib | `impl Backend` for standalone: composes store, vault, ssh, telnet, serial, term, ai | all of the above |
 | `nsn-backend-controller` | lib | `impl Backend` for enterprise: HTTPS client, WebSocket streams, profiles, token minting, capability mapping | `nsn-core`, `nsn-backend`, `netstacks-contracts` |
@@ -68,6 +69,7 @@ pub trait Backend: Send + Sync {
     fn assistant(&self) -> Option<&dyn Assistant>;
     fn recordings(&self) -> Option<&dyn RecordingStore>;
     fn vault(&self) -> Option<&dyn VaultService>;
+    fn clips(&self) -> Option<&dyn ClipboardHistory>; // defaults to None
     fn events(&self) -> broadcast::Receiver<BackendEvent>;
 }
 
@@ -298,6 +300,12 @@ Decided in M1-T1: the 0.5 line has no matching store crates (the stores 0.2 to 0
 
 `chacha20poly1305` 0.11 (XChaCha20-Poly1305), `argon2` 0.6, `hkdf`, `sha2`, `zeroize` 1.9, `secrecy` 0.10, `getrandom` 0.4 for the OS RNG (`rand_core` 0.10 no longer ships an OS RNG itself; `getrandom` is its source). Same primitives the controller specifies in spec 04 §1. The vault envelope's CBOR (`docs/03` §2.3) is encoded with `ciborium` (Apache-2.0, pure Rust, serde-based), decided in `docs/09`, through `serde` with derive.
 
+### 6.9 Logging and the credentials scrubber (M1-T7)
+
+`tracing` 0.1, `tracing-subscriber` 0.3 (default features off, `fmt` and `std` only, so no `regex` or `chrono` through it) and `tracing-appender` 0.2 (daily rotation, `max_log_files`), all MIT, pure Rust, in `nsn-log` only; the packet approved them (`docs/09` dependency table). `regex` 1 (MIT or Apache-2.0, pure Rust) in `nsn-ai` for the scrubber's rule table; it is already in the graph through GPUI, so it adds no new crate to the lockfile. `nsn-log` is a new workspace crate rather than a module of an existing one so that `nsn-ssh` and `nsn-backend-local` can log without depending on a subscriber crate, and so the "only `nsn-log` depends on `tracing`" rule is one test.
+
+**Clipboard history on the `Backend` surface.** `Backend::clips() -> Option<&dyn ClipboardHistory>` is a new optional sub-service (`record`, `list`, `set_pinned`, `delete`) that defaults to `None`, so a backend without a history, and every existing fake, needs no change. The alternative was a UI-side service over the store, but SQLite and the scrubber must stay off the UI thread and behind the same runtime as every other backend call (§1), and a controller backend may later keep a shared history. The UI reaches it through `nsn_ui::clip_source::ClipSource`, whose calls return a oneshot reply awaited on the foreground; tests substitute a fake that answers at once.
+
 ## 7. Errors
 
 Every crate exposes a `thiserror` enum. Crossing to the UI, errors implement `nsn_core::UserFacing`:
@@ -330,7 +338,7 @@ The old app's `Option<Option<T>>` field-clearing bug is designed out: updates ar
 
 ## 9. Process model without IPC: updates and packaging
 
-**Runtime.** `main` builds the multi-thread tokio runtime (workers = cores, at most 8), opens the store in the platform data directory (`DataDir::current().open_store()`), builds the `Vault` over the OS keychain and the `LocalBackend`, wraps them in an `AppCore`, then hands control to the toolkit's event loop on the main thread through `nsn_ui::run(&core)`. The UI opens every tab through `BackendTabSource`, which runs `TerminalService::open` on the runtime and relays the handle's events to the tab; the tab shows the session's model through `TabEvent::Attached`. Settings loading arrives with the settings window (M2). Background tasks are tokio tasks; there is no second process ever. The single-instance behaviour (open a URL or file in the running app) uses a toolkit facility when it exists and is otherwise deferred to v2 (it needs a platform IPC primitive, which the v1 rules exclude).
+**Runtime.** `main` builds the multi-thread tokio runtime (workers = cores, at most 8), opens the store in the platform data directory (`DataDir::current().open_store()`), starts the rotating log in `logs/` (`nsn_log::init`, `docs/03` §3), builds the `Vault` over the OS keychain and the `LocalBackend`, wraps them in an `AppCore`, then hands control to the toolkit's event loop on the main thread through `nsn_ui::run(&core)`. The UI opens every tab through `BackendTabSource`, which runs `TerminalService::open` on the runtime and relays the handle's events to the tab; the tab shows the session's model through `TabEvent::Attached`. Settings loading arrives with the settings window (M2). Background tasks are tokio tasks; there is no second process ever. The single-instance behaviour (open a URL or file in the running app) uses a toolkit facility when it exists and is otherwise deferred to v2 (it needs a platform IPC primitive, which the v1 rules exclude).
 
 **Packaging.** `cargo-packager` 0.11 (CrabNebula; macOS `.app` and DMG, Windows NSIS and WiX MSI, Linux `.deb` and AppImage) produces the bundles; signing happens in CI with the vendor tools, outside our crates: `codesign` and `notarytool` with a Developer ID (macOS), `signtool` or Azure Trusted Signing (Windows), GPG-signed apt repository (Linux `.deb`). An RPM and a Flatpak are v2 (cargo-packager does not emit them; Flatpak's sandbox needs portal work).
 

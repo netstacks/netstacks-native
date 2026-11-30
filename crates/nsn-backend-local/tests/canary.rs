@@ -1,0 +1,723 @@
+//! The canary test (`docs/03` §3, §8): unique markers go into an SSH password, a
+//! key passphrase, the vault master password and device output; sessions run
+//! through `LocalBackend` against an in-process `russh` server; then the log
+//! files, the `clips` rows, the vault rows and every byte of the SQLite files
+//! (database, `-wal`, `-shm`) are scanned. A marker may appear nowhere, except
+//! that the vault's ciphertext hides it.
+//!
+//! This is a plain tokio test over real sockets: no GPUI, no paused clock.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use nsn_backend::{
+    Backend, ClipCopy, ClipOrigin, HostKeyAnswer, SecretPromptKind, SessionEvent, SessionPrompt,
+    TermInput, TerminalHandle, WakeHub,
+};
+use nsn_backend_local::LocalBackend;
+use nsn_core::{
+    BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialRef, Secret, TermSize,
+    UserFacing,
+};
+use nsn_store::{DataDir, NewCredentialProfile};
+use nsn_term::{FairMutex, TerminalModel};
+use nsn_vault::{KdfParams, Keychain, KeychainError, RecordKind, SharedStore, Vault};
+use russh::keys::ssh_key::LineEnding;
+use russh::keys::{Algorithm, PrivateKey, PublicKey};
+use russh::server::{self, Auth, Msg, Session, VerifiedPublicKey};
+use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+const WAIT: Duration = Duration::from_secs(20);
+const SIZE: TermSize = TermSize {
+    columns: 100,
+    rows: 30,
+};
+const USER: &str = "canary";
+
+/// A fresh marker. Each carries the process id and a counter, so no two are
+/// equal and none is a substring of another.
+fn marker(label: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!(
+        "CANARY{label}{:x}n{nanos:x}c{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The markers, by what they stand for.
+struct Markers {
+    /// The SSH password, stored in the vault and typed at a prompt.
+    password: String,
+    /// A wrong SSH password, typed at a prompt and rejected.
+    wrong_password: String,
+    /// The passphrase of the SSH key.
+    passphrase: String,
+    /// The vault master password.
+    master: String,
+    /// A secret the device prints inside a credential form.
+    device: String,
+}
+
+impl Markers {
+    fn new() -> Self {
+        Self {
+            password: marker("PW"),
+            wrong_password: marker("WRONG"),
+            passphrase: marker("PASSPHRASE"),
+            master: marker("MASTER"),
+            device: marker("DEVICE"),
+        }
+    }
+
+    fn all(&self) -> [(&'static str, &str); 5] {
+        [
+            ("ssh password", &self.password),
+            ("wrong ssh password", &self.wrong_password),
+            ("key passphrase", &self.passphrase),
+            ("vault master password", &self.master),
+            ("device output", &self.device),
+        ]
+    }
+}
+
+/// A directory that is removed when the test ends.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(marker("canary-dir").to_lowercase());
+        std::fs::create_dir_all(&path).expect("temp dir");
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct NoKeychain;
+
+impl Keychain for NoKeychain {
+    fn probe(&self) -> Result<(), KeychainError> {
+        Err(KeychainError::Unavailable("tests have no keychain".into()))
+    }
+
+    fn get(&self, _id: &str) -> Result<Option<Secret<Vec<u8>>>, KeychainError> {
+        self.probe().map(|()| None)
+    }
+
+    fn set(&self, _id: &str, _value: &Secret<Vec<u8>>) -> Result<(), KeychainError> {
+        self.probe()
+    }
+
+    fn delete(&self, _id: &str) -> Result<(), KeychainError> {
+        self.probe()
+    }
+}
+
+/// An SSH server that takes one password or one public key, and whose shell
+/// prints a configuration line with a credential in it, then echoes input.
+struct Server {
+    addr: SocketAddr,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[derive(Clone)]
+struct Accepts {
+    password: String,
+    key: PublicKey,
+    greeting: Vec<u8>,
+}
+
+impl Server {
+    async fn start(accepts: Accepts) -> Self {
+        let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
+        let config = Arc::new(server::Config {
+            methods: MethodSet::from([MethodKind::Password, MethodKind::PublicKey].as_slice()),
+            keys: vec![host],
+            auth_rejection_time: Duration::from_millis(1),
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            inactivity_timeout: None,
+            ..server::Config::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let handler = Handler(accepts.clone());
+                let config = Arc::clone(&config);
+                tokio::spawn(async move {
+                    if let Ok(running) = server::run_stream(config, socket, handler).await {
+                        let _ = running.await;
+                    }
+                });
+            }
+        });
+        Self { addr, task }
+    }
+}
+
+struct Handler(Accepts);
+
+// The `russh` trait fixes these signatures as `async`; the handler never awaits.
+#[allow(clippy::unused_async_trait_impl)]
+impl server::Handler for Handler {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        Ok(if user == USER && password == self.0.password {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        Ok(if user == USER && *key.public_key == self.0.key {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        session.data(channel, self.0.greeting.clone())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if data == b"exit\n" {
+            return session.close(channel);
+        }
+        session.data(channel, data.to_vec())
+    }
+}
+
+fn text(model: &Arc<FairMutex<TerminalModel>>) -> String {
+    model.lock().snapshot().plain_text()
+}
+
+async fn wait_for_text(model: &Arc<FairMutex<TerminalModel>>, needle: &str) -> String {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let current = text(model);
+        if current.contains(needle) || tokio::time::Instant::now() >= deadline {
+            return current;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn ssh_target(addr: SocketAddr, credential: &str) -> ConnectTarget {
+    ConnectTarget::Ssh {
+        backend: BackendIdentity::Local,
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        user: None,
+        credential: Some(CredentialRef::from(credential)),
+    }
+}
+
+/// Open a session and answer its prompts: trust the host key, and answer a
+/// secret prompt with `answer` when one comes. Returns the handle when the
+/// connection completed, or the typed error.
+async fn open_session(
+    backend: &LocalBackend,
+    addr: SocketAddr,
+    credential: &str,
+    answer: Option<(SecretPromptKind, &str)>,
+) -> Result<TerminalHandle, ConnectError> {
+    let mut handle = backend
+        .terminals()
+        .open(ssh_target(addr, credential), SIZE)
+        .await
+        .expect("open returns before authentication");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let outcome = loop {
+        tokio::select! {
+            done = &mut handle.completion => break done.expect("completion sent"),
+            event = handle.events.recv() => {
+                if let Ok(SessionEvent::Prompt(prompt)) = event {
+                    match prompt {
+                        SessionPrompt::HostKey(prompt) => {
+                            prompt.respond.send(HostKeyAnswer::Trust).await.expect("answer");
+                        }
+                        SessionPrompt::Secret(prompt) => {
+                            let (kind, secret) = answer.expect("a secret prompt was expected");
+                            assert_eq!(prompt.kind, kind);
+                            prompt
+                                .respond
+                                .send(Secret::new(secret.to_owned()))
+                                .await
+                                .expect("answer");
+                        }
+                    }
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => panic!("the session did not complete"),
+        }
+    };
+    outcome.map(|()| handle)
+}
+
+/// Every file under `root`, recursively.
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// The ways a marker could be written down: its bytes, as UTF-16, and as hex.
+fn encodings(marker: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let utf16 = marker
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<u8>>();
+    let hex = marker
+        .bytes()
+        .flat_map(|byte| {
+            [
+                char::from(DIGITS[usize::from(byte >> 4)]),
+                char::from(DIGITS[usize::from(byte & 15)]),
+            ]
+        })
+        .collect::<String>();
+    vec![
+        ("utf-8", marker.as_bytes().to_vec()),
+        ("utf-16le", utf16),
+        ("hex", hex.into_bytes()),
+    ]
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+/// Every place a marker was found, as `(marker label, encoding, where)`.
+fn leaks(markers: &Markers, name: &str, bytes: &[u8]) -> Vec<String> {
+    markers
+        .all()
+        .iter()
+        .flat_map(|(label, value)| {
+            encodings(value)
+                .into_iter()
+                .filter(|(_, needle)| contains(bytes, needle))
+                .map(move |(encoding, _)| format!("{label} ({encoding}) in {name}"))
+        })
+        .collect()
+}
+
+#[test]
+fn the_scanner_finds_a_marker_in_every_encoding() {
+    let markers = Markers::new();
+    for (_, encoded) in encodings(&markers.password) {
+        let mut bytes = vec![0_u8; 17];
+        bytes.extend(&encoded);
+        bytes.extend([1, 2, 3]);
+        assert_eq!(leaks(&markers, "page", &bytes).len(), 1);
+    }
+    assert_eq!(leaks(&markers, "page", b"nothing to see").len(), 0);
+    assert_eq!(leaks(&markers, "page", &[]).len(), 0);
+    let all = markers.all();
+    for (index, (_, one)) in all.iter().enumerate() {
+        for (other_index, (_, other)) in all.iter().enumerate() {
+            assert!(
+                index == other_index || !other.contains(one),
+                "markers overlap"
+            );
+        }
+    }
+}
+
+/// Everything the canary run builds: the server, the vault, the backend and the logs.
+struct Rig {
+    markers: Markers,
+    data: DataDir,
+    store: SharedStore,
+    vault: Vault,
+    backend: LocalBackend,
+    server: Server,
+    log: Option<nsn_log::LogGuard>,
+    /// Held so the directory outlives the run.
+    _directory: TempDir,
+}
+
+impl Rig {
+    async fn new() -> Self {
+        let markers = Markers::new();
+        let directory = TempDir::new();
+        let data = DataDir::new(&directory.0);
+
+        // The real logging mechanism, writing to the real logs directory.
+        let log = nsn_log::init(&data.logs_dir()).expect("logging starts");
+
+        // A key whose passphrase is a marker, kept in the vault.
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+        let encrypted = key
+            .encrypt(&mut rand::rng(), markers.passphrase.as_str())
+            .expect("encrypt the key");
+        let encrypted_pem = encrypted
+            .to_openssh(LineEnding::LF)
+            .expect("encode the key")
+            .as_bytes()
+            .to_vec();
+        let server = Server::start(Accepts {
+            password: markers.password.clone(),
+            key: key.public_key().clone(),
+            // A device printing its configuration: the secret is in a credential form.
+            greeting: format!(
+                "snmp-server community {} RO\r\nlab-rtr#\r\n",
+                markers.device
+            )
+            .into_bytes(),
+        })
+        .await;
+
+        let store: SharedStore = Arc::new(Mutex::new(data.open_store().expect("store")));
+        let vault = Vault::with_kdf_params(
+            store.clone(),
+            Arc::new(NoKeychain),
+            KdfParams {
+                m_kib: 32,
+                t: 1,
+                p: 1,
+            },
+        );
+        vault
+            .create(&Secret::new(markers.master.clone()))
+            .await
+            .expect("create the vault");
+        vault
+            .put(
+                RecordKind::CredentialProfile,
+                "rec-password",
+                &Secret::new(markers.password.clone().into_bytes()),
+            )
+            .await
+            .expect("store the password");
+        vault
+            .put(RecordKind::SshKey, "rec-key", &Secret::new(encrypted_pem))
+            .await
+            .expect("store the key");
+        for (id, kind, record) in [
+            (
+                "stored-password",
+                CredentialKind::Password,
+                Some("rec-password"),
+            ),
+            ("typed-password", CredentialKind::Password, None),
+            ("vault-key", CredentialKind::Key, Some("rec-key")),
+        ] {
+            store
+                .lock()
+                .expect("store")
+                .credential_profiles()
+                .create(&NewCredentialProfile {
+                    id: id.to_owned(),
+                    name: id.to_owned(),
+                    kind,
+                    username: Some(USER.to_owned()),
+                    vault_record_id: record.map(str::to_owned),
+                    snmp_version: None,
+                    snmp_community_record_id: None,
+                    auto_commands: None,
+                    jump_host_id: None,
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .expect("credential profile");
+        }
+        let backend = LocalBackend::new(store.clone(), vault.clone(), Arc::new(WakeHub::new()));
+        Self {
+            markers,
+            data,
+            store,
+            vault,
+            backend,
+            server,
+            log: Some(log),
+            _directory: directory,
+        }
+    }
+
+    /// A wrong password typed at the prompt is rejected, and nothing leaks from the failure.
+    async fn fail_a_login(&self) {
+        let error = open_session(
+            &self.backend,
+            self.server.addr,
+            "typed-password",
+            Some((SecretPromptKind::Password, &self.markers.wrong_password)),
+        )
+        .await
+        .err()
+        .expect("the wrong password is rejected");
+        assert_eq!(error.code(), "ssh.auth.rejected");
+    }
+
+    /// Log in three ways and copy the device's secret line from each session.
+    async fn run_sessions(&self) {
+        let markers = &self.markers;
+        let mut sessions = Vec::new();
+        for (credential, answer) in [
+            // The password stored in the vault, resolved inside the session task.
+            ("stored-password", None),
+            // The same password typed at the prompt.
+            (
+                "typed-password",
+                Some((SecretPromptKind::Password, markers.password.as_str())),
+            ),
+            // The key, whose passphrase is typed at the prompt.
+            (
+                "vault-key",
+                Some((SecretPromptKind::Passphrase, markers.passphrase.as_str())),
+            ),
+        ] {
+            let handle = open_session(&self.backend, self.server.addr, credential, answer)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("{credential}: {} {}", error.code(), error.detail())
+                });
+            sessions.push((credential, handle));
+        }
+
+        let clips = self
+            .backend
+            .clips()
+            .expect("the local backend keeps a history");
+        for (credential, handle) in &mut sessions {
+            // The device's output reaches the terminal, secret included, as the user sees it.
+            let shown = wait_for_text(&handle.model, "snmp-server community").await;
+            assert!(shown.contains(&markers.device), "{credential}: on screen");
+            handle
+                .input
+                .send(TermInput::Bytes(b"show version\n".to_vec()))
+                .await
+                .expect("input");
+            wait_for_text(&handle.model, "show version").await;
+
+            // The user selects the device's line and copies it into the history.
+            let line = shown
+                .lines()
+                .find(|line| line.contains("snmp-server community"))
+                .expect("the configuration line")
+                .trim_end()
+                .to_owned();
+            let stored = clips
+                .record(ClipCopy {
+                    content: line,
+                    origin: ClipOrigin::Selection,
+                    tab: format!("canary {credential}"),
+                })
+                .await
+                .expect("record")
+                .expect("stored");
+            assert_eq!(stored.content, "snmp-server community [REDACTED] RO");
+        }
+        for (_, handle) in &sessions {
+            handle
+                .input
+                .send(TermInput::Bytes(b"exit\n".to_vec()))
+                .await
+                .expect("exit");
+        }
+        for (_, mut handle) in sessions {
+            timeout(WAIT, async {
+                while !matches!(
+                    handle.events.recv().await,
+                    Ok(SessionEvent::Closed(_)) | Err(_)
+                ) {}
+            })
+            .await
+            .expect("the session closes");
+        }
+    }
+
+    /// Facts that make a clean scan mean something: the secrets really are stored,
+    /// the log really recorded the sessions, and the clips really exist.
+    async fn check_the_controls(&self) {
+        let stored = self
+            .vault
+            .get(RecordKind::CredentialProfile, "rec-password")
+            .await
+            .expect("get")
+            .expect("the password is in the vault");
+        assert_eq!(stored.expose_secret(), self.markers.password.as_bytes());
+        let history = self
+            .backend
+            .clips()
+            .expect("history")
+            .list()
+            .await
+            .expect("list");
+        assert_eq!(
+            history.len(),
+            1,
+            "the three identical copies became one entry"
+        );
+        assert_eq!(history[0].content, "snmp-server community [REDACTED] RO");
+
+        let log_text = files_under(&self.data.logs_dir())
+            .iter()
+            .map(|path| std::fs::read_to_string(path).expect("log is text"))
+            .collect::<String>();
+        assert!(
+            log_text.matches("SSH session open").count() >= 3,
+            "the log recorded the sessions, so its silence about secrets means something:\n{log_text}"
+        );
+        assert!(
+            log_text.contains("ssh_session"),
+            "spans carry the session id"
+        );
+    }
+
+    /// Flush the log, then scan every file and row while the database is open
+    /// (its `-wal` and `-shm` exist), close the database, and scan the files again.
+    fn scan_everything(mut self) -> Vec<String> {
+        drop(self.log.take());
+        let mut found = Vec::new();
+        let scanned = scan(&self.data, &self.markers, &mut found);
+        assert!(
+            scanned.iter().any(|name| name == "store.db")
+                && scanned
+                    .iter()
+                    .any(|name| name.starts_with("logs/netstacks")),
+            "the scan saw the database and the log: {scanned:?}"
+        );
+        self.scan_rows(&mut found);
+
+        // Closing the database checkpoints the -wal into the main file.
+        let Self {
+            markers,
+            data,
+            store,
+            vault,
+            backend,
+            ..
+        } = self;
+        drop((backend, vault, store));
+        let scanned = scan(&data, &markers, &mut found);
+        assert!(scanned.iter().any(|name| name == "store.db"));
+        found
+    }
+
+    /// The vault rows and the clips rows, read back through the store.
+    fn scan_rows(&self, found: &mut Vec<String>) {
+        let store = self.store.lock().expect("store");
+        let records = store.vault_records().list().expect("vault records");
+        assert_eq!(records.len(), 2);
+        for record in &records {
+            found.extend(leaks(
+                &self.markers,
+                &format!("vault record {}", record.id),
+                &record.envelope,
+            ));
+        }
+        let meta = store.vault_meta().get().expect("meta").expect("vault meta");
+        found.extend(leaks(&self.markers, "vault_meta", &meta.envelope));
+        for clip in store.clips().list().expect("clips") {
+            found.extend(leaks(
+                &self.markers,
+                "clips.content",
+                clip.content.as_bytes(),
+            ));
+            found.extend(leaks(&self.markers, "clips.source", clip.source.as_bytes()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_marker_reaches_a_log_a_clip_or_the_sqlite_files() {
+    let rig = Rig::new().await;
+    rig.fail_a_login().await;
+    rig.run_sessions().await;
+    rig.check_the_controls().await;
+    let found = rig.scan_everything();
+    assert!(found.is_empty(), "markers leaked: {found:#?}");
+}
+
+/// Scan every file under the data directory; returns their relative names.
+fn scan(data: &DataDir, markers: &Markers, found: &mut Vec<String>) -> Vec<String> {
+    let mut names = Vec::new();
+    for path in files_under(data.root()) {
+        let name = path
+            .strip_prefix(data.root())
+            .expect("under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let bytes = std::fs::read(&path).expect("read");
+        found.extend(leaks(markers, &name, &bytes));
+        names.push(name);
+    }
+    names
+}

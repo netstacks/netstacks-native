@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use nsn_backend::SecretPromptKind;
 use nsn_core::{HostKeyEndpoint, Secret};
+use nsn_log::{info, warn};
 use russh::client::{Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::{Error as KeyError, PrivateKey, PrivateKeyWithHashAlg, decode_secret_key};
-use tracing::{info, warn};
 
 use crate::agent;
 use crate::config::{AgentLocation, AuthMethod};

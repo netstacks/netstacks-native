@@ -10,6 +10,7 @@
 
 mod backend;
 mod catalog;
+mod clips;
 mod credentials;
 mod db;
 mod host_keys;

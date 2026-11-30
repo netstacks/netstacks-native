@@ -10,6 +10,7 @@ members = [
     "crates/nsn-vault",
     "crates/nsn-store",
     "crates/nsn-ai",
+    "crates/nsn-log",
     "crates/nsn-backend-local",
     "crates/nsn-backend-controller",
     "crates/nsn-ui",
@@ -26,6 +27,7 @@ default-members = [
     "crates/nsn-vault",
     "crates/nsn-store",
     "crates/nsn-ai",
+    "crates/nsn-log",
     "crates/nsn-backend-local",
     "crates/nsn-backend-controller",
     "crates/nsn-ui",
@@ -58,6 +60,8 @@ serde = "1"
 sha2 = "0.11"
 thiserror = "2"
 tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 tokio = { version = "1", default-features = false }
 windows-native-keyring-store = "1"
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
@@ -84,6 +88,7 @@ license.workspace = true
 [dependencies]
 nsn-backend = { path = "crates/nsn-backend" }
 nsn-backend-local = { path = "crates/nsn-backend-local" }
+nsn-log = { path = "crates/nsn-log" }
 nsn-store = { path = "crates/nsn-store" }
 nsn-ui = { path = "crates/nsn-ui" }
 nsn-vault = { path = "crates/nsn-vault" }

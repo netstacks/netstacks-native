@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use nsn_backend::{
-    Assistant, Backend, BackendEvent, CredentialSource, FileService, HostKeyStore, RecordingStore,
-    SessionCatalog, TerminalService, TopologyService, VaultService, WakeHub,
+    Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, FileService,
+    HostKeyStore, RecordingStore, SessionCatalog, TerminalService, TopologyService, VaultService,
+    WakeHub,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -13,6 +14,7 @@ use nsn_vault::{SharedStore, Vault};
 use tokio::sync::broadcast;
 
 use crate::catalog::LocalCatalog;
+use crate::clips::LocalClips;
 use crate::credentials::LocalCredentials;
 use crate::db::Db;
 use crate::host_keys::LocalHostKeys;
@@ -39,6 +41,7 @@ pub fn capabilities_for(vault_unlocked: bool) -> Capabilities {
 pub struct LocalBackend {
     vault: LocalVault,
     catalog: LocalCatalog,
+    clips: LocalClips,
     credentials: LocalCredentials,
     host_keys: LocalHostKeys,
     terminals: LocalTerminals,
@@ -64,6 +67,7 @@ impl LocalBackend {
         shell: Option<Shell>,
     ) -> Self {
         let db = Db::new(store);
+        let clips = LocalClips::new(db.clone());
         let catalog = LocalCatalog::new(db.clone());
         let credentials = LocalCredentials::new(db.clone(), vault.clone());
         let host_keys = LocalHostKeys::new(db.clone());
@@ -79,6 +83,7 @@ impl LocalBackend {
         Self {
             vault: LocalVault::new(vault, events.clone()),
             catalog,
+            clips,
             credentials,
             host_keys,
             terminals,
@@ -131,6 +136,10 @@ impl Backend for LocalBackend {
 
     fn vault(&self) -> Option<&dyn VaultService> {
         Some(&self.vault)
+    }
+
+    fn clips(&self) -> Option<&dyn ClipboardHistory> {
+        Some(&self.clips)
     }
 
     fn events(&self) -> broadcast::Receiver<BackendEvent> {

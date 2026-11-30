@@ -11,9 +11,9 @@ use nsn_core::{
     CredentialRef, HostKeyEndpoint, Osc52Policy as CorePolicy, SessionId, SessionProtocol,
     TermSize,
 };
+use nsn_log::{Instrument, warn};
 use nsn_ssh::{AgentLocation, AuthMethod, ConnectConfig, Keepalive};
 use nsn_term::{LocalShellOptions, Osc52Policy, Shell};
-use tracing::warn;
 
 use crate::catalog::LocalCatalog;
 use crate::credentials::LocalCredentials;
@@ -92,7 +92,7 @@ impl LocalTerminals {
             nsn_term::local_shell::LocalShell::options(self.local_shell.clone());
         local_shell::start(task, options, size).map_err(|error| {
             let correlation_id = correlation_id();
-            warn!(%correlation_id, %error, "the local-shell worker thread could not start");
+            warn!(correlation_id = %correlation_id, error = %error, "the local-shell worker thread could not start");
             ConnectError::Internal {
                 target: "local shell".to_owned(),
                 correlation_id,
@@ -114,6 +114,7 @@ impl LocalTerminals {
         );
         task.set_osc52(term_policy(target.osc52));
         let events = task.events.clone();
+        let span = nsn_log::span!(session = %task.id, endpoint = %label, "ssh_session");
         let credentials = self.credentials.clone();
         let host_keys = self.host_keys.clone();
         // Resolving the credential happens inside the session task: it may wait
@@ -125,13 +126,13 @@ impl LocalTerminals {
                 Err(error) => task.complete(Err(error)),
             }
         };
-        let running = tokio::spawn(session);
+        let running = tokio::spawn(session.instrument(span));
         tokio::spawn(async move {
             if let Err(error) = running.await
                 && error.is_panic()
             {
                 let correlation_id = correlation_id();
-                warn!(%correlation_id, "an SSH session task panicked");
+                warn!(correlation_id = %correlation_id, "an SSH session task panicked");
                 let _ = events.send(SessionEvent::Closed(SessionCloseReason::Internal {
                     correlation_id,
                 }));
@@ -213,7 +214,7 @@ fn unsupported(protocol: SessionProtocol) -> ConnectError {
 
 fn internal(error: &BackendError) -> ConnectError {
     let correlation_id = correlation_id();
-    warn!(code = nsn_core::UserFacing::code(error), %correlation_id, "opening a session failed");
+    warn!(code = nsn_core::UserFacing::code(error), correlation_id = %correlation_id, "opening a session failed");
     ConnectError::Internal {
         target: "session".to_owned(),
         correlation_id,

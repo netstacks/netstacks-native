@@ -13,9 +13,10 @@ nsn-core = { path = "../nsn-core" }
 russh.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
-tracing.workspace = true
+nsn-log = { path = "../nsn-log" }
 
 [dev-dependencies]
+tracing.workspace = true
 rand = { version = "0.10", features = ["thread_rng"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time", "net", "sync"] }
 

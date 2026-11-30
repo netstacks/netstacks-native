@@ -8,9 +8,9 @@ use nsn_backend::{
 use nsn_core::{
     Acted, BackendError, HostKeyEndpoint, HostKeyRecord, HostKeySource, PresentedHostKey,
 };
+use nsn_log::warn;
 use nsn_store::{HostKeyPatch, NewHostKey, RequiredPatch, Store, StoreError};
 use tokio::sync::{broadcast, mpsc};
-use tracing::warn;
 
 use crate::db::{Db, correlation_id, now};
 

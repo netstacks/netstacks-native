@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nsn_core::{Acted, BackendError};
+use nsn_log::warn;
 use nsn_store::{Store, StoreError};
 use nsn_vault::{SharedStore, VaultError};
-use tracing::warn;
 
 /// A correlation id for a log line and the error that reports it.
 pub(crate) fn correlation_id() -> String {
@@ -58,7 +58,7 @@ impl Db {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => {
                 let correlation_id = correlation_id();
-                warn!(operation, %correlation_id, %error, "store operation failed");
+                warn!(operation = operation, correlation_id = %correlation_id, error = %error, "store operation failed");
                 Err(BackendError::OperationFailed {
                     operation: operation.to_owned(),
                     correlation_id,
@@ -67,7 +67,7 @@ impl Db {
             }
             Err(_) => {
                 let correlation_id = correlation_id();
-                warn!(operation, %correlation_id, "store task did not finish");
+                warn!(operation = operation, correlation_id = %correlation_id, "store task did not finish");
                 Err(BackendError::OperationFailed {
                     operation: operation.to_owned(),
                     correlation_id,
@@ -92,7 +92,7 @@ pub(crate) fn vault_error(error: &VaultError) -> BackendError {
         },
         other => {
             let correlation_id = correlation_id();
-            warn!(code = other.code(), %correlation_id, "vault operation failed");
+            warn!(code = other.code(), correlation_id = %correlation_id, "vault operation failed");
             BackendError::OperationFailed {
                 operation: "vault access".to_owned(),
                 correlation_id,
