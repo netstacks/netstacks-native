@@ -287,6 +287,13 @@ impl TerminalView {
             .filter(|text| !text.is_empty())
     }
 
+    /// Select the scrollback and the screen, for Select All.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.lock_model().select_all();
+        self.selecting = false;
+        cx.notify();
+    }
+
     /// Replace the search with a find-bar query and repaint the highlights.
     ///
     /// # Errors
@@ -454,6 +461,9 @@ impl TerminalView {
             ) {
                 self.last_reported_cell = Some((column, line));
                 cx.emit(TerminalViewEvent::Input(report));
+                // The device asked for the mouse, so the click is its: no
+                // context menu opens over it (Shift+right-click still does).
+                cx.stop_propagation();
             }
             return;
         }
@@ -554,6 +564,7 @@ impl Render for TerminalView {
             .role(accessibility.role)
             .aria_label(accessibility.label)
             .aria_description(accessibility.description)
+            .debug_selector(|| "terminal-view".to_owned())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key_down(event, cx)))
             .on_scroll(cx.listener(|this, event, _window, cx| this.on_scroll(event, cx)))

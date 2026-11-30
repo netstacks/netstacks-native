@@ -297,6 +297,13 @@ impl TabStrip {
         }
     }
 
+    /// Select the last tab.
+    pub fn go_to_last(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.tabs.last().map(|tab| tab.id) {
+            self.select(id, cx);
+        }
+    }
+
     /// Update live state and optional actual error or exit detail.
     pub fn set_state(
         &mut self,

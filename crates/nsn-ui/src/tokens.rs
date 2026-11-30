@@ -179,6 +179,9 @@ pub struct RadiusTokens {
     pub dialog: u16,
     /// Capsules and the Windows pill marker.
     pub capsule: u16,
+    /// Context and drawn menus: compact native menus on macOS, Windows 11
+    /// menus, GNOME popover menus.
+    pub menu: u16,
 }
 
 /// Fixed sizes of controls and chrome, in logical pixels (`docs/06` §3).
@@ -207,6 +210,8 @@ pub struct SizeTokens {
     pub tab_max: u16,
     /// Width of the label column of a form's label and field grid.
     pub label_column: u16,
+    /// Height of a context or drawn menu row.
+    pub menu_row: u16,
 }
 
 /// Window-level layout: insets, the minimum window and the breakpoints.
@@ -399,6 +404,7 @@ impl Theme {
                 popover: 24,
                 dialog: 14,
                 capsule: 999,
+                menu: 10,
             },
             elevation: ElevationTokens {
                 popover: shadow(8, 24, 46),
@@ -425,6 +431,7 @@ impl Theme {
                 tab_min: 96,
                 tab_max: 200,
                 label_column: 132,
+                menu_row: 22,
             },
             layout: LayoutTokens {
                 terminal_pad_x: 24,
@@ -519,6 +526,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 popover: 8,
                 dialog: 8,
                 capsule: 999,
+                menu: 4,
             },
             elevation: ElevationTokens {
                 popover: shadow(8, 16, 36),
@@ -540,6 +548,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 tab_min: 96,
                 tab_max: 220,
                 label_column: 140,
+                menu_row: 32,
             },
             layout: LayoutTokens {
                 terminal_pad_x: 16,
@@ -573,6 +582,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 popover: 12,
                 dialog: 16,
                 capsule: 999,
+                menu: 12,
             },
             elevation: ElevationTokens {
                 popover: shadow(4, 12, 31),
@@ -594,6 +604,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 tab_min: 96,
                 tab_max: 240,
                 label_column: 144,
+                menu_row: 34,
             },
             layout: LayoutTokens {
                 terminal_pad_x: 18,

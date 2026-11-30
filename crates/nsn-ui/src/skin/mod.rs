@@ -6,8 +6,9 @@ pub mod tabs;
 pub mod window;
 
 pub use actions::{
-    ActionSet, ChromeAction, KeyChord, MenuEntry, MenuGroup, install_chrome, install_menus,
-    menu_tree, shortcut,
+    ActionSet, ActionState, ChromeAction, GO_TO_TAB_COUNT, KeyChord, MenuEntry, MenuGroup,
+    TEXT_FIELD_CONTEXT, context_item, context_items, install_chrome, install_menus, menu_entry,
+    menu_tree, shortcut, text_field_shortcuts,
 };
 pub use sidebar::{
     RowMark, Sidebar, SidebarAccessibility, SidebarEvent, SidebarRow, SidebarRowAccessibility,

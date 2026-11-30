@@ -10,7 +10,9 @@
 //! Scenes: `none` (the default), `hostkey` (a changed host key), `hostkey-new`,
 //! `session-form`, `folder-form`, `profile-form`, `quick-connect`, `password`,
 //! `delete`, `popover` (Session details), `host-key-popover`, `menu`,
-//! `vault-create` (the Create Vault modal, on a window with no vault yet).
+//! `vault-create` (the Create Vault modal, on a window with no vault yet),
+//! `context-menu` (the global Edit menu over the terminal, with a disabled item,
+//! shortcuts, a check item and an open submenu).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -19,7 +21,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use gpui::{App, AppContext, Bounds, WindowBounds, px, size};
+use gpui::{AnyWindowHandle, App, AppContext, Bounds, Keystroke, WindowBounds, px, size};
 use nsn_backend::{
     DeviceKeyAvailability, HostKeyPrompt, HostKeyPromptKind, SecretPrompt, SecretPromptKind,
     SessionCatalogSnapshot, SessionPrompt, VaultFailure, VaultState,
@@ -36,10 +38,11 @@ use nsn_ui::sessions_source::{
 use nsn_ui::shell::{
     ShellView, TabCommand, TabEvent, TabEventSender, TabPrompt, TabRequest, TabSource,
 };
-use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, window_options};
+use nsn_ui::skin::actions::ToggleSidebar;
+use nsn_ui::skin::{ActionSet, ChromeAction, context_items, install_chrome, window_options};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
-use nsn_ui::widgets::Assets;
+use nsn_ui::widgets::{Assets, ContextMenuItem, MenuPlacement};
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
@@ -94,6 +97,7 @@ enum Scene {
     HostKeyPopover,
     Menu,
     VaultCreate,
+    ContextMenu,
 }
 
 struct Options {
@@ -128,6 +132,7 @@ fn options() -> Options {
             "host-key-popover" => scene = Scene::HostKeyPopover,
             "menu" => scene = Scene::Menu,
             "vault-create" => scene = Scene::VaultCreate,
+            "context-menu" => scene = Scene::ContextMenu,
             "--light" => light = true,
             "--empty" => empty = true,
             "--size" => {
@@ -410,6 +415,7 @@ impl SessionsSource for FakeCatalog {
 /// What the scene does once the window is up.
 fn act(
     scene: Scene,
+    skin: Skin,
     shell: &mut ShellView,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<ShellView>,
@@ -435,8 +441,60 @@ fn act(
         Scene::HostKeyPopover => shell.perform(ChromeAction::ShowHostKey, window, cx),
         Scene::Menu => shell.perform(ChromeAction::OpenMenu, window, cx),
         Scene::VaultCreate => shell.perform(ChromeAction::CreateVault, window, cx),
+        Scene::ContextMenu => open_context_menu(skin, shell, window, cx),
         Scene::None | Scene::HostKeyChanged | Scene::HostKeyNew | Scene::Password => {}
     }
+}
+
+/// Open the window's context menu over the terminal: the Edit actions from the
+/// action model (Cut is disabled over a terminal), Find, a check item and a
+/// submenu of the split layouts.
+fn open_context_menu(
+    skin: Skin,
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    let state = shell.menu_state(window, cx);
+    let mut items = context_items(
+        &[
+            &[
+                ChromeAction::Cut,
+                ChromeAction::Copy,
+                ChromeAction::Paste,
+                ChromeAction::SelectAll,
+            ],
+            &[ChromeAction::Find],
+        ],
+        &state,
+        skin,
+    );
+    items.push(ContextMenuItem::separator());
+    items.push(
+        ContextMenuItem::entry("sidebar", "Show Sidebar", |window, cx| {
+            window.dispatch_action(Box::new(ToggleSidebar), cx);
+        })
+        .with_checked(true),
+    );
+    items.push(ContextMenuItem::submenu(
+        "split",
+        "Split",
+        context_items(
+            &[&[
+                ChromeAction::SplitHorizontal,
+                ChromeAction::SplitVertical,
+                ChromeAction::SplitTwoPlusOne,
+                ChromeAction::SplitOnePlusTwo,
+            ]],
+            &state,
+            skin,
+        ),
+    ));
+    let viewport = window.viewport_size();
+    let at = gpui::point(viewport.width * 0.5, viewport.height * 0.4);
+    shell.context_menu().update(cx, |menu, cx| {
+        menu.open("Terminal", items, MenuPlacement::Pointer(at), window, cx);
+    });
 }
 
 fn main() {
@@ -502,7 +560,22 @@ fn main() {
                 cx.background_executor()
                     .timer(Duration::from_millis(600))
                     .await;
-                let _ = window.update(cx, |shell, window, cx| act(scene, shell, window, cx));
+                let _ = window.update(cx, |shell, window, cx| act(scene, skin, shell, window, cx));
+                if scene == Scene::ContextMenu {
+                    // Show the submenu open, as the keyboard opens it.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    // The untyped handle does not hold the shell, which a key may update.
+                    let any: AnyWindowHandle = window.into();
+                    let _ = any.update(cx, |_root, window, cx| {
+                        for key in ["end", "right"] {
+                            if let Ok(keystroke) = Keystroke::parse(key) {
+                                window.dispatch_keystroke(keystroke, cx);
+                            }
+                        }
+                    });
+                }
             })
             .detach();
             cx.activate(true);

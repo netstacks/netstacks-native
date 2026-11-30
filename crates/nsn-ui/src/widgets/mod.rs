@@ -1,7 +1,9 @@
-//! The shared widget set: buttons, icons, forms, modals, popovers and surfaces.
+//! The shared widget set: buttons, icons, forms, modals, popovers, context
+//! menus and surfaces.
 
 pub mod bar;
 pub mod button;
+pub mod context_menu;
 pub mod empty_state;
 pub mod form;
 pub mod icon;
@@ -22,6 +24,10 @@ use gpui::{
 
 pub use bar::Bar;
 pub use button::{Button, ButtonVariant};
+pub use context_menu::{
+    ContextMenu, ContextMenuAccessibility, ContextMenuEvent, ContextMenuItem,
+    MenuItemAccessibility, MenuPlacement,
+};
 pub use empty_state::EmptyState;
 pub use form::{Checkbox, Code, Control, Field, Form, Tone};
 pub use icon::{Assets, Icon, IconName};

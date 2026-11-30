@@ -38,8 +38,8 @@ use crate::panes::{Direction, PaneLayout};
 use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::skin::actions;
 use crate::skin::{
-    ActionSet, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState, TabStrip,
-    TabStripEvent, install_menus, menu_tree, shortcut,
+    ActionSet, ActionState, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState,
+    TabStrip, TabStripEvent, context_items, install_menus, menu_tree, shortcut,
 };
 use crate::titles;
 use crate::tokens::{Skin, Theme};
@@ -50,9 +50,9 @@ use crate::views::{
 };
 use crate::widgets::icon::icon_size;
 use crate::widgets::{
-    Button, ButtonVariant, Checkbox, Code, EmptyState, Form, Icon, IconName, InfoPopover, InfoSpec,
-    Modal, ModalEvent, ModalSize, Popover, PopoverItem, PopoverKind, Surface, TextRole, Tone,
-    surface, text, title_block,
+    Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, EmptyState, Form, Icon,
+    IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent, ModalSize, Popover,
+    PopoverItem, PopoverKind, Surface, TextRole, Tone, surface, text, title_block,
 };
 use nsn_core::HostKeyRecord;
 
@@ -174,6 +174,45 @@ struct SessionsUi {
     seen_folders: BTreeSet<String>,
     _subscription: Subscription,
 }
+
+/// What the Edit actions (Cut, Copy, Paste, Paste Raw, Select All) act on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EditTarget {
+    /// The active terminal: the keyboard is in it, or in the window's chrome.
+    Terminal,
+    /// The element that has the keyboard, which handles the actions itself
+    /// (a text field) or not at all (the sidebar).
+    Focused,
+    /// Nothing: a right-click on a surface that takes no keyboard.
+    Nothing,
+}
+
+/// A closed tab, kept so Reopen Closed Tab can open it again: each pane's
+/// target, name and program, and how the panes were laid out.
+#[derive(Clone)]
+struct ClosedTab {
+    layout: PaneLayout,
+    focused: usize,
+    panes: Vec<(ConnectTarget, String, Option<Shell>)>,
+}
+
+/// The most recently closed tabs of every window, newest first.
+#[derive(Default)]
+struct ClosedTabs(VecDeque<ClosedTab>);
+
+impl gpui::Global for ClosedTabs {}
+
+/// How many closed tabs Reopen Closed Tab remembers.
+const CLOSED_TAB_LIMIT: usize = 10;
+
+/// The Edit actions of the global context menu, for any surface without a
+/// menu of its own (`docs/00` §16.8).
+const FALLBACK_MENU: [ChromeAction; 4] = [
+    ChromeAction::Cut,
+    ChromeAction::Copy,
+    ChromeAction::Paste,
+    ChromeAction::SelectAll,
+];
 
 const INITIAL_SIZE: WindowSize = WindowSize {
     num_lines: 24,
@@ -390,7 +429,14 @@ pub struct ShellView {
     parked: Option<ActiveDialog>,
     vault: Option<VaultUi>,
     note: Option<SharedString>,
+    /// The actions that work now, for the chrome's buttons (see [`Self::available_actions`]).
     shown_actions: ActionSet,
+    /// What the menus show: every action that exists and whether it works now.
+    menu_state: ActionState,
+    /// The window's context menu.
+    context_menu: Entity<ContextMenu>,
+    /// What the open context menu's Edit actions act on.
+    context_target: Option<EditTarget>,
     action_focus: BTreeMap<ChromeAction, FocusHandle>,
     root_focus: FocusHandle,
     resolved_ui_font: SharedString,
@@ -399,6 +445,7 @@ pub struct ShellView {
     _tab_strip_subscription: Subscription,
     _paste_modal_subscription: Subscription,
     _activation_subscription: Subscription,
+    _context_menu_subscription: Subscription,
 }
 
 impl ShellView {
@@ -465,6 +512,13 @@ impl ShellView {
             }
             cx.notify();
         });
+        let context_menu = cx.new(|menu_cx| ContextMenu::new("context-menu", theme, menu_cx));
+        let context_menu_subscription =
+            cx.subscribe_in(&context_menu, window, |this, _menu, event, window, cx| {
+                let ContextMenuEvent::Closed = event;
+                this.context_target = None;
+                this.refresh_actions(window, cx);
+            });
         let mut shell = Self {
             skin,
             theme,
@@ -496,6 +550,9 @@ impl ShellView {
             vault: None,
             note: None,
             shown_actions: ActionSet::from_actions([]),
+            menu_state: ActionState::default(),
+            context_menu,
+            context_target: None,
             action_focus,
             root_focus,
             resolved_ui_font,
@@ -505,6 +562,7 @@ impl ShellView {
             _tab_strip_subscription: tab_strip_subscription,
             _paste_modal_subscription: paste_modal_subscription,
             _activation_subscription: activation_subscription,
+            _context_menu_subscription: context_menu_subscription,
         };
         shell.refresh_actions(window, cx);
         shell
@@ -760,6 +818,13 @@ impl ShellView {
         self.menu_popover.read(cx).is_open()
     }
 
+    /// The drawn application menu of the Windows overflow and the GNOME
+    /// hamburger, with the whole menu tree.
+    #[must_use]
+    pub fn application_menu(&self) -> Entity<Popover> {
+        self.menu_popover.clone()
+    }
+
     /// Focus handle for the drawn hamburger or overflow button.
     #[must_use]
     pub fn menu_anchor_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -767,6 +832,8 @@ impl ShellView {
     }
 
     /// Perform an available action from a button, shortcut, or menu.
+    // One arm per action: the dispatch table of the whole chrome.
+    #[allow(clippy::too_many_lines)]
     pub fn perform(&mut self, action: ChromeAction, window: &mut Window, cx: &mut Context<Self>) {
         if action != ChromeAction::OpenMenu && !self.available_actions(cx).contains(action) {
             return;
@@ -804,9 +871,23 @@ impl ShellView {
                 self.tab_strip
                     .update(cx, |strip, cx| strip.go_to(number, cx));
             }
+            ChromeAction::GoToLastTab => {
+                self.tab_strip.update(cx, TabStrip::go_to_last);
+            }
+            ChromeAction::NewWindow => self.open_new_window(window, cx),
+            ChromeAction::CloseAllTabs => self.close_tabs(false, cx),
+            ChromeAction::CloseTabsToRight => self.close_tabs(true, cx),
+            ChromeAction::ReopenClosedTab => self.reopen_closed_tab(window, cx),
+            // Only a text field cuts: the action goes to whatever has the keyboard.
+            ChromeAction::Cut => window.dispatch_action(Box::new(actions::Cut), cx),
             ChromeAction::Copy => self.copy_selection(cx),
             ChromeAction::Paste => Self::paste_clipboard(false, window, cx),
             ChromeAction::PasteRaw => Self::paste_clipboard(true, window, cx),
+            ChromeAction::SelectAll => {
+                if let Some(terminal) = self.active_terminal(cx) {
+                    terminal.update(cx, TerminalView::select_all);
+                }
+            }
             ChromeAction::ClipboardHistory => {
                 if let Some(history) = self.clip_history.clone() {
                     history.update(cx, |history, history_cx| history.toggle(window, history_cx));
@@ -862,6 +943,8 @@ impl ShellView {
             ChromeAction::EditSelection => self.edit_selection(window, cx),
             ChromeAction::DeleteSelection => self.delete_selection(window, cx),
             ChromeAction::OpenMenu => {
+                // The drawn menu shows the enabled states of this moment.
+                self.refresh_actions(window, cx);
                 self.menu_popover.update(cx, |popover, cx| {
                     popover.toggle(window, cx);
                 });
@@ -1123,34 +1206,40 @@ impl ShellView {
         );
     }
 
-    /// The actions that work right now: the window's set, less the ones whose
-    /// precondition does not hold (`docs/06` §10).
-    #[must_use]
-    pub fn available_actions(&self, cx: &App) -> ActionSet {
-        let reconnectable = self.tab_strip.read(cx).active_tab().is_some_and(|tab| {
-            matches!(
-                tab.state,
-                TabConnectionState::Closed | TabConnectionState::Failed
-            )
-        });
+    /// Whether `action` exists in this window: the window's set holds it and
+    /// the feature behind it is there (a catalogue, a trust store, a vault, a
+    /// host that opens windows). An action that does not exist is in no menu.
+    fn action_shown(&self, action: ChromeAction) -> bool {
         let vault = self.vault.as_ref().and_then(|vault| vault.info.as_ref());
-        let selected = self.selected_row(cx);
-        let editable = selected
-            .as_deref()
-            .and_then(RowRef::parse)
-            .is_some_and(|row| match row {
-                RowRef::Session(id) | RowRef::Recent(id) => self
-                    .session(id)
-                    .is_some_and(|session| session.protocol == nsn_core::SessionProtocol::Ssh),
-                RowRef::Folder(_) => true,
-                RowRef::Profile(id) => self
-                    .profile(id)
-                    .is_some_and(|profile| profile.kind != nsn_core::CredentialKind::Certificate),
-            });
-        let deletable = selected.as_deref().and_then(RowRef::parse).is_some();
-        let catalogue = self.sessions.is_some();
+        match action {
+            ChromeAction::ShowHostKey => self.host_keys.is_some(),
+            ChromeAction::ToggleSidebar
+            | ChromeAction::QuickConnect
+            | ChromeAction::NewSession
+            | ChromeAction::NewFolder
+            | ChromeAction::NewProfile
+            | ChromeAction::EditSelection
+            | ChromeAction::DeleteSelection
+            | ChromeAction::EditSession => self.sessions.is_some(),
+            // Create is offered until a vault exists; Unlock and Lock after that.
+            ChromeAction::CreateVault => vault.is_some_and(|info| !info.state.exists),
+            ChromeAction::UnlockVault | ChromeAction::LockVault => {
+                vault.is_some_and(|info| info.state.exists)
+            }
+            ChromeAction::PopOutTab | ChromeAction::NewWindow => self.spawner.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Whether `action`, which exists, does something now, wherever the keyboard is.
+    fn action_works(&self, action: ChromeAction, cx: &App) -> bool {
+        let strip = self.tab_strip.read(cx);
+        let tabs = strip.tabs().len();
+        let active_index = strip
+            .active_id()
+            .and_then(|active| strip.tabs().iter().position(|tab| tab.id == active));
         let panes = self.active_pane_count(cx);
-        self.actions.filtered(|action| match action {
+        match action {
             ChromeAction::SplitHorizontal => self.can_split(PaneLayout::Horizontal, cx),
             ChromeAction::SplitVertical => self.can_split(PaneLayout::Vertical, cx),
             ChromeAction::SplitTwoPlusOne => self.can_split(PaneLayout::TwoPlusOne, cx),
@@ -1161,50 +1250,280 @@ impl ShellView {
             ChromeAction::FocusPaneUp => self.neighbor_slot(Direction::Up, cx).is_some(),
             ChromeAction::FocusPaneDown => self.neighbor_slot(Direction::Down, cx).is_some(),
             ChromeAction::PopOutTab => self.can_pop_out(cx),
-            ChromeAction::ShowSessionDetails => panes > 0,
-            ChromeAction::ShowHostKey => {
-                self.host_keys.is_some() && self.active_host_key_endpoint(cx).is_some()
+            ChromeAction::ShowSessionDetails
+            | ChromeAction::Copy
+            | ChromeAction::Paste
+            | ChromeAction::PasteRaw
+            | ChromeAction::SelectAll
+            | ChromeAction::Find => panes > 0,
+            ChromeAction::ShowHostKey => self.active_host_key_endpoint(cx).is_some(),
+            ChromeAction::EditSession => self.active_saved_session(cx).is_some(),
+            ChromeAction::EditSelection => self.selection_is_editable(cx),
+            ChromeAction::DeleteSelection => self
+                .selected_row(cx)
+                .as_deref()
+                .and_then(RowRef::parse)
+                .is_some(),
+            ChromeAction::Reconnect => strip.active_tab().is_some_and(|tab| {
+                matches!(
+                    tab.state,
+                    TabConnectionState::Closed | TabConnectionState::Failed
+                )
+            }),
+            ChromeAction::UnlockVault | ChromeAction::LockVault => {
+                let unlocked = self
+                    .vault
+                    .as_ref()
+                    .and_then(|vault| vault.info.as_ref())
+                    .is_some_and(|info| info.state.unlocked);
+                unlocked == (action == ChromeAction::LockVault)
             }
-            ChromeAction::EditSession => {
-                self.sessions.is_some() && self.active_saved_session(cx).is_some()
+            ChromeAction::NextTab | ChromeAction::PreviousTab => tabs > 1,
+            ChromeAction::GoToTab(number) => usize::from(number) <= tabs,
+            ChromeAction::CloseTab | ChromeAction::CloseAllTabs | ChromeAction::GoToLastTab => {
+                tabs > 0
             }
-            ChromeAction::ToggleSidebar => catalogue,
-            ChromeAction::QuickConnect
-            | ChromeAction::NewSession
-            | ChromeAction::NewFolder
-            | ChromeAction::NewProfile => self.sessions.is_some(),
-            ChromeAction::EditSelection => editable,
-            ChromeAction::DeleteSelection => deletable,
-            ChromeAction::Reconnect => reconnectable,
-            ChromeAction::CreateVault => vault.is_some_and(|info| !info.state.exists),
-            ChromeAction::UnlockVault => {
-                vault.is_some_and(|info| info.state.exists && !info.state.unlocked)
-            }
-            ChromeAction::LockVault => {
-                vault.is_some_and(|info| info.state.exists && info.state.unlocked)
-            }
+            ChromeAction::CloseTabsToRight => active_index.is_some_and(|index| index + 1 < tabs),
+            ChromeAction::ReopenClosedTab => cx
+                .try_global::<ClosedTabs>()
+                .is_some_and(|closed| !closed.0.is_empty()),
             _ => true,
+        }
+    }
+
+    /// Whether the sidebar's selected row is one Edit can open.
+    fn selection_is_editable(&self, cx: &App) -> bool {
+        self.selected_row(cx)
+            .as_deref()
+            .and_then(RowRef::parse)
+            .is_some_and(|row| match row {
+                RowRef::Session(id) | RowRef::Recent(id) => self
+                    .session(id)
+                    .is_some_and(|session| session.protocol == nsn_core::SessionProtocol::Ssh),
+                RowRef::Folder(_) => true,
+                RowRef::Profile(id) => self
+                    .profile(id)
+                    .is_some_and(|profile| profile.kind != nsn_core::CredentialKind::Certificate),
+            })
+    }
+
+    /// The actions that exist and work right now, wherever the keyboard is
+    /// (`docs/06` §10). The chrome shows a button only for one of these, and
+    /// [`Self::perform`] runs only these.
+    #[must_use]
+    pub fn available_actions(&self, cx: &App) -> ActionSet {
+        self.actions
+            .filtered(|action| self.action_shown(action) && self.action_works(action, cx))
+    }
+
+    /// What the menus show now: the actions that exist, each enabled when it
+    /// works with the keyboard where it is (see [`Self::edit_target`]).
+    #[must_use]
+    pub fn menu_state(&self, window: &Window, cx: &App) -> ActionState {
+        self.action_state(self.edit_target(window, cx), window, cx)
+    }
+
+    fn action_state(&self, target: EditTarget, window: &Window, cx: &App) -> ActionState {
+        let shown = self.actions.filtered(|action| self.action_shown(action));
+        ActionState::new(shown, |action| {
+            if !action.follows_focus() {
+                return self.action_works(action, cx);
+            }
+            match target {
+                // The terminal copies, pastes and selects, but has nothing to cut.
+                EditTarget::Terminal => {
+                    action != ChromeAction::Cut && self.action_works(action, cx)
+                }
+                // A text field handles an edit action only while it applies.
+                EditTarget::Focused => action
+                    .gpui_action()
+                    .is_some_and(|gpui_action| window.is_action_available(&*gpui_action, cx)),
+                EditTarget::Nothing => false,
+            }
         })
     }
 
-    /// Bring the drawn menu and the native menus in line with [`Self::available_actions`].
+    /// What the Edit actions act on with the keyboard where it is now. While
+    /// the context menu has the keyboard, it is what the menu opened over.
+    fn edit_target(&self, window: &Window, cx: &App) -> EditTarget {
+        if self.context_menu.read(cx).is_open() {
+            return self.context_target.unwrap_or(EditTarget::Focused);
+        }
+        let in_find_bar = self
+            .tabs
+            .iter()
+            .any(|tab| tab.find.read(cx).owns_focus(window, cx));
+        if self.terminal_focus_is_allowed(window, cx) && !in_find_bar {
+            EditTarget::Terminal
+        } else {
+            EditTarget::Focused
+        }
+    }
+
+    /// Whether the keyboard is in one of the window's terminals.
+    fn terminal_has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        let Some(focused) = window.focused(cx) else {
+            return false;
+        };
+        self.tabs.iter().any(|tab| {
+            let terminal = tab.terminal.read(cx).focus_handle(cx);
+            terminal == focused || terminal.contains(&focused, window)
+        })
+    }
+
+    /// The window's context menu.
+    #[must_use]
+    pub fn context_menu(&self) -> Entity<ContextMenu> {
+        self.context_menu.clone()
+    }
+
+    /// Open the global context menu at `position`: Cut, Copy, Paste and Select
+    /// All, each enabled for what the right-click landed on (`docs/00` §16.8).
+    /// A text field takes all four; the terminal copies, pastes and selects;
+    /// any other surface has none of them.
+    ///
+    /// The shell calls it for a right-click that no surface took for a menu of
+    /// its own. A right-click moves the keyboard to the focusable element under
+    /// the pointer first, so the menu acts on what was clicked.
+    pub fn open_fallback_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A focusable element under the pointer took the keyboard; otherwise
+        // the click landed on bare chrome.
+        let target = if !window.default_prevented() {
+            EditTarget::Nothing
+        } else if self.terminal_has_keyboard(window, cx) {
+            EditTarget::Terminal
+        } else {
+            EditTarget::Focused
+        };
+        // The menu takes the keyboard; the window's root does not take it back.
+        window.prevent_default();
+        let state = self.action_state(target, window, cx);
+        let items = context_items(&[&FALLBACK_MENU], &state, self.skin);
+        self.context_target = Some(target);
+        self.context_menu.update(cx, |menu, cx| {
+            menu.open("Edit", items, MenuPlacement::Pointer(position), window, cx);
+        });
+        self.refresh_actions(window, cx);
+    }
+
+    /// Bring the drawn menus and the native menus in line with what exists and
+    /// works now ([`Self::menu_state`]), and the chrome's buttons with
+    /// [`Self::available_actions`].
     fn refresh_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let available = self.available_actions(cx);
-        if available == self.shown_actions {
+        let state = self.menu_state(window, cx);
+        if available == self.shown_actions && state == self.menu_state {
             return;
         }
         self.shown_actions = available.clone();
         let weak = cx.weak_entity();
-        let tree = menu_tree(&available, self.skin);
-        self.menu_popover.update(cx, |popover, popover_cx| {
-            let items = menu_items(tree, &weak, popover_cx);
-            popover.set_items(items, window, popover_cx);
-        });
+        if state != self.menu_state {
+            self.menu_state = state.clone();
+            let tree = menu_tree(&state, self.skin);
+            self.menu_popover.update(cx, |popover, popover_cx| {
+                let items = menu_items(tree, &weak, popover_cx);
+                popover.set_items(items, window, popover_cx);
+            });
+            install_menus(cx, self.skin, &state);
+        }
         let split_items = split_items(&available, self.skin, &weak, cx);
         self.split_menu.update(cx, |popover, popover_cx| {
             popover.set_items(split_items, window, popover_cx);
         });
-        install_menus(cx, self.skin, &available);
+        cx.notify();
+    }
+
+    // ----- window and tab actions ---------------------------------------------
+
+    /// Open a new window with one local shell, through the host.
+    fn open_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(spawner) = self.spawner.clone() else {
+            return;
+        };
+        if spawner.open_window(WindowSeed::Fresh, cx).is_err() {
+            self.note = Some(SharedString::new_static(
+                "The new window could not be opened",
+            ));
+            self.refresh_actions(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Close every tab, or only those to the right of the selected one. Closing
+    /// the last tab closes the window, as closing it alone does.
+    fn close_tabs(&mut self, to_the_right: bool, cx: &mut Context<Self>) {
+        let strip = self.tab_strip.read(cx);
+        let ids = strip.tabs().iter().map(|tab| tab.id).collect::<Vec<_>>();
+        let first = if to_the_right {
+            let Some(active) = strip
+                .active_id()
+                .and_then(|active| ids.iter().position(|id| *id == active))
+            else {
+                return;
+            };
+            active + 1
+        } else {
+            0
+        };
+        // Right to left, so the selected tab stays selected while others close.
+        for id in ids.into_iter().skip(first).rev() {
+            self.tab_strip.update(cx, |strip, cx| strip.close(id, cx));
+        }
+    }
+
+    /// Keep a tab that is closing, newest first, for Reopen Closed Tab.
+    fn remember_closed(&self, group: &TabGroup, cx: &mut App) {
+        let panes = group
+            .panes
+            .iter()
+            .filter_map(|pane| self.tabs.iter().find(|tab| tab.id == *pane))
+            .map(|tab| {
+                (
+                    tab.target.clone(),
+                    tab.default_title.clone(),
+                    tab.program.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if panes.is_empty() {
+            return;
+        }
+        let closed = &mut cx.default_global::<ClosedTabs>().0;
+        closed.push_front(ClosedTab {
+            layout: group.layout,
+            focused: group.focused,
+            panes,
+        });
+        closed.truncate(CLOSED_TAB_LIMIT);
+    }
+
+    /// Open the most recently closed tab again, with its panes in their layout,
+    /// each on a fresh session to the same target.
+    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(closed) = cx.default_global::<ClosedTabs>().0.pop_front() else {
+            return;
+        };
+        let mut created = Vec::new();
+        for (target, title, program) in closed.panes {
+            created.push(self.create_pane(target, title, program, window, cx));
+        }
+        let ids = created.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let Some(group_id) = ids.first().copied() else {
+            return;
+        };
+        let focused = closed.focused.min(ids.len() - 1);
+        self.add_group(group_id, closed.layout, ids, focused, cx);
+        for (id, model) in created {
+            self.start_session(id, model, window, cx);
+        }
+        self.focus_active_terminal_unchecked(window, cx);
+        self.refresh_actions(window, cx);
+        cx.emit(ShellEvent::LayoutChanged);
         cx.notify();
     }
 
@@ -2147,6 +2466,7 @@ impl ShellView {
                     return;
                 };
                 let group = self.groups.remove(position);
+                self.remember_closed(&group, cx);
                 let mut had_focus = false;
                 for pane in &group.panes {
                     self.drop_prompts_of(*pane, window, cx);
@@ -3315,6 +3635,14 @@ impl Render for ShellView {
                     this.focus_terminal_if_unclaimed(window, cx);
                 }),
             )
+            // A right-click that no surface took for a menu of its own gets the
+            // global Edit menu (`docs/00` §16.8).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.open_fallback_menu(event.position, window, cx);
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.menu_popover.read(cx).is_open() {
                     this.menu_popover.update(cx, |popover, cx| {
@@ -3322,63 +3650,31 @@ impl Render for ShellView {
                     });
                 }
             }));
-        macro_rules! register {
-            ($gpui_action:ident, $chrome_action:expr) => {
-                root = root.on_action(cx.listener(
-                    |this, _action: &actions::$gpui_action, window, cx| {
-                        this.perform($chrome_action, window, cx);
-                    },
-                ));
-            };
+        // A handler exists only for an action that is enabled now, so a chord
+        // of a disabled action does nothing and macOS greys its menu item (it
+        // asks the focused element's handlers as a menu opens). Cut is never
+        // the shell's: a text field handles it.
+        let state = self.menu_state(window, cx);
+        if state != self.menu_state {
+            cx.defer_in(window, Self::refresh_actions);
         }
-        register!(NewTab, ChromeAction::NewTab);
-        register!(CloseTab, ChromeAction::CloseTab);
-        register!(NextTab, ChromeAction::NextTab);
-        register!(PreviousTab, ChromeAction::PreviousTab);
-        register!(GoToTab1, ChromeAction::GoToTab(1));
-        register!(GoToTab2, ChromeAction::GoToTab(2));
-        register!(GoToTab3, ChromeAction::GoToTab(3));
-        register!(GoToTab4, ChromeAction::GoToTab(4));
-        register!(GoToTab5, ChromeAction::GoToTab(5));
-        register!(GoToTab6, ChromeAction::GoToTab(6));
-        register!(GoToTab7, ChromeAction::GoToTab(7));
-        register!(GoToTab8, ChromeAction::GoToTab(8));
-        register!(GoToTab9, ChromeAction::GoToTab(9));
-        register!(CopySelection, ChromeAction::Copy);
-        register!(Paste, ChromeAction::Paste);
-        register!(PasteRaw, ChromeAction::PasteRaw);
-        register!(ShowClipboardHistory, ChromeAction::ClipboardHistory);
-        register!(Find, ChromeAction::Find);
-        register!(ToggleSidebar, ChromeAction::ToggleSidebar);
-        register!(FullScreen, ChromeAction::FullScreen);
-        register!(Minimize, ChromeAction::Minimize);
-        register!(Maximize, ChromeAction::Maximize);
-        register!(CloseWindow, ChromeAction::CloseWindow);
-        register!(Quit, ChromeAction::Quit);
-        register!(OpenMenu, ChromeAction::OpenMenu);
-        register!(Reconnect, ChromeAction::Reconnect);
-        register!(CreateVault, ChromeAction::CreateVault);
-        register!(UnlockVault, ChromeAction::UnlockVault);
-        register!(LockVault, ChromeAction::LockVault);
-        register!(QuickConnect, ChromeAction::QuickConnect);
-        register!(NewSession, ChromeAction::NewSession);
-        register!(NewFolder, ChromeAction::NewFolder);
-        register!(NewProfile, ChromeAction::NewProfile);
-        register!(EditSelection, ChromeAction::EditSelection);
-        register!(DeleteSelection, ChromeAction::DeleteSelection);
-        register!(SplitHorizontal, ChromeAction::SplitHorizontal);
-        register!(SplitVertical, ChromeAction::SplitVertical);
-        register!(SplitTwoPlusOne, ChromeAction::SplitTwoPlusOne);
-        register!(SplitOnePlusTwo, ChromeAction::SplitOnePlusTwo);
-        register!(ClosePane, ChromeAction::ClosePane);
-        register!(FocusPaneLeft, ChromeAction::FocusPaneLeft);
-        register!(FocusPaneRight, ChromeAction::FocusPaneRight);
-        register!(FocusPaneUp, ChromeAction::FocusPaneUp);
-        register!(FocusPaneDown, ChromeAction::FocusPaneDown);
-        register!(PopOutTab, ChromeAction::PopOutTab);
-        register!(ShowSessionDetails, ChromeAction::ShowSessionDetails);
-        register!(ShowHostKey, ChromeAction::ShowHostKey);
-        register!(EditSession, ChromeAction::EditSession);
+        let handled = state
+            .enabled()
+            .iter()
+            .chain([ChromeAction::OpenMenu])
+            .filter(|action| *action != ChromeAction::Cut)
+            .filter_map(|action| {
+                action
+                    .gpui_action()
+                    .map(|gpui_action| (action, gpui_action))
+            })
+            .collect::<Vec<_>>();
+        for (action, gpui_action) in handled {
+            let shell = cx.weak_entity();
+            root = root.on_boxed_action(&*gpui_action, move |_action, window, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.perform(action, window, cx));
+            });
+        }
         let page = self
             .open_modal(cx)
             .read(cx)
@@ -3397,6 +3693,7 @@ impl Render for ShellView {
             .child(page)
             .child(self.paste_modal.clone())
             .child(self.dialog_element())
+            .child(self.context_menu.clone())
     }
 }
 
@@ -3648,6 +3945,8 @@ fn paste_review_body(
         )
 }
 
+/// The drawn application menu: the menu tree, item for item, with each
+/// item's enabled state (`docs/06` §10).
 fn menu_items(groups: Vec<MenuGroup>, shell: &WeakEntity<ShellView>, cx: &App) -> Vec<PopoverItem> {
     let mut items = Vec::new();
     for group in groups {
@@ -3662,7 +3961,8 @@ fn menu_items(groups: Vec<MenuGroup>, shell: &WeakEntity<ShellView>, cx: &App) -
                     });
                 }
             })
-            .with_group(group.name.clone());
+            .with_group(group.name.clone())
+            .with_enabled(entry.enabled);
             if let Some(accelerator) = entry.accelerator {
                 item = item.with_accelerator(accelerator.display);
             }

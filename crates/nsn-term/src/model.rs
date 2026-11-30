@@ -583,6 +583,17 @@ impl TerminalModel {
         }
     }
 
+    /// Select everything the terminal holds: the scrollback and the screen.
+    pub fn select_all(&mut self) {
+        let grid = self.term.grid();
+        let start = Point::new(grid.topmost_line(), Column(0));
+        let end = Point::new(grid.bottommost_line(), grid.last_column());
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.term.selection = Some(selection);
+        self.overlay_damage = true;
+    }
+
     /// Copy the active selection as plain text, without escape sequences or attributes.
     #[must_use]
     pub fn copy_selection(&self) -> Option<String> {

@@ -3,14 +3,14 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, Render, Role, SharedString,
-    UTF16Selection, Window, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, Render, Role,
+    SharedString, UTF16Selection, Window, canvas, div, prelude::*, px,
 };
 use zeroize::Zeroize;
 
 use super::gpui_color;
-use crate::skin::actions::{Paste, PasteRaw};
+use crate::skin::actions::{CopySelection, Cut, Paste, PasteRaw, SelectAll, TEXT_FIELD_CONTEXT};
 use crate::tokens::Theme;
 
 /// Events emitted by a [`TextField`].
@@ -30,14 +30,20 @@ pub enum TextFieldEvent {
 ///
 /// Typed and composed text arrives through GPUI's platform input handler, so IME
 /// composition shows in place and the preedit is never reported as final text.
-/// Pointer cursor placement and range selection are not offered; the cursor moves
-/// with Left, Right, Home and End.
+/// The cursor moves with Left, Right, Home and End; with Shift they select.
+/// Cut, Copy, Paste and Select All work from their chords, the Edit menu and
+/// the context menu: the field handles their actions only while they apply, so
+/// a menu shows each one enabled exactly when it would do something. A masked
+/// field never puts its text on the clipboard. Pointer cursor placement and
+/// pointer selection are not offered.
 pub struct TextField {
     id: ElementId,
     label: SharedString,
     placeholder: SharedString,
     text: String,
     cursor: usize,
+    /// The other end of the selection, when there is one; the cursor is its moving end.
+    anchor: Option<usize>,
     marked: Option<Range<usize>>,
     invalid: bool,
     masked: bool,
@@ -60,6 +66,7 @@ impl TextField {
             placeholder: placeholder.into(),
             text: String::new(),
             cursor: 0,
+            anchor: None,
             marked: None,
             invalid: false,
             masked: false,
@@ -97,6 +104,7 @@ impl TextField {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.text.zeroize();
         self.cursor = 0;
+        self.anchor = None;
         self.marked = None;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
@@ -112,6 +120,7 @@ impl TextField {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = single_line(text);
         self.cursor = self.text.len();
+        self.anchor = None;
         self.marked = None;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
@@ -169,8 +178,49 @@ impl TextField {
         let text = single_line(text);
         self.text.replace_range(range.clone(), &text);
         self.cursor = range.start + text.len();
+        self.anchor = None;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
+    }
+
+    /// The selected byte range, when the selection is not empty.
+    #[must_use]
+    pub fn selection(&self) -> Option<Range<usize>> {
+        let anchor = self.anchor?;
+        (anchor != self.cursor).then(|| anchor.min(self.cursor)..anchor.max(self.cursor))
+    }
+
+    /// The selected text, when the selection is not empty.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selection().map(|range| &self.text[range])
+    }
+
+    /// Select the whole text.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.anchor = Some(0);
+        self.cursor = self.text.len();
+        cx.notify();
+    }
+
+    /// What typing replaces: the composition, else the selection, else nothing
+    /// at the cursor.
+    fn input_range(&self) -> Range<usize> {
+        self.marked
+            .clone()
+            .or_else(|| self.selection())
+            .unwrap_or(self.cursor..self.cursor)
+    }
+
+    /// Move the cursor to `to`; with `extend` the selection grows from where
+    /// the cursor was, otherwise it ends.
+    fn move_to(&mut self, to: usize, extend: bool) {
+        if extend {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = to;
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -178,32 +228,46 @@ impl TextField {
         if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
             return;
         }
+        let extend = modifiers.shift;
+        let selection = self.selection();
         let handled = match event.keystroke.key.as_str() {
             "left" => {
-                self.cursor = self.previous_boundary(self.cursor);
+                let to = match (&selection, extend) {
+                    (Some(range), false) => range.start,
+                    _ => self.previous_boundary(self.cursor),
+                };
+                self.move_to(to, extend);
                 true
             }
             "right" => {
-                self.cursor = self.next_boundary(self.cursor);
+                let to = match (&selection, extend) {
+                    (Some(range), false) => range.end,
+                    _ => self.next_boundary(self.cursor),
+                };
+                self.move_to(to, extend);
                 true
             }
             "home" => {
-                self.cursor = 0;
+                self.move_to(0, extend);
                 true
             }
             "end" => {
-                self.cursor = self.text.len();
+                self.move_to(self.text.len(), extend);
                 true
             }
             "backspace" => {
-                if self.cursor > 0 {
+                if let Some(range) = selection {
+                    self.replace(range, "", cx);
+                } else if self.cursor > 0 {
                     let start = self.previous_boundary(self.cursor);
                     self.replace(start..self.cursor, "", cx);
                 }
                 true
             }
             "delete" => {
-                if self.cursor < self.text.len() {
+                if let Some(range) = selection {
+                    self.replace(range, "", cx);
+                } else if self.cursor < self.text.len() {
                     let end = self.next_boundary(self.cursor);
                     self.replace(self.cursor..end, "", cx);
                 }
@@ -234,8 +298,29 @@ impl TextField {
             .read_from_clipboard()
             .and_then(|item: ClipboardItem| item.text())
         {
-            let range = self.marked.take().unwrap_or(self.cursor..self.cursor);
+            let range = self.input_range();
+            self.marked = None;
             self.replace(range, &text, cx);
+        }
+    }
+
+    /// Put the selection on the clipboard. A masked field never does.
+    fn copy(&self, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        }
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
+        if let Some(range) = self.selection() {
+            self.copy(cx);
+            self.replace(range, "", cx);
         }
     }
 }
@@ -292,9 +377,10 @@ impl EntityInputHandler for TextField {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         let cursor = self.byte_to_utf16(self.cursor);
+        let anchor = self.byte_to_utf16(self.anchor.unwrap_or(self.cursor));
         Some(UTF16Selection {
-            range: cursor..cursor,
-            reversed: false,
+            range: anchor.min(cursor)..anchor.max(cursor),
+            reversed: cursor < anchor,
         })
     }
 
@@ -319,10 +405,10 @@ impl EntityInputHandler for TextField {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .map(|range| self.utf16_range_to_byte(&range))
-            .or_else(|| self.marked.clone())
-            .unwrap_or(self.cursor..self.cursor);
+        let range = range.map_or_else(
+            || self.input_range(),
+            |range| self.utf16_range_to_byte(&range),
+        );
         self.marked = None;
         self.replace(range, text, cx);
     }
@@ -335,10 +421,10 @@ impl EntityInputHandler for TextField {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .map(|range| self.utf16_range_to_byte(&range))
-            .or_else(|| self.marked.clone())
-            .unwrap_or(self.cursor..self.cursor);
+        let range = range.map_or_else(
+            || self.input_range(),
+            |range| self.utf16_range_to_byte(&range),
+        );
         let start = range.start;
         self.replace(range, new_text, cx);
         let end = self.cursor;
@@ -380,6 +466,46 @@ impl EntityInputHandler for TextField {
     }
 }
 
+impl TextField {
+    /// The text as drawn: before the selection, the selection (highlighted)
+    /// and the caret in the order the cursor puts them, then the rest. A
+    /// masked field draws bullets.
+    fn runs(&self, focused: bool) -> [AnyElement; 4] {
+        let colors = self.theme.colors;
+        let shown = |text: &str| {
+            if self.masked {
+                bullets(text)
+            } else {
+                text.to_owned()
+            }
+        };
+        let selection = self.selection().unwrap_or(self.cursor..self.cursor);
+        let caret = div()
+            .flex_none()
+            .w(px(1.))
+            .h(px(f32::from(self.theme.typography.body)) * 1.3)
+            .when(focused, |caret| caret.bg(gpui_color(colors.fg.text)))
+            .into_any_element();
+        let highlight = div()
+            .flex_none()
+            .bg(gpui_color(colors.bg.selected))
+            .text_color(gpui_color(colors.fg.on_selected))
+            .child(shown(&self.text[selection.clone()]))
+            .into_any_element();
+        let (first, second) = if self.cursor == selection.start {
+            (caret, highlight)
+        } else {
+            (highlight, caret)
+        };
+        [
+            shown(&self.text[..selection.start]).into_any_element(),
+            first,
+            second,
+            shown(&self.text[selection.end..]).into_any_element(),
+        ]
+    }
+}
+
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.theme.colors;
@@ -393,30 +519,34 @@ impl Render for TextField {
         };
         let entity = cx.entity();
         let focus = self.focus.clone();
-        let (before, after) = self.text.split_at(self.cursor);
-        let (before, after) = if self.masked {
-            (bullets(before), bullets(after))
-        } else {
-            (before.to_owned(), after.to_owned())
-        };
         let empty = self.text.is_empty();
-        let caret = div()
-            .flex_none()
-            .w(px(1.))
-            .h(px(f32::from(self.theme.typography.body)) * 1.3)
-            .when(focused, |caret| caret.bg(gpui_color(colors.fg.text)));
+        let copyable = self.selection().is_some() && !self.masked;
         div()
             .id(self.id.clone())
             .role(Role::TextInput)
             .aria_label(self.label.clone())
+            .debug_selector({
+                let label = self.label.clone();
+                move || format!("text-field: {label}")
+            })
             .when(!self.masked, |field| {
                 field.aria_value(SharedString::from(self.text.clone()))
             })
             .track_focus(&self.focus)
-            .key_context("TextField")
+            .key_context(TEXT_FIELD_CONTEXT)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key_down(event, cx)))
             .on_action(cx.listener(|this, _: &Paste, _window, cx| this.paste(cx)))
             .on_action(cx.listener(|this, _: &PasteRaw, _window, cx| this.paste(cx)))
+            // Each edit action is handled only while it applies, so the menus
+            // show it enabled exactly then (`docs/06` §10).
+            .when(copyable, |field| {
+                field
+                    .on_action(cx.listener(|this, _: &CopySelection, _window, cx| this.copy(cx)))
+                    .on_action(cx.listener(|this, _: &Cut, _window, cx| this.cut(cx)))
+            })
+            .when(!empty, |field| {
+                field.on_action(cx.listener(|this, _: &SelectAll, _window, cx| this.select_all(cx)))
+            })
             .relative()
             .flex()
             .flex_row()
@@ -442,9 +572,7 @@ impl Render for TextField {
                 .absolute()
                 .size_full(),
             )
-            .child(before)
-            .child(caret)
-            .child(after)
+            .children(self.runs(focused))
             .when(empty, |field| {
                 field.child(
                     div()

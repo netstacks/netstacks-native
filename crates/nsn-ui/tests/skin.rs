@@ -17,8 +17,9 @@ use nsn_ui::shell::{
     AttachedModel, ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource,
 };
 use nsn_ui::skin::{
-    ActionSet, ChromeAction, Sidebar, SidebarRow, SidebarSection, TabConnectionState, TabData,
-    TabStrip, TabStripEvent, install_chrome, menu_tree, shortcut, window_options,
+    ActionSet, ChromeAction, GO_TO_TAB_COUNT, Sidebar, SidebarRow, SidebarSection,
+    TabConnectionState, TabData, TabStrip, TabStripEvent, install_chrome, menu_tree, shortcut,
+    window_options,
 };
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::views::TerminalView;
@@ -269,9 +270,13 @@ fn shortcuts_match_docs_and_do_not_collide_per_skin() {
         "f10"
     );
     for skin in SKINS {
-        for number in 1..=9 {
+        for number in 1..=GO_TO_TAB_COUNT {
             assert!(shortcut(ChromeAction::GoToTab(number), skin).is_some());
         }
+        // The ninth chord goes to the last tab, as in browsers (`docs/00` §16.2).
+        let last = shortcut(ChromeAction::GoToLastTab, skin).expect("a chord");
+        assert!(last.gpui.ends_with('9'), "{last:?}");
+        assert!(shortcut(ChromeAction::GoToTab(9), skin).is_none());
     }
 }
 
@@ -1027,7 +1032,7 @@ fn find_and_paste_shortcuts_follow_the_skin_table() {
         "ctrl-alt-shift-v"
     );
     for skin in SKINS {
-        let tree = menu_tree(&ActionSet::local_shell(skin, false), skin);
+        let tree = menu_tree(ActionSet::local_shell(skin, false), skin);
         let edit = tree
             .iter()
             .find(|group| group.name == "Edit")
@@ -1037,7 +1042,10 @@ fn find_and_paste_shortcuts_follow_the_skin_table() {
             .iter()
             .map(|entry| entry.label.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(labels, ["Copy", "Paste", "Paste Raw", "Find"]);
+        assert_eq!(
+            labels,
+            ["Cut", "Copy", "Paste", "Paste Raw", "Select All", "Find"]
+        );
     }
 }
 

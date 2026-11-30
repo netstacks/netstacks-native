@@ -51,6 +51,7 @@ pub struct PopoverItem {
     detail: Option<SharedString>,
     actions: Vec<ItemAction>,
     primary: bool,
+    enabled: bool,
     focus: FocusHandle,
     on_select: SelectionCallback,
 }
@@ -78,6 +79,7 @@ impl PopoverItem {
             detail: None,
             actions: Vec::new(),
             primary: false,
+            enabled: true,
             focus: cx.focus_handle().tab_stop(true),
             on_select: Rc::new(on_select),
         }
@@ -127,6 +129,32 @@ impl PopoverItem {
     pub fn with_accelerator(mut self, accelerator: impl Into<SharedString>) -> Self {
         self.accelerator = Some(accelerator.into());
         self
+    }
+
+    /// Show a menu item that does not apply now: muted, reported disabled, and
+    /// choosing it does nothing (the visibility rule, `docs/10`).
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// The item's label, which is also its accessible name.
+    #[must_use]
+    pub const fn label(&self) -> &SharedString {
+        &self.label
+    }
+
+    /// The accelerator the item shows.
+    #[must_use]
+    pub const fn accelerator(&self) -> Option<&SharedString> {
+        self.accelerator.as_ref()
+    }
+
+    /// Whether choosing the item runs it.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.enabled
     }
 }
 
@@ -383,6 +411,7 @@ impl Popover {
             });
         }
 
+        crate::widgets::context_menu::close_context_menu(window, cx);
         self.open = true;
         // A popover reopens attached to its anchor, wherever it was dragged.
         self.position = None;
@@ -445,6 +474,12 @@ impl Popover {
     #[must_use]
     pub fn anchor_focus_handle(&self) -> FocusHandle {
         self.anchor_focus.clone()
+    }
+
+    /// The items of a list- or menu-like popover, in order.
+    #[must_use]
+    pub fn items(&self) -> &[PopoverItem] {
+        &self.items
     }
 
     /// Return the currently focused item index, if an item has focus.
@@ -640,6 +675,7 @@ impl Popover {
             && index
                 .checked_sub(1)
                 .is_none_or(|previous| self.items[previous].group.as_ref() != item.group.as_ref());
+        let enabled = item.enabled;
         let mut row = div()
             .id((self.id.clone(), index.to_string()))
             .role(role)
@@ -647,22 +683,28 @@ impl Popover {
             .track_focus(&handle)
             .w_full()
             .flex_none()
-            .cursor_pointer()
             .rounded(px(f32::from(self.theme.radius.control)))
             .border(border_width)
             .border_color(gpui_color(colors.bg.panel))
-            .hover(move |style| style.bg(gpui_color(colors.bg.hover)))
-            .active(move |style| style.bg(gpui_color(colors.bg.active)))
             // In a list the focused item is the keyboard's cursor, so it always shows.
             .focus(move |style| {
                 style
                     .border_color(focus_color)
                     .bg(gpui_color(colors.bg.active))
             })
-            .text_color(gpui_color(colors.fg.text))
             .px(px(f32::from(self.theme.spacing.space_2)))
             .py(px(f32::from(self.theme.spacing.space_1)))
-            .on_click(move |_event, window, cx| select(window, cx))
+            .when(enabled, |row| {
+                row.cursor_pointer()
+                    .hover(move |style| style.bg(gpui_color(colors.bg.hover)))
+                    .active(move |style| style.bg(gpui_color(colors.bg.active)))
+                    .text_color(gpui_color(colors.fg.text))
+                    .on_click(move |_event, window, cx| select(window, cx))
+            })
+            .when(!enabled, |row| {
+                row.text_color(gpui_color(colors.fg.muted))
+                    .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+            })
             .child(
                 div()
                     .flex()

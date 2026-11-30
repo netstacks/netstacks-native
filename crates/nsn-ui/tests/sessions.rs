@@ -1596,7 +1596,7 @@ fn the_session_menu_items_exist_only_for_a_window_with_a_catalogue() {
     let with = names(&ActionSet::local_shell(SKIN, false).with_sessions());
     assert!(with.contains(&ChromeAction::QuickConnect));
     assert!(with.contains(&ChromeAction::NewSession));
-    let groups = menu_tree(&ActionSet::local_shell(SKIN, false).with_sessions(), SKIN);
+    let groups = menu_tree(ActionSet::local_shell(SKIN, false).with_sessions(), SKIN);
     let sessions = groups
         .iter()
         .find(|group| group.name.as_str() == "Sessions")

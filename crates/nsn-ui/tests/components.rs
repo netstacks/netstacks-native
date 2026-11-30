@@ -244,3 +244,28 @@ fn every_feature_root_exists() {
         assert!(crate_dir().join(root).exists(), "{root} is missing");
     }
 }
+
+/// What only the shared menus may write: the menu roles and free-floating
+/// overlays (`docs/10` ground rules: no feature draws its own menu).
+const MENU_DRAWING: &[&str] = &["Role::Menu", "anchored("];
+
+#[test]
+fn no_feature_draws_its_own_menu() {
+    let roots = FEATURE_ROOTS
+        .iter()
+        .chain(CHROME_ROOTS)
+        .copied()
+        .collect::<Vec<_>>();
+    let found = scan(&roots, |_| MENU_DRAWING.to_vec());
+    assert!(
+        found.is_empty(),
+        "feature code draws its own menu; use widgets::ContextMenu or a Popover menu:\n{}",
+        found.join("\n")
+    );
+    // The scan sees every menu role.
+    let sample = "div().role(Role::MenuItemCheckBox)\ndeferred(anchored().child(x))\n";
+    assert_eq!(
+        violations(sample, MENU_DRAWING),
+        vec![(1, "Role::Menu".to_owned()), (2, "anchored(".to_owned())]
+    );
+}

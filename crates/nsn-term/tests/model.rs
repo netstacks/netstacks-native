@@ -477,3 +477,16 @@ fn search_marks_matches_and_the_current_match_in_the_snapshot() {
         "the other match keeps the plain match style"
     );
 }
+
+#[test]
+fn select_all_covers_the_scrollback_and_the_screen() {
+    let mut terminal = TerminalModel::new(20, 2, 100);
+    terminal.feed(b"first\r\nsecond\r\nthird");
+    terminal.select_all();
+    let copied = terminal.copy_selection().expect("a selection");
+    assert!(copied.starts_with("first"), "{copied:?}");
+    assert!(copied.contains("second"), "{copied:?}");
+    assert!(copied.trim_end().ends_with("third"), "{copied:?}");
+    terminal.clear_selection();
+    assert_eq!(terminal.copy_selection(), None);
+}

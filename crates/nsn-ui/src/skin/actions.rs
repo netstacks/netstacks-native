@@ -1,10 +1,22 @@
-//! Capability-filtered chrome actions, native menus, and shortcuts.
+//! The action model: every command of the chrome, its label, its chord per
+//! skin, whether it exists in a window and whether it works at the moment.
+//!
+//! One model feeds every surface (`docs/06` §10, `docs/10` "One action model"):
+//! [`menu_entry`] is the single place an action becomes a menu item, and the
+//! native menu bar ([`install_menus`]), the drawn Windows and GNOME menus
+//! ([`menu_tree`]) and every context menu ([`context_items`]) are built from
+//! it, so they cannot disagree on a label, a chord or an enabled state.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
-use gpui::{Action, App, InvalidKeystrokeError, KeyBinding, Menu, MenuItem, SharedString, actions};
+use gpui::{
+    Action, App, InvalidKeystrokeError, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem,
+    SharedString, actions,
+};
 
 use crate::tokens::Skin;
+use crate::widgets::ContextMenuItem;
 
 actions!(
     netstacks,
@@ -33,14 +45,18 @@ actions!(
         GoToTab7,
         /// Select tab 8.
         GoToTab8,
-        /// Select tab 9.
-        GoToTab9,
-        /// Copy the focused terminal's selection.
+        /// Select the last tab.
+        GoToLastTab,
+        /// Cut the focused text field's selection.
+        Cut,
+        /// Copy the focused terminal's or text field's selection.
         CopySelection,
-        /// Paste clipboard text into the focused terminal.
+        /// Paste clipboard text into the focused terminal or text field.
         Paste,
         /// Paste clipboard text without the paste-hygiene presets.
         PasteRaw,
+        /// Select everything in the focused terminal or text field.
+        SelectAll,
         /// Open the clipboard history popover.
         ShowClipboardHistory,
         /// Open the focused terminal's find bar.
@@ -55,6 +71,14 @@ actions!(
         Maximize,
         /// Close the window.
         CloseWindow,
+        /// Open a new window with one local-shell tab.
+        NewWindow,
+        /// Close every tab of the window.
+        CloseAllTabs,
+        /// Close the tabs to the right of the selected one.
+        CloseTabsToRight,
+        /// Open the most recently closed tab again.
+        ReopenClosedTab,
         /// Quit the application.
         Quit,
         /// Open the drawn application menu.
@@ -108,6 +132,10 @@ actions!(
     ]
 );
 
+/// The key context of [`TextField`](crate::widgets::TextField), for the
+/// chords that only a text field takes.
+pub const TEXT_FIELD_CONTEXT: &str = "TextField";
+
 /// An executable chrome action. Unimplemented product features have no variant.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ChromeAction {
@@ -119,14 +147,20 @@ pub enum ChromeAction {
     NextTab,
     /// Select the previous tab.
     PreviousTab,
-    /// Select a one-based tab number from 1 through 9.
+    /// Select a one-based tab number from 1 through 8.
     GoToTab(u8),
-    /// Copy the active terminal selection.
+    /// Select the last tab, however many there are.
+    GoToLastTab,
+    /// Cut the focused text field's selection.
+    Cut,
+    /// Copy the focused terminal's or text field's selection.
     Copy,
-    /// Paste into the active terminal.
+    /// Paste into the focused terminal or text field.
     Paste,
     /// Paste into the active terminal without the paste-hygiene presets.
     PasteRaw,
+    /// Select everything in the focused terminal or text field.
+    SelectAll,
     /// Open the clipboard history popover.
     ClipboardHistory,
     /// Open the active terminal's find bar.
@@ -141,6 +175,14 @@ pub enum ChromeAction {
     Maximize,
     /// Close the window.
     CloseWindow,
+    /// Open a new window with one local-shell tab.
+    NewWindow,
+    /// Close every tab of the window (menu only, no chord: owner, `docs/00` §16).
+    CloseAllTabs,
+    /// Close the tabs to the right of the active one.
+    CloseTabsToRight,
+    /// Open the most recently closed tab again.
+    ReopenClosedTab,
     /// Quit the application.
     Quit,
     /// Open the Windows overflow or GNOME primary menu.
@@ -193,6 +235,9 @@ pub enum ChromeAction {
     EditSession,
 }
 
+/// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
+pub const GO_TO_TAB_COUNT: u8 = 8;
+
 impl ChromeAction {
     /// The user-visible action label.
     #[must_use]
@@ -203,9 +248,12 @@ impl ChromeAction {
             Self::NextTab => "Next Tab",
             Self::PreviousTab => "Previous Tab",
             Self::GoToTab(_) => "Go to Tab",
+            Self::GoToLastTab => "Go to Last Tab",
+            Self::Cut => "Cut",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
             Self::PasteRaw => "Paste Raw",
+            Self::SelectAll => "Select All",
             Self::ClipboardHistory => "Clipboard History",
             Self::Find => "Find",
             Self::ToggleSidebar => "Toggle Sidebar",
@@ -213,6 +261,10 @@ impl ChromeAction {
             Self::Minimize => "Minimize",
             Self::Maximize => "Maximize",
             Self::CloseWindow => "Close Window",
+            Self::NewWindow => "New Window",
+            Self::CloseAllTabs => "Close All Tabs",
+            Self::CloseTabsToRight => "Close Tabs to the Right",
+            Self::ReopenClosedTab => "Reopen Closed Tab",
             Self::Quit => "Quit NetStacks",
             Self::OpenMenu => "Application Menu",
             Self::Reconnect => "Reconnect",
@@ -241,7 +293,7 @@ impl ChromeAction {
         }
     }
 
-    /// Every action, with each tab number from 1 through 9.
+    /// Every action, with each tab number from 1 through [`GO_TO_TAB_COUNT`].
     #[must_use]
     pub fn every() -> Vec<Self> {
         let mut every = vec![
@@ -250,11 +302,14 @@ impl ChromeAction {
             Self::NextTab,
             Self::PreviousTab,
         ];
-        every.extend((1..=9).map(Self::GoToTab));
+        every.extend((1..=GO_TO_TAB_COUNT).map(Self::GoToTab));
         every.extend([
+            Self::GoToLastTab,
+            Self::Cut,
             Self::Copy,
             Self::Paste,
             Self::PasteRaw,
+            Self::SelectAll,
             Self::ClipboardHistory,
             Self::Find,
             Self::ToggleSidebar,
@@ -262,6 +317,10 @@ impl ChromeAction {
             Self::Minimize,
             Self::Maximize,
             Self::CloseWindow,
+            Self::NewWindow,
+            Self::CloseAllTabs,
+            Self::CloseTabsToRight,
+            Self::ReopenClosedTab,
             Self::Quit,
             Self::OpenMenu,
             Self::Reconnect,
@@ -291,7 +350,9 @@ impl ChromeAction {
         every
     }
 
-    fn menu_label(self) -> SharedString {
+    /// The label a menu shows: the tab number is part of a Go to Tab label.
+    #[must_use]
+    pub fn menu_label(self) -> SharedString {
         match self {
             Self::GoToTab(number) => SharedString::from(format!("Go to Tab {number}")),
             _ => SharedString::new_static(self.label()),
@@ -299,66 +360,89 @@ impl ChromeAction {
     }
 
     fn valid(self) -> bool {
-        !matches!(self, Self::GoToTab(0 | 10..=u8::MAX))
+        !matches!(self, Self::GoToTab(0 | 9..=u8::MAX))
     }
 
-    fn gpui_action(self) -> Option<Box<dyn Action>> {
-        match self {
-            Self::NewTab => Some(Box::new(NewTab)),
-            Self::CloseTab => Some(Box::new(CloseTab)),
-            Self::NextTab => Some(Box::new(NextTab)),
-            Self::PreviousTab => Some(Box::new(PreviousTab)),
-            Self::GoToTab(1) => Some(Box::new(GoToTab1)),
-            Self::GoToTab(2) => Some(Box::new(GoToTab2)),
-            Self::GoToTab(3) => Some(Box::new(GoToTab3)),
-            Self::GoToTab(4) => Some(Box::new(GoToTab4)),
-            Self::GoToTab(5) => Some(Box::new(GoToTab5)),
-            Self::GoToTab(6) => Some(Box::new(GoToTab6)),
-            Self::GoToTab(7) => Some(Box::new(GoToTab7)),
-            Self::GoToTab(8) => Some(Box::new(GoToTab8)),
-            Self::GoToTab(9) => Some(Box::new(GoToTab9)),
-            Self::Copy => Some(Box::new(CopySelection)),
-            Self::Paste => Some(Box::new(Paste)),
-            Self::PasteRaw => Some(Box::new(PasteRaw)),
-            Self::ClipboardHistory => Some(Box::new(ShowClipboardHistory)),
-            Self::Find => Some(Box::new(Find)),
-            Self::ToggleSidebar => Some(Box::new(ToggleSidebar)),
-            Self::FullScreen => Some(Box::new(FullScreen)),
-            Self::Minimize => Some(Box::new(Minimize)),
-            Self::Maximize => Some(Box::new(Maximize)),
-            Self::CloseWindow => Some(Box::new(CloseWindow)),
-            Self::Quit => Some(Box::new(Quit)),
-            Self::OpenMenu => Some(Box::new(OpenMenu)),
-            Self::Reconnect => Some(Box::new(Reconnect)),
-            Self::CreateVault => Some(Box::new(CreateVault)),
-            Self::UnlockVault => Some(Box::new(UnlockVault)),
-            Self::LockVault => Some(Box::new(LockVault)),
-            Self::QuickConnect => Some(Box::new(QuickConnect)),
-            Self::NewSession => Some(Box::new(NewSession)),
-            Self::NewFolder => Some(Box::new(NewFolder)),
-            Self::NewProfile => Some(Box::new(NewProfile)),
-            Self::EditSelection => Some(Box::new(EditSelection)),
-            Self::DeleteSelection => Some(Box::new(DeleteSelection)),
-            Self::SplitHorizontal => Some(Box::new(SplitHorizontal)),
-            Self::SplitVertical => Some(Box::new(SplitVertical)),
-            Self::SplitTwoPlusOne => Some(Box::new(SplitTwoPlusOne)),
-            Self::SplitOnePlusTwo => Some(Box::new(SplitOnePlusTwo)),
-            Self::ClosePane => Some(Box::new(ClosePane)),
-            Self::FocusPaneLeft => Some(Box::new(FocusPaneLeft)),
-            Self::FocusPaneRight => Some(Box::new(FocusPaneRight)),
-            Self::FocusPaneUp => Some(Box::new(FocusPaneUp)),
-            Self::FocusPaneDown => Some(Box::new(FocusPaneDown)),
-            Self::PopOutTab => Some(Box::new(PopOutTab)),
-            Self::ShowSessionDetails => Some(Box::new(ShowSessionDetails)),
-            Self::ShowHostKey => Some(Box::new(ShowHostKey)),
-            Self::EditSession => Some(Box::new(EditSession)),
-            Self::GoToTab(_) => None,
-        }
+    /// The edit actions that act on whatever has the keyboard: a text field
+    /// takes them itself, the terminal through the shell.
+    #[must_use]
+    pub const fn follows_focus(self) -> bool {
+        matches!(
+            self,
+            Self::Cut | Self::Copy | Self::Paste | Self::PasteRaw | Self::SelectAll
+        )
+    }
+
+    /// The GPUI action that key bindings and menus dispatch for this action.
+    #[must_use]
+    pub fn gpui_action(self) -> Option<Box<dyn Action>> {
+        let action: Box<dyn Action> = match self {
+            Self::NewTab => Box::new(NewTab),
+            Self::CloseTab => Box::new(CloseTab),
+            Self::NextTab => Box::new(NextTab),
+            Self::PreviousTab => Box::new(PreviousTab),
+            Self::GoToTab(1) => Box::new(GoToTab1),
+            Self::GoToTab(2) => Box::new(GoToTab2),
+            Self::GoToTab(3) => Box::new(GoToTab3),
+            Self::GoToTab(4) => Box::new(GoToTab4),
+            Self::GoToTab(5) => Box::new(GoToTab5),
+            Self::GoToTab(6) => Box::new(GoToTab6),
+            Self::GoToTab(7) => Box::new(GoToTab7),
+            Self::GoToTab(8) => Box::new(GoToTab8),
+            Self::GoToTab(_) => return None,
+            Self::GoToLastTab => Box::new(GoToLastTab),
+            Self::Cut => Box::new(Cut),
+            Self::Copy => Box::new(CopySelection),
+            Self::Paste => Box::new(Paste),
+            Self::PasteRaw => Box::new(PasteRaw),
+            Self::SelectAll => Box::new(SelectAll),
+            Self::ClipboardHistory => Box::new(ShowClipboardHistory),
+            Self::Find => Box::new(Find),
+            Self::ToggleSidebar => Box::new(ToggleSidebar),
+            Self::FullScreen => Box::new(FullScreen),
+            Self::Minimize => Box::new(Minimize),
+            Self::Maximize => Box::new(Maximize),
+            Self::CloseWindow => Box::new(CloseWindow),
+            Self::NewWindow => Box::new(NewWindow),
+            Self::CloseAllTabs => Box::new(CloseAllTabs),
+            Self::CloseTabsToRight => Box::new(CloseTabsToRight),
+            Self::ReopenClosedTab => Box::new(ReopenClosedTab),
+            Self::Quit => Box::new(Quit),
+            Self::OpenMenu => Box::new(OpenMenu),
+            Self::Reconnect => Box::new(Reconnect),
+            Self::CreateVault => Box::new(CreateVault),
+            Self::UnlockVault => Box::new(UnlockVault),
+            Self::LockVault => Box::new(LockVault),
+            Self::QuickConnect => Box::new(QuickConnect),
+            Self::NewSession => Box::new(NewSession),
+            Self::NewFolder => Box::new(NewFolder),
+            Self::NewProfile => Box::new(NewProfile),
+            Self::EditSelection => Box::new(EditSelection),
+            Self::DeleteSelection => Box::new(DeleteSelection),
+            Self::SplitHorizontal => Box::new(SplitHorizontal),
+            Self::SplitVertical => Box::new(SplitVertical),
+            Self::SplitTwoPlusOne => Box::new(SplitTwoPlusOne),
+            Self::SplitOnePlusTwo => Box::new(SplitOnePlusTwo),
+            Self::ClosePane => Box::new(ClosePane),
+            Self::FocusPaneLeft => Box::new(FocusPaneLeft),
+            Self::FocusPaneRight => Box::new(FocusPaneRight),
+            Self::FocusPaneUp => Box::new(FocusPaneUp),
+            Self::FocusPaneDown => Box::new(FocusPaneDown),
+            Self::PopOutTab => Box::new(PopOutTab),
+            Self::ShowSessionDetails => Box::new(ShowSessionDetails),
+            Self::ShowHostKey => Box::new(ShowHostKey),
+            Self::EditSession => Box::new(EditSession),
+        };
+        Some(action)
     }
 }
 
-/// The actions available to one window, already filtered by capability.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// The actions that exist in one window: its capabilities.
+///
+/// An action that is not in the set has no working invocation path in this
+/// window, so no menu, button or key binding shows it (`docs/06` §10). Whether
+/// an action that exists works at a moment is [`ActionState`]'s business.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ActionSet {
     actions: BTreeSet<ChromeAction>,
 }
@@ -372,14 +456,20 @@ impl ActionSet {
             ChromeAction::CloseTab,
             ChromeAction::NextTab,
             ChromeAction::PreviousTab,
+            ChromeAction::GoToLastTab,
+            ChromeAction::Cut,
             ChromeAction::Copy,
             ChromeAction::Paste,
             ChromeAction::PasteRaw,
+            ChromeAction::SelectAll,
             ChromeAction::Find,
             ChromeAction::FullScreen,
             ChromeAction::Minimize,
             ChromeAction::Maximize,
             ChromeAction::CloseWindow,
+            ChromeAction::CloseAllTabs,
+            ChromeAction::CloseTabsToRight,
+            ChromeAction::ReopenClosedTab,
             ChromeAction::Quit,
             ChromeAction::Reconnect,
             ChromeAction::SplitHorizontal,
@@ -393,7 +483,7 @@ impl ActionSet {
             ChromeAction::FocusPaneDown,
             ChromeAction::ShowSessionDetails,
         ]);
-        actions.extend((1..=9).map(ChromeAction::GoToTab));
+        actions.extend((1..=GO_TO_TAB_COUNT).map(ChromeAction::GoToTab));
         if sidebar_has_rows {
             actions.insert(ChromeAction::ToggleSidebar);
         }
@@ -436,18 +526,16 @@ impl ActionSet {
         self
     }
 
-    /// Add the action that moves a tab to a new window, for a host that can
-    /// open one.
+    /// Add the actions that open windows (New Window, Move Tab to New Window),
+    /// for a host that can open one.
     #[must_use]
     pub fn with_windows(mut self) -> Self {
-        self.actions.insert(ChromeAction::PopOutTab);
+        self.actions
+            .extend([ChromeAction::NewWindow, ChromeAction::PopOutTab]);
         self
     }
 
     /// The actions of this set for which `keep` holds.
-    ///
-    /// The shell uses it to drop the actions whose precondition does not hold at
-    /// the moment, so menus never list one that would do nothing.
     #[must_use]
     pub fn filtered(&self, keep: impl Fn(ChromeAction) -> bool) -> Self {
         Self {
@@ -497,6 +585,72 @@ impl ActionSet {
     }
 }
 
+/// Which actions a window shows in its menus at a moment and which of them work.
+///
+/// The visibility rule (`docs/10` ground rules): an action of a feature the
+/// window does not have is not shown; an action that exists but does not apply
+/// right now (Close Tabs to the Right on the last tab, Copy with the keyboard in
+/// the sidebar) is shown disabled, so a menu does not jump around.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ActionState {
+    shown: ActionSet,
+    enabled: BTreeSet<ChromeAction>,
+}
+
+impl ActionState {
+    /// The actions of `shown`, each enabled when `enabled` holds for it.
+    #[must_use]
+    pub fn new(shown: ActionSet, enabled: impl Fn(ChromeAction) -> bool) -> Self {
+        let enabled = shown.iter().filter(|action| enabled(*action)).collect();
+        Self { shown, enabled }
+    }
+
+    /// The actions that are shown.
+    #[must_use]
+    pub const fn shown(&self) -> &ActionSet {
+        &self.shown
+    }
+
+    /// The shown actions that work now.
+    #[must_use]
+    pub fn enabled(&self) -> ActionSet {
+        ActionSet {
+            actions: self.enabled.clone(),
+        }
+    }
+
+    /// Whether `action` is shown.
+    #[must_use]
+    pub fn is_shown(&self, action: ChromeAction) -> bool {
+        self.shown.contains(action)
+    }
+
+    /// Whether `action` is shown and works now.
+    #[must_use]
+    pub fn is_enabled(&self, action: ChromeAction) -> bool {
+        self.enabled.contains(&action)
+    }
+}
+
+impl From<&ActionSet> for ActionState {
+    /// Every action of the set, all enabled.
+    fn from(actions: &ActionSet) -> Self {
+        Self::new(actions.clone(), |_| true)
+    }
+}
+
+impl From<ActionSet> for ActionState {
+    fn from(actions: ActionSet) -> Self {
+        Self::from(&actions)
+    }
+}
+
+impl From<&Self> for ActionState {
+    fn from(state: &Self) -> Self {
+        state.clone()
+    }
+}
+
 /// A GPUI key binding and its user-visible accelerator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeyChord {
@@ -504,9 +658,13 @@ pub struct KeyChord {
     pub gpui: &'static str,
     /// Native-looking text shown in drawn menus.
     pub display: &'static str,
+    /// The key context the chord is bound in; `None` binds it everywhere.
+    /// Cut is a text-field chord on Windows and GNOME, so `Ctrl+X` still
+    /// reaches the terminal.
+    pub context: Option<&'static str>,
 }
 
-const MAC_GO_TO: [KeyChord; 9] = [
+const MAC_GO_TO: [KeyChord; GO_TO_TAB_COUNT as usize] = [
     chord("cmd-1", "⌘1"),
     chord("cmd-2", "⌘2"),
     chord("cmd-3", "⌘3"),
@@ -515,9 +673,8 @@ const MAC_GO_TO: [KeyChord; 9] = [
     chord("cmd-6", "⌘6"),
     chord("cmd-7", "⌘7"),
     chord("cmd-8", "⌘8"),
-    chord("cmd-9", "⌘9"),
 ];
-const CTRL_GO_TO: [KeyChord; 9] = [
+const CTRL_GO_TO: [KeyChord; GO_TO_TAB_COUNT as usize] = [
     chord("ctrl-1", "Ctrl+1"),
     chord("ctrl-2", "Ctrl+2"),
     chord("ctrl-3", "Ctrl+3"),
@@ -526,16 +683,28 @@ const CTRL_GO_TO: [KeyChord; 9] = [
     chord("ctrl-6", "Ctrl+6"),
     chord("ctrl-7", "Ctrl+7"),
     chord("ctrl-8", "Ctrl+8"),
-    chord("ctrl-9", "Ctrl+9"),
 ];
 
 const fn chord(gpui: &'static str, display: &'static str) -> KeyChord {
-    KeyChord { gpui, display }
+    KeyChord {
+        gpui,
+        display,
+        context: None,
+    }
 }
 
-/// Resolve one action and skin to its fixed T8 shortcut.
+/// A chord bound only while a text field has the keyboard.
+const fn field_chord(gpui: &'static str, display: &'static str) -> KeyChord {
+    KeyChord {
+        gpui,
+        display,
+        context: Some(TEXT_FIELD_CONTEXT),
+    }
+}
+
+/// Resolve one action and skin to its fixed shortcut, the one menus show.
 ///
-/// Persistence and user rebinding intentionally do not exist in this packet.
+/// Persistence and user rebinding intentionally do not exist yet (M2).
 #[must_use]
 pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
     match (action, skin) {
@@ -553,23 +722,15 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::PreviousTab, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-tab", "Ctrl+Shift+Tab"))
         }
-        (ChromeAction::GoToTab(number @ 1..=9), Skin::MacOs) => {
+        (ChromeAction::GoToTab(number @ 1..=GO_TO_TAB_COUNT), Skin::MacOs) => {
             Some(MAC_GO_TO[usize::from(number - 1)])
         }
-        (ChromeAction::GoToTab(number @ 1..=9), Skin::Windows11 | Skin::Gnome) => {
+        (ChromeAction::GoToTab(number @ 1..=GO_TO_TAB_COUNT), Skin::Windows11 | Skin::Gnome) => {
             Some(CTRL_GO_TO[usize::from(number - 1)])
         }
-        (ChromeAction::Copy, Skin::MacOs) => Some(chord("cmd-c", "⌘C")),
-        (ChromeAction::Copy, Skin::Windows11 | Skin::Gnome) => {
-            Some(chord("ctrl-shift-c", "Ctrl+Shift+C"))
-        }
-        (ChromeAction::Paste, Skin::MacOs) => Some(chord("cmd-v", "⌘V")),
-        (ChromeAction::Paste, Skin::Windows11 | Skin::Gnome) => {
-            Some(chord("ctrl-shift-v", "Ctrl+Shift+V"))
-        }
-        (ChromeAction::PasteRaw, Skin::MacOs) => Some(chord("cmd-shift-v", "⌘⇧V")),
-        (ChromeAction::PasteRaw, Skin::Windows11 | Skin::Gnome) => {
-            Some(chord("ctrl-alt-shift-v", "Ctrl+Alt+Shift+V"))
+        (ChromeAction::GoToLastTab, Skin::MacOs) => Some(chord("cmd-9", "⌘9")),
+        (ChromeAction::GoToLastTab, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-9", "Ctrl+9"))
         }
         (ChromeAction::ClipboardHistory, Skin::MacOs) => Some(chord("cmd-shift-h", "⌘⇧H")),
         (ChromeAction::ClipboardHistory, Skin::Windows11 | Skin::Gnome) => {
@@ -600,7 +761,59 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::Quit, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-q", "Ctrl+Q")),
         (ChromeAction::OpenMenu, Skin::Windows11) => Some(chord("alt", "Alt")),
         (ChromeAction::OpenMenu, Skin::Gnome) => Some(chord("f10", "F10")),
-        _ => pane_shortcut(action, skin),
+        _ => edit_shortcut(action, skin)
+            .or_else(|| window_shortcut(action, skin))
+            .or_else(|| pane_shortcut(action, skin)),
+    }
+}
+
+/// The chords of the Edit menu's clipboard actions.
+///
+/// Windows and GNOME follow their terminals (`Ctrl+Shift+C`, `V`, `A`), so the
+/// plain `Ctrl` chords stay with the device; a text field also takes the plain
+/// chords ([`text_field_shortcuts`]). Cut exists only in text fields.
+fn edit_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
+    match (action, skin) {
+        (ChromeAction::Cut, Skin::MacOs) => Some(chord("cmd-x", "⌘X")),
+        (ChromeAction::Cut, Skin::Windows11 | Skin::Gnome) => Some(field_chord("ctrl-x", "Ctrl+X")),
+        (ChromeAction::Copy, Skin::MacOs) => Some(chord("cmd-c", "⌘C")),
+        (ChromeAction::Copy, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-c", "Ctrl+Shift+C"))
+        }
+        (ChromeAction::Paste, Skin::MacOs) => Some(chord("cmd-v", "⌘V")),
+        (ChromeAction::Paste, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-v", "Ctrl+Shift+V"))
+        }
+        (ChromeAction::PasteRaw, Skin::MacOs) => Some(chord("cmd-shift-v", "⌘⇧V")),
+        (ChromeAction::PasteRaw, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-alt-shift-v", "Ctrl+Alt+Shift+V"))
+        }
+        (ChromeAction::SelectAll, Skin::MacOs) => Some(chord("cmd-a", "⌘A")),
+        (ChromeAction::SelectAll, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-a", "Ctrl+Shift+A"))
+        }
+        _ => None,
+    }
+}
+
+/// The chords of the Window menu's window and tab actions. Close All Tabs and
+/// Close Tabs to the Right are menu-only (owner, `docs/00` §16). GNOME's
+/// `Ctrl+Shift+T` is New Tab, so Reopen Closed Tab adds `Alt` there.
+fn window_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
+    match (action, skin) {
+        (ChromeAction::NewWindow, Skin::MacOs) => Some(chord("cmd-alt-n", "⌘⌥N")),
+        (ChromeAction::NewWindow, Skin::Windows11) => Some(chord("ctrl-shift-n", "Ctrl+Shift+N")),
+        (ChromeAction::NewWindow, Skin::Gnome) => {
+            Some(chord("ctrl-shift-alt-n", "Ctrl+Shift+Alt+N"))
+        }
+        (ChromeAction::ReopenClosedTab, Skin::MacOs) => Some(chord("cmd-shift-t", "⌘⇧T")),
+        (ChromeAction::ReopenClosedTab, Skin::Windows11) => {
+            Some(chord("ctrl-shift-t", "Ctrl+Shift+T"))
+        }
+        (ChromeAction::ReopenClosedTab, Skin::Gnome) => {
+            Some(chord("ctrl-shift-alt-t", "Ctrl+Shift+Alt+T"))
+        }
+        _ => None,
     }
 }
 
@@ -650,15 +863,35 @@ fn pane_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
     }
 }
 
-/// One executable item in a menu group.
+/// The plain clipboard chords a text field also takes on Windows and GNOME,
+/// where the menus show the terminal's `Ctrl+Shift` chords (`docs/06` §4).
+/// macOS needs none: `⌘C`, `⌘V` and `⌘A` serve both.
+#[must_use]
+pub fn text_field_shortcuts(skin: Skin) -> &'static [(ChromeAction, KeyChord)] {
+    const CTRL: [(ChromeAction, KeyChord); 3] = [
+        (ChromeAction::Copy, field_chord("ctrl-c", "Ctrl+C")),
+        (ChromeAction::Paste, field_chord("ctrl-v", "Ctrl+V")),
+        (ChromeAction::SelectAll, field_chord("ctrl-a", "Ctrl+A")),
+    ];
+    match skin {
+        Skin::MacOs => &[],
+        Skin::Windows11 | Skin::Gnome => &CTRL,
+    }
+}
+
+/// One item of a menu: an action as every menu shows it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MenuEntry {
-    /// Available action invoked by this item.
+    /// The action the item runs.
     pub action: ChromeAction,
     /// User-visible label.
     pub label: SharedString,
     /// Accelerator from the same table used for key bindings.
     pub accelerator: Option<KeyChord>,
+    /// Whether the action works now; a disabled item is shown but cannot run.
+    pub enabled: bool,
+    /// Whether a separator comes before this item.
+    pub separated: bool,
 }
 
 /// A named group in the full application menu tree.
@@ -666,128 +899,205 @@ pub struct MenuEntry {
 pub struct MenuGroup {
     /// Top-level menu name.
     pub name: SharedString,
-    /// Available actions in display order.
+    /// Shown actions in display order.
     pub items: Vec<MenuEntry>,
 }
 
-/// Build the complete menu tree after filtering unavailable actions.
+/// The one place an action becomes a menu item: its label, its chord on
+/// `skin` and whether it works in `state`. Every menu is built through it.
 #[must_use]
-pub fn menu_tree(actions: &ActionSet, skin: Skin) -> Vec<MenuGroup> {
-    let go_to = (1..=9).map(ChromeAction::GoToTab).collect::<Vec<_>>();
-    let mut window = vec![ChromeAction::NextTab, ChromeAction::PreviousTab];
-    window.extend(go_to);
-    window.extend([
-        ChromeAction::PopOutTab,
-        ChromeAction::Minimize,
-        ChromeAction::Maximize,
-        ChromeAction::CloseWindow,
-    ]);
-    [
-        menu_group("NetStacks", actions, skin, &[ChromeAction::Quit]),
-        menu_group(
+pub fn menu_entry(action: ChromeAction, state: &ActionState, skin: Skin) -> MenuEntry {
+    MenuEntry {
+        action,
+        label: action.menu_label(),
+        accelerator: shortcut(action, skin),
+        enabled: state.is_enabled(action),
+        separated: false,
+    }
+}
+
+/// The menus and their sections, in display order. A section is a run of
+/// items between separators.
+fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
+    let mut tabs = vec![ChromeAction::NextTab, ChromeAction::PreviousTab];
+    tabs.extend((1..=GO_TO_TAB_COUNT).map(ChromeAction::GoToTab));
+    tabs.push(ChromeAction::GoToLastTab);
+    vec![
+        ("NetStacks", vec![vec![ChromeAction::Quit]]),
+        (
             "File",
-            actions,
-            skin,
-            &[
-                ChromeAction::NewTab,
-                ChromeAction::QuickConnect,
-                ChromeAction::NewSession,
-                ChromeAction::Reconnect,
-                ChromeAction::CloseTab,
+            vec![
+                vec![
+                    ChromeAction::NewTab,
+                    ChromeAction::QuickConnect,
+                    ChromeAction::NewSession,
+                ],
+                vec![ChromeAction::Reconnect],
+                vec![ChromeAction::CloseTab],
             ],
         ),
-        menu_group(
+        (
+            "Edit",
+            vec![
+                vec![
+                    ChromeAction::Cut,
+                    ChromeAction::Copy,
+                    ChromeAction::Paste,
+                    ChromeAction::PasteRaw,
+                    ChromeAction::SelectAll,
+                ],
+                vec![ChromeAction::ClipboardHistory, ChromeAction::Find],
+            ],
+        ),
+        (
+            "View",
+            vec![vec![ChromeAction::ToggleSidebar, ChromeAction::FullScreen]],
+        ),
+        (
             "Session",
-            actions,
-            skin,
-            &[
+            vec![vec![
                 ChromeAction::ShowSessionDetails,
                 ChromeAction::ShowHostKey,
                 ChromeAction::EditSession,
-            ],
+            ]],
         ),
-        menu_group(
+        (
             "Panes",
-            actions,
-            skin,
-            &[
-                ChromeAction::SplitHorizontal,
-                ChromeAction::SplitVertical,
-                ChromeAction::SplitTwoPlusOne,
-                ChromeAction::SplitOnePlusTwo,
-                ChromeAction::ClosePane,
-                ChromeAction::FocusPaneLeft,
-                ChromeAction::FocusPaneRight,
-                ChromeAction::FocusPaneUp,
-                ChromeAction::FocusPaneDown,
+            vec![
+                vec![
+                    ChromeAction::SplitHorizontal,
+                    ChromeAction::SplitVertical,
+                    ChromeAction::SplitTwoPlusOne,
+                    ChromeAction::SplitOnePlusTwo,
+                ],
+                vec![ChromeAction::ClosePane],
+                vec![
+                    ChromeAction::FocusPaneLeft,
+                    ChromeAction::FocusPaneRight,
+                    ChromeAction::FocusPaneUp,
+                    ChromeAction::FocusPaneDown,
+                ],
             ],
         ),
-        menu_group(
+        (
             "Sessions",
-            actions,
-            skin,
-            &[
-                ChromeAction::NewFolder,
-                ChromeAction::NewProfile,
-                ChromeAction::EditSelection,
-                ChromeAction::DeleteSelection,
+            vec![
+                vec![ChromeAction::NewFolder, ChromeAction::NewProfile],
+                vec![ChromeAction::EditSelection, ChromeAction::DeleteSelection],
             ],
         ),
-        menu_group(
+        (
             "Vault",
-            actions,
-            skin,
-            &[
+            vec![vec![
                 ChromeAction::CreateVault,
                 ChromeAction::UnlockVault,
                 ChromeAction::LockVault,
+            ]],
+        ),
+        (
+            "Window",
+            vec![
+                vec![ChromeAction::NewWindow],
+                tabs,
+                vec![
+                    ChromeAction::CloseTabsToRight,
+                    ChromeAction::CloseAllTabs,
+                    ChromeAction::ReopenClosedTab,
+                ],
+                vec![ChromeAction::PopOutTab],
+                vec![
+                    ChromeAction::Minimize,
+                    ChromeAction::Maximize,
+                    ChromeAction::CloseWindow,
+                ],
             ],
         ),
-        menu_group(
-            "Edit",
-            actions,
-            skin,
-            &[
-                ChromeAction::Copy,
-                ChromeAction::Paste,
-                ChromeAction::PasteRaw,
-                ChromeAction::ClipboardHistory,
-                ChromeAction::Find,
-            ],
-        ),
-        menu_group(
-            "View",
-            actions,
-            skin,
-            &[ChromeAction::ToggleSidebar, ChromeAction::FullScreen],
-        ),
-        menu_group("Window", actions, skin, &window),
     ]
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
-fn menu_group(
-    name: &'static str,
-    actions: &ActionSet,
-    skin: Skin,
-    planned: &[ChromeAction],
-) -> Option<MenuGroup> {
-    let items = planned
-        .iter()
-        .copied()
-        .filter(|action| actions.contains(*action))
-        .map(|action| MenuEntry {
-            action,
-            label: action.menu_label(),
-            accelerator: shortcut(action, skin),
+/// Build the complete menu tree of the shown actions, each with its enabled state.
+///
+/// A plain [`ActionSet`] counts as a state where every action works.
+#[must_use]
+pub fn menu_tree(state: impl Into<ActionState>, skin: Skin) -> Vec<MenuGroup> {
+    let state = state.into();
+    menu_plan()
+        .into_iter()
+        .filter_map(|(name, sections)| {
+            let items = entries(&sections, &state, skin);
+            (!items.is_empty()).then(|| MenuGroup {
+                name: SharedString::new_static(name),
+                items,
+            })
         })
-        .collect::<Vec<_>>();
-    (!items.is_empty()).then(|| MenuGroup {
-        name: SharedString::new_static(name),
-        items,
+        .collect()
+}
+
+/// The shown actions of `sections` as entries, with a separator before the
+/// first entry of each section that follows a section with entries.
+fn entries(sections: &[Vec<ChromeAction>], state: &ActionState, skin: Skin) -> Vec<MenuEntry> {
+    let mut items: Vec<MenuEntry> = Vec::new();
+    for section in sections {
+        let mut separated = !items.is_empty();
+        for action in section
+            .iter()
+            .copied()
+            .filter(|action| state.is_shown(*action))
+        {
+            items.push(MenuEntry {
+                separated,
+                ..menu_entry(action, state, skin)
+            });
+            separated = false;
+        }
+    }
+    items
+}
+
+/// The context-menu item for a menu entry: the same label, chord and enabled
+/// state as the menu bar. Choosing it sends the action to the element that
+/// had the keyboard when the menu opened, as the menu bar does, so Copy in a
+/// text field copies the field's selection and Copy over the terminal copies
+/// the terminal's.
+///
+/// The item's id is the GPUI action's name. `None` for an action number
+/// outside the table (`GoToTab(9)`), which no set contains.
+#[must_use]
+pub fn context_item(entry: &MenuEntry) -> Option<ContextMenuItem> {
+    let action: Rc<dyn Action> = Rc::from(entry.action.gpui_action()?);
+    let id = SharedString::new_static(action.name());
+    let mut item = ContextMenuItem::entry(id, entry.label.clone(), move |window, cx| {
+        window.dispatch_action(action.boxed_clone(), cx);
     })
+    .with_enabled(entry.enabled);
+    if let Some(chord) = entry.accelerator {
+        item = item.with_accelerator(chord.display);
+    }
+    Some(item)
+}
+
+/// A context menu of the shown actions of `sections`, separated as given, each
+/// enabled by `state`. Actions the window does not have are left out.
+#[must_use]
+pub fn context_items(
+    sections: &[&[ChromeAction]],
+    state: &ActionState,
+    skin: Skin,
+) -> Vec<ContextMenuItem> {
+    let sections = sections
+        .iter()
+        .map(|section| section.to_vec())
+        .collect::<Vec<_>>();
+    let mut items = Vec::new();
+    for entry in entries(&sections, state, skin) {
+        if let Some(item) = context_item(&entry) {
+            if entry.separated {
+                items.push(ContextMenuItem::separator());
+            }
+            items.push(item);
+        }
+    }
+    items
 }
 
 /// Bind available shortcuts and install the full native menu description.
@@ -804,12 +1114,27 @@ pub fn install_chrome(
 ) -> Result<(), InvalidKeystrokeError> {
     let mut bindings = Vec::new();
     let menu_control = (skin != Skin::MacOs).then_some(ChromeAction::OpenMenu);
-    for action in actions.iter().chain(menu_control) {
-        if let (Some(chord), Some(gpui_action)) = (shortcut(action, skin), action.gpui_action()) {
+    let chords = actions
+        .iter()
+        .chain(menu_control)
+        .filter_map(|action| shortcut(action, skin).map(|chord| (action, chord)))
+        .chain(
+            text_field_shortcuts(skin)
+                .iter()
+                .copied()
+                .filter(|(action, _)| actions.contains(*action)),
+        );
+    for (action, chord) in chords {
+        if let Some(gpui_action) = action.gpui_action() {
+            let context = chord.context.map(|context| {
+                Rc::new(KeyBindingContextPredicate::Identifier(
+                    SharedString::new_static(context),
+                ))
+            });
             bindings.push(KeyBinding::load(
                 chord.gpui,
                 gpui_action,
-                None,
+                context,
                 false,
                 None,
                 cx,
@@ -821,22 +1146,32 @@ pub fn install_chrome(
     Ok(())
 }
 
-/// Install the full menu description for `actions`, replacing the earlier one.
+/// Install the full menu description for `state`, replacing the earlier one.
 ///
-/// The shell calls this when the vault or a tab changes which actions work, so
-/// a native menu never lists an action that would do nothing.
-pub fn install_menus(cx: &mut App, skin: Skin, actions: &ActionSet) {
-    cx.set_menus(menu_tree(actions, skin).into_iter().map(native_menu));
+/// The shell calls this whenever which actions exist or work changes, so the
+/// native menu bar shows the same items, chords and enabled states as the drawn
+/// menus. On macOS the platform also asks, as a menu opens, whether the focused
+/// element handles each action; the shell registers a handler only for an
+/// action that is enabled, so both answers agree.
+pub fn install_menus(cx: &mut App, skin: Skin, state: impl Into<ActionState>) {
+    cx.set_menus(menu_tree(state, skin).into_iter().map(native_menu));
 }
 
 fn native_menu(group: MenuGroup) -> Menu {
-    Menu::new(group.name).items(group.items.into_iter().filter_map(|entry| {
-        entry.action.gpui_action().map(|action| MenuItem::Action {
-            name: entry.label,
-            action,
-            os_action: None,
-            checked: false,
-            disabled: false,
-        })
-    }))
+    let mut items = Vec::new();
+    for entry in group.items {
+        if entry.separated {
+            items.push(MenuItem::separator());
+        }
+        if let Some(action) = entry.action.gpui_action() {
+            items.push(MenuItem::Action {
+                name: entry.label,
+                action,
+                os_action: None,
+                checked: false,
+                disabled: !entry.enabled,
+            });
+        }
+    }
+    Menu::new(group.name).items(items)
 }

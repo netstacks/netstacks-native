@@ -518,11 +518,22 @@ fn the_menu_lists_history_only_when_the_window_has_one() {
         };
         let without = ActionSet::local_shell(skin, false);
         assert!(!without.contains(ChromeAction::ClipboardHistory));
-        assert_eq!(labels(&without), ["Copy", "Paste", "Paste Raw", "Find"]);
+        assert_eq!(
+            labels(&without),
+            ["Cut", "Copy", "Paste", "Paste Raw", "Select All", "Find"]
+        );
         let with = without.with_clipboard_history();
         assert_eq!(
             labels(&with),
-            ["Copy", "Paste", "Paste Raw", "Clipboard History", "Find"]
+            [
+                "Cut",
+                "Copy",
+                "Paste",
+                "Paste Raw",
+                "Select All",
+                "Clipboard History",
+                "Find"
+            ]
         );
         let entry = menu_tree(&with, skin)
             .into_iter()

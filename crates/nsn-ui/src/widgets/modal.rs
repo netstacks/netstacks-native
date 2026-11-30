@@ -377,6 +377,7 @@ impl Modal {
         }
         self.opener = Some(opener.downgrade());
         crate::widgets::popover::close_active_popover(window, cx);
+        crate::widgets::context_menu::close_context_menu(window, cx);
         self.open = true;
         // A modal reopens where it was designed to be, not where it was dragged.
         self.position = None;

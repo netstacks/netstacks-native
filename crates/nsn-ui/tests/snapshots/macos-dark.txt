@@ -49,6 +49,7 @@ radius.panel=20
 radius.popover=24
 radius.dialog=14
 radius.capsule=999
+radius.menu=10
 
 [elevation.popover]
 shadow.offset_x=0
@@ -83,6 +84,7 @@ size.sidebar_row=30
 size.tab_min=96
 size.tab_max=200
 size.label_column=132
+size.menu_row=22
 
 [layout]
 layout.terminal_pad_x=24

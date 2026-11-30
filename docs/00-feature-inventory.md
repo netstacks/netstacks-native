@@ -200,14 +200,15 @@ From `bugs/TRACKER.md` and the audits: `Option<Option<T>>` never clearing nullab
 
 > Added 2026-11-30 from a read of `frontend/src` of netstacks-terminal at `~/netstacks-terminal` (read-only), checked against `docs/06-ui.md`, `docs/05-plan.md` §1, `docs/09-m1-packet.md` and `crates/nsn-ui/src/skin/actions.rs`. Source paths are relative to `frontend/src` unless they start with `../`; a few line numbers are approximate. Verdicts follow the feature area's verdict in §§2 to 14; areas §12 drops appear only in the **Dropped** tables at the end of each group.
 
-**Target** values: `M1-done` the new app already has it; `M1.5` core terminal, session and tab UI proposed for the next slice (the "first-class terminal UI" set below); `M2` to `M6` per `docs/05` §1; `Dropped` not built. In 16.15 the Target cell reads `New settings section / milestone`.
+**Target** values: `M1-done` the new app already has it; `M1.5-done` built in M1.5 (`docs/10`), with the task in the row where it matters; `M1.5` core terminal, session and tab UI proposed for the next slice (the "first-class terminal UI" set below); `M2` to `M6` per `docs/05` §1; `Dropped` not built. In 16.15 the Target cell reads `New settings section / milestone`.
 
 ### Summary
 
 | Target | Rows |
 |---|---|
 | M1-done | 108 |
-| M1.5 | 129 |
+| M1.5-done | 12 |
+| M1.5 | 117 |
 | M2 | 257 |
 | M3 | 132 |
 | M4 | 6 |
@@ -279,10 +280,10 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | File > Exit (Windows/Linux) | Window close request. | Keep | M1-done | `../src-tauri/src/main.rs:1401` |
 | Edit > Undo | Predefined OS undo (execCommand on HTML bar). | Drop | Dropped | `../src-tauri/src/main.rs:1412` |
 | Edit > Redo | Predefined OS redo. | Drop | Dropped | `../src-tauri/src/main.rs:1413` |
-| Edit > Cut | Predefined OS cut. Only meaningful in text fields. | Keep | M1.5 | `../src-tauri/src/main.rs:1415` |
+| Edit > Cut | Predefined OS cut. Only meaningful in text fields. | Keep | M1.5-done | `../src-tauri/src/main.rs:1415` |
 | Edit > Copy | Predefined OS copy; copies terminal selection. | Keep | M1-done | `../src-tauri/src/main.rs:1416` |
 | Edit > Paste | Predefined OS paste; goes through paste hygiene. | Keep | M1-done | `../src-tauri/src/main.rs:1417` |
-| Edit > Select All | Predefined select all. Terminal select-all of scrollback. | Keep | M1.5 | `../src-tauri/src/main.rs:1418` |
+| Edit > Select All | Predefined select all. Terminal select-all of scrollback. | Keep | M1.5-done | `../src-tauri/src/main.rs:1418` |
 | Edit > Find... (Cmd+F) | Opens the terminal find bar; enabled only on terminal tabs. | Keep | M1-done | `App.tsx:6244` |
 | View > Command Palette... (Cmd+Shift+P) | Opens the command palette. | Change | M1.5 | `App.tsx:6287` |
 | View > Toggle Sidebar (Cmd+B) | Shows/hides sidebar. | Keep | M1-done | `App.tsx:6292` |
@@ -316,18 +317,18 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | AI > AI Settings... | Opens Settings at AI. | Keep | M3 | `App.tsx:6481` |
 | AI > MCP Servers... | Opens Settings at MCP servers. Not carried over (no MCP in docs/00 tool list). | Drop | Dropped | `App.tsx:6485` |
 | AI > AI Memory... | Opens Settings at AI memory. | Change | M3 | `App.tsx:6491` |
-| Window > New Window (Cmd+Alt+N) | Native-only item; opens a second app window. Not in the HTML bar. | Keep | M1.5 | `../src-tauri/src/main.rs:1580` |
+| Window > New Window (Cmd+Alt+N) | Native-only item; opens a second app window. Not in the HTML bar. | Keep | M1.5-done | `../src-tauri/src/main.rs:1580` |
 | Window > Minimize | Predefined minimize. | Keep | M1-done | `../src-tauri/src/main.rs:1606` |
 | Window > Zoom / Maximize | Predefined maximize (toggle). | Keep | M1-done | `../src-tauri/src/main.rs:1607` |
 | Window > Show Next Tab (Cmd+Shift+]) | Selects next tab, wraps; disabled with fewer than 2 tabs. | Keep | M1-done | `App.tsx:6368` |
 | Window > Show Previous Tab (Cmd+Shift+[) | Selects previous tab, wraps. | Keep | M1-done | `App.tsx:6381` |
-| Window > Close All Tabs (Cmd+Shift+W) | Closes every tab; disabled with no tabs. | Keep | M1.5 | `App.tsx:6504` |
-| Window > Close Tabs to the Right | Closes tabs right of active; disabled on last tab. | Keep | M1.5 | `App.tsx:6510` |
-| Window > Reopen Closed Tab (Cmd+Shift+T) | Reopens the last closed tab; disabled when none. | Keep | M1.5 | `App.tsx:6522` |
+| Window > Close All Tabs (Cmd+Shift+W) | Closes every tab; disabled with no tabs. New app: menu only, no chord (owner); closing the last tab closes the window. | Keep | M1.5-done | `App.tsx:6504` |
+| Window > Close Tabs to the Right | Closes tabs right of active; disabled on last tab. | Keep | M1.5-done | `App.tsx:6510` |
+| Window > Reopen Closed Tab (Cmd+Shift+T) | Reopens the last closed tab; disabled when none. | Keep | M1.5-done | `App.tsx:6522` |
 | Help > NetStacks Documentation | Opens www.netstacks.net/docs externally. | Keep | M4 | `App.tsx:6646` |
 | Help > About NetStacks (Windows/Linux) | Opens About dialog. | Keep | M4 | `App.tsx:6657` |
 | Menu bar Alt mnemonics (HTML bar) | Alt+letter opens a menu (first unused letter of each title); bare Alt press opens File; arrows move between menus and items; Esc closes. Blocked inside xterm, Monaco and modals. | Keep | M1-done | `components/MenuBar.tsx:20` |
-| Native popup context menus (macOS) | `popupNativeMenu` shows NSMenu popups with accelerator, check, submenu, disabled items; ids are namespaced so they never fire menu-bar items. | Change | M1.5 | `lib/nativeMenu.ts:42` |
+| Native popup context menus (macOS) | `popupNativeMenu` shows NSMenu popups with accelerator, check, submenu, disabled items; ids are namespaced so they never fire menu-bar items. New app: the drawn `ContextMenu` on every skin, with the same items, keys and states; GPUI has no native popup menu at the pin (docs/02 §7). | Change | M1.5-done | `lib/nativeMenu.ts:42` |
 | Menu enable/disable by context | Each item greyed by the command's `when` predicate on every tab switch. | Keep | M1-done | `commands/menuBridge.tsx:90` |
 | Menu accelerator follows rebinds (macOS) | Menu chords re-pushed whenever the user rebinds an action. | Keep | M2 | `commands/menuBridge.tsx:124` |
 | Panes, Sessions (folder, credential profile), Vault (create/unlock/lock) menus | Do not exist in the old app. New app already has them. | New | M1-done | docs/06-ui.md |
@@ -342,8 +343,8 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | New Session (Cmd+N / Ctrl+N) | Opens Quick Connect. New app: Cmd+N, Ctrl+N, gnome Ctrl+Shift+N. | Keep | M1-done | `hooks/useKeyboard.ts:87` |
 | New Document (Cmd+Shift+N) | New notes document. | Drop | Dropped | `hooks/useKeyboard.ts:88` |
 | Close Tab (Cmd+W / Ctrl+W) | Closes active tab. New app: Cmd+W, Ctrl+W, gnome Ctrl+Shift+W. | Keep | M1-done | `hooks/useKeyboard.ts:89` |
-| Close All Tabs (Cmd+Shift+W) | Closes all tabs. New app maps Cmd+Shift+W to Close Window instead. | Change | M1.5 | `hooks/useKeyboard.ts:90` |
-| Reopen Closed Tab (Cmd+Shift+T) | Reopens last closed tab. | Keep | M1.5 | `hooks/useKeyboard.ts:91` |
+| Close All Tabs (Cmd+Shift+W) | Closes all tabs. New app maps Cmd+Shift+W to Close Window instead; Close All Tabs is menu only. | Change | M1.5-done | `hooks/useKeyboard.ts:90` |
+| Reopen Closed Tab (Cmd+Shift+T) | Reopens last closed tab. New app: Cmd+Shift+T, Ctrl+Shift+T, GNOME Ctrl+Shift+Alt+T; the last 10 closed tabs. | Keep | M1.5-done | `hooks/useKeyboard.ts:91` |
 | Quick Connect (Cmd+Shift+Q) | Opens Quick Connect. New app: Cmd+Shift+K, Ctrl+Shift+K. | Change | M1-done | `hooks/useKeyboard.ts:92` |
 | Command Palette (Cmd+Shift+P) | Opens command palette. | Keep | M1.5 | `hooks/useKeyboard.ts:93` |
 | Find in Terminal (Cmd+F / Ctrl+F) | Opens find bar (handled in Terminal keydown because xterm defers Ctrl). New app: Cmd+F, Ctrl+F, gnome Ctrl+Shift+F. | Keep | M1-done | `hooks/useKeyboard.ts:94` |
@@ -355,8 +356,8 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Toggle Sidebar (Cmd+B / Ctrl+B) | Shows/hides sidebar. New app: Cmd+B, Ctrl+B. | Keep | M1-done | `hooks/useKeyboard.ts:99` |
 | Next Tab (Cmd+Shift+] / Ctrl+Shift+]) | Selects next tab. New app: mac Cmd+Shift+], win and gnome Ctrl+Tab. | Keep | M1-done | `hooks/useKeyboard.ts:100` |
 | Previous Tab (Cmd+Shift+[ / Ctrl+Shift+[) | Selects previous tab. New app: mac Cmd+Shift+[, win and gnome Ctrl+Shift+Tab. | Keep | M1-done | `hooks/useKeyboard.ts:101` |
-| Go to Tab 1..8 (Cmd+1..8 / Ctrl+1..8) | Jumps to Nth tab; fixed, not rebindable. New app: Cmd+1..9, Ctrl+1..9. | Keep | M1-done | `App.tsx:6560` |
-| Go to Last Tab (Cmd+9 / Ctrl+9) | Jumps to the last tab (browser convention). New app maps 9 to tab 9. | Change | M1.5 | `App.tsx:6581` |
+| Go to Tab 1..8 (Cmd+1..8 / Ctrl+1..8) | Jumps to Nth tab; fixed, not rebindable. New app: Cmd+1..8, Ctrl+1..8 (9 is the last tab since M1.5-T1). | Keep | M1-done | `App.tsx:6560` |
+| Go to Last Tab (Cmd+9 / Ctrl+9) | Jumps to the last tab (browser convention). New app: Cmd+9, Ctrl+9 since M1.5-T1 (it mapped 9 to tab 9 before). | Change | M1.5-done | `App.tsx:6581` |
 | Toggle Multi-Send (Cmd+Shift+M) | Toggles multi-send for the tab. | Keep | M2 | `hooks/useKeyboard.ts:102` |
 | Reconnect Session (Cmd+Shift+R) | Reconnects the active terminal. No chord in new app yet (menu item only). | Keep | M1-done | `hooks/useKeyboard.ts:103` |
 | Open Settings (Cmd+,) | Opens Settings tab. Becomes the settings window. | Change | M2 | `hooks/useKeyboard.ts:104` |
@@ -391,7 +392,7 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Paste review dialog: Enter pastes, Ctrl/Cmd+Enter pastes from editor | Enter on the dialog pastes; inside the text editor only Ctrl/Cmd+Enter does. | Keep | M1-done | `components/clip/PastePreview.tsx:59` |
 | Clipboard history: Up/Down, Enter pastes, Ctrl/Cmd+Enter copies, Delete removes | Keys in the palette; Delete only with empty query. | Keep | M1-done | `components/clip/ClipHistoryPalette.tsx:159` |
 | Quick Connect dialog: Esc | Closes, or closes the nested save dialog first. | Keep | M1-done | `components/QuickConnectDialog.tsx:116` |
-| Context menu keys: arrows, Right/Enter opens submenu, Left/Esc back, Tab closes | Keyboard navigation of context menus. | Keep | M1.5 | `components/ContextMenu.tsx:141` |
+| Context menu keys: arrows, Right/Enter opens submenu, Left/Esc back, Tab closes | Keyboard navigation of context menus. | Keep | M1.5-done | `components/ContextMenu.tsx:141` |
 | Broadcast dialog: Ctrl/Cmd+Enter sends | Submits the broadcast. | Keep | M2 | `components/BroadcastCommandDialog.tsx:147` |
 | macOS Force Touch on terminal | Force click opens an action popover for the selection. | Drop | Dropped | `components/Terminal.tsx:2700` |
 | Middle-click paste and copy-on-select | Settings toggles; middle click pastes unless the app reports mouse. | Keep | M1.5 | `components/Terminal.tsx:2680` |
@@ -663,7 +664,7 @@ Old window chrome: `TopBar` (command center, clipboard button, drag regions), Wi
 | Clipboard history button | Icon button on the right; opens clipboard history | Keep | M1-done | `components/TopBar.tsx:50` |
 | Caption buttons (Windows) | Min, Max, Close drawn in the bar | Keep | M1-done | `App.tsx:772` |
 | Browser build: no top bar | Hidden when not in desktop window | Drop | Dropped | `App.tsx:7353` |
-| Global context menu fallback | Right-click on text outside terminal: Cut, Copy, Paste, Select All as applicable; native menu suppressed | Keep | M1.5 | `App.tsx:6686` |
+| Global context menu fallback | Right-click on text outside terminal: Cut, Copy, Paste, Select All as applicable; native menu suppressed | Keep | M1.5-done | `App.tsx:6686` |
 | ModalFrame: centred overlay, backdrop | Portaled; click outside or Esc dismiss; page made inert, Tab wraps | Keep (modals, D-085) | M1-done | `components/ModalFrame.tsx:1` |
 | ModalFrame: drag by header | Header or data-drag-handle moves dialog, clamped to window | Drop (modals stay centred) | Dropped | `components/ModalFrame.tsx:270` |
 | ModalFrame: resize from edges and corners | Eight handles, size remembered per id | Drop | Dropped | `components/ModalFrame.tsx:314` |

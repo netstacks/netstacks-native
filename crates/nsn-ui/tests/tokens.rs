@@ -60,6 +60,7 @@ fn windows11_applies_exact_value_overrides() {
             popover: 8,
             dialog: 8,
             capsule: 999,
+            menu: 4,
         }
     );
     assert_eq!(
@@ -111,6 +112,7 @@ fn gnome_applies_exact_value_overrides() {
             popover: 12,
             dialog: 16,
             capsule: 999,
+            menu: 12,
         }
     );
     assert_eq!(
@@ -474,6 +476,7 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     line!(output, "radius.popover={}", radius.popover);
     line!(output, "radius.dialog={}", radius.dialog);
     line!(output, "radius.capsule={}", radius.capsule);
+    line!(output, "radius.menu={}", radius.menu);
     line!(output, "");
 
     line!(output, "[elevation.popover]");
@@ -511,6 +514,7 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     line!(output, "size.tab_min={}", size.tab_min);
     line!(output, "size.tab_max={}", size.tab_max);
     line!(output, "size.label_column={}", size.label_column);
+    line!(output, "size.menu_row={}", size.menu_row);
     line!(output, "");
 
     let layout = theme.layout;
