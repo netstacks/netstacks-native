@@ -198,6 +198,15 @@ The owner ran `./terminal-dev.sh` on a Mac and found the macOS skin unpolished. 
 - **Terminal.** Inner padding of about 10 px on every side, from a spacing token. No focus ring around the terminal view: focus shows as the filled or hollow cursor. Controls keep their rings.
 - **Tabs and buttons.** The active tab is `bg.selected.subtle` with `fg.text`, not a saturated fill. Each tab has a maximum width, with an ellipsis and the full title as a tooltip and accessible name. +, History and the other action buttons share one capsule button style per skin. Check that the Windows title-bar tabs and the GNOME header bar get the same treatment.
 - **Materials.** Content surfaces are opaque. The blurred window background shows only behind the floating sidebar (`docs/06` §9), and the title strip is never see-through.
+- **Movable modals and popovers** (the owner's request). Each modal and popover can be dragged by its header, using a drag handle with an accessible name. It stays within the window, and it reopens at its default position. A popover the user has dragged is detached: it stays open on an outside click and closes with Escape or its close button. Focus rules from `docs/06` §6 and §7 are unchanged. `docs/06` §6 and §7 are updated in place.
+- **Content fits.** Modals size to their content up to the window, less a margin. Only the body scrolls, and the title and action row stay visible. Form rows use one label and field grid, and wrap instead of clipping. Long values (fingerprints, hosts, errors) wrap or ellipsize with the full text available. Audit every existing modal and popover: host key, secret, vault, Quick connect, session, folder, profile, delete, paste review, clipboard history, picker, and the T8 popovers. Fix each, with a screenshot of each at the smallest window size.
+- **Responsive layout** (`docs/06` §8):
+  - The window has a minimum size.
+  - Below a width breakpoint the sidebar collapses automatically and stays toggleable.
+  - Tabs shrink to a minimum width, then overflow into a menu.
+  - Command rows and header actions overflow into "…".
+  - Popovers and modals are clamped to the window, and they reflow on resize.
+  - Every primary workflow works at 200% zoom. Tests cover narrow and wide windows and the 200% case, as far as `#[gpui::test]` allows. Screenshots show narrow, default and 200%.
 - **Checking.** `crates/nsn-ui/examples/skin_gallery.rs` renders the shell in each skin (macOS, Windows, GNOME) with fake tabs, a sidebar and a popover. It is screenshotted on Linux under Xvfb for every skin. The owner confirms the macOS result on a Mac.
 
 ## M1-T9. Exit evidence
