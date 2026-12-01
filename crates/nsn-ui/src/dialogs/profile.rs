@@ -14,14 +14,17 @@ use gpui::{
     Subscription, Window,
 };
 use nsn_backend::SecretChange;
-use nsn_core::{CredentialKind, CredentialProfile, Secret};
+use nsn_core::{CredentialKind, CredentialProfile, ProfileSettings, Secret, limits};
 
-use super::form::{FormState, Saving, SharedForm, await_save, field};
-use super::{DialogEvent, VaultDialogKind};
+use super::form::{DirtyHook, FormState, Saving, SharedForm, await_save, field, parse_inherited};
+use super::terminal_page::{SCROLLBACK, TerminalFields, TerminalValues};
+use super::{DialogEvent, PreviewTarget, TerminalPreview, VaultDialogKind};
+use crate::session_settings::{Application, Labels, labels, parse_auto_commands};
 use crate::sessions_source::{FailureKind, ProfileDraft, SessionsSource, SourceFailure};
+use crate::settings::Settings;
 use crate::tokens::Theme;
 use crate::widgets::{
-    Field, Form, Modal, ModalEvent, ModalSize, Picker, PickerEvent, PickerOption, TextField,
+    Field, Form, Modal, ModalEvent, ModalSize, Pages, Picker, PickerEvent, PickerOption, TextField,
     TextFieldEvent,
 };
 
@@ -29,6 +32,12 @@ use crate::widgets::{
 const NAME: &str = "Name";
 /// The label of the key file field, which a refusal names.
 const KEY_FILE: &str = "Private key file";
+/// The labels of the connection page's rows, which a refusal names.
+const DEFAULT_PORT: &str = "Default port";
+const KEEPALIVE: &str = "Keepalive seconds";
+const CONNECT_TIMEOUT: &str = "Connection timeout";
+/// The pages of the form, in order.
+const PAGES: [&str; 3] = ["General", "Connection", "Terminal"];
 
 /// The modal that creates a credential profile or edits one.
 pub struct ProfileDialog {
@@ -39,6 +48,11 @@ pub struct ProfileDialog {
     username: Entity<TextField>,
     password: Entity<TextField>,
     key_file: Entity<TextField>,
+    port: Entity<TextField>,
+    keepalive: Entity<TextField>,
+    timeout: Entity<TextField>,
+    terminal: Rc<TerminalFields>,
+    pages: Pages,
     form: SharedForm,
     source: Rc<dyn SessionsSource>,
     outcome: Option<DialogEvent>,
@@ -73,15 +87,26 @@ struct Fields {
     password: Entity<TextField>,
     key_file: Entity<TextField>,
     kind: Entity<Picker>,
+    port: Entity<TextField>,
+    keepalive: Entity<TextField>,
+    timeout: Entity<TextField>,
+    terminal: Rc<TerminalFields>,
 }
 
 impl Fields {
     /// Fields for a new profile, or filled from `edit`.
     fn new(
         edit: Option<&CredentialProfile>,
+        application: &Application,
+        hook: &DirtyHook,
         theme: Theme,
         cx: &mut Context<ProfileDialog>,
     ) -> Self {
+        let inherited = labels(None, application);
+        let settings =
+            edit.map_or_else(ProfileSettings::default, |profile| profile.settings.clone());
+        let (port, keepalive, timeout, terminal) =
+            connection_and_terminal(edit, &settings, &inherited, hook, theme, cx);
         let holds_secret = edit.is_some_and(|profile| profile.vault_record_id.is_some());
         let name = field("profile-name", "Name", "Lab routers", theme, cx);
         let username = field("profile-user", "User", "admin", theme, cx);
@@ -143,32 +168,129 @@ impl Fields {
             password,
             key_file,
             kind,
+            port,
+            keepalive,
+            timeout,
+            terminal,
         }
     }
 
-    /// The tab order: the fields the chosen kind shows.
-    fn focus_order(&self, cx: &gpui::App) -> Vec<FocusHandle> {
-        let secret = match self.kind.read(cx).selected() {
-            "password" => Some(self.password.read(cx).focus_handle(cx)),
-            "key" => Some(self.key_file.read(cx).focus_handle(cx)),
-            _ => None,
-        };
+    /// The controls of each page, in Tab order.
+    fn focus(&self, cx: &gpui::App) -> [Vec<FocusHandle>; 3] {
         [
-            Some(self.name.read(cx).focus_handle(cx)),
-            Some(self.kind.read(cx).focus_handle(cx)),
-            Some(self.username.read(cx).focus_handle(cx)),
-            secret,
+            self.general_focus(cx),
+            vec![
+                self.port.read(cx).focus_handle(cx),
+                self.keepalive.read(cx).focus_handle(cx),
+                self.timeout.read(cx).focus_handle(cx),
+            ],
+            self.terminal.controls(cx),
         ]
-        .into_iter()
-        .flatten()
-        .collect()
     }
+
+    /// The general page's tab order: the fields the chosen kind shows.
+    fn general_focus(&self, cx: &gpui::App) -> Vec<FocusHandle> {
+        general_focus(
+            [&self.name, &self.username, &self.password, &self.key_file],
+            &self.kind,
+            cx,
+        )
+    }
+}
+
+/// The general page's tab order for the kind chosen in `kind`.
+fn general_focus(
+    [name, username, password, key_file]: [&Entity<TextField>; 4],
+    kind: &Entity<Picker>,
+    cx: &gpui::App,
+) -> Vec<FocusHandle> {
+    let secret = match kind.read(cx).selected() {
+        "password" => Some(password.read(cx).focus_handle(cx)),
+        "key" => Some(key_file.read(cx).focus_handle(cx)),
+        _ => None,
+    };
+    [
+        Some(name.read(cx).focus_handle(cx)),
+        Some(kind.read(cx).focus_handle(cx)),
+        Some(username.read(cx).focus_handle(cx)),
+        secret,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The Connection page's fields and the Terminal page's, filled from `settings`.
+fn connection_and_terminal(
+    edit: Option<&CredentialProfile>,
+    settings: &ProfileSettings,
+    inherited: &Labels,
+    hook: &DirtyHook,
+    theme: Theme,
+    cx: &mut Context<ProfileDialog>,
+) -> (
+    Entity<TextField>,
+    Entity<TextField>,
+    Entity<TextField>,
+    Rc<TerminalFields>,
+) {
+    let port = field(
+        "profile-port",
+        DEFAULT_PORT,
+        inherited.port.clone(),
+        theme,
+        cx,
+    );
+    let keepalive = field(
+        "profile-keepalive",
+        KEEPALIVE,
+        inherited.keepalive.clone(),
+        theme,
+        cx,
+    );
+    let timeout = field(
+        "profile-timeout",
+        CONNECT_TIMEOUT,
+        inherited.connect_timeout.clone(),
+        theme,
+        cx,
+    );
+    for (entity, value) in [
+        (&port, settings.default_port),
+        (&keepalive, settings.keepalive_seconds),
+        (&timeout, settings.connect_timeout_seconds),
+    ] {
+        if let Some(number) = value {
+            entity.update(cx, |field, field_cx| {
+                field.set_text(&number.to_string(), field_cx);
+            });
+        }
+    }
+    let terminal = Rc::new(TerminalFields::new(
+        &TerminalValues {
+            scrollback_lines: settings.scrollback_lines,
+            theme_id: settings.terminal_theme_id.clone(),
+            font_family: settings.font_family.clone(),
+            font_size: settings.font_size,
+            local_echo: settings.local_echo,
+            auto_commands: parse_auto_commands(
+                edit.and_then(|profile| profile.auto_commands.as_deref()),
+            ),
+        },
+        inherited,
+        "profile",
+        hook,
+        theme,
+        cx,
+    ));
+    (port, keepalive, timeout, terminal)
 }
 
 impl ProfileDialog {
     /// Build the dialog. `edit` is the profile to change, or none for a new one.
     pub fn new(
         edit: Option<&CredentialProfile>,
+        settings: &Settings,
         source: Rc<dyn SessionsSource>,
         theme: Theme,
         window: &mut Window,
@@ -179,7 +301,16 @@ impl ProfileDialog {
         } else {
             "New credential profile"
         };
-        Self::build(edit, edit.cloned(), title, source, theme, window, cx)
+        Self::build(
+            edit,
+            edit.cloned(),
+            title,
+            settings,
+            source,
+            theme,
+            window,
+            cx,
+        )
     }
 
     /// A new profile filled in from `original`, named as its copy. The
@@ -187,6 +318,7 @@ impl ProfileDialog {
     /// for its own.
     pub fn duplicate(
         original: &CredentialProfile,
+        settings: &Settings,
         source: Rc<dyn SessionsSource>,
         theme: Theme,
         window: &mut Window,
@@ -199,6 +331,7 @@ impl ProfileDialog {
             Some(&copy),
             None,
             "Duplicate credential profile",
+            settings,
             source,
             theme,
             window,
@@ -206,10 +339,12 @@ impl ProfileDialog {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         edit: Option<&CredentialProfile>,
         existing: Option<CredentialProfile>,
         title: &'static str,
+        settings: &Settings,
         source: Rc<dyn SessionsSource>,
         theme: Theme,
         window: &mut Window,
@@ -217,9 +352,26 @@ impl ProfileDialog {
     ) -> Self {
         let form: SharedForm = Rc::new(std::cell::RefCell::new(FormState::default()));
         let holds_secret = edit.is_some_and(|profile| profile.vault_record_id.is_some());
-        let fields = Fields::new(edit, theme, cx);
+        let hook = DirtyHook::default();
+        let fields = Fields::new(
+            edit,
+            &Application::from_settings(settings),
+            &hook,
+            theme,
+            cx,
+        );
+        let pages = Pages::new("profile", &PAGES, theme.layout.page_keys());
+        for (index, handles) in fields.focus(cx).into_iter().enumerate() {
+            pages.set_focus(index, handles);
+        }
         let body = Body {
             form: Rc::clone(&form),
+            pages: pages.clone(),
+            theme,
+            port: fields.port.clone(),
+            keepalive: fields.keepalive.clone(),
+            timeout: fields.timeout.clone(),
+            terminal: Rc::clone(&fields.terminal),
             name: fields.name.clone(),
             kind: fields.kind.clone(),
             username: fields.username.clone(),
@@ -228,7 +380,7 @@ impl ProfileDialog {
             holds_secret,
         };
         let modal = cx.new(|modal_cx| {
-            let mut modal = Modal::form(
+            Modal::form(
                 "profile",
                 title,
                 "Cancel",
@@ -239,10 +391,10 @@ impl ProfileDialog {
             )
             .with_size(ModalSize::Medium)
             .with_description("Secrets are stored in the vault, never in the session list")
-            .with_confirm_keeps_open();
-            modal.set_focusables(fields.focus_order(modal_cx), modal_cx);
-            modal
+            .with_confirm_keeps_open()
+            .with_pages(pages.clone())
         });
+        hook.attach(&modal);
         let subscriptions = Self::subscribe(&modal, &fields, window, cx);
         Self {
             modal,
@@ -252,6 +404,11 @@ impl ProfileDialog {
             username: fields.username,
             password: fields.password,
             key_file: fields.key_file,
+            port: fields.port,
+            keepalive: fields.keepalive,
+            timeout: fields.timeout,
+            terminal: fields.terminal,
+            pages,
             form,
             source,
             outcome: None,
@@ -281,11 +438,44 @@ impl ProfileDialog {
                 },
             ),
         ];
+        for picker in fields.terminal.pickers() {
+            subscriptions.push(cx.subscribe_in(
+                picker,
+                window,
+                |this, _picker, _event: &PickerEvent, _window, cx| {
+                    this.edited(cx);
+                    this.preview_font(cx);
+                },
+            ));
+        }
+        for text in fields.terminal.text_fields() {
+            subscriptions.push(cx.subscribe_in(
+                text,
+                window,
+                |this, _field, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Submit => {
+                        if this.terminal.commands().add_typed(cx) {
+                            this.edited(cx);
+                        } else {
+                            this.submit(window, cx);
+                        }
+                    }
+                    TextFieldEvent::Changed => {
+                        this.edited(cx);
+                        this.preview_font(cx);
+                    }
+                    TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
+                },
+            ));
+        }
         for text in [
             &fields.name,
             &fields.username,
             &fields.password,
             &fields.key_file,
+            &fields.port,
+            &fields.keepalive,
+            &fields.timeout,
         ] {
             subscriptions.push(cx.subscribe_in(
                 text,
@@ -342,6 +532,88 @@ impl ProfileDialog {
         self.kind.clone()
     }
 
+    /// The pages of the form and which one shows.
+    #[must_use]
+    pub fn pages(&self) -> Pages {
+        self.pages.clone()
+    }
+
+    /// The default port field.
+    #[must_use]
+    pub fn port_field(&self) -> Entity<TextField> {
+        self.port.clone()
+    }
+
+    /// The keepalive field.
+    #[must_use]
+    pub fn keepalive_field(&self) -> Entity<TextField> {
+        self.keepalive.clone()
+    }
+
+    /// The connection timeout field.
+    #[must_use]
+    pub fn timeout_field(&self) -> Entity<TextField> {
+        self.timeout.clone()
+    }
+
+    /// The scrollback field.
+    #[must_use]
+    pub fn scrollback_field(&self) -> Entity<TextField> {
+        self.terminal.scrollback_field()
+    }
+
+    /// The font size field.
+    #[must_use]
+    pub fn font_size_field(&self) -> Entity<TextField> {
+        self.terminal.font_size_field()
+    }
+
+    /// The font family picker.
+    #[must_use]
+    pub fn font_picker(&self) -> Entity<Picker> {
+        self.terminal.font_picker()
+    }
+
+    /// The terminal theme picker.
+    #[must_use]
+    pub fn theme_picker(&self) -> Entity<Picker> {
+        self.terminal.theme_picker()
+    }
+
+    /// The field new commands are typed into.
+    #[must_use]
+    pub fn command_field(&self) -> Entity<TextField> {
+        self.terminal.commands().input().clone()
+    }
+
+    /// The commands sent after connecting, as the form holds them.
+    #[must_use]
+    pub fn commands(&self) -> Vec<String> {
+        self.terminal.commands().commands()
+    }
+
+    /// Whether **Local echo** is ticked.
+    #[must_use]
+    pub fn local_echo(&self) -> bool {
+        self.terminal.echo().is_on()
+    }
+
+    /// Tick or untick **Local echo**, as a click would.
+    pub fn toggle_local_echo(&mut self, cx: &mut Context<Self>) {
+        self.terminal.echo().toggle();
+        self.edited(cx);
+    }
+
+    /// Add the command typed in the command field, as Enter does. Returns
+    /// whether there was one.
+    pub fn add_typed_command(&mut self, cx: &mut Context<Self>) -> bool {
+        let added = self.terminal.commands().add_typed(cx);
+        if added {
+            self.edited(cx);
+        }
+        added
+    }
+
     /// The refusal or failure text the body shows, if any.
     #[must_use]
     pub fn error(&self) -> Option<String> {
@@ -370,7 +642,7 @@ impl ProfileDialog {
         let name = self.name.read(cx).text().trim().to_owned();
         if name.is_empty() {
             let field = self.name.clone();
-            self.refuse("Give the profile a name.", NAME, &field, window, cx);
+            self.refuse(0, "Give the profile a name.", NAME, &field, window, cx);
             return;
         }
         let kind = self.current_kind(cx);
@@ -398,6 +670,7 @@ impl ProfileDialog {
                 } else {
                     let field = self.key_file.clone();
                     self.refuse(
+                        0,
                         "Choose the private key file to import.",
                         KEY_FILE,
                         &field,
@@ -409,6 +682,13 @@ impl ProfileDialog {
             }
             CredentialKind::Agent | CredentialKind::Certificate => SecretChange::Keep,
         };
+        let settings = match self.read_settings(cx) {
+            Ok(settings) => settings,
+            Err((page, label, text, field)) => {
+                self.refuse(page, &text, label, &field, window, cx);
+                return;
+            }
+        };
         let username = self.username.read(cx).text().trim().to_owned();
         let draft = ProfileDraft {
             id: self.existing.as_ref().map(|profile| profile.id.clone()),
@@ -416,6 +696,8 @@ impl ProfileDialog {
             kind,
             username: (!username.is_empty()).then_some(username),
             secret,
+            auto_commands: settings.1,
+            settings: settings.0,
         };
         let reply = self.source.save_profile(draft);
         await_save(
@@ -427,14 +709,80 @@ impl ProfileDialog {
         );
     }
 
+    /// The connection and terminal fields and the commands, or the page, row,
+    /// text and field of the first one refused.
+    #[allow(clippy::type_complexity)]
+    fn read_settings(
+        &self,
+        cx: &gpui::App,
+    ) -> Result<(ProfileSettings, Vec<String>), (usize, &'static str, String, Entity<TextField>)>
+    {
+        let number = |entity: &Entity<TextField>,
+                      range: &std::ops::RangeInclusive<i64>,
+                      label: &'static str,
+                      what: &str| {
+            parse_inherited(entity.read(cx).text(), range, what)
+                .map_err(|text| (1, label, text, entity.clone()))
+        };
+        let default_port = number(&self.port, &limits::PORT, DEFAULT_PORT, "The default port")?;
+        let keepalive_seconds = number(
+            &self.keepalive,
+            &limits::KEEPALIVE_SECONDS,
+            KEEPALIVE,
+            "The keepalive",
+        )?;
+        let connect_timeout_seconds = number(
+            &self.timeout,
+            &limits::CONNECT_TIMEOUT_SECONDS,
+            CONNECT_TIMEOUT,
+            "The connection timeout",
+        )?;
+        let terminal = self.terminal.read(cx).map_err(|(label, text)| {
+            let field = if label == SCROLLBACK {
+                self.terminal.scrollback_field()
+            } else {
+                self.terminal.font_size_field()
+            };
+            (2, label, text, field)
+        })?;
+        Ok((
+            ProfileSettings {
+                default_port,
+                keepalive_seconds,
+                connect_timeout_seconds,
+                terminal_theme_id: terminal.theme_id,
+                font_family: terminal.font_family,
+                font_size: terminal.font_size,
+                scrollback_lines: terminal.scrollback_lines,
+                local_echo: terminal.local_echo,
+            },
+            terminal.auto_commands,
+        ))
+    }
+
+    /// Show the font as it stands in the form on the open tabs that inherit it.
+    fn preview_font(&self, cx: &mut Context<Self>) {
+        let Some(profile) = self.existing.as_ref() else {
+            return;
+        };
+        let (font_family, font_size) = self.terminal.font(cx);
+        cx.emit(DialogEvent::Preview(TerminalPreview {
+            target: PreviewTarget::Profile(profile.id.clone()),
+            font_family,
+            font_size,
+        }));
+    }
+
     fn refuse(
         &mut self,
+        page: usize,
         text: &str,
         label: &'static str,
         field: &Entity<TextField>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.pages.select(page);
         field.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
         let handle = field.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
@@ -446,7 +794,15 @@ impl ProfileDialog {
         self.modal
             .update(cx, |modal, modal_cx| modal.set_dirty(true, modal_cx));
         if self.form.borrow_mut().clear_error() {
-            for text in [&self.name, &self.key_file] {
+            for text in [
+                self.name.clone(),
+                self.key_file.clone(),
+                self.port.clone(),
+                self.keepalive.clone(),
+                self.timeout.clone(),
+                self.terminal.scrollback_field(),
+                self.terminal.font_size_field(),
+            ] {
                 text.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
             }
         }
@@ -457,16 +813,12 @@ impl ProfileDialog {
     fn kind_changed(&mut self, cx: &mut Context<Self>) {
         self.password.update(cx, TextField::clear);
         self.key_file.update(cx, TextField::clear);
-        let order = Fields {
-            name: self.name.clone(),
-            username: self.username.clone(),
-            password: self.password.clone(),
-            key_file: self.key_file.clone(),
-            kind: self.kind.clone(),
-        }
-        .focus_order(cx);
-        self.modal
-            .update(cx, |modal, modal_cx| modal.set_focusables(order, modal_cx));
+        let order = general_focus(
+            [&self.name, &self.username, &self.password, &self.key_file],
+            &self.kind,
+            cx,
+        );
+        self.pages.set_focus(0, order);
         self.edited(cx);
     }
 
@@ -523,6 +875,12 @@ impl Saving for ProfileDialog {
 
 struct Body {
     form: SharedForm,
+    pages: Pages,
+    theme: Theme,
+    port: Entity<TextField>,
+    keepalive: Entity<TextField>,
+    timeout: Entity<TextField>,
+    terminal: Rc<TerminalFields>,
     name: Entity<TextField>,
     kind: Entity<Picker>,
     username: Entity<TextField>,
@@ -532,10 +890,39 @@ struct Body {
 }
 
 impl Body {
+    /// The connection page: what a session that names this profile inherits.
+    fn connection(&self, body: Form, form: &FormState) -> Form {
+        let row = |label: &'static str, entity: &Entity<TextField>, help: &'static str| {
+            Field::new(label, entity.clone())
+                .help(help)
+                .error(form.field_error(label))
+        };
+        body.field(row(
+            DEFAULT_PORT,
+            &self.port,
+            "Used by a session that names this profile and sets no port. Empty is 22.",
+        ))
+        .field(row(
+            KEEPALIVE,
+            &self.keepalive,
+            "Seconds of idle time before a keepalive, or 0 for none. Empty uses the setting.",
+        ))
+        .field(row(
+            CONNECT_TIMEOUT,
+            &self.timeout,
+            "Seconds to wait for the connection to open, from 1 to 300. Empty uses the setting.",
+        ))
+    }
+
     fn render(&self, cx: &gpui::App) -> Form {
         let form = self.form.borrow();
-        let body = Form::new()
-            .error(form.form_error())
+        let head = Form::new().error(form.form_error()).pages(&self.pages);
+        match self.pages.current() {
+            0 => {}
+            1 => return self.connection(head, &form),
+            _ => return self.terminal.render(head, &form, self.theme),
+        }
+        let body = head
             .field(Field::new(NAME, self.name.clone()).error(form.field_error(NAME)))
             .field(Field::new("Authentication", self.kind.clone()))
             .field(Field::new("User (optional)", self.username.clone()));

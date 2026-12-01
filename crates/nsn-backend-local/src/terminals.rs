@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use nsn_backend::{SessionCloseReason, SessionEvent, TerminalHandle, TerminalService, WakeHub};
 use nsn_core::{
     BackendError, BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialProfile,
-    CredentialRef, HostKeyEndpoint, Osc52Policy as CorePolicy, SessionId, SessionProtocol,
-    TermSize,
+    CredentialRef, HostKeyEndpoint, Osc52Policy as CorePolicy, ProfileSettings, SessionId,
+    SessionProtocol, TermSize,
 };
 use nsn_log::{Instrument, warn};
 use nsn_ssh::{AgentLocation, AuthMethod, ConnectConfig, Keepalive};
@@ -31,6 +31,56 @@ const GUARD_PREFIX: &str = "guard.";
 const GUARD_ENABLED: &str = "guard.enabled";
 const GUARD_MODE: &str = "guard.mode";
 
+/// The settings-table keys of the application values a session falls back to.
+const SCROLLBACK_KEY: &str = "terminal.scrollback";
+const KEEPALIVE_KEY: &str = "ssh.keepalive_seconds";
+const CONNECT_TIMEOUT_KEY: &str = "ssh.connect_timeout_seconds";
+/// Seconds of idle time before a keepalive when nothing is set.
+const DEFAULT_KEEPALIVE_SECONDS: i64 = 30;
+/// Seconds allowed to open a connection when nothing is set.
+const DEFAULT_CONNECT_TIMEOUT_SECONDS: i64 = 30;
+
+/// The application settings a session's own and its profile's values fall back to.
+#[derive(Clone, Copy)]
+struct Defaults {
+    scrollback: i64,
+    keepalive_seconds: i64,
+    connect_timeout_seconds: i64,
+}
+
+impl Defaults {
+    /// Read the settings table; an absent or unreadable value is the default.
+    fn read(store: &nsn_store::Store) -> Result<Self, nsn_store::StoreError> {
+        let read = |key: &str, range: std::ops::RangeInclusive<i64>, default: i64| {
+            Ok::<_, nsn_store::StoreError>(
+                store
+                    .settings()
+                    .get(key)?
+                    .and_then(|setting| setting.value.trim().parse::<i64>().ok())
+                    .filter(|value| range.contains(value))
+                    .unwrap_or(default),
+            )
+        };
+        Ok(Self {
+            scrollback: read(
+                SCROLLBACK_KEY,
+                1..=nsn_core::limits::SCROLLBACK.end().to_owned(),
+                i64::try_from(DEFAULT_SCROLLBACK).unwrap_or(10_000),
+            )?,
+            keepalive_seconds: read(
+                KEEPALIVE_KEY,
+                nsn_core::limits::KEEPALIVE_SECONDS,
+                DEFAULT_KEEPALIVE_SECONDS,
+            )?,
+            connect_timeout_seconds: read(
+                CONNECT_TIMEOUT_KEY,
+                nsn_core::limits::CONNECT_TIMEOUT_SECONDS,
+                DEFAULT_CONNECT_TIMEOUT_SECONDS,
+            )?,
+        })
+    }
+}
+
 /// An SSH target with every default applied.
 struct SshTarget {
     host: String,
@@ -39,10 +89,53 @@ struct SshTarget {
     credential: Option<CredentialRef>,
     legacy_algorithms: bool,
     keepalive: Option<Duration>,
+    connect_timeout: Duration,
     scrollback: usize,
     osc52: CorePolicy,
     /// Session Guard for this session, when it is on and the CLI flavour is one it knows.
     guard: Option<GuardMode>,
+}
+
+/// What a session names for itself; each `None` falls to its credential profile,
+/// then to the application setting.
+struct Own {
+    port: Option<i64>,
+    keepalive_seconds: Option<i64>,
+    connect_timeout_seconds: Option<i64>,
+    scrollback_lines: Option<i64>,
+}
+
+/// The values a session connects with.
+#[derive(Debug, PartialEq, Eq)]
+struct Values {
+    port: i64,
+    keepalive_seconds: i64,
+    connect_timeout_seconds: i64,
+    scrollback_lines: i64,
+}
+
+impl Own {
+    /// The session's value, else its credential profile's, else the application's.
+    fn resolve(&self, profile: Option<&ProfileSettings>, defaults: Defaults) -> Values {
+        Values {
+            port: self
+                .port
+                .or_else(|| profile.and_then(|profile| profile.default_port))
+                .unwrap_or(22),
+            keepalive_seconds: self
+                .keepalive_seconds
+                .or_else(|| profile.and_then(|profile| profile.keepalive_seconds))
+                .unwrap_or(defaults.keepalive_seconds),
+            connect_timeout_seconds: self
+                .connect_timeout_seconds
+                .or_else(|| profile.and_then(|profile| profile.connect_timeout_seconds))
+                .unwrap_or(defaults.connect_timeout_seconds),
+            scrollback_lines: self
+                .scrollback_lines
+                .or_else(|| profile.and_then(|profile| profile.scrollback_lines))
+                .unwrap_or(defaults.scrollback),
+        }
+    }
 }
 
 /// Opens interactive sessions for the local backend.
@@ -181,6 +274,60 @@ impl LocalTerminals {
         })
     }
 
+    /// Apply the resolution order: the session's value, then its credential
+    /// profile's, then the application setting.
+    async fn ssh_target(
+        &self,
+        endpoint: (String, Option<String>),
+        user: Option<String>,
+        legacy_algorithms: bool,
+        own: Own,
+        osc52: CorePolicy,
+        guard: Option<GuardMode>,
+    ) -> Result<SshTarget, ConnectError> {
+        let (host, credential) = endpoint;
+        let defaults = self
+            .db
+            .run("reading the connection settings", |store| {
+                Defaults::read(store)
+            })
+            .await
+            .map_err(|error| internal(&error))?;
+        let profile = match &credential {
+            Some(id) => self
+                .credentials
+                .profile(id)
+                .await
+                .map_err(|error| internal(&error))?,
+            None => None,
+        };
+        let values = own.resolve(profile.as_ref().map(|profile| &profile.settings), defaults);
+        Ok(SshTarget {
+            host,
+            port: u16::try_from(values.port).map_err(|_| ConnectError::InvalidTarget {
+                target: "the port".to_owned(),
+            })?,
+            user,
+            credential: credential.map(CredentialRef::from),
+            legacy_algorithms,
+            keepalive: u64::try_from(values.keepalive_seconds)
+                .ok()
+                .filter(|seconds| *seconds > 0)
+                .map(Duration::from_secs),
+            connect_timeout: Duration::from_secs(
+                u64::try_from(values.connect_timeout_seconds)
+                    .unwrap_or(1)
+                    .max(1),
+            ),
+            scrollback: usize::try_from(values.scrollback_lines)
+                .ok()
+                .filter(|lines| *lines > 0)
+                .unwrap_or(DEFAULT_SCROLLBACK),
+            osc52,
+            guard,
+        })
+    }
+
     /// Resolve a saved definition into the target it opens.
     async fn resolve_saved(&self, id: &str) -> Result<Resolved, ConnectError> {
         let session_id = id.to_owned();
@@ -201,34 +348,25 @@ impl LocalTerminals {
                 "the recent session could not be recorded"
             );
         }
-        let scrollback = usize::try_from(saved.scrollback_lines)
-            .ok()
-            .filter(|lines| *lines > 0)
-            .unwrap_or(DEFAULT_SCROLLBACK);
         match saved.protocol {
             SessionProtocol::Local => Ok(Resolved::LocalShell(saved.osc52_policy)),
-            SessionProtocol::Ssh => {
-                let port = saved.port.unwrap_or(22);
-                Ok(Resolved::Ssh(SshTarget {
-                    host: saved.host.unwrap_or_default(),
-                    user: None,
-                    port: u16::try_from(port).map_err(|_| ConnectError::InvalidTarget {
-                        target: "saved session port".to_owned(),
-                    })?,
-                    credential: saved.credential_profile_id.map(CredentialRef::from),
-                    legacy_algorithms: saved.legacy_algorithms,
-                    keepalive: saved
-                        .keepalive_seconds
-                        .and_then(|seconds| u64::try_from(seconds).ok())
-                        .filter(|seconds| *seconds > 0)
-                        .map(Duration::from_secs),
-                    scrollback,
-                    osc52: saved.osc52_policy,
-                    guard: self
-                        .guard_mode(CliFlavour::from_id(saved.cli_flavour.as_deref()))
+            SessionProtocol::Ssh => Ok(Resolved::Ssh(
+                self.ssh_target(
+                    (saved.host.unwrap_or_default(), saved.credential_profile_id),
+                    None,
+                    saved.legacy_algorithms,
+                    Own {
+                        port: saved.port,
+                        keepalive_seconds: saved.keepalive_seconds,
+                        connect_timeout_seconds: None,
+                        scrollback_lines: saved.scrollback_lines,
+                    },
+                    saved.osc52_policy,
+                    self.guard_mode(CliFlavour::from_id(saved.cli_flavour.as_deref()))
                         .await,
-                }))
-            }
+                )
+                .await?,
+            )),
             SessionProtocol::Telnet | SessionProtocol::Serial | SessionProtocol::Console => {
                 Err(unsupported(saved.protocol))
             }
@@ -314,12 +452,12 @@ async fn prepare(
     };
     let mut config = ConnectConfig::new(endpoint, username, auth);
     config.legacy_algorithms = target.legacy_algorithms;
-    if let Some(interval) = target.keepalive {
-        config.keepalive = Keepalive {
-            interval,
-            max_misses: KEEPALIVE_MISSES,
-        };
-    }
+    config.connect_timeout = target.connect_timeout;
+    // A zero interval turns keepalive off.
+    config.keepalive = Keepalive {
+        interval: target.keepalive.unwrap_or(Duration::ZERO),
+        max_misses: KEEPALIVE_MISSES,
+    };
     Ok(SshPlan {
         config,
         host_keys,
@@ -397,24 +535,24 @@ impl TerminalService for LocalTerminals {
                 credential,
                 ..
             } => {
-                let credential_id = credential
-                    .as_ref()
-                    .map(|credential| credential.as_str().to_owned());
-                let handle = self.open_ssh(
-                    SshTarget {
-                        host: host.clone(),
-                        port,
-                        user: user.clone(),
-                        credential,
-                        legacy_algorithms: false,
-                        keepalive: None,
-                        scrollback: DEFAULT_SCROLLBACK,
-                        osc52: CorePolicy::Disabled,
+                let credential_id = credential.map(|credential| credential.as_str().to_owned());
+                let target = self
+                    .ssh_target(
+                        (host.clone(), credential_id.clone()),
+                        user.clone(),
+                        false,
+                        Own {
+                            port: Some(i64::from(port)),
+                            keepalive_seconds: None,
+                            connect_timeout_seconds: None,
+                            scrollback_lines: None,
+                        },
+                        CorePolicy::Disabled,
                         // A direct connection has no declared flavour.
-                        guard: None,
-                    },
-                    size,
-                )?;
+                        None,
+                    )
+                    .await?;
+                let handle = self.open_ssh(target, size)?;
                 if let Err(error) = self
                     .catalog
                     .record_recent_direct(&host, port, user.as_deref(), credential_id.as_deref())
@@ -436,5 +574,83 @@ impl TerminalService for LocalTerminals {
             ConnectTarget::Serial { .. } => Err(unsupported(SessionProtocol::Serial)),
             ConnectTarget::Console { .. } => Err(unsupported(SessionProtocol::Console)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEFAULTS: Defaults = Defaults {
+        scrollback: 10_000,
+        keepalive_seconds: 30,
+        connect_timeout_seconds: 30,
+    };
+
+    fn own(port: Option<i64>, keepalive: Option<i64>, scrollback: Option<i64>) -> Own {
+        Own {
+            port,
+            keepalive_seconds: keepalive,
+            connect_timeout_seconds: None,
+            scrollback_lines: scrollback,
+        }
+    }
+
+    fn profile() -> ProfileSettings {
+        ProfileSettings {
+            default_port: Some(2222),
+            keepalive_seconds: Some(0),
+            connect_timeout_seconds: Some(5),
+            scrollback_lines: Some(500),
+            ..ProfileSettings::default()
+        }
+    }
+
+    #[test]
+    fn nothing_set_anywhere_is_the_application_setting_and_port_22() {
+        assert_eq!(
+            own(None, None, None).resolve(None, DEFAULTS),
+            Values {
+                port: 22,
+                keepalive_seconds: 30,
+                connect_timeout_seconds: 30,
+                scrollback_lines: 10_000,
+            }
+        );
+    }
+
+    #[test]
+    fn the_profile_fills_what_the_session_leaves_empty() {
+        assert_eq!(
+            own(None, None, None).resolve(Some(&profile()), DEFAULTS),
+            Values {
+                port: 2222,
+                keepalive_seconds: 0,
+                connect_timeout_seconds: 5,
+                scrollback_lines: 500,
+            }
+        );
+    }
+
+    #[test]
+    fn the_session_wins_over_the_profile_and_zero_keepalive_is_a_choice() {
+        let values = own(Some(22), Some(60), Some(200)).resolve(Some(&profile()), DEFAULTS);
+        assert_eq!(
+            (
+                values.port,
+                values.keepalive_seconds,
+                values.scrollback_lines
+            ),
+            (22, 60, 200)
+        );
+        // A session may switch keepalive off over a profile that sets one.
+        let mut with_keepalive = profile();
+        with_keepalive.keepalive_seconds = Some(45);
+        assert_eq!(
+            own(None, Some(0), None)
+                .resolve(Some(&with_keepalive), DEFAULTS)
+                .keepalive_seconds,
+            0
+        );
     }
 }

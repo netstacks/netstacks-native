@@ -517,7 +517,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Line numbers gutter | Setting terminal.lineNumbers; gutter beside terminal | Drop | Dropped | `components/Terminal.tsx:3118` |
 | Cursor | Blinking block, fixed; no setting in terminal | Keep (cursor style and blink are settings keys read live since M1.5-T3; their UI is M1.5-T7) | M1.5-done (keys), M1.5-T7 (UI) | `components/Terminal.tsx:2420` |
 | Bell | No bell handling | Change (owner: none or visual flash, default visual; a system beep needs a platform call GPUI lacks, so it is v2, `docs/05` section 5) | M1.5-done (key), M1.5-T7 (UI) | `components/Terminal.tsx:2415` |
-| OSC 52 clipboard write | Handler decodes base64 and copies; ignores read requests | Keep (opt-in per session) | M2 | `components/Terminal.tsx:2447` |
+| OSC 52 clipboard write | Handler decodes base64 and copies; ignores read requests | Keep (opt-in per session) | M2-done (T1: "Allow programs to copy to the clipboard (OSC 52)" on the session Terminal page writes `osc52_policy`) | `components/Terminal.tsx:2447` |
 | Mouse reporting to apps | Mouse tracking modes forwarded by xterm | Keep | M1-done | `components/Terminal.tsx:2658` |
 | Force Touch (macOS force click) | Popover with Search the Web, Copy and custom actions | Drop (macOS only gesture; platform code) | Dropped | `components/Terminal.tsx:2700` |
 | Mapped keys | Per-profile chord sends a stored command plus Enter; secret ones revealed from vault | Keep | M2 | `components/Terminal.tsx:2486` |
@@ -882,18 +882,18 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | Console: Legacy SSH Algorithms (switch) | For old terminal servers. | Keep | M2 | `components/SessionSettingsDialog.tsx:1070` |
 | Console: Clear console access (button) | Empties console fields. | Keep | M2 | `components/SessionSettingsDialog.tsx:1090` |
 | Terminal: Auto-Reconnect (switch), Reconnect Delay (number 1-60 s) | Delay field shown when on. | Keep | M2 | `components/SessionSettingsDialog.tsx:1104` |
-| Terminal: Scrollback Lines (number 100-100000) | History lines. | Keep | M2 | `components/SessionSettingsDialog.tsx:1126` |
-| Terminal: Local Echo (switch) | Echo typed characters locally. | Keep | M2 | `components/SessionSettingsDialog.tsx:1141` |
-| Terminal: Auto Commands on Connect (list + text + Add) | Ordered commands sent after login; Enter adds; remove buttons. | Keep | M2 | `components/SessionSettingsDialog.tsx:1149` |
+| Terminal: Scrollback Lines (number 100-100000) | History lines. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1126` |
+| Terminal: Local Echo (switch) | Echo typed characters locally. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1141` |
+| Terminal: Auto Commands on Connect (list + text + Add) | Ordered commands sent after login; Enter adds; remove buttons. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1149` |
 | Terminal: CLI Flavor (select) | Auto-detect, Linux, Cisco IOS/IOS-XE, IOS-XR, NX-OS, Juniper, Arista, Palo Alto, Fortinet. | Keep | M2 | `components/SessionSettingsDialog.tsx:1212` |
-| Terminal: Terminal Theme (select) | Default or a built-in theme. | Keep | M2 | `components/SessionSettingsDialog.tsx:1233` |
-| Terminal: Font Family (select) | Default plus 11 monospace stacks. | Keep | M2 | `components/SessionSettingsDialog.tsx:1251` |
-| Terminal: Font Size (slider 8-32) | Live preview in open terminal. | Keep | M2 | `components/SessionSettingsDialog.tsx:1268` |
+| Terminal: Terminal Theme (select) | Default or a built-in theme. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1233` |
+| Terminal: Font Family (select) | Default plus 11 monospace stacks. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1251` |
+| Terminal: Font Size (slider 8-32) | Live preview in open terminal. | Keep | M2-done (T1; a number field 8 to 32 with live preview in the open tabs, not a slider) | `components/SessionSettingsDialog.tsx:1268` |
 | Context tab | Team knowledge entries for the session (AI). | Drop | Dropped | `components/SessionSettingsDialog.tsx:1294` |
 | Device Memory tab | AI device memory. | Drop | Dropped | `components/SessionSettingsDialog.tsx:1305` |
 | Ask AI help button (SSH and Console tabs) | Header button that opens AI chat with a prefilled question. | Change | M3 | `components/SessionSettingsDialog.tsx:604` |
 | Save / Save & Open Console / Cancel | Footer; Save & Open Console appears when opened from Open Console...; Esc or Close dismisses (blocked while saving). | Keep | M1-done | `components/SessionSettingsDialog.tsx:1318` |
-| Settings inherited from profile | Selecting a profile prefills reconnect, scrollback, echo, flavour, theme, font, size on create. | Keep | M2 | `components/SessionSettingsDialog.tsx:560` |
+| Settings inherited from profile | Selecting a profile prefills reconnect, scrollback, echo, flavour, theme, font, size on create. | Change | M2-done (T1: live inheritance. An empty session field follows its profile, then Settings, and says so as "Default (from <profile>: 10 000)", so a profile change reaches its sessions; the old app copied the values once at creation. Reconnect and flavour arrive with T12 and T2/T3) | `components/SessionSettingsDialog.tsx:560` |
 
 #### 16.9.9 Credential profile editor (fields)
 
@@ -907,13 +907,13 @@ Tabs: Auth, Connection, Terminal, SNMP. Dialog does not close on outside click; 
 | Auth: Password (secret) | "(leave blank to keep existing)" when editing. | Keep | M1-done | `components/ProfileEditorDialog.tsx:510` |
 | Auth: Key File Path (text) | Placeholder ~/.ssh/id_ed25519 (new app imports into vault). | Change | M1-done | `components/ProfileEditorDialog.tsx:524` |
 | Auth: Key Passphrase (secret, optional) | For encrypted keys. | Keep | M1-done | `components/ProfileEditorDialog.tsx:534` |
-| Connection: Default Port (number 1-65535) | Used by sessions with this profile. | Keep | M2 | `components/ProfileEditorDialog.tsx:554` |
-| Connection: Keepalive Interval (number 0-600 s) | SSH keepalive. | Keep | M2 | `components/ProfileEditorDialog.tsx:568` |
-| Connection: Connection Timeout (number 1-300 s) | Connect timeout. | Keep | M2 | `components/ProfileEditorDialog.tsx:582` |
+| Connection: Default Port (number 1-65535) | Used by sessions with this profile. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:554` |
+| Connection: Keepalive Interval (number 0-600 s) | SSH keepalive. | Keep | M2-done (T1: 0 to 86400 s, 0 for none, empty uses the Settings value) | `components/ProfileEditorDialog.tsx:568` |
+| Connection: Connection Timeout (number 1-300 s) | Connect timeout. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:582` |
 | Connection: Default Jump (select) | None, a session or a Jump Host record. | Keep | M2 | `components/ProfileEditorDialog.tsx:597` |
-| Terminal: Auto-Reconnect, Reconnect Delay, Scrollback, Local Echo, CLI Flavor | Same controls and ranges as the session dialog. | Keep | M2 | `components/ProfileEditorDialog.tsx:639` |
-| Terminal: Terminal Theme, Font Family, Font Size | Same as the session dialog. | Keep | M2 | `components/ProfileEditorDialog.tsx:709` |
-| Terminal: Auto Commands on Connect | Same list editor. | Keep | M2 | `components/ProfileEditorDialog.tsx:773` |
+| Terminal: Auto-Reconnect, Reconnect Delay, Scrollback, Local Echo, CLI Flavor | Same controls and ranges as the session dialog. | Keep | M2 (T1 built Scrollback and Local Echo; Auto-Reconnect, Reconnect Delay and CLI Flavor arrive with T12 and T2/T3) | `components/ProfileEditorDialog.tsx:639` |
+| Terminal: Terminal Theme, Font Family, Font Size | Same as the session dialog. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:709` |
+| Terminal: Auto Commands on Connect | Same list editor. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:773` |
 | SNMP: Community strings (list, secret input, + button) | Enter or + adds; masked list; delete per row; saving replaces stored set; stored in vault. | Keep | M3 | `components/ProfileEditorDialog.tsx:839` |
 | Title and footer | New Profile, Edit Profile: name, Clone Profile; Save and Cancel. | Keep | M1-done | `components/ProfileEditorDialog.tsx:420` |
 
@@ -1458,23 +1458,23 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 |---|---|---|---|---|
 | Add profile (button in section header) | Opens Credential Profile editor dialog | Keep | Profiles / M1.5-done (T7: New Profile… in Settings) | `components/ProfilesTab.tsx:116` |
 | List row: name, "default" badge on first, auth badge, username and port, session count; Edit, Clone, Delete | Reusable auth and connection settings; delete asks confirmation | Keep (Clone is new vs. modal) | Profiles / M1.5-done (T7: name, kind and user; Edit, Duplicate, Delete; no default badge or session count) | `components/ProfilesTab.tsx:134-153` |
-| Editor: Profile name (text), Username (text) | Identity | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:451-475` |
-| Editor: Auth Type (radio Password, Public Key) | Chooses secret fields | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:483` |
-| Editor: Password (password text; blank keeps existing when editing) | Stored in vault | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:515` |
-| Editor: Key path (text, ~/.ssh/id_ed25519), Key passphrase (password) | Key file reference and passphrase | Change (keys imported into vault; path stays for agent keys) | Profiles / M2 | `components/ProfileEditorDialog.tsx:530-539` |
-| Editor: Default Port (number, 22) | SSH port | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:554` |
-| Editor: Keepalive Interval (seconds, default 30, 0 disables) | Keepalive packets | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:568` |
-| Editor: Connection Timeout (seconds, default 30) | Connect timeout | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:582` |
+| Editor: Profile name (text), Username (text) | Identity | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:451-475` |
+| Editor: Auth Type (radio Password, Public Key) | Chooses secret fields | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:483` |
+| Editor: Password (password text; blank keeps existing when editing) | Stored in vault | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:515` |
+| Editor: Key path (text, ~/.ssh/id_ed25519), Key passphrase (password) | Key file reference and passphrase | Change (keys imported into vault; path stays for agent keys) | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:530-539` |
+| Editor: Default Port (number, 22) | SSH port | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:554` |
+| Editor: Keepalive Interval (seconds, default 30, 0 disables) | Keepalive packets | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:568` |
+| Editor: Connection Timeout (seconds, default 30) | Connect timeout | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:582` |
 | Editor: Default Jump (select: none, Sessions, Jump Hosts) | Default jump hop or session-as-jump | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:598-616` |
 | Editor: Auto-Reconnect (toggle, default on), Reconnect Delay (seconds, default 5) | Reconnect on drop | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:646-660` |
-| Editor: Scrollback Lines (number, default 10000) | Terminal history length | Keep | Profiles / M2 (moved from M1.5: per-profile terminal fields come with the M2 profile editor; T7 built the global scrollback) | `components/ProfileEditorDialog.tsx:666` |
-| Editor: Local Echo (toggle, default off) | Echo typed characters locally | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:685` |
+| Editor: Scrollback Lines (number, default 10000) | Terminal history length | Keep | Profiles / M2-done (T1; moved from M1.5, a page of the paged profile editor) | `components/ProfileEditorDialog.tsx:666` |
+| Editor: Local Echo (toggle, default off) | Echo typed characters locally | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:685` |
 | Editor: CLI Flavor (select, default auto) | Drives paste preset, highlighting, guard | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:690` |
-| Editor: Terminal Theme (select: Default or one of 12) | Per-profile theme | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:712` |
-| Editor: Font Family (select), Font Size (slider 8-32, null = inherit) | Per-profile font | Keep | Profiles / M2 (moved from M1.5: per-profile font comes with the M2 profile editor; T7 built the global font) | `components/ProfileEditorDialog.tsx:730-760` |
-| Editor: Auto Commands on Connect (list with text field, Add, remove) | Commands run after connect | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:773-827` |
+| Editor: Terminal Theme (select: Default or one of 12) | Per-profile theme | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:712` |
+| Editor: Font Family (select), Font Size (slider 8-32, null = inherit) | Per-profile font | Keep | Profiles / M2-done (T1; moved from M1.5, with live preview in the open tabs of the sessions that inherit it) | `components/ProfileEditorDialog.tsx:730-760` |
+| Editor: Auto Commands on Connect (list with text field, Add, remove) | Commands run after connect | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:773-827` |
 | Editor: SNMP Community Strings (list with text field, Add, remove; existing ones hidden) | Communities for topology SNMP | Keep | Profiles / M3 (topology) | `components/ProfileEditorDialog.tsx:839-899` |
-| Editor: Save (primary), Cancel/close with unsaved-changes guard | Persists profile | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:916` |
+| Editor: Save (primary), Cancel/close with unsaved-changes guard | Persists profile | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:916` |
 | Delete confirmation modal | Confirms profile delete | Keep | Profiles / M1.5-done (T7: the shared delete confirmation) | `components/ProfilesTab.tsx:174` |
 
 #### 16.15.9 Jump Hosts tab

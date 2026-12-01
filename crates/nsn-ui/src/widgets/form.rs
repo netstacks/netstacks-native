@@ -6,16 +6,20 @@
 //! renders it. Spacing, wrapping, ellipsis and the full text of long values
 //! for assistive technology and tooltips are decided here, once (`docs/06` §10).
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyView, App, ElementId, Entity, FocusHandle, FontWeight, IntoElement, Role,
-    ScrollHandle, SharedString, Window, div, prelude::*, px, relative,
+    AnyElement, AnyView, App, ElementId, Entity, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, Role, ScrollHandle, SharedString, Window, div, prelude::*, px, relative,
 };
 
 use super::tooltip::Tooltip;
-use super::{Icon, IconName, Picker, TextArea, TextField, gpui_color, gpui_focus_ring};
-use crate::tokens::{Color, RowLayout, Theme};
+use super::{
+    Button, ButtonVariant, Icon, IconName, Picker, Surface, TextArea, TextField, gpui_color,
+    gpui_focus_ring, surface,
+};
+use crate::tokens::{Color, PageKeys, RowLayout, Theme};
 use crate::views::resolve_font_family;
 
 type ToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -355,7 +359,134 @@ impl Code {
     }
 }
 
+/// The pages of a paged dialog: which one shows, and the controls each page
+/// puts in the keyboard's reach.
+///
+/// The dialog declares the labels once; its body shows [`Pages::current`]'s
+/// fields under the switcher that [`Form::pages`] draws. The switcher is a
+/// capsule of segments, as macOS tab views, the Windows pivot and the Adwaita
+/// view switcher are. The page-change chords are the platform's
+/// (`LayoutTokens::page_keys`) and are handled by the owning
+/// [`Modal`](super::Modal), so a chord never reaches a control under it.
+#[derive(Clone)]
+pub struct Pages {
+    shared: Rc<PagesState>,
+}
+
+struct PagesState {
+    id: &'static str,
+    labels: Vec<SharedString>,
+    current: Cell<usize>,
+    keys: PageKeys,
+    focus: RefCell<Vec<Vec<FocusHandle>>>,
+}
+
+impl Pages {
+    /// Pages named `labels`, the first showing, changed with `keys`'s chords.
+    #[must_use]
+    pub fn new(id: &'static str, labels: &[&'static str], keys: PageKeys) -> Self {
+        Self {
+            shared: Rc::new(PagesState {
+                id,
+                labels: labels
+                    .iter()
+                    .map(|label| SharedString::from(*label))
+                    .collect(),
+                current: Cell::new(0),
+                keys,
+                focus: RefCell::new(vec![Vec::new(); labels.len()]),
+            }),
+        }
+    }
+
+    /// How many pages there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.shared.labels.len()
+    }
+
+    /// Whether there are no pages.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.shared.labels.is_empty()
+    }
+
+    /// The index of the page that shows.
+    #[must_use]
+    pub fn current(&self) -> usize {
+        self.shared.current.get()
+    }
+
+    /// The label of page `index`.
+    #[must_use]
+    pub fn label(&self, index: usize) -> Option<&str> {
+        self.shared.labels.get(index).map(SharedString::as_ref)
+    }
+
+    /// Show page `index`. Returns whether the page changed.
+    #[must_use]
+    pub fn select(&self, index: usize) -> bool {
+        let index = index.min(self.len().saturating_sub(1));
+        self.shared.current.replace(index) != index
+    }
+
+    /// Show the next page, or the previous one, wrapping at either end.
+    pub fn step(&self, forward: bool) {
+        let count = self.len();
+        if count == 0 {
+            return;
+        }
+        let current = self.current();
+        self.shared.current.set(if forward {
+            (current + 1) % count
+        } else {
+            (current + count - 1) % count
+        });
+    }
+
+    /// Declare the controls of page `index`, in Tab order. A page whose
+    /// controls change while the dialog is open (a field shown for one choice)
+    /// declares them again.
+    pub fn set_focus(&self, index: usize, handles: impl IntoIterator<Item = FocusHandle>) {
+        if let Some(page) = self.shared.focus.borrow_mut().get_mut(index) {
+            *page = handles
+                .into_iter()
+                .map(|handle| handle.tab_stop(true))
+                .collect();
+        }
+    }
+
+    /// The controls of the page that shows, in Tab order.
+    #[must_use]
+    pub fn focus_chain(&self) -> Vec<FocusHandle> {
+        self.shared
+            .focus
+            .borrow()
+            .get(self.current())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The direction `event` changes the page in (`true` is forward), or none
+    /// when it is not this platform's page-change chord.
+    #[must_use]
+    pub fn chord(&self, event: &KeyDownEvent) -> Option<bool> {
+        let stroke = &event.keystroke;
+        let modifiers = stroke.modifiers;
+        if !modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            return None;
+        }
+        match (self.shared.keys, stroke.key.as_str()) {
+            (PageKeys::ControlTab, "tab") => Some(!modifiers.shift),
+            (PageKeys::ControlPageUpDown, "pagedown") if !modifiers.shift => Some(true),
+            (PageKeys::ControlPageUpDown, "pageup") if !modifiers.shift => Some(false),
+            _ => None,
+        }
+    }
+}
+
 enum Block {
+    Pages(Pages),
     Text(SharedString, Tone),
     Status(ElementId, SharedString, Tone),
     Error(SharedString),
@@ -394,6 +525,13 @@ impl Form {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    /// The switcher of a paged dialog, then (by the owner) the fields of the
+    /// page it shows.
+    #[must_use]
+    pub fn pages(self, pages: &Pages) -> Self {
+        self.push(Block::Pages(pages.clone()))
     }
 
     /// A paragraph of body text that wraps.
@@ -553,6 +691,45 @@ impl Painter {
             .children(children)
     }
 
+    /// The switcher of a paged dialog: a capsule of segments, the shown page selected.
+    fn pages(&self, pages: &Pages) -> AnyElement {
+        let theme = self.theme;
+        let current = pages.current();
+        let segments = (0..pages.len()).filter_map(|index| {
+            let label = pages.label(index)?.to_owned();
+            let pages = pages.clone();
+            Some(
+                Button::new(
+                    SharedString::from(format!("{}-page-{index}", pages.shared.id)),
+                    label,
+                    theme,
+                )
+                .variant(ButtonVariant::Quiet)
+                .selected(index == current)
+                .on_click(move |_event, window, _cx| {
+                    if pages.select(index) {
+                        window.refresh();
+                    }
+                }),
+            )
+        });
+        div()
+            .flex()
+            .w_full()
+            .justify_center()
+            .child(
+                surface(Surface::Capsule, theme)
+                    .id(SharedString::from(format!("{}-pages", pages.shared.id)))
+                    .role(Role::TabList)
+                    .aria_label(SharedString::from("Pages"))
+                    .flex()
+                    .p(Self::px(theme.spacing.space_1 / 2))
+                    .gap(Self::px(theme.spacing.space_1 / 2))
+                    .children(segments),
+            )
+            .into_any_element()
+    }
+
     fn heading(&self, heading: SharedString) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         let element = div()
@@ -708,6 +885,7 @@ impl Painter {
                 })
                 .child(text)
                 .into_any_element(),
+            Block::Pages(pages) => self.pages(&pages),
             Block::Status(id, text, tone) => div()
                 .id(id)
                 .role(Role::Status)

@@ -21,6 +21,7 @@ mod save_session;
 mod secret;
 mod session;
 mod snippet;
+mod terminal_page;
 mod unpin;
 mod vault;
 
@@ -38,6 +39,26 @@ pub use session::SessionDialog;
 pub use snippet::SnippetDialog;
 pub use unpin::UnpinDialog;
 pub use vault::{VaultDialog, VaultDialogKind};
+
+/// What a form shows live in the open tabs it changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalPreview {
+    /// The tabs it applies to.
+    pub target: PreviewTarget,
+    /// The font family typed, or none for the inherited one.
+    pub font_family: Option<String>,
+    /// The font size typed, or none for the inherited one.
+    pub font_size: Option<i64>,
+}
+
+/// Whose tabs a [`TerminalPreview`] applies to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PreviewTarget {
+    /// The tabs of this saved session.
+    Session(String),
+    /// The tabs of the sessions that use this credential profile and set no font of their own.
+    Profile(String),
+}
 
 /// How a dialog ended.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -71,4 +92,7 @@ pub enum DialogEvent {
     /// Saving needs the vault: the dialog stays open while the owner shows the
     /// vault modal, then calls the dialog's `resume`.
     NeedsVault(VaultDialogKind),
+    /// A font changed in the form: show it in the open tabs it would apply to,
+    /// until the dialog ends. The dialog stays open.
+    Preview(TerminalPreview),
 }

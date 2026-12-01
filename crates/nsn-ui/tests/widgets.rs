@@ -1215,3 +1215,56 @@ fn a_menu_is_a_dropdown_that_does_not_move(cx: &mut TestAppContext) {
     drag(header_point(bounds), point(px(60.), px(80.)), cx);
     assert!(!popover.read_with(cx, |popover, _| popover.is_detached()));
 }
+
+// ----- paged forms (M2-T1) -------------------------------------------------
+
+fn key(chord: &'static str) -> gpui::KeyDownEvent {
+    gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(chord).expect("a chord"),
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
+#[test]
+fn each_platform_changes_pages_with_its_own_chord_only() {
+    use nsn_ui::tokens::PageKeys;
+    use nsn_ui::widgets::Pages;
+
+    let tab_views = Pages::new("t", &["A", "B", "C"], PageKeys::ControlTab);
+    assert_eq!(tab_views.chord(&key("ctrl-tab")), Some(true));
+    assert_eq!(tab_views.chord(&key("ctrl-shift-tab")), Some(false));
+    for other in [
+        "tab",
+        "shift-tab",
+        "ctrl-pagedown",
+        "alt-tab",
+        "cmd-tab",
+        "ctrl-a",
+    ] {
+        assert_eq!(tab_views.chord(&key(other)), None, "{other}");
+    }
+    let switcher = Pages::new("t", &["A", "B", "C"], PageKeys::ControlPageUpDown);
+    assert_eq!(switcher.chord(&key("ctrl-pagedown")), Some(true));
+    assert_eq!(switcher.chord(&key("ctrl-pageup")), Some(false));
+    for other in ["pagedown", "ctrl-tab", "ctrl-shift-pagedown", "alt-pageup"] {
+        assert_eq!(switcher.chord(&key(other)), None, "{other}");
+    }
+}
+
+#[test]
+fn pages_step_and_select_within_their_bounds_and_wrap() {
+    use nsn_ui::tokens::PageKeys;
+    use nsn_ui::widgets::Pages;
+
+    let pages = Pages::new("t", &["A", "B", "C"], PageKeys::ControlTab);
+    assert_eq!(pages.current(), 0);
+    pages.step(false);
+    assert_eq!(pages.current(), 2, "backwards from the first wraps");
+    pages.step(true);
+    assert_eq!(pages.current(), 0);
+    assert!(pages.select(1));
+    assert!(!pages.select(1), "unchanged");
+    assert!(pages.select(99));
+    assert_eq!(pages.current(), 2, "clamped to the last page");
+}

@@ -4,8 +4,8 @@ use nsn_core::{
     BackendError, BackendIdentity, Capabilities, ConnectError, ConnectTarget, CredentialKind,
     CredentialProfile, CredentialRef, Folder, FolderPatch, HostKeyEndpoint, HostKeyRecord,
     HostKeySource, NewFolder, NewSavedSession, Osc52Policy, Patch, Placement, PresentedHostKey,
-    RequiredPatch, SavedSession, SavedSessionPatch, Secret, SessionId, SessionProtocol, TermSize,
-    TreeNode,
+    ProfileSettings, RequiredPatch, SavedSession, SavedSessionPatch, Secret, SessionId,
+    SessionProtocol, TermSize, TreeNode,
 };
 use nsn_term::TerminalModel;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -52,6 +52,7 @@ impl FakeBackend {
             snmp_community_record_id: None,
             auto_commands: None,
             jump_host_id: None,
+            settings: ProfileSettings::default(),
             created_at: 0,
             updated_at: 0,
         }
@@ -85,6 +86,7 @@ impl SessionCatalog for FakeBackend {
             font_family: new.font_family,
             font_size: new.font_size,
             scrollback_lines: new.scrollback_lines,
+            local_echo: new.local_echo,
             auto_reconnect: new.auto_reconnect,
             console_host: new.console_host,
             console_port: new.console_port,
@@ -152,7 +154,8 @@ impl SessionCatalog for FakeBackend {
         nullable!(terminal_theme_id);
         nullable!(font_family);
         nullable!(font_size);
-        required!(scrollback_lines);
+        nullable!(scrollback_lines);
+        required!(local_echo);
         required!(auto_reconnect);
         nullable!(console_host);
         nullable!(console_port);
@@ -314,6 +317,8 @@ impl CredentialSource for FakeBackend {
             name: draft.name,
             kind: draft.kind,
             username: draft.username,
+            auto_commands: draft.auto_commands,
+            settings: draft.settings,
             ..Self::credential()
         })
     }
@@ -599,7 +604,8 @@ fn new_saved_session(id: &str) -> NewSavedSession {
         terminal_theme_id: None,
         font_family: None,
         font_size: None,
-        scrollback_lines: 1_000,
+        scrollback_lines: Some(1_000),
+        local_echo: false,
         auto_reconnect: false,
         console_host: None,
         console_port: None,
@@ -786,6 +792,8 @@ fn secret_changes_never_print_their_contents() {
         name: "Core".into(),
         kind: CredentialKind::Password,
         username: Some("admin".into()),
+        auto_commands: None,
+        settings: ProfileSettings::default(),
         secret: password,
     };
     assert!(!format!("{draft:?}").contains("nsn-canary"));
@@ -804,6 +812,8 @@ async fn the_fake_saves_and_deletes_profiles() {
             id: "new".into(),
             name: "Edge".into(),
             kind: CredentialKind::Agent,
+            auto_commands: None,
+            settings: ProfileSettings::default(),
             username: None,
             secret: SecretChange::Keep,
         })

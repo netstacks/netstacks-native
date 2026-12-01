@@ -20,7 +20,7 @@ const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
      console_host, console_port, console_wake_delay_ms, serial_device, \
      serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
-     created_at, updated_at";
+     created_at, updated_at, local_echo";
 
 /// The columns a row is read with: the written ones, then those a new row defaults.
 const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
@@ -29,7 +29,7 @@ const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, por
      console_host, console_port, console_wake_delay_ms, serial_device, \
      serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
-     created_at, updated_at, favorite";
+     created_at, updated_at, favorite, local_echo";
 
 impl<'connection> SavedSessionRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
@@ -43,7 +43,7 @@ impl<'connection> SavedSessionRepository<'connection> {
         let sql = format!(
             "INSERT INTO saved_sessions ({COLUMNS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-              ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)"
+              ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)"
         );
         self.connection.execute(
             &sql,
@@ -79,7 +79,8 @@ impl<'connection> SavedSessionRepository<'connection> {
                 new.record,
                 new.agent_forwarding,
                 new.created_at,
-                new.updated_at
+                new.updated_at,
+                new.local_echo
             ],
         )?;
         Ok(())
@@ -168,7 +169,7 @@ impl<'connection> SavedSessionRepository<'connection> {
         nullable!(terminal_theme_id);
         nullable!(font_family);
         nullable!(font_size);
-        required!(scrollback_lines);
+        nullable!(scrollback_lines);
         required!(auto_reconnect);
         nullable!(console_host);
         nullable!(console_port);
@@ -185,6 +186,7 @@ impl<'connection> SavedSessionRepository<'connection> {
         required!(record);
         required!(agent_forwarding);
         required!(favorite);
+        required!(local_echo);
         update_by_id(
             self.connection,
             "saved_sessions",
@@ -243,6 +245,7 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         created_at: row.get(30)?,
         updated_at: row.get(31)?,
         favorite: row.get(32)?,
+        local_echo: row.get(33)?,
     })
 }
 
@@ -252,7 +255,7 @@ mod tests {
     use crate::repository::test_store;
     use crate::{
         CredentialKind, NewCredentialProfile, NewFolder, NewJumpHost, NewTerminalTheme,
-        NewVaultRecord, Patch, RequiredPatch,
+        NewVaultRecord, Patch, ProfileSettings, RequiredPatch,
     };
 
     fn create_references(store: &crate::Store) {
@@ -288,6 +291,7 @@ mod tests {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                settings: ProfileSettings::default(),
                 created_at: 1,
                 updated_at: 1,
             })
@@ -335,7 +339,8 @@ mod tests {
             terminal_theme_id: Some("theme".into()),
             font_family: Some("Monospace".into()),
             font_size: Some(14),
-            scrollback_lines: 10_000,
+            scrollback_lines: Some(10_000),
+            local_echo: true,
             auto_reconnect: true,
             console_host: Some("console.example.com".into()),
             console_port: Some(2022),
@@ -381,6 +386,7 @@ mod tests {
                 font_family: original.font_family.clone(),
                 font_size: original.font_size,
                 scrollback_lines: original.scrollback_lines,
+                local_echo: original.local_echo,
                 auto_reconnect: original.auto_reconnect,
                 console_host: original.console_host.clone(),
                 console_port: original.console_port,
@@ -432,7 +438,8 @@ mod tests {
                     terminal_theme_id: Patch::Clear,
                     font_family: Patch::Clear,
                     font_size: Patch::Clear,
-                    scrollback_lines: RequiredPatch::Set(20_000),
+                    scrollback_lines: Patch::Set(20_000),
+                    local_echo: RequiredPatch::Set(false),
                     auto_reconnect: RequiredPatch::Set(false),
                     console_host: Patch::Clear,
                     console_port: Patch::Clear,
@@ -469,7 +476,8 @@ mod tests {
                 terminal_theme_id: None,
                 font_family: None,
                 font_size: None,
-                scrollback_lines: 20_000,
+                scrollback_lines: Some(20_000),
+                local_echo: false,
                 auto_reconnect: false,
                 console_host: None,
                 console_port: None,
@@ -508,7 +516,8 @@ mod tests {
                     terminal_theme_id: Patch::Set("theme".into()),
                     font_family: Patch::Set("Mono".into()),
                     font_size: Patch::Set(16),
-                    scrollback_lines: RequiredPatch::Keep,
+                    scrollback_lines: Patch::Keep,
+                    local_echo: RequiredPatch::Set(true),
                     auto_reconnect: RequiredPatch::Keep,
                     console_host: Patch::Set("console".into()),
                     console_port: Patch::Set(2000),
@@ -545,7 +554,8 @@ mod tests {
                 terminal_theme_id: Some("theme".into()),
                 font_family: Some("Mono".into()),
                 font_size: Some(16),
-                scrollback_lines: 20_000,
+                scrollback_lines: Some(20_000),
+                local_echo: true,
                 auto_reconnect: false,
                 console_host: Some("console".into()),
                 console_port: Some(2000),

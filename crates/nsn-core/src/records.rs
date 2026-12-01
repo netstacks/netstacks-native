@@ -178,8 +178,11 @@ pub struct SavedSession {
     pub font_family: Option<String>,
     /// Optional font-size override.
     pub font_size: Option<i64>,
-    /// Scrollback line limit.
-    pub scrollback_lines: i64,
+    /// Scrollback line limit, or none to inherit the credential profile's, then the
+    /// Terminal setting.
+    pub scrollback_lines: Option<i64>,
+    /// Whether typed printable input is also shown in the tab's terminal.
+    pub local_echo: bool,
     /// Whether a disconnected session offers automatic reconnection.
     pub auto_reconnect: bool,
     /// Optional terminal-server host for an out-of-band console.
@@ -250,8 +253,10 @@ pub struct NewSavedSession {
     pub font_family: Option<String>,
     /// Optional font-size override.
     pub font_size: Option<i64>,
-    /// Scrollback line limit.
-    pub scrollback_lines: i64,
+    /// Scrollback line limit, or none to inherit.
+    pub scrollback_lines: Option<i64>,
+    /// Local-echo preference.
+    pub local_echo: bool,
     /// Automatic-reconnect preference.
     pub auto_reconnect: bool,
     /// Optional console terminal-server host.
@@ -317,8 +322,10 @@ pub struct SavedSessionPatch {
     pub font_family: Patch<String>,
     /// Set, clear, or retain the font size.
     pub font_size: Patch<i64>,
-    /// Replace or retain the scrollback limit.
-    pub scrollback_lines: RequiredPatch<i64>,
+    /// Set, clear (inherit), or retain the scrollback limit.
+    pub scrollback_lines: Patch<i64>,
+    /// Replace or retain local echo.
+    pub local_echo: RequiredPatch<bool>,
     /// Replace or retain automatic reconnection.
     pub auto_reconnect: RequiredPatch<bool>,
     /// Set, clear, or retain the console host.
@@ -457,6 +464,30 @@ impl CredentialKind {
     }
 }
 
+/// The connection and terminal fields a credential profile gives its sessions.
+///
+/// A session's own value wins, then the profile's, then the application
+/// setting. `None` leaves the choice to the next level.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileSettings {
+    /// Port a session that names none connects to.
+    pub default_port: Option<i64>,
+    /// SSH keepalive interval in seconds, `0` for none.
+    pub keepalive_seconds: Option<i64>,
+    /// Seconds allowed to open the connection, 1 to 300.
+    pub connect_timeout_seconds: Option<i64>,
+    /// Terminal colour theme of the profile's sessions.
+    pub terminal_theme_id: Option<String>,
+    /// Terminal font family of the profile's sessions.
+    pub font_family: Option<String>,
+    /// Terminal font size of the profile's sessions, 8 to 32.
+    pub font_size: Option<i64>,
+    /// Scrollback lines of the profile's sessions, 100 to 100000.
+    pub scrollback_lines: Option<i64>,
+    /// Whether the profile's sessions also show typed input.
+    pub local_echo: bool,
+}
+
 /// Non-secret metadata for a credential profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CredentialProfile {
@@ -478,10 +509,23 @@ pub struct CredentialProfile {
     pub auto_commands: Option<String>,
     /// Optional jump-host metadata reference.
     pub jump_host_id: Option<String>,
+    /// Connection and terminal fields the profile's sessions inherit.
+    pub settings: ProfileSettings,
     /// Creation timestamp.
     pub created_at: i64,
     /// Last modification timestamp.
     pub updated_at: i64,
+}
+
+impl SavedSession {
+    /// The SSH port the session connects to: its own, else its credential
+    /// profile's default, else 22. `profile` is the profile the session names.
+    #[must_use]
+    pub fn effective_port(&self, profile: Option<&CredentialProfile>) -> i64 {
+        self.port
+            .or_else(|| profile.and_then(|profile| profile.settings.default_port))
+            .unwrap_or(22)
+    }
 }
 
 /// How a trusted host key entered the local store.
@@ -560,4 +604,66 @@ pub struct Recording {
     pub ended_at: Option<i64>,
     /// Current file size in bytes.
     pub size_bytes: i64,
+}
+
+/// The ranges the session and profile forms accept, which the backend and the
+/// store's column checks enforce again.
+pub mod limits {
+    use std::ops::RangeInclusive;
+
+    /// Scrollback lines of a session or profile.
+    pub const SCROLLBACK: RangeInclusive<i64> = 100..=100_000;
+    /// Terminal font size in points.
+    pub const FONT_SIZE: RangeInclusive<i64> = 8..=32;
+    /// SSH keepalive interval in seconds; `0` turns keepalive off.
+    pub const KEEPALIVE_SECONDS: RangeInclusive<i64> = 0..=86_400;
+    /// Seconds allowed to open a connection.
+    pub const CONNECT_TIMEOUT_SECONDS: RangeInclusive<i64> = 1..=300;
+    /// A TCP port.
+    pub const PORT: RangeInclusive<i64> = 1..=65_535;
+}
+
+/// The name of the first field of a session or profile whose value is outside
+/// its range, or none when all are inside.
+#[must_use]
+pub fn out_of_range_field(
+    scrollback_lines: Option<i64>,
+    font_size: Option<i64>,
+    keepalive_seconds: Option<i64>,
+) -> Option<&'static str> {
+    let outside = |value: Option<i64>, range: &std::ops::RangeInclusive<i64>| {
+        value.is_some_and(|value| !range.contains(&value))
+    };
+    if outside(scrollback_lines, &limits::SCROLLBACK) {
+        Some("scrollback")
+    } else if outside(font_size, &limits::FONT_SIZE) {
+        Some("font size")
+    } else if outside(keepalive_seconds, &limits::KEEPALIVE_SECONDS) {
+        Some("keepalive")
+    } else {
+        None
+    }
+}
+
+impl ProfileSettings {
+    /// The name of the first field outside its range, or none.
+    #[must_use]
+    pub fn out_of_range_field(&self) -> Option<&'static str> {
+        out_of_range_field(
+            self.scrollback_lines,
+            self.font_size,
+            self.keepalive_seconds,
+        )
+        .or_else(|| {
+            let timeout = self.connect_timeout_seconds;
+            timeout
+                .is_some_and(|value| !limits::CONNECT_TIMEOUT_SECONDS.contains(&value))
+                .then_some("connection timeout")
+        })
+        .or_else(|| {
+            self.default_port
+                .is_some_and(|value| !limits::PORT.contains(&value))
+                .then_some("default port")
+        })
+    }
 }

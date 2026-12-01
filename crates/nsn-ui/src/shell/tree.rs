@@ -491,10 +491,12 @@ impl ShellView {
         let (Some(profile), Some(sessions)) = (self.profile(id).cloned(), &self.sessions) else {
             return;
         };
+        let settings = self.current.clone();
         let (source, theme) = (std::rc::Rc::clone(&sessions.source), self.theme);
         let opener = self.dialog_opener(window, cx);
-        let dialog = cx
-            .new(|dialog_cx| ProfileDialog::duplicate(&profile, source, theme, window, dialog_cx));
+        let dialog = cx.new(|dialog_cx| {
+            ProfileDialog::duplicate(&profile, &settings, source, theme, window, dialog_cx)
+        });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {
             dialog.open(&opener, window, dialog_cx);
@@ -550,17 +552,11 @@ impl ShellView {
         ) else {
             return;
         };
-        let draft = SessionDraft {
-            name: String::new(),
-            folder_id: None,
-            host: found.host.clone(),
-            port: found.port,
-            credential_profile_id: found.credential_profile_id.clone(),
-            legacy_algorithms: false,
-            keepalive_seconds: None,
-            terminal_theme_id: None,
-            cli_flavour: None,
-        };
+        let draft = SessionDraft::inheriting(
+            found.host.clone(),
+            Some(found.port),
+            found.credential_profile_id.clone(),
+        );
         let (source, theme) = (std::rc::Rc::clone(&sessions.source), self.theme);
         let suggested = direct_label(&found);
         let opener = self.dialog_opener(window, cx);
@@ -596,19 +592,13 @@ impl ShellView {
         let Some(sessions) = &self.sessions else {
             return;
         };
-        let draft = SessionDraft {
-            name: String::new(),
-            folder_id: None,
-            host: host.clone(),
-            port: *port,
-            credential_profile_id: credential
+        let draft = SessionDraft::inheriting(
+            host.clone(),
+            Some(*port),
+            credential
                 .as_ref()
                 .map(|credential| credential.as_str().to_owned()),
-            legacy_algorithms: false,
-            keepalive_seconds: None,
-            terminal_theme_id: None,
-            cli_flavour: None,
-        };
+        );
         let suggested = user
             .as_ref()
             .map_or_else(|| host.clone(), |user| format!("{user}@{host}"));

@@ -9,7 +9,8 @@
 //! as switching the theme in Settings does. //! `--light` uses the light theme; `--empty` gives the window an empty
 //! catalogue and one local shell, to show the sidebar's empty state.
 //! Scenes: `none` (the default), `hostkey` (a changed host key), `hostkey-new`,
-//! `session-form`, `folder-form`, `profile-form`, `quick-connect`, `password`,
+//! `session-form`, `session-form-terminal`, `session-form-inherit`,
+//! `folder-form`, `profile-form` (and `-connection`, `-terminal`), `quick-connect`, `password`,
 //! `delete`, `popover` (Session details), `host-key-popover`, `menu`,
 //! `vault-create` (the Create Vault modal, on a window with no vault yet),
 //! `context-menu` (the global Edit menu over the terminal, with a disabled item,
@@ -123,8 +124,12 @@ enum Scene {
     HostKeyChanged,
     HostKeyNew,
     SessionForm,
+    SessionFormTerminal,
+    SessionFormInherit,
     FolderForm,
     ProfileForm,
+    ProfileFormConnection,
+    ProfileFormTerminal,
     QuickConnect,
     Password,
     Delete,
@@ -194,6 +199,10 @@ fn options() -> Options {
             "session-form" => scene = Scene::SessionForm,
             "folder-form" => scene = Scene::FolderForm,
             "profile-form" => scene = Scene::ProfileForm,
+            "profile-form-connection" => scene = Scene::ProfileFormConnection,
+            "profile-form-terminal" => scene = Scene::ProfileFormTerminal,
+            "session-form-terminal" => scene = Scene::SessionFormTerminal,
+            "session-form-inherit" => scene = Scene::SessionFormInherit,
             "quick-connect" => scene = Scene::QuickConnect,
             "password" => scene = Scene::Password,
             "delete" => scene = Scene::Delete,
@@ -449,7 +458,8 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
         terminal_theme_id: None,
         font_family: None,
         font_size: None,
-        scrollback_lines: 10_000,
+        scrollback_lines: Some(10_000),
+        local_echo: false,
         auto_reconnect: false,
         console_host: None,
         console_port: None,
@@ -551,6 +561,13 @@ impl SessionsSource for FakeCatalog {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                settings: nsn_core::ProfileSettings {
+                    default_port: Some(2222),
+                    keepalive_seconds: Some(60),
+                    scrollback_lines: Some(50_000),
+                    font_size: Some(12),
+                    ..nsn_core::ProfileSettings::default()
+                },
                 created_at: 0,
                 updated_at: 0,
             }],
@@ -673,7 +690,20 @@ fn act(
             shell.perform(ChromeAction::EditSelection, window, cx);
         }
         Scene::FolderForm => shell.perform(ChromeAction::NewFolder, window, cx),
-        Scene::ProfileForm => shell.perform(ChromeAction::NewProfile, window, cx),
+        Scene::SessionFormTerminal | Scene::SessionFormInherit => {
+            select(shell, "session:s1", cx);
+            shell.perform(ChromeAction::EditSelection, window, cx);
+            fill_session_form(scene == Scene::SessionFormInherit, shell, cx);
+        }
+        Scene::ProfileForm | Scene::ProfileFormConnection | Scene::ProfileFormTerminal => {
+            shell.perform(ChromeAction::NewProfile, window, cx);
+            let page = match scene {
+                Scene::ProfileFormConnection => 1,
+                Scene::ProfileFormTerminal => 2,
+                _ => 0,
+            };
+            show_profile_page(page, shell, cx);
+        }
         Scene::QuickConnect | Scene::QuickConnectRecent => {
             shell.perform(ChromeAction::QuickConnect, window, cx);
         }
@@ -764,6 +794,38 @@ fn act(
         | Scene::GuardHold
         | Scene::Settings(_) => {}
     }
+}
+
+/// Show page `page` of the open profile form.
+fn show_profile_page(page: usize, shell: &ShellView, cx: &mut gpui::Context<ShellView>) {
+    if let Some(dialog) = shell.profile_dialog() {
+        dialog.update(cx, |dialog, _| {
+            let _ = dialog.pages().select(page);
+        });
+    }
+}
+
+/// Show the session form's Terminal page: inheriting from a profile, or with its own values.
+fn fill_session_form(inherit: bool, shell: &ShellView, cx: &mut gpui::Context<ShellView>) {
+    let Some(dialog) = shell.session_dialog() else {
+        return;
+    };
+    dialog.update(cx, |dialog, cx| {
+        let _ = dialog.pages().select(1);
+        if inherit {
+            dialog
+                .auth_picker()
+                .update(cx, |picker, cx| picker.choose("p1", cx));
+        } else {
+            dialog.toggle_local_echo(cx);
+            for command in ["terminal length 0", "show clock"] {
+                dialog
+                    .command_field()
+                    .update(cx, |field, cx| field.set_text(command, cx));
+                dialog.add_typed_command(cx);
+            }
+        }
+    });
 }
 
 /// Right-click the second tab, as the pointer does: it is selected and its menu opens.

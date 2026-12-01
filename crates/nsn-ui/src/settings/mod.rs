@@ -272,6 +272,10 @@ pub mod keys {
     pub const CLIPS_MAX_COUNT: &str = "clips.max_count";
     /// Days an unpinned clip is kept (read by the backend's clipboard history).
     pub const CLIPS_MAX_AGE_DAYS: &str = "clips.max_age_days";
+    /// Seconds of idle time before SSH sends a keepalive; `0` sends none.
+    pub const SSH_KEEPALIVE: &str = "ssh.keepalive_seconds";
+    /// Seconds an SSH connection may take to open.
+    pub const SSH_CONNECT_TIMEOUT: &str = "ssh.connect_timeout_seconds";
     /// Minutes without input before the vault locks; `0` never.
     pub const IDLE_LOCK_MINUTES: &str = "vault.idle_lock_minutes";
     /// Warn before a dangerous command is sent (the command warning).
@@ -428,9 +432,10 @@ fn fixed_declarations() -> Vec<Setting> {
             text(""),
             (Terminal, "Font"),
             "Font",
-            "The monospace font of every terminal.",
+            "The monospace font of every terminal that its credential profile or saved session does not set.",
         )
-        .keywords(&["typeface", "family", "monospace"]),
+        .keywords(&["typeface", "family", "monospace"])
+        .session_overrides(),
         declare(
             keys::FONT_SIZE,
             Kind::Int {
@@ -440,9 +445,10 @@ fn fixed_declarations() -> Vec<Setting> {
             Value::Int(DEFAULT_FONT_SIZE),
             (Terminal, "Font"),
             "Font size",
-            "In points, from 8 to 32. Zoom changes one tab's size on top of it.",
+            "In points, from 8 to 32. A credential profile or a saved session can set its own. Zoom changes one tab's size on top of it.",
         )
-        .keywords(&["text size", "zoom"]),
+        .keywords(&["text size", "zoom"])
+        .session_overrides(),
         declare(
             keys::FONT_WEIGHT,
             Kind::Choice(FONT_WEIGHTS),
@@ -479,7 +485,7 @@ fn fixed_declarations() -> Vec<Setting> {
             Value::Int(DEFAULT_SCROLLBACK),
             (Terminal, "Scrollback"),
             "Scrollback lines",
-            "Lines kept above the screen, up to 100000. A saved session keeps its own.",
+            "Lines kept above the screen, up to 100000. A credential profile or a saved session can set its own.",
         )
         .keywords(&["history", "buffer", "lines"])
         .session_overrides(),
@@ -547,6 +553,32 @@ fn fixed_declarations() -> Vec<Setting> {
             "Paste a theme as JSON, in xterm.js colour names over a built-in base, then Import.",
         )
         .keywords(&["json", "import", "xterm", "colors", "colours"]),
+        declare(
+            keys::SSH_KEEPALIVE,
+            Kind::Int {
+                min: *nsn_core::limits::KEEPALIVE_SECONDS.start(),
+                max: *nsn_core::limits::KEEPALIVE_SECONDS.end(),
+            },
+            Value::Int(30),
+            (General, "Connections"),
+            "SSH keepalive",
+            "Seconds of idle time before a keepalive, or 0 for none. A credential profile or a saved session can set its own.",
+        )
+        .keywords(&["keep alive", "idle", "timeout", "ssh"])
+        .session_overrides(),
+        declare(
+            keys::SSH_CONNECT_TIMEOUT,
+            Kind::Int {
+                min: *nsn_core::limits::CONNECT_TIMEOUT_SECONDS.start(),
+                max: *nsn_core::limits::CONNECT_TIMEOUT_SECONDS.end(),
+            },
+            Value::Int(30),
+            (General, "Connections"),
+            "Connection timeout",
+            "Seconds to wait for an SSH connection to open, from 1 to 300. A credential profile can set its own.",
+        )
+        .keywords(&["connect", "timeout", "ssh", "wait"])
+        .session_overrides(),
         declare(
             keys::CLIPS_MAX_COUNT,
             Kind::Int { min: 10, max: 5000 },

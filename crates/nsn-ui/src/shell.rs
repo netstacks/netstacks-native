@@ -31,13 +31,17 @@ use crate::clip_source::ClipSource;
 use crate::command_safety::CommandWatch;
 use crate::dialogs::{
     CommandWarningDialog, DeleteDialog, DialogEvent, FolderDialog, GuardHoldDialog, HostKeyDialog,
-    PaletteDialog, ProfileDialog, QuickConnectDialog, SaveSessionDialog, SecretDialog,
-    SessionDialog, SnippetDialog, UnpinDialog, VaultDialog, VaultDialogKind,
+    PaletteDialog, PreviewTarget, ProfileDialog, QuickConnectDialog, SaveSessionDialog,
+    SecretDialog, SessionDialog, SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog,
+    VaultDialogKind,
 };
 use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
 use crate::palette;
 use crate::panes::{Direction, Edge, PaneLayout};
+use crate::session_settings::{
+    Application, Origin, PROMPT_WINDOW_BYTES, effective, ends_in_prompt, local_echo_bytes,
+};
 use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::settings::{Registry, Settings, SettingsModel, keys as setting_keys};
 use crate::skin::actions;
@@ -126,8 +130,19 @@ struct LocalTab {
     watch: CommandWatch,
     /// The timer that looks at an Enter waiting for the device's echo.
     enter_timer: Option<Task<()>>,
+    /// Commands still to send after connecting.
+    auto: Option<AutoCommands>,
     /// Listeners of the window that shows the pane; replaced when it moves.
     subscriptions: Vec<Subscription>,
+}
+
+/// The commands a saved session sends once its device shows a prompt, in order.
+struct AutoCommands {
+    remaining: VecDeque<String>,
+    /// Bytes of output received when the last command was sent.
+    after: u64,
+    /// Whether a command was sent, so the next waits for the output it causes.
+    sent_any: bool,
 }
 
 /// One tab: its panes in slot order, how they are laid out and which has focus.
@@ -585,6 +600,8 @@ pub struct ShellView {
     current: Settings,
     /// The Appearance setting's terminal colours, for tabs that name none.
     default_theme: Option<TerminalTheme>,
+    /// A font the open session or profile form shows in the tabs it applies to.
+    preview: Option<TerminalPreview>,
     action_focus: BTreeMap<ChromeAction, FocusHandle>,
     root_focus: FocusHandle,
     resolved_ui_font: SharedString,
@@ -711,6 +728,7 @@ impl ShellView {
             settings: None,
             current,
             default_theme: None,
+            preview: None,
             action_focus,
             root_focus,
             resolved_ui_font,
@@ -878,24 +896,97 @@ impl ShellView {
     /// Scrollback lines for a new terminal on `target`: the saved session's,
     /// else the Terminal setting's.
     fn scrollback_for(&self, target: &ConnectTarget) -> usize {
-        let saved = match target {
-            ConnectTarget::Saved { id, .. } => {
-                self.session(id).map(|session| session.scrollback_lines)
-            }
-            _ => None,
-        };
-        let lines = saved.unwrap_or_else(|| self.current.number(setting_keys::SCROLLBACK));
+        let lines = self.effective_for(target).map_or_else(
+            || self.current.number(setting_keys::SCROLLBACK),
+            |values| values.scrollback_lines.value,
+        );
         usize::try_from(lines.clamp(0, crate::settings::MAX_SCROLLBACK)).unwrap_or_default()
+    }
+
+    /// What a saved session's tab uses: the session's values, then its credential
+    /// profile's, then the settings (`docs/01` §3), with the font a form is
+    /// previewing. `None` for a tab that is not a saved session.
+    fn effective_for(&self, target: &ConnectTarget) -> Option<crate::session_settings::Effective> {
+        let ConnectTarget::Saved { id, .. } = target else {
+            return None;
+        };
+        let mut session = self.session(id)?.clone();
+        let mut profile = session
+            .credential_profile_id
+            .as_deref()
+            .and_then(|profile| self.profile(profile))
+            .cloned();
+        if let Some(preview) = &self.preview {
+            match &preview.target {
+                PreviewTarget::Session(previewed) if previewed == id => {
+                    session.font_family.clone_from(&preview.font_family);
+                    session.font_size = preview.font_size;
+                }
+                PreviewTarget::Profile(previewed) => {
+                    if let Some(profile) =
+                        profile.as_mut().filter(|profile| profile.id == *previewed)
+                    {
+                        profile
+                            .settings
+                            .font_family
+                            .clone_from(&preview.font_family);
+                        profile.settings.font_size = preview.font_size;
+                    }
+                }
+                PreviewTarget::Session(_) => {}
+            }
+        }
+        Some(effective(
+            &session,
+            profile.as_ref(),
+            &Application::from_settings(&self.current),
+        ))
+    }
+
+    /// The terminal-area settings of the pane opened on `target`: the window's,
+    /// with the font its saved session or profile sets.
+    fn tab_settings(&self, target: &ConnectTarget) -> TerminalSettings {
+        let mut settings = self.terminal_settings.clone();
+        if let Some(values) = self.effective_for(target) {
+            if values.font_family.origin != Origin::Application {
+                settings.font_family = (!values.font_family.value.is_empty())
+                    .then(|| SharedString::from(values.font_family.value));
+            }
+            if values.font_size.origin != Origin::Application
+                && let Ok(size) = u16::try_from(values.font_size.value)
+            {
+                settings.font_size = size;
+            }
+        }
+        settings
+    }
+
+    /// Apply each open tab's terminal colours and font again: a session, a
+    /// profile or a setting it inherits from changed.
+    fn refresh_tab_settings(&mut self, cx: &mut Context<Self>) {
+        let default = self.default_terminal_theme();
+        for index in 0..self.tabs.len() {
+            let target = self.tabs[index].target.clone();
+            let theme = self.saved_theme(&target).unwrap_or_else(|| default.clone());
+            let settings = self.tab_settings(&target);
+            let tab = &mut self.tabs[index];
+            if tab.theme != theme {
+                tab.theme = theme.clone();
+                tab.terminal.update(cx, |terminal, terminal_cx| {
+                    terminal.model().lock().set_theme(theme);
+                    terminal_cx.notify();
+                });
+            }
+            tab.terminal.update(cx, |terminal, terminal_cx| {
+                terminal.set_settings(settings, terminal_cx);
+            });
+        }
     }
 
     /// Apply `settings` to every pane of the window, and to those opened later.
     pub fn apply_terminal_settings(&mut self, settings: TerminalSettings, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
-            tab.terminal.update(cx, |terminal, terminal_cx| {
-                terminal.set_settings(settings.clone(), terminal_cx);
-            });
-        }
         self.terminal_settings = settings;
+        self.refresh_tab_settings(cx);
     }
 
     /// The clipboard history popover view, when the window has a history.
@@ -965,7 +1056,7 @@ impl ShellView {
         model.lock().set_theme(theme.clone());
         let terminal = cx.new(|terminal_cx| {
             let mut terminal = TerminalView::from_shared(model.clone(), self.theme, terminal_cx);
-            terminal.set_settings(self.terminal_settings.clone(), terminal_cx);
+            terminal.set_settings(self.tab_settings(&target), terminal_cx);
             terminal
         });
         let find = cx.new(|find_cx| FindBar::new(terminal.clone(), self.theme, find_cx));
@@ -996,6 +1087,7 @@ impl ShellView {
             )),
             watch: CommandWatch::default(),
             enter_timer: None,
+            auto: None,
             subscriptions,
         });
         (id, model)
@@ -1029,6 +1121,68 @@ impl ShellView {
         vec![terminal_events, find_events, focused]
     }
 
+    /// The commands the saved session on `target` sends after connecting: its
+    /// own list, else its profile's. A console never gets them.
+    fn auto_commands_for(&self, target: &ConnectTarget) -> Option<AutoCommands> {
+        let ConnectTarget::Saved { id, .. } = target else {
+            return None;
+        };
+        let session = self.session(id)?;
+        if session.protocol == nsn_core::SessionProtocol::Console {
+            return None;
+        }
+        let profile = session
+            .credential_profile_id
+            .as_deref()
+            .and_then(|profile| self.profile(profile));
+        let commands = crate::session_settings::auto_commands(session, profile);
+        (!commands.is_empty()).then(|| AutoCommands {
+            remaining: commands.into(),
+            after: 0,
+            sent_any: false,
+        })
+    }
+
+    /// Send the next auto command when the device shows a prompt: output that
+    /// ends in `>`, `#`, `$` or `%`, within 8 KB of the last command (or of
+    /// connecting). Each goes through the path typing takes, so the command
+    /// warning sees it. Past the window the rest are dropped.
+    fn advance_auto_commands(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        if tab.state != TabConnectionState::Connected {
+            return;
+        }
+        let Some(auto) = tab.auto.as_mut() else {
+            return;
+        };
+        let received = tab.stats.as_ref().map_or(0, |stats| stats.received());
+        if received.saturating_sub(auto.after) > PROMPT_WINDOW_BYTES {
+            tab.auto = None;
+            return;
+        }
+        if auto.sent_any && received <= auto.after {
+            return;
+        }
+        let line = tab.terminal.read(cx).model().lock().text_before_cursor();
+        if !ends_in_prompt(&line) {
+            return;
+        }
+        let Some(command) = auto.remaining.pop_front() else {
+            tab.auto = None;
+            return;
+        };
+        auto.after = received;
+        auto.sent_any = true;
+        if auto.remaining.is_empty() {
+            tab.auto = None;
+        }
+        let mut bytes = command.into_bytes();
+        bytes.push(b'\r');
+        self.on_terminal_event(id, &TerminalViewEvent::Input(bytes), window, cx);
+    }
+
     /// Open the tab's session on a fresh terminal model and watch its events.
     fn start_session(
         &mut self,
@@ -1037,9 +1191,15 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let auto = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .and_then(|tab| self.auto_commands_for(&tab.target));
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return;
         };
+        tab.auto = auto;
         tab.generation = tab.generation.saturating_add(1);
         tab.failure = None;
         tab.stats = None;
@@ -1444,6 +1604,7 @@ impl ShellView {
                     tab.connected_at = Some(Instant::now());
                 }
                 self.set_connection_state(id, TabConnectionState::Connected, None, cx);
+                self.advance_auto_commands(id, window, cx);
             }
             TabEvent::Stats(stats) => {
                 state_changed = false;
@@ -1474,6 +1635,7 @@ impl ShellView {
                     terminal.update(cx, TerminalView::notify_damage);
                 }
                 self.on_echo_output(id, window, cx);
+                self.advance_auto_commands(id, window, cx);
             }
             TabEvent::Prompt(TabPrompt(prompt)) => {
                 self.on_prompt(id, generation, prompt, window, cx);
@@ -2151,6 +2313,14 @@ impl ShellView {
         )
     }
 
+    /// A form that saved keeps its font on show until the catalogue it saved to
+    /// arrives; one that was dismissed gives the tabs their own back.
+    fn end_preview(&mut self, event: &DialogEvent, cx: &mut Context<Self>) {
+        if !matches!(event, DialogEvent::Answered { .. }) && self.preview.take().is_some() {
+            self.refresh_tab_settings(cx);
+        }
+    }
+
     fn on_dialog_event(
         &mut self,
         event: &DialogEvent,
@@ -2161,10 +2331,16 @@ impl ShellView {
             self.park_for_vault(*kind, window, cx);
             return;
         }
+        if let DialogEvent::Preview(preview) = event {
+            self.preview = Some(preview.clone());
+            self.refresh_tab_settings(cx);
+            return;
+        }
         let Some(finished) = self.dialog.take() else {
             return;
         };
         let mut keyboard_returned = false;
+        self.end_preview(event, cx);
         match (&finished.kind, event) {
             (DialogKind::HostKey(_) | DialogKind::Secret(_), DialogEvent::Answered { .. }) => {
                 if let Some(tab) = finished.tab
@@ -2624,13 +2800,10 @@ impl ShellView {
 
     /// The colour theme a saved session names.
     fn saved_theme(&self, target: &ConnectTarget) -> Option<TerminalTheme> {
-        let ConnectTarget::Saved { id, .. } = target else {
-            return None;
-        };
-        self.session(id)?
-            .terminal_theme_id
-            .as_deref()
-            .and_then(TerminalTheme::builtin)
+        let values = self.effective_for(target)?;
+        (values.theme_id.origin != Origin::Application)
+            .then(|| TerminalTheme::builtin(&values.theme_id.value))
+            .flatten()
     }
 
     /// The credential profiles or snippets changed elsewhere (the settings
@@ -2678,7 +2851,9 @@ impl ShellView {
                     }
                 }
                 sessions.data = data;
+                self.preview = None;
                 self.rebuild_sidebar(cx);
+                self.refresh_tab_settings(cx);
             }
             Ok(Err(failure)) => self.note = Some(SharedString::from(failure.text)),
             Err(_) => {
@@ -2865,10 +3040,13 @@ impl ShellView {
         let (Some(data), Some(sessions)) = (self.catalog().cloned(), &self.sessions) else {
             return;
         };
+        let settings = self.current.clone();
         let (source, theme) = (Rc::clone(&sessions.source), self.theme);
         let opener = self.dialog_opener(window, cx);
         let dialog = cx.new(|dialog_cx| {
-            SessionDialog::new(editing, folder, &data, source, theme, window, dialog_cx)
+            SessionDialog::new(
+                editing, folder, &data, &settings, source, theme, window, dialog_cx,
+            )
         });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {
@@ -2930,10 +3108,18 @@ impl ShellView {
         let Some(sessions) = &self.sessions else {
             return;
         };
+        let settings = self.current.clone();
         let (source, theme) = (Rc::clone(&sessions.source), self.theme);
         let opener = self.dialog_opener(window, cx);
         let dialog = cx.new(|dialog_cx| {
-            ProfileDialog::new(editing.as_ref(), source, theme, window, dialog_cx)
+            ProfileDialog::new(
+                editing.as_ref(),
+                &settings,
+                source,
+                theme,
+                window,
+                dialog_cx,
+            )
         });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {
@@ -3100,6 +3286,7 @@ impl ShellView {
         };
         let command = match event {
             TerminalViewEvent::Input(bytes) => {
+                self.echo_locally(id, bytes, cx);
                 self.on_typed(id, bytes, window, cx);
                 None
             }
@@ -3146,6 +3333,41 @@ impl ShellView {
         };
         if let Some(command) = command {
             let _ = input.send(command);
+        }
+    }
+
+    /// Show what was typed in the pane's own terminal as well, when its session
+    /// or profile turns local echo on. A program that has the whole screen
+    /// (an editor) draws for itself, so nothing is echoed into it.
+    fn echo_locally(&self, id: u64, typed: &[u8], cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let ConnectTarget::Saved { id: session, .. } = &tab.target else {
+            return;
+        };
+        let Some(session) = self.session(session) else {
+            return;
+        };
+        let profile = session
+            .credential_profile_id
+            .as_deref()
+            .and_then(|profile| self.profile(profile));
+        if !crate::session_settings::local_echo(session, profile) {
+            return;
+        }
+        let model = tab.terminal.read(cx).model();
+        let echo = {
+            let mut model = model.lock();
+            if model.mode().contains(nsn_term::TermMode::ALT_SCREEN) {
+                return;
+            }
+            let echo = local_echo_bytes(typed);
+            model.feed(&echo);
+            echo
+        };
+        if !echo.is_empty() {
+            tab.terminal.update(cx, TerminalView::notify_damage);
         }
     }
 

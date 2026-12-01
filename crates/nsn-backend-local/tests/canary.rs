@@ -493,6 +493,7 @@ impl Rig {
                     snmp_community_record_id: None,
                     auto_commands: None,
                     jump_host_id: None,
+                    settings: nsn_core::ProfileSettings::default(),
                     created_at: 1,
                     updated_at: 1,
                 })

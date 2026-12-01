@@ -66,7 +66,7 @@ fn press(key: &'static str, cx: &mut VisualTestContext) {
 struct OpenedTab {
     target: ConnectTarget,
     model: Arc<nsn_term::FairMutex<nsn_term::TerminalModel>>,
-    _commands: Receiver<TabCommand>,
+    commands: Receiver<TabCommand>,
     events: TabEventSender,
 }
 
@@ -87,7 +87,7 @@ impl TabSource for FakeTabs {
         self.opened.borrow_mut().push(OpenedTab {
             target: request.target,
             model: request.model,
-            _commands: commands,
+            commands,
             events,
         });
         Ok(input)
@@ -172,11 +172,18 @@ impl SessionsSource for FakeSessions {
         session.name = draft.name;
         session.folder_id = draft.folder_id;
         session.host = Some(draft.host);
-        session.port = Some(i64::from(draft.port));
+        session.port = draft.port.map(i64::from);
         session.credential_profile_id = draft.credential_profile_id;
         session.legacy_algorithms = draft.legacy_algorithms;
-        session.keepalive_seconds = draft.keepalive_seconds.map(i64::from);
+        session.keepalive_seconds = draft.keepalive_seconds;
         session.terminal_theme_id = draft.terminal_theme_id;
+        session.scrollback_lines = draft.scrollback_lines;
+        session.font_family = draft.font_family;
+        session.font_size = draft.font_size;
+        session.local_echo = draft.local_echo;
+        session.auto_commands =
+            nsn_ui::session_settings::encode_auto_commands(&draft.auto_commands);
+        session.osc52_policy = draft.osc52_policy;
         let saved_id = session.id.clone();
         reply(Ok(saved_id))
     }
@@ -335,8 +342,9 @@ impl SessionsSource for FakeSessions {
             vault_record_id: record,
             snmp_version: None,
             snmp_community_record_id: None,
-            auto_commands: None,
+            auto_commands: nsn_ui::session_settings::encode_auto_commands(&draft.auto_commands),
             jump_host_id: None,
+            settings: draft.settings,
             created_at: 0,
             updated_at: 0,
         };
@@ -442,7 +450,8 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str, port: i64) -> S
         terminal_theme_id: None,
         font_family: None,
         font_size: None,
-        scrollback_lines: 10_000,
+        scrollback_lines: Some(10_000),
+        local_echo: false,
         auto_reconnect: false,
         console_host: None,
         console_port: None,
@@ -475,6 +484,7 @@ fn profile(id: &str, name: &str, kind: CredentialKind, user: Option<&str>) -> Cr
         snmp_community_record_id: None,
         auto_commands: None,
         jump_host_id: None,
+        settings: nsn_core::ProfileSettings::default(),
         created_at: 0,
         updated_at: 0,
     }
@@ -1108,7 +1118,7 @@ fn a_new_session_is_saved_through_the_catalogue_and_shows_in_the_tree(cx: &mut T
         .expect("saved");
     assert_eq!(created.folder_id.as_deref(), Some("f2"));
     assert_eq!(created.host.as_deref(), Some("dist.example.net"));
-    assert_eq!(created.port, Some(22));
+    assert_eq!(created.port, None);
     assert_eq!(created.keepalive_seconds, Some(30));
     assert!(created.legacy_algorithms);
     assert_eq!(created.credential_profile_id.as_deref(), Some("p2"));
@@ -1164,7 +1174,7 @@ fn editing_a_session_round_trips_its_fields(cx: &mut TestAppContext) {
 
     let session = h.sessions.session("s3");
     assert_eq!(session.name, "lab-sw-renamed");
-    assert_eq!(session.port, Some(22));
+    assert_eq!(session.port, None);
     assert_eq!(session.folder_id, None);
     assert_eq!(session.terminal_theme_id, None);
     assert_eq!(
@@ -1969,4 +1979,630 @@ fn the_status_line_counts_down_to_the_idle_lock_only_while_the_vault_is_open(
         Some(false)
     );
     assert!(!status(&h, cx).contains("Vault locks"));
+}
+
+// ----- session and profile model (M2-T1) -----------------------------------
+
+use nsn_core::ProfileSettings;
+use nsn_ui::dialogs::{DialogEvent, PreviewTarget};
+use nsn_ui::session_settings::encode_auto_commands;
+
+/// The catalogue with profile `p1` holding `settings` and `commands`.
+fn catalog_with_profile(settings: ProfileSettings, commands: &[&str]) -> CatalogData {
+    let mut data = seeded();
+    let named = &mut data.profiles[0];
+    named.settings = settings;
+    named.auto_commands = encode_auto_commands(
+        &commands
+            .iter()
+            .map(|command| (*command).to_owned())
+            .collect::<Vec<_>>(),
+    );
+    data
+}
+
+fn open_session_form(h: &Harness, cx: &mut VisualTestContext) -> Entity<SessionDialog> {
+    h.perform(ChromeAction::NewSession, cx);
+    h.shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("open")
+}
+
+#[gpui::test]
+fn the_session_form_has_a_general_and_a_terminal_page_and_the_platform_chord_changes_page(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(seeded(), cx);
+    let dialog = open_session_form(&h, cx);
+    let pages = dialog.read_with(cx, |d, _| d.pages());
+    assert_eq!((pages.len(), pages.current()), (2, 0));
+    assert_eq!(pages.label(0), Some("General"));
+    assert_eq!(pages.label(1), Some("Terminal"));
+    // GNOME's tab views: Ctrl+Page Down and Ctrl+Page Up, wrapping.
+    press("ctrl-pagedown", cx);
+    assert_eq!(pages.current(), 1);
+    // The first field of the shown page has the keyboard.
+    let scrollback = dialog.read_with(cx, |d, _| d.scrollback_field());
+    let handle = scrollback.read_with(cx, gpui::Focusable::focus_handle);
+    assert!(focused_is(&handle, cx));
+    press("ctrl-pagedown", cx);
+    assert_eq!(pages.current(), 0, "the last page wraps to the first");
+    press("ctrl-pageup", cx);
+    assert_eq!(pages.current(), 1);
+    // Ctrl+Tab is not GNOME's chord, so it only moves focus.
+    press("ctrl-tab", cx);
+    assert_eq!(pages.current(), 1);
+}
+
+#[gpui::test]
+fn an_empty_terminal_field_says_what_it_inherits_and_follows_the_chosen_profile(
+    cx: &mut TestAppContext,
+) {
+    let settings = ProfileSettings {
+        scrollback_lines: Some(50_000),
+        font_size: Some(12),
+        default_port: Some(2222),
+        ..ProfileSettings::default()
+    };
+    let (h, cx) = harness(catalog_with_profile(settings, &[]), cx);
+    let dialog = open_session_form(&h, cx);
+    let inherited = dialog.read_with(cx, SessionDialog::inherited);
+    assert_eq!(inherited.scrollback, "Default (from Settings: 10 000)");
+    assert_eq!(inherited.port, "Default (from Settings: 22)");
+
+    dialog
+        .read_with(cx, |d, _| d.auth_picker())
+        .update(cx, |picker, cx| picker.choose("p1", cx));
+    flush(cx);
+    let inherited = dialog.read_with(cx, SessionDialog::inherited);
+    assert_eq!(inherited.scrollback, "Default (from Lab key: 50 000)");
+    assert_eq!(inherited.font_size, "Default (from Lab key: 12)");
+    assert_eq!(inherited.port, "Default (from Lab key: 2222)");
+    assert_eq!(inherited.keepalive, "Default (from Settings: 30 s)");
+    // The font picker's first option carries the same words.
+    let font = dialog.read_with(cx, |d, _| d.font_picker());
+    assert_eq!(
+        font.read_with(cx, |picker, _| picker.options()[0].label.clone()),
+        "Default (from Settings: system default)"
+    );
+}
+
+#[gpui::test]
+fn the_terminal_page_refuses_out_of_range_numbers_and_shows_the_page_that_has_them(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(seeded(), cx);
+    let dialog = open_session_form(&h, cx);
+    let (name, host) = dialog.read_with(cx, |d, _| (d.name_field(), d.host_field()));
+    set_text(&name, "lab", cx);
+    set_text(&host, "lab.example.net", cx);
+    let (scrollback, size) =
+        dialog.read_with(cx, |d, _| (d.scrollback_field(), d.font_size_field()));
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    let pages = dialog.read_with(cx, |d, _| d.pages());
+    for bad in ["99", "100001", "-5", "lots"] {
+        set_text(&scrollback, bad, cx);
+        confirm(&modal, cx);
+        assert_eq!(pages.current(), 1, "{bad}");
+        assert_eq!(
+            dialog.read_with(cx, |d, _| d.error()).as_deref(),
+            Some("Scrollback is a whole number from 100 to 100 000, or empty to use the default."),
+            "{bad}"
+        );
+    }
+    set_text(&scrollback, "100", cx);
+    for bad in ["7", "33", "big"] {
+        set_text(&size, bad, cx);
+        confirm(&modal, cx);
+        assert!(
+            dialog
+                .read_with(cx, |d, _| d.error())
+                .expect("refused")
+                .starts_with("The font size is a whole number from 8 to 32"),
+            "{bad}"
+        );
+    }
+    // The edges are accepted.
+    set_text(&size, "32", cx);
+    confirm(&modal, cx);
+    let saved = h
+        .sessions
+        .data
+        .borrow()
+        .snapshot
+        .sessions
+        .iter()
+        .find(|session| session.name == "lab")
+        .cloned()
+        .expect("saved");
+    assert_eq!(
+        (saved.scrollback_lines, saved.font_size),
+        (Some(100), Some(32))
+    );
+}
+
+#[gpui::test]
+fn the_terminal_page_saves_its_values_and_an_empty_field_inherits(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    // New ids must not collide with the seeded s1 to s3.
+    h.sessions.next.set(10);
+    let dialog = open_session_form(&h, cx);
+    let (name, host) = dialog.read_with(cx, |d, _| (d.name_field(), d.host_field()));
+    set_text(&name, "lab", cx);
+    set_text(&host, "lab.example.net", cx);
+    let (scrollback, size, font, command) = dialog.read_with(cx, |d, _| {
+        (
+            d.scrollback_field(),
+            d.font_size_field(),
+            d.font_picker(),
+            d.command_field(),
+        )
+    });
+    set_text(&scrollback, "25000", cx);
+    set_text(&size, "18", cx);
+    font.update(cx, |picker, cx| {
+        let first_family = picker.options().get(1).map(|option| option.value.clone());
+        if let Some(family) = first_family {
+            picker.choose(&family, cx);
+        }
+    });
+    dialog.update(cx, SessionDialog::toggle_local_echo);
+    dialog.update(cx, SessionDialog::toggle_osc52);
+    // Enter adds a command; an empty field's Enter would save instead.
+    set_text(&command, "terminal length 0", cx);
+    assert!(dialog.update(cx, SessionDialog::add_typed_command));
+    set_text(&command, "show clock", cx);
+    assert!(dialog.update(cx, SessionDialog::add_typed_command));
+    assert!(!dialog.update(cx, SessionDialog::add_typed_command));
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.commands()),
+        ["terminal length 0", "show clock"]
+    );
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    confirm(&modal, cx);
+    let saved = h
+        .sessions
+        .data
+        .borrow()
+        .snapshot
+        .sessions
+        .iter()
+        .find(|session| session.name == "lab")
+        .cloned()
+        .expect("saved");
+    assert_eq!(saved.scrollback_lines, Some(25_000));
+    assert_eq!(saved.font_size, Some(18));
+    assert!(saved.local_echo);
+    assert_eq!(saved.osc52_policy, Osc52Policy::OnlyCopy);
+    assert_eq!(
+        saved.auto_commands.as_deref(),
+        Some(r#"["terminal length 0","show clock"]"#)
+    );
+    assert_eq!(saved.port, None, "an empty port inherits the default");
+
+    // Open it again and empty the fields: they inherit again.
+    h.select(&format!("session:{}", saved.id), cx);
+    h.perform(ChromeAction::EditSelection, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("open");
+    let (scrollback, size) =
+        dialog.read_with(cx, |d, _| (d.scrollback_field(), d.font_size_field()));
+    assert_eq!(
+        scrollback.read_with(cx, |f, _| f.text().to_owned()),
+        "25000"
+    );
+    set_text(&scrollback, "", cx);
+    set_text(&size, "", cx);
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    confirm(&modal, cx);
+    let again = h.sessions.session(&saved.id);
+    assert_eq!((again.scrollback_lines, again.font_size), (None, None));
+}
+
+#[gpui::test]
+fn a_typed_terminal_field_counts_as_an_edit_the_discard_guard_asks_about(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    let dialog = open_session_form(&h, cx);
+    dialog.update(cx, SessionDialog::toggle_local_echo);
+    flush(cx);
+    press("escape", cx);
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    assert!(modal.read_with(cx, |m, _| m.discard_pending()));
+}
+
+#[gpui::test]
+fn the_profile_editor_round_trips_its_three_pages_through_the_source(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    h.select("profile:p2", cx);
+    h.perform(ChromeAction::EditSelection, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.profile_dialog())
+        .expect("open");
+    let pages = dialog.read_with(cx, |d, _| d.pages());
+    assert_eq!(
+        (0..pages.len())
+            .filter_map(|index| pages.label(index).map(str::to_owned))
+            .collect::<Vec<_>>(),
+        ["General", "Connection", "Terminal"]
+    );
+    let (port, keepalive, timeout, scrollback, size, command) = dialog.read_with(cx, |d, _| {
+        (
+            d.port_field(),
+            d.keepalive_field(),
+            d.timeout_field(),
+            d.scrollback_field(),
+            d.font_size_field(),
+            d.command_field(),
+        )
+    });
+    set_text(&port, "2222", cx);
+    set_text(&keepalive, "0", cx);
+    set_text(&timeout, "45", cx);
+    set_text(&scrollback, "5000", cx);
+    set_text(&size, "13", cx);
+    dialog.update(cx, nsn_ui::dialogs::ProfileDialog::toggle_local_echo);
+    set_text(&command, "terminal length 0", cx);
+    assert!(dialog.update(cx, nsn_ui::dialogs::ProfileDialog::add_typed_command));
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    confirm(&modal, cx);
+
+    let stored = h
+        .sessions
+        .data
+        .borrow()
+        .profiles
+        .iter()
+        .find(|profile| profile.id == "p2")
+        .cloned()
+        .expect("kept");
+    assert_eq!(
+        stored.settings,
+        ProfileSettings {
+            default_port: Some(2222),
+            keepalive_seconds: Some(0),
+            connect_timeout_seconds: Some(45),
+            scrollback_lines: Some(5_000),
+            font_size: Some(13),
+            local_echo: true,
+            ..ProfileSettings::default()
+        }
+    );
+    assert_eq!(
+        stored.auto_commands.as_deref(),
+        Some(r#"["terminal length 0"]"#)
+    );
+
+    // And it reads back into the form.
+    h.select("profile:p2", cx);
+    h.perform(ChromeAction::EditSelection, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.profile_dialog())
+        .expect("open again");
+    let (port, timeout) = dialog.read_with(cx, |d, _| (d.port_field(), d.timeout_field()));
+    assert_eq!(port.read_with(cx, |f, _| f.text().to_owned()), "2222");
+    assert_eq!(timeout.read_with(cx, |f, _| f.text().to_owned()), "45");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.commands()),
+        ["terminal length 0"]
+    );
+}
+
+#[gpui::test]
+fn the_profile_editor_refuses_values_out_of_range_on_the_page_that_has_them(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(seeded(), cx);
+    h.select("profile:p2", cx);
+    h.perform(ChromeAction::EditSelection, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.profile_dialog())
+        .expect("open");
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    let pages = dialog.read_with(cx, |d, _| d.pages());
+    for (field, bad, page) in [
+        (dialog.read_with(cx, |d, _| d.port_field()), "0", 1),
+        (dialog.read_with(cx, |d, _| d.port_field()), "70000", 1),
+        (dialog.read_with(cx, |d, _| d.timeout_field()), "0", 1),
+        (dialog.read_with(cx, |d, _| d.timeout_field()), "301", 1),
+        (dialog.read_with(cx, |d, _| d.keepalive_field()), "-1", 1),
+        (dialog.read_with(cx, |d, _| d.scrollback_field()), "99", 2),
+        (dialog.read_with(cx, |d, _| d.font_size_field()), "7", 2),
+    ] {
+        let _ = pages.select(0);
+        set_text(&field, bad, cx);
+        confirm(&modal, cx);
+        assert!(dialog.read_with(cx, |d, _| d.error()).is_some(), "{bad}");
+        assert_eq!(pages.current(), page, "{bad}");
+        set_text(&field, "", cx);
+        flush(cx);
+    }
+}
+
+fn open_saved(h: &Harness, id: &str, cx: &mut VisualTestContext) {
+    h.shell.update_in(cx, |shell, window, cx| {
+        shell.open_target(
+            ConnectTarget::Saved {
+                backend: BackendIdentity::Local,
+                id: id.to_owned(),
+            },
+            id,
+            window,
+            cx,
+        );
+    });
+    flush(cx);
+}
+
+fn tab_font(h: &Harness, cx: &mut VisualTestContext) -> f32 {
+    let terminal = h
+        .shell
+        .read_with(cx, ShellView::active_terminal)
+        .expect("a tab");
+    terminal.read_with(cx, |terminal, _| terminal.font_size())
+}
+
+#[gpui::test]
+fn a_profile_change_reaches_the_open_tabs_of_its_sessions_and_a_session_font_wins(
+    cx: &mut TestAppContext,
+) {
+    let mut data = seeded();
+    data.snapshot.sessions[0].credential_profile_id = Some("p1".to_owned());
+    let (h, cx) = harness(data, cx);
+    open_saved(&h, "s1", cx);
+    let plain = tab_font(&h, cx);
+    assert!((plain - 14.0).abs() < f32::EPSILON, "the setting's size");
+
+    // The profile now sets a size: live inheritance, not a copy made at creation.
+    h.sessions.data.borrow_mut().profiles[0].settings.font_size = Some(20);
+    h.shell.update_in(cx, ShellView::catalog_changed);
+    flush(cx);
+    assert!((tab_font(&h, cx) - 20.0).abs() < f32::EPSILON);
+
+    // A size on the session itself wins over the profile's.
+    h.sessions.data.borrow_mut().snapshot.sessions[0].font_size = Some(9);
+    h.shell.update_in(cx, ShellView::catalog_changed);
+    flush(cx);
+    assert!((tab_font(&h, cx) - 9.0).abs() < f32::EPSILON);
+}
+
+#[gpui::test]
+fn a_font_typed_in_the_form_previews_in_the_open_tab_and_is_undone_on_cancel(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(seeded(), cx);
+    open_saved(&h, "s1", cx);
+    h.perform(ChromeAction::EditSession, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("open");
+    let previews = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&previews);
+    let _subscription = cx.update(|_, app| {
+        app.subscribe(&dialog, move |_dialog, event: &DialogEvent, _app| {
+            if let DialogEvent::Preview(preview) = event {
+                seen.borrow_mut().push(preview.clone());
+            }
+        })
+    });
+    let size = dialog.read_with(cx, |d, _| d.font_size_field());
+    set_text(&size, "24", cx);
+    flush(cx);
+    assert!((tab_font(&h, cx) - 24.0).abs() < f32::EPSILON, "previewed");
+    let last = previews.borrow().last().cloned().expect("a preview");
+    assert_eq!(last.target, PreviewTarget::Session("s1".to_owned()));
+    assert_eq!(last.font_size, Some(24));
+    // Nothing was saved.
+    assert_eq!(h.sessions.session("s1").font_size, None);
+
+    // Escape asks, Tab moves to Discard changes, Enter discards.
+    press("escape", cx);
+    press("tab", cx);
+    press("enter", cx);
+    assert!(
+        h.shell
+            .read_with(cx, |shell, _| shell.session_dialog().is_none())
+    );
+    assert!((tab_font(&h, cx) - 14.0).abs() < f32::EPSILON, "undone");
+}
+
+// ----- local echo and auto commands (M2-T1) --------------------------------
+
+use nsn_backend::SessionStats;
+
+/// What the last opened tab was sent, as text.
+fn sent(h: &Harness) -> Vec<String> {
+    let opened = h.tabs.opened.borrow();
+    let tab = opened.last().expect("a tab");
+    tab.commands
+        .try_iter()
+        .filter_map(|command| match command {
+            TabCommand::Write(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            TabCommand::Resize(_) => None,
+        })
+        .collect()
+}
+
+fn last_events(h: &Harness) -> TabEventSender {
+    let opened = h.tabs.opened.borrow();
+    // The sender is cloned by sharing the queue; tests only need `send`.
+    opened.last().expect("a tab").events.clone()
+}
+
+fn show(h: &Harness, text: &str) {
+    let opened = h.tabs.opened.borrow();
+    let model = opened.last().expect("a tab").model.clone();
+    drop(opened);
+    model.lock().feed(text.as_bytes());
+}
+
+fn with_commands(commands: &[&str]) -> CatalogData {
+    let mut data = seeded();
+    data.snapshot.sessions[0].auto_commands = encode_auto_commands(
+        &commands
+            .iter()
+            .map(|command| (*command).to_owned())
+            .collect::<Vec<_>>(),
+    );
+    data
+}
+
+#[gpui::test]
+fn auto_commands_wait_for_a_prompt_then_go_out_once_each_after_its_own_prompt(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(with_commands(&["terminal length 0", "show clock"]), cx);
+    open_saved(&h, "s1", cx);
+    let events = last_events(&h);
+    let stats = Arc::new(SessionStats::default());
+    events.send(TabEvent::Stats(Arc::clone(&stats)));
+    events.send(TabEvent::Running);
+    flush(cx);
+    assert_eq!(sent(&h), Vec::<String>::new(), "no prompt yet");
+
+    // A banner is not a prompt.
+    show(&h, "Authorized users only.\r\nrouter-1 login: ");
+    stats.record_received(40);
+    events.send(TabEvent::Output);
+    flush(cx);
+    assert_eq!(sent(&h), Vec::<String>::new());
+
+    show(&h, "\r\nrouter-1# ");
+    stats.record_received(12);
+    events.send(TabEvent::Output);
+    flush(cx);
+    assert_eq!(sent(&h), ["terminal length 0\r"]);
+
+    // The next one waits for the output the first caused, then its prompt.
+    events.send(TabEvent::Output);
+    flush(cx);
+    assert_eq!(sent(&h), Vec::<String>::new(), "no new output yet");
+    show(&h, "terminal length 0\r\nrouter-1# ");
+    stats.record_received(30);
+    events.send(TabEvent::Output);
+    flush(cx);
+    assert_eq!(sent(&h), ["show clock\r"]);
+
+    // Once only: further prompts send nothing.
+    show(&h, "show clock\r\n12:00\r\nrouter-1# ");
+    stats.record_received(30);
+    events.send(TabEvent::Output);
+    flush(cx);
+    assert_eq!(sent(&h), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn auto_commands_give_up_past_eight_kilobytes_without_a_prompt(cx: &mut TestAppContext) {
+    let (h, cx) = harness(with_commands(&["enable"]), cx);
+    open_saved(&h, "s1", cx);
+    let events = last_events(&h);
+    let stats = Arc::new(SessionStats::default());
+    events.send(TabEvent::Stats(Arc::clone(&stats)));
+    events.send(TabEvent::Running);
+    stats.record_received(9_000);
+    show(&h, "a long banner\r\n");
+    events.send(TabEvent::Output);
+    flush(cx);
+    show(&h, "router# ");
+    stats.record_received(8);
+    events.send(TabEvent::Output);
+    flush(cx);
+    assert_eq!(sent(&h), Vec::<String>::new(), "the window had closed");
+}
+
+#[gpui::test]
+fn a_session_without_commands_uses_its_profiles_and_a_console_gets_none(cx: &mut TestAppContext) {
+    let mut data = catalog_with_profile(ProfileSettings::default(), &["show version"]);
+    data.snapshot.sessions[0].credential_profile_id = Some("p1".to_owned());
+    // s2 is a console: it never gets commands, even from its profile.
+    data.snapshot.sessions[1].credential_profile_id = Some("p1".to_owned());
+    data.snapshot.sessions[1].protocol = SessionProtocol::Console;
+    let (h, cx) = harness(data, cx);
+
+    open_saved(&h, "s1", cx);
+    let events = last_events(&h);
+    events.send(TabEvent::Stats(Arc::new(SessionStats::default())));
+    events.send(TabEvent::Running);
+    show(&h, "host$ ");
+    events.send(TabEvent::Output);
+    flush(cx);
+    assert_eq!(sent(&h), ["show version\r"]);
+
+    open_saved(&h, "s2", cx);
+    let events = last_events(&h);
+    events.send(TabEvent::Stats(Arc::new(SessionStats::default())));
+    events.send(TabEvent::Running);
+    show(&h, "host$ ");
+    events.send(TabEvent::Output);
+    flush(cx);
+    assert_eq!(sent(&h), Vec::<String>::new());
+}
+
+fn type_into_active_tab(h: &Harness, text: &str, cx: &mut VisualTestContext) {
+    let terminal = h
+        .shell
+        .read_with(cx, ShellView::active_terminal)
+        .expect("a tab");
+    let focus = terminal.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, app| window.focus(&focus, app));
+    cx.simulate_input(text);
+    flush(cx);
+}
+
+fn screen(h: &Harness) -> String {
+    let opened = h.tabs.opened.borrow();
+    let model = opened.last().expect("a tab").model.clone();
+    drop(opened);
+    plain_text_of(&model)
+}
+
+fn plain_text_of(model: &Arc<nsn_term::FairMutex<nsn_term::TerminalModel>>) -> String {
+    model.lock().snapshot().plain_text()
+}
+
+#[gpui::test]
+fn local_echo_shows_typed_text_in_the_model_as_well_as_sending_it(cx: &mut TestAppContext) {
+    let mut data = seeded();
+    data.snapshot.sessions[0].local_echo = true;
+    let (h, cx) = harness(data, cx);
+
+    open_saved(&h, "s1", cx);
+    let events = last_events(&h);
+    events.send(TabEvent::Running);
+    flush(cx);
+    type_into_active_tab(&h, "show", cx);
+    assert!(screen(&h).contains("show"), "echoed: {}", screen(&h));
+    assert_eq!(sent(&h).concat(), "show", "and still sent");
+
+    // The same typing in a session that does not echo shows nothing.
+    open_saved(&h, "s3", cx);
+    let events = last_events(&h);
+    events.send(TabEvent::Running);
+    flush(cx);
+    type_into_active_tab(&h, "quiet", cx);
+    assert!(!screen(&h).contains("quiet"));
+    assert_eq!(sent(&h).concat(), "quiet");
+}
+
+#[gpui::test]
+fn a_profile_can_turn_local_echo_on_for_its_sessions(cx: &mut TestAppContext) {
+    let mut data = catalog_with_profile(
+        ProfileSettings {
+            local_echo: true,
+            ..ProfileSettings::default()
+        },
+        &[],
+    );
+    data.snapshot.sessions[0].credential_profile_id = Some("p1".to_owned());
+    let (h, cx) = harness(data, cx);
+    open_saved(&h, "s1", cx);
+    last_events(&h).send(TabEvent::Running);
+    flush(cx);
+    type_into_active_tab(&h, "abc", cx);
+    assert!(screen(&h).contains("abc"));
 }

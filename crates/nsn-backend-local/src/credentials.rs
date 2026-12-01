@@ -10,6 +10,7 @@ use nsn_store::{CredentialProfilePatch, NewCredentialProfile};
 use nsn_vault::{RecordKind, Vault};
 use zeroize::Zeroize;
 
+use crate::catalog::{ensure_theme, known_theme};
 use crate::db::{Db, now, vault_error};
 
 /// The largest private-key file that is imported.
@@ -240,6 +241,14 @@ impl CredentialSource for LocalCredentials {
             .username
             .map(|user| user.trim().to_owned())
             .filter(|user| !user.is_empty());
+        if let Some(field) = draft.settings.out_of_range_field() {
+            return Err(invalid(field));
+        }
+        let theme = known_theme(draft.settings.terminal_theme_id.as_deref())?;
+        let settings = draft.settings;
+        let auto_commands = draft
+            .auto_commands
+            .filter(|commands| !commands.trim().is_empty());
         let existing = self.profile(&draft.id).await?;
         let plan = Self::plan(draft.secret, draft.kind, existing.as_ref()).await?;
         if matches!(plan, Plan::Write(..)) {
@@ -264,6 +273,7 @@ impl CredentialSource for LocalCredentials {
         let was_existing = existing.is_some();
         self.db
             .run("saving a credential profile", move |store| {
+                ensure_theme(store, theme.as_ref())?;
                 let profiles = store.credential_profiles();
                 if was_existing {
                     profiles.update(
@@ -273,6 +283,8 @@ impl CredentialSource for LocalCredentials {
                             kind: RequiredPatch::Set(kind),
                             username: username.map_or(Patch::Clear, Patch::Set),
                             vault_record_id: stored.map_or(Patch::Clear, Patch::Set),
+                            auto_commands: auto_commands.map_or(Patch::Clear, Patch::Set),
+                            settings: RequiredPatch::Set(settings),
                             ..CredentialProfilePatch::default()
                         },
                         now(),
@@ -286,8 +298,9 @@ impl CredentialSource for LocalCredentials {
                         vault_record_id: stored,
                         snmp_version: None,
                         snmp_community_record_id: None,
-                        auto_commands: None,
+                        auto_commands,
                         jump_host_id: None,
+                        settings,
                         created_at: now(),
                         updated_at: now(),
                     })?;

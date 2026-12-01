@@ -86,7 +86,7 @@ pub async fn connect(
 
     let russh_config = Arc::new(client::Config {
         preferred: preferred(legacy_algorithms),
-        keepalive_interval: Some(keepalive.interval),
+        keepalive_interval: (!keepalive.interval.is_zero()).then_some(keepalive.interval),
         keepalive_max: keepalive.max_misses,
         ..client::Config::default()
     });

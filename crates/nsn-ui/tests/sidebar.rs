@@ -215,7 +215,9 @@ impl SessionsSource for FakeSessions {
         let new_id = id.map_or_else(|| format!("new{next}"), str::to_owned);
         self.log.borrow_mut().push(format!(
             "save {new_id} {} {}:{}",
-            draft.name, draft.host, draft.port
+            draft.name,
+            draft.host,
+            draft.port.unwrap_or(22)
         ));
         let mut data = self.data.borrow_mut();
         if id.is_none() {
@@ -224,7 +226,7 @@ impl SessionsSource for FakeSessions {
                 &draft.name,
                 None,
                 &draft.host,
-                i64::from(draft.port),
+                i64::from(draft.port.unwrap_or(22)),
             );
             created.credential_profile_id = draft.credential_profile_id;
             data.snapshot.sessions.push(created);
@@ -389,7 +391,8 @@ fn session(id: &str, name: &str, folder: Option<&str>, host: &str, port: i64) ->
         terminal_theme_id: None,
         font_family: None,
         font_size: None,
-        scrollback_lines: 10_000,
+        scrollback_lines: Some(10_000),
+        local_echo: false,
         auto_reconnect: false,
         console_host: None,
         console_port: None,
@@ -474,6 +477,7 @@ fn catalogue() -> CatalogData {
             snmp_community_record_id: None,
             auto_commands: None,
             jump_host_id: None,
+            settings: nsn_core::ProfileSettings::default(),
             created_at: 0,
             updated_at: 0,
         }],

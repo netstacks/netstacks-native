@@ -3,9 +3,9 @@
 use async_trait::async_trait;
 use nsn_backend::{RecentConnection, SessionCatalog, SessionCatalogSnapshot};
 use nsn_core::{
-    BackendError, Folder, FolderPatch, NewFolder, NewSavedSession, SavedSession, SavedSessionPatch,
+    BackendError, CredentialProfile, Folder, FolderPatch, NewFolder, NewSavedSession, Patch,
+    Placement, SavedSession, SavedSessionPatch, out_of_range_field,
 };
-use nsn_core::{Patch, Placement};
 use nsn_store::{NewSetting, NewTerminalTheme, SettingPatch, Store, StoreError};
 use nsn_term::TerminalTheme;
 
@@ -180,7 +180,11 @@ fn write_recents(store: &Store, recents: &[StoredRecent]) -> Result<(), StoreErr
 }
 
 /// A stored recent as the snapshot shows it; a saved one whose session is gone is dropped.
-fn recent_connection(stored: StoredRecent, sessions: &[SavedSession]) -> Option<RecentConnection> {
+fn recent_connection(
+    stored: StoredRecent,
+    sessions: &[SavedSession],
+    profiles: &[CredentialProfile],
+) -> Option<RecentConnection> {
     let key = stored.key();
     match stored {
         StoredRecent::Saved { id, at } => {
@@ -189,10 +193,15 @@ fn recent_connection(stored: StoredRecent, sessions: &[SavedSession]) -> Option<
                 key,
                 saved_session_id: Some(id),
                 host: session.host.clone().unwrap_or_default(),
-                port: session
-                    .port
-                    .and_then(|port| u16::try_from(port).ok())
-                    .unwrap_or(22),
+                port: u16::try_from(
+                    session.effective_port(
+                        session
+                            .credential_profile_id
+                            .as_deref()
+                            .and_then(|id| profiles.iter().find(|profile| profile.id == id)),
+                    ),
+                )
+                .unwrap_or(22),
                 user: None,
                 credential_profile_id: session.credential_profile_id.clone(),
                 connected_at: at,
@@ -220,7 +229,7 @@ fn recent_connection(stored: StoredRecent, sessions: &[SavedSession]) -> Option<
 ///
 /// A session's theme is a foreign key into `terminal_themes`, which starts
 /// empty: the built-in row is written the first time a session uses it.
-fn known_theme(id: Option<&str>) -> Result<Option<TerminalTheme>, BackendError> {
+pub(crate) fn known_theme(id: Option<&str>) -> Result<Option<TerminalTheme>, BackendError> {
     match id {
         None => Ok(None),
         Some(id) => {
@@ -233,7 +242,7 @@ fn known_theme(id: Option<&str>) -> Result<Option<TerminalTheme>, BackendError> 
     }
 }
 
-fn ensure_theme(store: &Store, theme: Option<&TerminalTheme>) -> Result<(), StoreError> {
+pub(crate) fn ensure_theme(store: &Store, theme: Option<&TerminalTheme>) -> Result<(), StoreError> {
     let Some(theme) = theme else {
         return Ok(());
     };
@@ -271,11 +280,12 @@ impl SessionCatalog for LocalCatalog {
         self.db
             .run("loading saved sessions", |store| {
                 let sessions = store.saved_sessions().list()?;
+                let profiles = store.credential_profiles().list()?;
                 let folders = store.folders().list()?;
                 // A deleted session must not linger in the recents.
                 let recents = read_recents(store)?
                     .into_iter()
-                    .filter_map(|stored| recent_connection(stored, &sessions))
+                    .filter_map(|stored| recent_connection(stored, &sessions, &profiles))
                     .collect();
                 Ok(SessionCatalogSnapshot {
                     sessions,
@@ -287,6 +297,13 @@ impl SessionCatalog for LocalCatalog {
     }
 
     async fn create_session(&self, new: NewSavedSession) -> Result<SavedSession, BackendError> {
+        if let Some(field) =
+            out_of_range_field(new.scrollback_lines, new.font_size, new.keepalive_seconds)
+        {
+            return Err(BackendError::InvalidInput {
+                field: field.to_owned(),
+            });
+        }
         let id = new.id.clone();
         let theme = known_theme(new.terminal_theme_id.as_deref())?;
         self.db
@@ -305,6 +322,19 @@ impl SessionCatalog for LocalCatalog {
         patch: SavedSessionPatch,
         updated_at: i64,
     ) -> Result<SavedSession, BackendError> {
+        let set = |patch: &Patch<i64>| match patch {
+            Patch::Set(value) => Some(*value),
+            Patch::Clear | Patch::Keep => None,
+        };
+        if let Some(field) = out_of_range_field(
+            set(&patch.scrollback_lines),
+            set(&patch.font_size),
+            set(&patch.keepalive_seconds),
+        ) {
+            return Err(BackendError::InvalidInput {
+                field: field.to_owned(),
+            });
+        }
         let id = id.to_owned();
         let theme = match &patch.terminal_theme_id {
             Patch::Set(theme) => known_theme(Some(theme))?,

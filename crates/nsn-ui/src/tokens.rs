@@ -235,6 +235,29 @@ pub struct LayoutTokens {
     pub settings_rows: RowLayout,
 }
 
+impl LayoutTokens {
+    /// The chords that change the page of a paged dialog: GNOME's dialogs are
+    /// the centred ones, and its tab views use Control+Page Up and Down.
+    #[must_use]
+    pub const fn page_keys(&self) -> PageKeys {
+        if self.dialog_centered {
+            PageKeys::ControlPageUpDown
+        } else {
+            PageKeys::ControlTab
+        }
+    }
+}
+
+/// The chords a platform's tab views use to change page.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PageKeys {
+    /// Control+Tab and Control+Shift+Tab (macOS and Windows).
+    #[default]
+    ControlTab,
+    /// Control+Page Down and Control+Page Up (GNOME).
+    ControlPageUpDown,
+}
+
 /// How a form lays out its rows of label and control.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RowLayout {

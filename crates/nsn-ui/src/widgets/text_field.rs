@@ -79,6 +79,16 @@ impl TextField {
         }
     }
 
+    /// Replace the placeholder, as when the value an empty field falls back to changes.
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     /// Show bullets instead of the text, and keep the text out of the accessibility tree.
     ///
     /// A masked field holds a secret the user is typing: its buffer is overwritten

@@ -190,6 +190,7 @@ fn map_jump_host(row: &Row<'_>) -> rusqlite::Result<JumpHost> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ProfileSettings;
     use crate::repository::test_store;
     use crate::{NewCredentialProfile, NewVaultRecord};
 
@@ -218,6 +219,7 @@ mod tests {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                settings: ProfileSettings::default(),
                 created_at: 1,
                 updated_at: 1,
             })

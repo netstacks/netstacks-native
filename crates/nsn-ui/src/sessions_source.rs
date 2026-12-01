@@ -14,14 +14,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use nsn_backend::{AppCore, Backend, CredentialDraft, SecretChange, SessionCatalogSnapshot};
 use nsn_core::{
     BackendError, BackendIdentity, CredentialKind, CredentialProfile, FolderPatch, NewFolder,
-    NewSavedSession, Osc52Policy, Patch, Placement, RequiredPatch, SavedSession, SavedSessionPatch,
-    SessionProtocol, TreeNode, UserFacing,
+    NewSavedSession, Osc52Policy, Patch, Placement, ProfileSettings, RequiredPatch, SavedSession,
+    SavedSessionPatch, SessionProtocol, TreeNode, UserFacing,
 };
 use tokio::runtime::Handle;
-use tokio::sync::oneshot;
 
-/// Scrollback lines of a session created from the sidebar.
-const DEFAULT_SCROLLBACK: i64 = 10_000;
+use crate::session_settings::encode_auto_commands;
+use tokio::sync::oneshot;
 
 /// Why a call failed, as far as a form reacts differently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,18 +86,59 @@ pub struct SessionDraft {
     pub folder_id: Option<String>,
     /// Host name or address.
     pub host: String,
-    /// TCP port.
-    pub port: u16,
+    /// TCP port, or none for the profile's default and then 22.
+    pub port: Option<u16>,
     /// Credential profile, or none for the default authentication.
     pub credential_profile_id: Option<String>,
     /// Whether legacy SSH algorithms are enabled.
     pub legacy_algorithms: bool,
-    /// Keepalive interval in seconds.
-    pub keepalive_seconds: Option<u32>,
-    /// Built-in terminal theme id.
+    /// Keepalive interval in seconds, `0` for none, or none to inherit.
+    pub keepalive_seconds: Option<i64>,
+    /// Built-in terminal theme id, or none to inherit.
     pub terminal_theme_id: Option<String>,
     /// The device's CLI flavour, or none for Auto.
     pub cli_flavour: Option<String>,
+    /// Scrollback lines, or none to inherit.
+    pub scrollback_lines: Option<i64>,
+    /// Terminal font family, or none to inherit.
+    pub font_family: Option<String>,
+    /// Terminal font size in points, or none to inherit.
+    pub font_size: Option<i64>,
+    /// Whether typed input is also shown in the terminal.
+    pub local_echo: bool,
+    /// Commands sent after connecting, in order; none uses the profile's.
+    pub auto_commands: Vec<String>,
+    /// Whether the device may write to the clipboard.
+    pub osc52_policy: Osc52Policy,
+}
+
+impl SessionDraft {
+    /// A session that sets only where to connect: every terminal and
+    /// connection value is inherited.
+    #[must_use]
+    pub fn inheriting(
+        host: String,
+        port: Option<u16>,
+        credential_profile_id: Option<String>,
+    ) -> Self {
+        Self {
+            name: String::new(),
+            folder_id: None,
+            host,
+            port,
+            credential_profile_id,
+            legacy_algorithms: false,
+            keepalive_seconds: None,
+            terminal_theme_id: None,
+            cli_flavour: None,
+            scrollback_lines: None,
+            font_family: None,
+            font_size: None,
+            local_echo: false,
+            auto_commands: Vec::new(),
+            osc52_policy: Osc52Policy::Disabled,
+        }
+    }
 }
 
 /// The values of the folder form.
@@ -123,6 +163,10 @@ pub struct ProfileDraft {
     pub username: Option<String>,
     /// What happens to the stored secret.
     pub secret: SecretChange,
+    /// Commands sent after connecting, in order.
+    pub auto_commands: Vec<String>,
+    /// The connection and terminal fields the profile's sessions inherit.
+    pub settings: ProfileSettings,
 }
 
 /// The catalogue operations the sidebar and its modals use.
@@ -234,15 +278,16 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         position,
         protocol: SessionProtocol::Ssh,
         host: Some(draft.host.clone()),
-        port: Some(i64::from(draft.port)),
+        port: draft.port.map(i64::from),
         credential_profile_id: draft.credential_profile_id.clone(),
         credential_override_id: None,
         jump_host_id: None,
         cli_flavour: draft.cli_flavour.clone(),
         terminal_theme_id: draft.terminal_theme_id.clone(),
-        font_family: None,
-        font_size: None,
-        scrollback_lines: DEFAULT_SCROLLBACK,
+        font_family: draft.font_family.clone(),
+        font_size: draft.font_size,
+        scrollback_lines: draft.scrollback_lines,
+        local_echo: draft.local_echo,
         auto_reconnect: false,
         console_host: None,
         console_port: None,
@@ -252,9 +297,9 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         serial_parity: None,
         serial_flow_control: None,
         legacy_algorithms: draft.legacy_algorithms,
-        keepalive_seconds: draft.keepalive_seconds.map(i64::from),
-        auto_commands: None,
-        osc52_policy: Osc52Policy::Disabled,
+        keepalive_seconds: draft.keepalive_seconds,
+        auto_commands: encode_auto_commands(&draft.auto_commands),
+        osc52_policy: draft.osc52_policy,
         log_to_file: false,
         record: false,
         agent_forwarding: false,
@@ -293,6 +338,7 @@ fn copy_session(original: &SavedSession, id: String, position: i64) -> NewSavedS
         font_family: original.font_family.clone(),
         font_size: original.font_size,
         scrollback_lines: original.scrollback_lines,
+        local_echo: original.local_echo,
         auto_reconnect: original.auto_reconnect,
         console_host: original.console_host.clone(),
         console_port: original.console_port,
@@ -318,14 +364,20 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
         name: RequiredPatch::Set(draft.name),
         folder_id: draft.folder_id.map_or(Patch::Clear, Patch::Set),
         host: Patch::Set(draft.host),
-        port: Patch::Set(i64::from(draft.port)),
+        port: draft
+            .port
+            .map_or(Patch::Clear, |port| Patch::Set(i64::from(port))),
         credential_profile_id: draft.credential_profile_id.map_or(Patch::Clear, Patch::Set),
         legacy_algorithms: RequiredPatch::Set(draft.legacy_algorithms),
-        keepalive_seconds: draft
-            .keepalive_seconds
-            .map_or(Patch::Clear, |seconds| Patch::Set(i64::from(seconds))),
+        keepalive_seconds: draft.keepalive_seconds.map_or(Patch::Clear, Patch::Set),
         terminal_theme_id: draft.terminal_theme_id.map_or(Patch::Clear, Patch::Set),
         cli_flavour: draft.cli_flavour.map_or(Patch::Clear, Patch::Set),
+        scrollback_lines: draft.scrollback_lines.map_or(Patch::Clear, Patch::Set),
+        font_family: draft.font_family.map_or(Patch::Clear, Patch::Set),
+        font_size: draft.font_size.map_or(Patch::Clear, Patch::Set),
+        local_echo: RequiredPatch::Set(draft.local_echo),
+        auto_commands: encode_auto_commands(&draft.auto_commands).map_or(Patch::Clear, Patch::Set),
+        osc52_policy: RequiredPatch::Set(draft.osc52_policy),
         ..SavedSessionPatch::default()
     }
 }
@@ -491,6 +543,8 @@ impl SessionsSource for BackendSessionsSource {
                     kind: draft.kind,
                     username: draft.username,
                     secret: draft.secret,
+                    auto_commands: encode_auto_commands(&draft.auto_commands),
+                    settings: draft.settings,
                 })
                 .await
                 .map(|_| ())

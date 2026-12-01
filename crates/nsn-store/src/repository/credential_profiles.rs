@@ -1,8 +1,9 @@
+use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params};
 
 use super::{delete_by_id, optional, push_patch, push_required, text_enum, update_by_id};
 use crate::error::Result;
-use crate::{CredentialKind, CredentialProfile, Patch, RequiredPatch};
+use crate::{CredentialKind, CredentialProfile, Patch, ProfileSettings, RequiredPatch};
 
 /// Values required to create credential metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub struct NewCredentialProfile {
     pub auto_commands: Option<String>,
     /// Optional jump-host metadata reference.
     pub jump_host_id: Option<String>,
+    /// Connection and terminal fields the profile's sessions inherit.
+    pub settings: ProfileSettings,
     /// Creation timestamp.
     pub created_at: i64,
     /// Last modification timestamp.
@@ -50,6 +53,8 @@ pub struct CredentialProfilePatch {
     pub auto_commands: Patch<String>,
     /// Set, clear, or retain the jump-host reference.
     pub jump_host_id: Patch<String>,
+    /// Replace or retain the connection and terminal fields, all together.
+    pub settings: RequiredPatch<ProfileSettings>,
 }
 
 /// Repository for non-secret `credential_profiles` metadata.
@@ -58,7 +63,9 @@ pub struct CredentialProfileRepository<'connection> {
 }
 
 const COLUMNS: &str = "id, name, kind, username, vault_record_id, snmp_version, \
-     snmp_community_record_id, auto_commands, jump_host_id, created_at, updated_at";
+     snmp_community_record_id, auto_commands, jump_host_id, created_at, updated_at, \
+     default_port, keepalive_seconds, connect_timeout_seconds, terminal_theme_id, \
+     font_family, font_size, scrollback_lines, local_echo";
 
 impl<'connection> CredentialProfileRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
@@ -72,8 +79,10 @@ impl<'connection> CredentialProfileRepository<'connection> {
         self.connection.execute(
             "INSERT INTO credential_profiles \
              (id, name, kind, username, vault_record_id, snmp_version, \
-              snmp_community_record_id, auto_commands, jump_host_id, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+              snmp_community_record_id, auto_commands, jump_host_id, created_at, updated_at, \
+              default_port, keepalive_seconds, connect_timeout_seconds, terminal_theme_id, \
+              font_family, font_size, scrollback_lines, local_echo) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 new.id,
                 new.name,
@@ -85,7 +94,15 @@ impl<'connection> CredentialProfileRepository<'connection> {
                 new.auto_commands,
                 new.jump_host_id,
                 new.created_at,
-                new.updated_at
+                new.updated_at,
+                new.settings.default_port,
+                new.settings.keepalive_seconds,
+                new.settings.connect_timeout_seconds,
+                new.settings.terminal_theme_id,
+                new.settings.font_family,
+                new.settings.font_size,
+                new.settings.scrollback_lines,
+                new.settings.local_echo
             ],
         )?;
         Ok(())
@@ -152,6 +169,33 @@ impl<'connection> CredentialProfileRepository<'connection> {
         nullable!(snmp_community_record_id);
         nullable!(auto_commands);
         nullable!(jump_host_id);
+        if let RequiredPatch::Set(settings) = patch.settings {
+            for (fragment, value) in [
+                ("default_port = ?", Value::from(settings.default_port)),
+                (
+                    "keepalive_seconds = ?",
+                    Value::from(settings.keepalive_seconds),
+                ),
+                (
+                    "connect_timeout_seconds = ?",
+                    Value::from(settings.connect_timeout_seconds),
+                ),
+                (
+                    "terminal_theme_id = ?",
+                    Value::from(settings.terminal_theme_id),
+                ),
+                ("font_family = ?", Value::from(settings.font_family)),
+                ("font_size = ?", Value::from(settings.font_size)),
+                (
+                    "scrollback_lines = ?",
+                    Value::from(settings.scrollback_lines),
+                ),
+                ("local_echo = ?", Value::from(settings.local_echo)),
+            ] {
+                assignments.push(fragment);
+                values.push(value);
+            }
+        }
         update_by_id(
             self.connection,
             "credential_profiles",
@@ -183,6 +227,16 @@ fn map_profile(row: &Row<'_>) -> rusqlite::Result<CredentialProfile> {
         jump_host_id: row.get(8)?,
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
+        settings: ProfileSettings {
+            default_port: row.get(11)?,
+            keepalive_seconds: row.get(12)?,
+            connect_timeout_seconds: row.get(13)?,
+            terminal_theme_id: row.get(14)?,
+            font_family: row.get(15)?,
+            font_size: row.get(16)?,
+            scrollback_lines: row.get(17)?,
+            local_echo: row.get(18)?,
+        },
     })
 }
 
@@ -232,6 +286,16 @@ mod tests {
             snmp_community_record_id: Some("snmp-secret".into()),
             auto_commands: Some(r#"["enable","terminal length 0"]"#.into()),
             jump_host_id: Some("jump".into()),
+            settings: ProfileSettings {
+                default_port: Some(2222),
+                keepalive_seconds: Some(0),
+                connect_timeout_seconds: Some(45),
+                terminal_theme_id: None,
+                font_family: Some("Menlo".into()),
+                font_size: Some(13),
+                scrollback_lines: Some(5_000),
+                local_echo: true,
+            },
             created_at: 10,
             updated_at: 11,
         };
@@ -246,6 +310,7 @@ mod tests {
                 snmp_community_record_id: original.snmp_community_record_id.clone(),
                 auto_commands: original.auto_commands.clone(),
                 jump_host_id: original.jump_host_id.clone(),
+                settings: original.settings.clone(),
                 created_at: original.created_at,
                 updated_at: original.updated_at,
             })
@@ -282,6 +347,7 @@ mod tests {
                     snmp_community_record_id: Patch::Clear,
                     auto_commands: Patch::Clear,
                     jump_host_id: Patch::Clear,
+                    settings: RequiredPatch::Set(ProfileSettings::default()),
                 },
                 12,
             )
@@ -297,6 +363,7 @@ mod tests {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                settings: ProfileSettings::default(),
                 updated_at: 12,
                 ..original.clone()
             })
@@ -314,6 +381,7 @@ mod tests {
                     snmp_community_record_id: Patch::Set("snmp-secret".into()),
                     auto_commands: Patch::Set(r#"["show version"]"#.into()),
                     jump_host_id: Patch::Set("jump".into()),
+                    settings: RequiredPatch::Set(original.settings.clone()),
                 },
                 13,
             )

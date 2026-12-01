@@ -1,9 +1,11 @@
 //! The New session and Edit session modal.
 //!
-//! The fields are those of `docs/00` §2 that M1 can use. A saved session has no
+//! A paged form (`docs/06` §10): General holds where and how to connect, and
+//! Terminal holds what the tab looks like and sends. A saved session has no
 //! user name of its own: the login comes from its credential profile, or else
-//! from the OS login (`docs/01` §3). Jump hosts, console and SFTP fields wait
-//! for M2.
+//! from the OS login (`docs/01` §3). A field left empty inherits from the
+//! credential profile the session names, then from Settings, and says so.
+//! Jump hosts, console and SFTP fields arrive with the tasks that serve them.
 
 use std::rc::Rc;
 
@@ -11,22 +13,32 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
     Subscription, Window,
 };
-use nsn_core::{CredentialProfile, SavedSession};
+use nsn_core::{CredentialProfile, Osc52Policy, SavedSession, limits};
 use nsn_term::CliFlavour;
 
-use super::DialogEvent;
 use super::form::{
-    CheckRow, EndpointError, FormState, Saving, SharedForm, auth_options, await_save, field,
-    flavour_options, folder_options, parse_endpoint, parse_keepalive, theme_options,
+    CheckRow, DirtyHook, FormState, Saving, SharedForm, auth_options, await_save, field,
+    flavour_options, folder_options, parse_host, parse_inherited, parse_port,
 };
+use super::terminal_page::{TerminalFields, TerminalValues};
+use super::{DialogEvent, PreviewTarget, TerminalPreview};
+use crate::session_settings::{Application, Labels, labels, parse_auto_commands};
 use crate::sessions_source::{CatalogData, SessionDraft, SessionsSource};
+use crate::settings::Settings;
 use crate::tokens::Theme;
 use crate::widgets::{
-    Field, Form, Modal, ModalEvent, ModalSize, Picker, PickerEvent, TextField, TextFieldEvent,
+    Field, Form, Modal, ModalEvent, ModalSize, Pages, Picker, PickerEvent, TextField,
+    TextFieldEvent,
 };
 
 /// The choice for a session that names no profile.
 const DEFAULT_AUTH: &str = "Default: agent, then ask for a password";
+/// The pages of the form, in order.
+const PAGES: [&str; 2] = ["General", "Terminal"];
+const NAME: &str = "Name";
+const HOST: &str = "Host";
+const PORT: &str = "Port";
+const KEEPALIVE: &str = "Keepalive seconds";
 
 /// The modal that creates a saved session or edits one.
 ///
@@ -43,8 +55,12 @@ pub struct SessionDialog {
     auth: Entity<Picker>,
     legacy: CheckRow,
     keepalive: Entity<TextField>,
-    theme_picker: Entity<Picker>,
+    terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
+    osc52: CheckRow,
+    pages: Pages,
+    profiles: Vec<CredentialProfile>,
+    application: Application,
     form: SharedForm,
     source: Rc<dyn SessionsSource>,
     outcome: Option<DialogEvent>,
@@ -60,8 +76,29 @@ struct Fields {
     auth: Entity<Picker>,
     legacy: CheckRow,
     keepalive: Entity<TextField>,
-    theme_picker: Entity<Picker>,
+    terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
+    osc52: CheckRow,
+}
+
+/// The CLI flavour picker, on the flavour `edit` declares.
+fn flavour_picker(
+    edit: Option<&SavedSession>,
+    theme: Theme,
+    cx: &mut Context<SessionDialog>,
+) -> Entity<Picker> {
+    cx.new(|picker_cx| {
+        Picker::new(
+            "session-flavour",
+            "CLI flavour",
+            flavour_options(),
+            edit.and_then(|session| session.cli_flavour.as_deref())
+                .filter(|id| CliFlavour::from_id(Some(id)) != CliFlavour::Auto)
+                .unwrap_or(""),
+            theme,
+            picker_cx,
+        )
+    })
 }
 
 impl Fields {
@@ -70,13 +107,25 @@ impl Fields {
         edit: Option<&SavedSession>,
         folder: Option<&str>,
         catalog: &CatalogData,
+        application: &Application,
+        hook: &DirtyHook,
         theme: Theme,
         cx: &mut Context<SessionDialog>,
     ) -> Self {
-        let name = field("session-name", "Name", "Core router", theme, cx);
-        let host = field("session-host", "Host", "core-rtr-01.example.net", theme, cx);
-        let port = field("session-port", "Port", "22", theme, cx);
-        let keepalive = field("session-keepalive", "Keepalive seconds", "off", theme, cx);
+        let named = edit
+            .and_then(|session| session.credential_profile_id.as_deref())
+            .and_then(|id| catalog.profiles.iter().find(|profile| profile.id == id));
+        let inherited = labels(named, application);
+        let name = field("session-name", NAME, "Core router", theme, cx);
+        let host = field("session-host", HOST, "core-rtr-01.example.net", theme, cx);
+        let port = field("session-port", PORT, inherited.port.clone(), theme, cx);
+        let keepalive = field(
+            "session-keepalive",
+            KEEPALIVE,
+            inherited.keepalive.clone(),
+            theme,
+            cx,
+        );
         let start_folder = edit
             .and_then(|session| session.folder_id.as_deref())
             .or(folder)
@@ -102,35 +151,18 @@ impl Fields {
                 picker_cx,
             )
         });
-        let theme_picker = cx.new(|picker_cx| {
-            Picker::new(
-                "session-theme",
-                "Terminal theme",
-                theme_options(),
-                edit.and_then(|session| session.terminal_theme_id.as_deref())
-                    .unwrap_or(""),
-                theme,
-                picker_cx,
-            )
+        let values = edit.map_or_else(TerminalValues::default, |session| TerminalValues {
+            scrollback_lines: session.scrollback_lines,
+            theme_id: session.terminal_theme_id.clone(),
+            font_family: session.font_family.clone(),
+            font_size: session.font_size,
+            local_echo: session.local_echo,
+            auto_commands: parse_auto_commands(session.auto_commands.as_deref()),
         });
-        let flavour = cx.new(|picker_cx| {
-            Picker::new(
-                "session-flavour",
-                "CLI flavour",
-                flavour_options(),
-                edit.and_then(|session| session.cli_flavour.as_deref())
-                    .filter(|id| CliFlavour::from_id(Some(id)) != CliFlavour::Auto)
-                    .unwrap_or(""),
-                theme,
-                picker_cx,
-            )
-        });
-        let legacy = CheckRow::new(
-            "session-legacy",
-            "Enable legacy SSH algorithms",
-            edit.is_some_and(|session| session.legacy_algorithms),
-            cx,
-        );
+        let terminal = Rc::new(TerminalFields::new(
+            &values, &inherited, "session", hook, theme, cx,
+        ));
+        let flavour = flavour_picker(edit, theme, cx);
         if let Some(session) = edit {
             name.update(cx, |field, field_cx| {
                 field.set_text(&session.name, field_cx);
@@ -138,7 +170,7 @@ impl Fields {
             host.update(cx, |field, field_cx| {
                 field.set_text(session.host.as_deref().unwrap_or(""), field_cx);
             });
-            if let Some(number) = session.port.filter(|port| *port != 22) {
+            if let Some(number) = session.port {
                 port.update(cx, |field, field_cx| {
                     field.set_text(&number.to_string(), field_cx);
                 });
@@ -155,30 +187,72 @@ impl Fields {
             host,
             port,
             auth,
-            legacy,
+            legacy: CheckRow::new(
+                "session-legacy",
+                "Enable legacy SSH algorithms",
+                edit.is_some_and(|session| session.legacy_algorithms),
+                cx,
+            )
+            .with_hook(hook),
             keepalive,
-            theme_picker,
+            terminal,
             flavour,
+            osc52: CheckRow::new(
+                "session-osc52",
+                "Allow programs to copy to the clipboard (OSC 52)",
+                edit.is_some_and(|session| session.osc52_policy == Osc52Policy::OnlyCopy),
+                cx,
+            )
+            .with_hook(hook),
         }
+    }
+
+    /// The controls of each page, in Tab order.
+    fn focus(&self, cx: &gpui::App) -> [Vec<FocusHandle>; 2] {
+        let mut terminal = self.terminal.controls(cx);
+        terminal.push(self.flavour.read(cx).focus_handle(cx));
+        terminal.push(self.osc52.focus());
+        [
+            vec![
+                self.name.read(cx).focus_handle(cx),
+                self.folder.read(cx).focus_handle(cx),
+                self.host.read(cx).focus_handle(cx),
+                self.port.read(cx).focus_handle(cx),
+                self.auth.read(cx).focus_handle(cx),
+                self.keepalive.read(cx).focus_handle(cx),
+                self.legacy.focus(),
+            ],
+            terminal,
+        ]
     }
 }
 
 impl SessionDialog {
     /// Build the dialog. `edit` is the session to change, or none for a new one;
-    /// `folder` is the folder a new session starts in.
+    /// `folder` is the folder a new session starts in; `settings` are the
+    /// application settings that empty fields fall back to.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         edit: Option<&SavedSession>,
         folder: Option<&str>,
         catalog: &CatalogData,
+        settings: &Settings,
         source: Rc<dyn SessionsSource>,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let form: SharedForm = Rc::new(std::cell::RefCell::new(FormState::default()));
-        let fields = Fields::new(edit, folder, catalog, theme, cx);
+        let hook = DirtyHook::default();
+        let application = Application::from_settings(settings);
+        let fields = Fields::new(edit, folder, catalog, &application, &hook, theme, cx);
+        let pages = Pages::new("session", &PAGES, theme.layout.page_keys());
+        for (index, handles) in fields.focus(cx).into_iter().enumerate() {
+            pages.set_focus(index, handles);
+        }
         let body = Body {
             form: Rc::clone(&form),
+            pages: pages.clone(),
             name: fields.name.clone(),
             folder: fields.folder.clone(),
             host: fields.host.clone(),
@@ -186,9 +260,11 @@ impl SessionDialog {
             auth: fields.auth.clone(),
             legacy: fields.legacy.clone(),
             keepalive: fields.keepalive.clone(),
-            theme_picker: fields.theme_picker.clone(),
+            terminal: Rc::clone(&fields.terminal),
             flavour: fields.flavour.clone(),
+            osc52: fields.osc52.clone(),
             profiles: catalog.profiles.clone(),
+            theme,
         };
         let title = if edit.is_some() {
             "Edit session"
@@ -201,23 +277,16 @@ impl SessionDialog {
                 title,
                 "Cancel",
                 "Save",
-                move |_window, cx| body.render(cx),
+                move |window, cx| body.render(window, cx),
                 theme,
                 modal_cx,
             )
             .with_size(ModalSize::Medium)
             .with_description("A saved SSH session in the sidebar")
             .with_confirm_keeps_open()
-            .with_focusable(fields.name.read(modal_cx).focus_handle(modal_cx))
-            .with_focusable(fields.folder.read(modal_cx).focus_handle(modal_cx))
-            .with_focusable(fields.host.read(modal_cx).focus_handle(modal_cx))
-            .with_focusable(fields.port.read(modal_cx).focus_handle(modal_cx))
-            .with_focusable(fields.auth.read(modal_cx).focus_handle(modal_cx))
-            .with_focusable(fields.keepalive.read(modal_cx).focus_handle(modal_cx))
-            .with_focusable(fields.theme_picker.read(modal_cx).focus_handle(modal_cx))
-            .with_focusable(fields.flavour.read(modal_cx).focus_handle(modal_cx))
-            .with_action(fields.legacy.focus())
+            .with_pages(pages.clone())
         });
+        hook.attach(&modal);
         let subscriptions = Self::subscribe(&modal, &fields, window, cx);
         Self {
             modal,
@@ -229,8 +298,12 @@ impl SessionDialog {
             auth: fields.auth,
             legacy: fields.legacy,
             keepalive: fields.keepalive,
-            theme_picker: fields.theme_picker,
+            terminal: fields.terminal,
             flavour: fields.flavour,
+            osc52: fields.osc52,
+            pages,
+            profiles: catalog.profiles.clone(),
+            application,
             form,
             source,
             outcome: None,
@@ -244,21 +317,41 @@ impl SessionDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
-        let mut subscriptions = vec![cx.subscribe_in(
-            modal,
-            window,
-            |this, _modal, event: &ModalEvent, window, cx| this.on_modal_event(*event, window, cx),
-        )];
-        for picker in [
-            &fields.folder,
-            &fields.auth,
-            &fields.theme_picker,
+        let mut subscriptions = vec![
+            cx.subscribe_in(
+                modal,
+                window,
+                |this, _modal, event: &ModalEvent, window, cx| {
+                    this.on_modal_event(*event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &fields.auth,
+                window,
+                |this, _picker, _event: &PickerEvent, window, cx| {
+                    this.relabel(window, cx);
+                    this.edited(cx);
+                },
+            ),
+        ];
+        subscriptions.push(cx.subscribe_in(
             &fields.flavour,
-        ] {
+            window,
+            |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &fields.folder,
+            window,
+            |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
+        ));
+        for picker in fields.terminal.pickers() {
             subscriptions.push(cx.subscribe_in(
                 picker,
                 window,
-                |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
+                |this, _picker, _event: &PickerEvent, _window, cx| {
+                    this.edited(cx);
+                    this.preview_font(cx);
+                },
             ));
         }
         for text in [&fields.name, &fields.host, &fields.port, &fields.keepalive] {
@@ -268,6 +361,28 @@ impl SessionDialog {
                 |this, _field, event: &TextFieldEvent, window, cx| match event {
                     TextFieldEvent::Submit => this.submit(window, cx),
                     TextFieldEvent::Changed => this.edited(cx),
+                    TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
+                },
+            ));
+        }
+        for text in fields.terminal.text_fields() {
+            subscriptions.push(cx.subscribe_in(
+                text,
+                window,
+                |this, _field, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Submit => {
+                        // Enter in the command field adds the command; with
+                        // nothing typed it saves, as in every other field.
+                        if this.terminal.commands().add_typed(cx) {
+                            this.edited(cx);
+                        } else {
+                            this.submit(window, cx);
+                        }
+                    }
+                    TextFieldEvent::Changed => {
+                        this.edited(cx);
+                        this.preview_font(cx);
+                    }
                     TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
                 },
             ));
@@ -285,6 +400,12 @@ impl SessionDialog {
     #[must_use]
     pub fn modal(&self) -> Entity<Modal> {
         self.modal.clone()
+    }
+
+    /// The pages of the form and which one shows.
+    #[must_use]
+    pub fn pages(&self) -> Pages {
+        self.pages.clone()
     }
 
     /// The session being edited, or none for a new one.
@@ -332,13 +453,51 @@ impl SessionDialog {
     /// The terminal theme picker.
     #[must_use]
     pub fn theme_picker(&self) -> Entity<Picker> {
-        self.theme_picker.clone()
+        self.terminal.theme_picker()
     }
 
     /// The CLI flavour picker.
     #[must_use]
     pub fn flavour_picker(&self) -> Entity<Picker> {
         self.flavour.clone()
+    }
+
+    /// The scrollback field.
+    #[must_use]
+    pub fn scrollback_field(&self) -> Entity<TextField> {
+        self.terminal.scrollback_field()
+    }
+
+    /// The font family picker.
+    #[must_use]
+    pub fn font_picker(&self) -> Entity<Picker> {
+        self.terminal.font_picker()
+    }
+
+    /// The font size field.
+    #[must_use]
+    pub fn font_size_field(&self) -> Entity<TextField> {
+        self.terminal.font_size_field()
+    }
+
+    /// The field new commands are typed into.
+    #[must_use]
+    pub fn command_field(&self) -> Entity<TextField> {
+        self.terminal.commands().input().clone()
+    }
+
+    /// The commands sent after connecting, as the form holds them.
+    #[must_use]
+    pub fn commands(&self) -> Vec<String> {
+        self.terminal.commands().commands()
+    }
+
+    /// What empty fields say they fall back to now.
+    #[must_use]
+    pub fn inherited(&self, cx: &gpui::App) -> Labels {
+        let chosen = self.auth.read(cx).selected();
+        let profile = self.profiles.iter().find(|profile| profile.id == chosen);
+        labels(profile, &self.application)
     }
 
     /// Whether **Enable legacy SSH algorithms** is ticked.
@@ -353,6 +512,40 @@ impl SessionDialog {
         self.edited(cx);
     }
 
+    /// Whether **Local echo** is ticked.
+    #[must_use]
+    pub fn local_echo(&self) -> bool {
+        self.terminal.echo().is_on()
+    }
+
+    /// Tick or untick **Local echo**, as a click would.
+    pub fn toggle_local_echo(&mut self, cx: &mut Context<Self>) {
+        self.terminal.echo().toggle();
+        self.edited(cx);
+    }
+
+    /// Whether programs may copy to the clipboard.
+    #[must_use]
+    pub fn osc52_allowed(&self) -> bool {
+        self.osc52.is_on()
+    }
+
+    /// Tick or untick the OSC 52 switch, as a click would.
+    pub fn toggle_osc52(&mut self, cx: &mut Context<Self>) {
+        self.osc52.toggle();
+        self.edited(cx);
+    }
+
+    /// Add the command typed in the command field, as Enter does. Returns
+    /// whether there was one.
+    pub fn add_typed_command(&mut self, cx: &mut Context<Self>) -> bool {
+        let added = self.terminal.commands().add_typed(cx);
+        if added {
+            self.edited(cx);
+        }
+        added
+    }
+
     /// The refusal or failure text the body shows, if any.
     #[must_use]
     pub fn error(&self) -> Option<String> {
@@ -365,6 +558,32 @@ impl SessionDialog {
         self.form.borrow().busy
     }
 
+    /// Say what the empty fields fall back to under the profile now chosen.
+    fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inherited = self.inherited(cx);
+        self.port.update(cx, |field, field_cx| {
+            field.set_placeholder(inherited.port.clone(), field_cx);
+        });
+        self.keepalive.update(cx, |field, field_cx| {
+            field.set_placeholder(inherited.keepalive.clone(), field_cx);
+        });
+        self.terminal.relabel(&inherited, window, cx);
+        self.preview_font(cx);
+    }
+
+    /// Show the font as it stands in the form on the open tabs of this session.
+    fn preview_font(&self, cx: &mut Context<Self>) {
+        let Some(id) = self.id.clone() else {
+            return;
+        };
+        let (font_family, font_size) = self.terminal.font(cx);
+        cx.emit(DialogEvent::Preview(TerminalPreview {
+            target: PreviewTarget::Session(id),
+            font_family,
+            font_size,
+        }));
+    }
+
     /// Check the fields and save.
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.form.borrow().busy {
@@ -372,8 +591,8 @@ impl SessionDialog {
         }
         let draft = match self.draft(cx) {
             Ok(draft) => draft,
-            Err((target, text)) => {
-                self.refuse(&text, target, window, cx);
+            Err((page, label, text)) => {
+                self.refuse(page, label, &text, window, cx);
                 return;
             }
         };
@@ -382,22 +601,26 @@ impl SessionDialog {
         await_save(self, reply, note, window, cx);
     }
 
-    /// The values typed, or the field to flag and why they were refused.
-    fn draft(&self, cx: &Context<Self>) -> Result<SessionDraft, (Target, String)> {
+    /// The values typed, or the page and row to flag and why they were refused.
+    fn draft(&self, cx: &Context<Self>) -> Result<SessionDraft, (usize, &'static str, String)> {
         let name = self.name.read(cx).text().trim().to_owned();
         if name.is_empty() {
-            return Err((Target::Name, "Give the session a name.".to_owned()));
+            return Err((0, NAME, "Give the session a name.".to_owned()));
         }
-        let (host, port) = parse_endpoint(self.host.read(cx).text(), self.port.read(cx).text())
-            .map_err(|error| {
-                let target = match error {
-                    EndpointError::Host(_) => Target::Host,
-                    EndpointError::Port(_) => Target::Port,
-                };
-                (target, error.text().to_owned())
-            })?;
-        let keepalive_seconds = parse_keepalive(self.keepalive.read(cx).text())
-            .map_err(|text| (Target::Keepalive, text.to_owned()))?;
+        let host =
+            parse_host(self.host.read(cx).text()).map_err(|text| (0, HOST, text.to_owned()))?;
+        let port =
+            parse_port(self.port.read(cx).text()).map_err(|text| (0, PORT, text.to_owned()))?;
+        let keepalive_seconds = parse_inherited(
+            self.keepalive.read(cx).text(),
+            &limits::KEEPALIVE_SECONDS,
+            "The keepalive",
+        )
+        .map_err(|text| (0, KEEPALIVE, text))?;
+        let terminal = self
+            .terminal
+            .read(cx)
+            .map_err(|(label, text)| (1, label, text))?;
         let optional = |picker: &Entity<Picker>| {
             let value = picker.read(cx).selected();
             (!value.is_empty()).then(|| value.to_owned())
@@ -410,22 +633,45 @@ impl SessionDialog {
             credential_profile_id: optional(&self.auth),
             legacy_algorithms: self.legacy.is_on(),
             keepalive_seconds,
-            terminal_theme_id: optional(&self.theme_picker),
+            terminal_theme_id: terminal.theme_id,
             cli_flavour: optional(&self.flavour),
+            scrollback_lines: terminal.scrollback_lines,
+            font_family: terminal.font_family,
+            font_size: terminal.font_size,
+            local_echo: terminal.local_echo,
+            auto_commands: terminal.auto_commands,
+            osc52_policy: if self.osc52.is_on() {
+                Osc52Policy::OnlyCopy
+            } else {
+                Osc52Policy::Disabled
+            },
         })
     }
 
-    fn refuse(&mut self, text: &str, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let entity = match target {
-            Target::Name => &self.name,
-            Target::Host => &self.host,
-            Target::Port => &self.port,
-            Target::Keepalive => &self.keepalive,
+    /// Show `page`, flag the row `label` and give it the keyboard.
+    fn refuse(
+        &mut self,
+        page: usize,
+        label: &'static str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self.pages.select(page);
+        let entity = match label {
+            NAME => Some(self.name.clone()),
+            HOST => Some(self.host.clone()),
+            PORT => Some(self.port.clone()),
+            KEEPALIVE => Some(self.keepalive.clone()),
+            super::terminal_page::SCROLLBACK => Some(self.terminal.scrollback_field()),
+            _ => Some(self.terminal.font_size_field()),
         };
-        entity.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
-        let handle = entity.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-        self.form.borrow_mut().refuse_field(target.label(), text);
+        if let Some(entity) = entity {
+            entity.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
+            let handle = entity.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        self.form.borrow_mut().refuse_field(label, text);
         self.redraw(cx);
     }
 
@@ -433,7 +679,14 @@ impl SessionDialog {
         self.modal
             .update(cx, |modal, modal_cx| modal.set_dirty(true, modal_cx));
         if self.form.borrow_mut().clear_error() {
-            for text in [&self.name, &self.host, &self.port, &self.keepalive] {
+            for text in [
+                self.name.clone(),
+                self.host.clone(),
+                self.port.clone(),
+                self.keepalive.clone(),
+                self.terminal.scrollback_field(),
+                self.terminal.font_size_field(),
+            ] {
                 text.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
             }
         }
@@ -469,29 +722,9 @@ impl Saving for SessionDialog {
     }
 }
 
-/// The field a refusal is about.
-#[derive(Clone, Copy)]
-enum Target {
-    Name,
-    Host,
-    Port,
-    Keepalive,
-}
-
-impl Target {
-    /// The label of the field's row.
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Name => "Name",
-            Self::Host => "Host",
-            Self::Port => "Port",
-            Self::Keepalive => "Keepalive seconds",
-        }
-    }
-}
-
 struct Body {
     form: SharedForm,
+    pages: Pages,
     name: Entity<TextField>,
     folder: Entity<Picker>,
     host: Entity<TextField>,
@@ -499,39 +732,47 @@ struct Body {
     auth: Entity<Picker>,
     legacy: CheckRow,
     keepalive: Entity<TextField>,
-    theme_picker: Entity<Picker>,
+    terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
+    osc52: CheckRow,
     profiles: Vec<CredentialProfile>,
+    theme: Theme,
 }
 
 impl Body {
-    fn render(&self, cx: &gpui::App) -> Form {
-        let selected = self.auth.read(cx).selected().to_owned();
-        let user_note = match self.profiles.iter().find(|profile| profile.id == selected) {
-            Some(profile) => match &profile.username {
-                Some(user) => format!("Signs in as {user}."),
-                None => "The profile names no user; your login name is used.".to_owned(),
-            },
-            None => "Signs in with your login name.".to_owned(),
-        };
+    fn render(&self, _window: &Window, cx: &gpui::App) -> Form {
         let form = self.form.borrow();
-        let text = |target: Target, entity: &Entity<TextField>| {
-            Field::new(target.label(), entity.clone()).error(form.field_error(target.label()))
-        };
         // The body scrolls in a short window, so a refusal goes first, where it is seen.
-        Form::new()
-            .error(form.form_error())
-            .field(text(Target::Name, &self.name))
-            .field(Field::new("Folder", self.folder.clone()))
-            .field(text(Target::Host, &self.host))
-            .field(text(Target::Port, &self.port))
-            .field(Field::new("Authentication", self.auth.clone()).help(user_note))
-            .field(Field::new("Terminal theme", self.theme_picker.clone()))
-            .field(Field::new("CLI flavour", self.flavour.clone()).help(
-                "Which vendor's command line this device speaks. The command warning and Session Guard use it.",
-            ))
-            .field(text(Target::Keepalive, &self.keepalive))
-            .checkbox(self.legacy.checkbox())
+        let body = Form::new().error(form.form_error()).pages(&self.pages);
+        match self.pages.current() {
+            0 => {
+                let selected = self.auth.read(cx).selected().to_owned();
+                let user_note = match self.profiles.iter().find(|profile| profile.id == selected) {
+                    Some(profile) => match &profile.username {
+                        Some(user) => format!("Signs in as {user}."),
+                        None => "The profile names no user; your login name is used.".to_owned(),
+                    },
+                    None => "Signs in with your login name.".to_owned(),
+                };
+                let text = |label: &'static str, entity: &Entity<TextField>| {
+                    Field::new(label, entity.clone()).error(form.field_error(label))
+                };
+                body.field(text(NAME, &self.name))
+                    .field(Field::new("Folder", self.folder.clone()))
+                    .field(text(HOST, &self.host))
+                    .field(text(PORT, &self.port))
+                    .field(Field::new("Authentication", self.auth.clone()).help(user_note))
+                    .field(text(KEEPALIVE, &self.keepalive))
+                    .checkbox(self.legacy.checkbox())
+            }
+            _ => self
+                .terminal
+                .render(body, &form, self.theme)
+                .field(Field::new("CLI flavour", self.flavour.clone()).help(
+                    "Which vendor's command line this device speaks. The command warning and Session Guard use it.",
+                ))
+                .checkbox(self.osc52.checkbox()),
+        }
     }
 }
 

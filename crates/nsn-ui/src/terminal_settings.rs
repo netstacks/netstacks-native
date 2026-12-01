@@ -4,10 +4,49 @@
 //! is the typed view the shell hands to every terminal when the settings
 //! change, so a change shows at once in every pane.
 
-use gpui::SharedString;
+use gpui::{App, SharedString};
 use nsn_term::CursorShape;
 
 use crate::settings::{DEFAULT_FONT_SIZE, Settings, keys};
+use crate::widgets::PickerOption;
+
+/// The monospace families offered when installed, the old app's first
+/// (`components/SettingsPanel.tsx:158`), then the common ones of each system.
+const MONOSPACE_FAMILIES: &[&str] = &[
+    "Menlo",
+    "SF Mono",
+    "JetBrains Mono",
+    "Fira Code",
+    "Cascadia Code",
+    "Cascadia Mono",
+    "Source Code Pro",
+    "Consolas",
+    "Monaco",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "Ubuntu Mono",
+    "Hack",
+    "IBM Plex Mono",
+    "Roboto Mono",
+];
+
+/// The terminal fonts to choose from: `none_label` for no choice (empty value),
+/// then each of the usual monospace families that is installed, then `chosen`
+/// itself when it is neither.
+pub(crate) fn font_family_options(cx: &App, chosen: &str, none_label: &str) -> Vec<PickerOption> {
+    let installed = cx.text_system().all_font_names();
+    let mut options = vec![PickerOption::new("", none_label)];
+    for family in MONOSPACE_FAMILIES {
+        if installed.iter().any(|name| name == family) {
+            options.push(PickerOption::new(*family, *family));
+        }
+    }
+    if !chosen.is_empty() && !options.iter().any(|option| option.value == chosen) {
+        options.push(PickerOption::new(chosen, chosen));
+    }
+    options
+}
 
 /// What a right-click on the terminal does.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

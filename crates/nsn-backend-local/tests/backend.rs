@@ -118,6 +118,7 @@ impl Harness {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                settings: nsn_core::ProfileSettings::default(),
                 created_at: 1,
                 updated_at: 1,
             })
@@ -598,7 +599,8 @@ fn saved_session(
         terminal_theme_id: None,
         font_family: None,
         font_size: None,
-        scrollback_lines: 1000,
+        scrollback_lines: Some(1000),
+        local_echo: false,
         auto_reconnect: false,
         console_host: None,
         console_port: None,
@@ -1088,6 +1090,8 @@ fn draft(
         id: id.to_owned(),
         name: format!("Profile {id}"),
         kind,
+        auto_commands: None,
+        settings: nsn_core::ProfileSettings::default(),
         username: Some("admin".to_owned()),
         secret,
     }
@@ -1743,4 +1747,146 @@ async fn recents_written_before_times_were_kept_are_still_read_and_dead_ones_dro
     assert_eq!(recents.len(), 1);
     assert_eq!(recents[0].key, "kept");
     assert_eq!(recents[0].connected_at, 0);
+}
+
+#[tokio::test]
+async fn profile_settings_are_saved_and_listed_and_out_of_range_values_are_refused() {
+    use nsn_backend::SecretChange;
+    use nsn_core::ProfileSettings;
+
+    let h = harness();
+    let settings = ProfileSettings {
+        default_port: Some(2222),
+        keepalive_seconds: Some(0),
+        connect_timeout_seconds: Some(45),
+        terminal_theme_id: Some("dracula".to_owned()),
+        font_family: Some("Menlo".to_owned()),
+        font_size: Some(13),
+        scrollback_lines: Some(5_000),
+        local_echo: true,
+    };
+    let mut saved = draft("p1", CredentialKind::Agent, SecretChange::Keep);
+    saved.settings = settings.clone();
+    saved.auto_commands = Some(r#"["terminal length 0"]"#.to_owned());
+    let created = h
+        .backend
+        .credentials()
+        .save_profile(saved)
+        .await
+        .expect("save");
+    assert_eq!(created.settings, settings);
+    assert_eq!(
+        created.auto_commands.as_deref(),
+        Some(r#"["terminal length 0"]"#)
+    );
+    let listed = h.backend.credentials().list().await.expect("list");
+    assert_eq!(listed[0].settings, settings);
+
+    // Saving again replaces the whole set; an empty set inherits everything.
+    let again = draft("p1", CredentialKind::Agent, SecretChange::Keep);
+    let cleared = h
+        .backend
+        .credentials()
+        .save_profile(again)
+        .await
+        .expect("save again");
+    assert_eq!(cleared.settings, ProfileSettings::default());
+    assert_eq!(cleared.auto_commands, None);
+
+    for bad in [
+        ProfileSettings {
+            font_size: Some(99),
+            ..ProfileSettings::default()
+        },
+        ProfileSettings {
+            scrollback_lines: Some(50),
+            ..ProfileSettings::default()
+        },
+        ProfileSettings {
+            connect_timeout_seconds: Some(0),
+            ..ProfileSettings::default()
+        },
+        ProfileSettings {
+            terminal_theme_id: Some("no-such-theme".to_owned()),
+            ..ProfileSettings::default()
+        },
+    ] {
+        let mut refused = draft("p2", CredentialKind::Agent, SecretChange::Keep);
+        refused.settings = bad;
+        assert!(matches!(
+            h.backend.credentials().save_profile(refused).await,
+            Err(BackendError::InvalidInput { .. })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_session_with_no_port_connects_on_its_profiles_default_port() {
+    use nsn_core::ProfileSettings;
+
+    let server = TestServer::start().await;
+    let h = harness();
+    h.insert_profile("pw", CredentialKind::Password, None);
+    h.store
+        .lock()
+        .expect("store")
+        .credential_profiles()
+        .update(
+            "pw",
+            nsn_store::CredentialProfilePatch {
+                settings: nsn_core::RequiredPatch::Set(ProfileSettings {
+                    default_port: Some(i64::from(server.addr.port())),
+                    ..ProfileSettings::default()
+                }),
+                ..nsn_store::CredentialProfilePatch::default()
+            },
+            2,
+        )
+        .expect("set the default port");
+    let mut saved = saved_session(
+        "inherit",
+        SessionProtocol::Ssh,
+        Some(&server.addr),
+        Some("pw"),
+    );
+    saved.port = None;
+    saved.scrollback_lines = None;
+    h.backend
+        .sessions()
+        .create_session(saved)
+        .await
+        .expect("create");
+    let mut handle = h
+        .backend
+        .terminals()
+        .open(
+            ConnectTarget::Saved {
+                backend: BackendIdentity::Local,
+                id: "inherit".into(),
+            },
+            SIZE,
+        )
+        .await
+        .expect("open");
+    next_host_key_prompt(&mut handle)
+        .await
+        .respond
+        .send(HostKeyAnswer::Trust)
+        .await
+        .expect("answer");
+    next_secret_prompt(&mut handle)
+        .await
+        .respond
+        .send(Secret::new(PASSWORD.to_owned()))
+        .await
+        .expect("answer");
+    completion(&mut handle).await.expect("connected");
+
+    // An out-of-range session value is refused before it is stored.
+    let mut bad = saved_session("bad", SessionProtocol::Ssh, None, None);
+    bad.scrollback_lines = Some(10);
+    assert!(matches!(
+        h.backend.sessions().create_session(bad).await,
+        Err(BackendError::InvalidInput { .. })
+    ));
 }

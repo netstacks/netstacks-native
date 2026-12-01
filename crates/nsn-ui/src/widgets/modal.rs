@@ -14,8 +14,8 @@ use gpui::{
 use crate::tokens::Theme;
 use crate::widgets::button::action_row;
 use crate::widgets::{
-    Button, ButtonVariant, DragGhost, Form, FormFactory, clamp_origin, focus_deferred, gpui_color,
-    gpui_shadow,
+    Button, ButtonVariant, DragGhost, Form, FormFactory, Pages, clamp_origin, focus_deferred,
+    gpui_color, gpui_shadow,
 };
 
 /// Widths supported by the shared modal container.
@@ -131,6 +131,7 @@ pub struct Modal {
     discard_focus: FocusHandle,
     key_handler: Option<KeyHandler>,
     fields: Vec<FocusHandle>,
+    pages: Option<Pages>,
     body_actions: Vec<FocusHandle>,
     opener: Option<WeakFocusHandle>,
     fallback: Option<WeakFocusHandle>,
@@ -277,6 +278,7 @@ impl Modal {
             keep_editing_focus: cx.focus_handle().tab_stop(true),
             discard_focus: cx.focus_handle().tab_stop(true),
             key_handler: None,
+            pages: None,
             fields: Vec::new(),
             body_actions: Vec::new(),
             opener: None,
@@ -340,6 +342,15 @@ impl Modal {
         handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.key_handler = Some(Rc::new(handler));
+        self
+    }
+
+    /// Make the body a paged form: the page-change chord of the platform changes
+    /// the page, and Tab follows the controls the shown page declares, then
+    /// the fields registered with [`Modal::with_focusable`].
+    #[must_use]
+    pub fn with_pages(mut self, pages: Pages) -> Self {
+        self.pages = Some(pages);
         self
     }
 
@@ -528,7 +539,12 @@ impl Modal {
         } else if self.kind == ModalKind::Alert {
             self.dismiss_focus.clone()
         } else {
-            self.fields.first().unwrap_or(&self.dismiss_focus).clone()
+            self.pages
+                .as_ref()
+                .map(Pages::focus_chain)
+                .and_then(|chain| chain.into_iter().next())
+                .or_else(|| self.fields.first().cloned())
+                .unwrap_or_else(|| self.dismiss_focus.clone())
         }
     }
 
@@ -602,7 +618,11 @@ impl Modal {
             return chain;
         }
 
-        let mut chain = self.fields.clone();
+        let mut chain = self
+            .pages
+            .as_ref()
+            .map_or_else(Vec::new, Pages::focus_chain);
+        chain.extend(self.fields.clone());
         chain.extend(self.body_actions.clone());
         if !self.is_busy() {
             chain.push(self.dismiss_focus.clone());
@@ -614,6 +634,21 @@ impl Modal {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pages) = self.pages.clone()
+            && self.open
+            && !self.discard_pending
+            && let Some(forward) = pages.chord(event)
+        {
+            cx.stop_propagation();
+            if !self.is_busy() {
+                pages.step(forward);
+                if let Some(first) = pages.focus_chain().into_iter().next() {
+                    self.schedule_focus(&first, window, cx);
+                }
+                cx.notify();
+            }
+            return;
+        }
         if let Some(handler) = self.key_handler.clone()
             && self.open
             && handler(event, window, cx)

@@ -15,6 +15,7 @@ pub mod layout;
 pub mod layout_source;
 pub mod palette;
 pub mod panes;
+pub mod session_settings;
 pub mod sessions_source;
 pub mod settings;
 pub mod settings_source;

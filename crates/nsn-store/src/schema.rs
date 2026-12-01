@@ -6,10 +6,13 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 struct Migration {
     version: u32,
+    /// Whether the migration replaces a table other tables point at, which needs
+    /// foreign keys off while it runs (`https://sqlite.org/lang_altertable.html`).
+    rebuilds_tables: bool,
     sql: &'static str,
 }
 
@@ -17,6 +20,7 @@ struct Migration {
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
+        rebuilds_tables: false,
         sql: r"
 CREATE TABLE settings (
     key TEXT PRIMARY KEY,
@@ -208,6 +212,7 @@ CREATE INDEX highlight_rules_position ON highlight_rules(position);
     },
     Migration {
         version: 2,
+        rebuilds_tables: false,
         sql: r"
 CREATE TABLE snippets (
     id TEXT PRIMARY KEY,
@@ -222,8 +227,97 @@ CREATE TABLE snippets (
     },
     Migration {
         version: 3,
+        rebuilds_tables: false,
         sql: r"
 ALTER TABLE saved_sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+",
+    },
+    Migration {
+        version: 4,
+        // Session and profile model (M2-T1). The rebuild makes a session's
+        // scrollback nullable so it can inherit; the foreign keys that point
+        // at `saved_sessions` are switched off while it is replaced, then checked.
+        rebuilds_tables: true,
+        sql: r"
+ALTER TABLE credential_profiles ADD COLUMN default_port INTEGER
+    CHECK (default_port IS NULL OR default_port BETWEEN 1 AND 65535);
+ALTER TABLE credential_profiles ADD COLUMN keepalive_seconds INTEGER
+    CHECK (keepalive_seconds IS NULL OR keepalive_seconds BETWEEN 0 AND 86400);
+ALTER TABLE credential_profiles ADD COLUMN connect_timeout_seconds INTEGER
+    CHECK (connect_timeout_seconds IS NULL OR connect_timeout_seconds BETWEEN 1 AND 300);
+ALTER TABLE credential_profiles ADD COLUMN terminal_theme_id TEXT
+    REFERENCES terminal_themes(id) ON DELETE SET NULL;
+ALTER TABLE credential_profiles ADD COLUMN font_family TEXT;
+ALTER TABLE credential_profiles ADD COLUMN font_size INTEGER
+    CHECK (font_size IS NULL OR font_size BETWEEN 8 AND 32);
+ALTER TABLE credential_profiles ADD COLUMN scrollback_lines INTEGER
+    CHECK (scrollback_lines IS NULL OR scrollback_lines BETWEEN 100 AND 100000);
+ALTER TABLE credential_profiles ADD COLUMN local_echo INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE saved_sessions_rebuilt (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+    position INTEGER NOT NULL,
+    protocol TEXT NOT NULL CHECK (protocol IN ('ssh', 'telnet', 'serial', 'local', 'console')),
+    host TEXT,
+    port INTEGER,
+    credential_profile_id TEXT REFERENCES credential_profiles(id) ON DELETE SET NULL,
+    credential_override_id TEXT REFERENCES vault_records(id) ON DELETE SET NULL,
+    jump_host_id TEXT REFERENCES jump_hosts(id) ON DELETE SET NULL,
+    cli_flavour TEXT,
+    terminal_theme_id TEXT REFERENCES terminal_themes(id) ON DELETE SET NULL,
+    font_family TEXT,
+    font_size INTEGER,
+    scrollback_lines INTEGER,
+    auto_reconnect INTEGER NOT NULL,
+    console_host TEXT,
+    console_port INTEGER,
+    console_wake_delay_ms INTEGER,
+    serial_device TEXT,
+    serial_baud_rate INTEGER,
+    serial_parity TEXT CHECK (serial_parity IN ('none', 'even', 'odd')),
+    serial_flow_control TEXT CHECK (serial_flow_control IN ('none', 'software', 'hardware')),
+    legacy_algorithms INTEGER NOT NULL DEFAULT 0,
+    keepalive_seconds INTEGER,
+    auto_commands TEXT,
+    osc52_policy TEXT NOT NULL DEFAULT 'disabled'
+        CHECK (osc52_policy IN ('disabled', 'only-copy')),
+    log_to_file INTEGER NOT NULL DEFAULT 0,
+    record INTEGER NOT NULL DEFAULT 0,
+    agent_forwarding INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    local_echo INTEGER NOT NULL DEFAULT 0
+);
+
+-- Every session saved before this version had the old fixed 10000 stored. That
+-- was the default, not a choice, so it now inherits.
+INSERT INTO saved_sessions_rebuilt
+    (id, name, folder_id, position, protocol, host, port, credential_profile_id,
+     credential_override_id, jump_host_id, cli_flavour, terminal_theme_id, font_family,
+     font_size, scrollback_lines, auto_reconnect, console_host, console_port,
+     console_wake_delay_ms, serial_device, serial_baud_rate, serial_parity,
+     serial_flow_control, legacy_algorithms, keepalive_seconds, auto_commands,
+     osc52_policy, log_to_file, record, agent_forwarding, created_at, updated_at,
+     favorite)
+SELECT id, name, folder_id, position, protocol, host, port, credential_profile_id,
+     credential_override_id, jump_host_id, cli_flavour, terminal_theme_id, font_family,
+     font_size, NULLIF(scrollback_lines, 10000), auto_reconnect, console_host, console_port,
+     console_wake_delay_ms, serial_device, serial_baud_rate, serial_parity,
+     serial_flow_control, legacy_algorithms, keepalive_seconds, auto_commands,
+     osc52_policy, log_to_file, record, agent_forwarding, created_at, updated_at,
+     favorite
+FROM saved_sessions;
+
+DROP TABLE saved_sessions;
+ALTER TABLE saved_sessions_rebuilt RENAME TO saved_sessions;
+
+CREATE INDEX saved_sessions_folder_position
+    ON saved_sessions(folder_id, position);
+CREATE INDEX saved_sessions_credential_profile
+    ON saved_sessions(credential_profile_id);
 ",
     },
 ];
@@ -240,7 +334,11 @@ pub(crate) fn migrate(connection: &mut Connection, retry: &OpenBusyRetry) -> Res
         // version read and its first write. Take the write lock first and re-read.
         // Retry the transaction as a unit so a busy DDL statement or COMMIT is
         // rolled back before the next attempt. Non-busy errors return immediately.
-        retry.run(|| {
+        if migration.rebuilds_tables {
+            // The pragma is a no-op inside a transaction, so it is set before one.
+            retry.run(|| Ok(connection.execute_batch("PRAGMA foreign_keys = OFF")?))?;
+        }
+        let outcome = retry.run(|| {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let current = schema_version(&transaction)?;
@@ -249,11 +347,29 @@ pub(crate) fn migrate(connection: &mut Connection, retry: &OpenBusyRetry) -> Res
                 return Ok(());
             }
             transaction.execute_batch(migration.sql)?;
+            if migration.rebuilds_tables {
+                refuse_dangling_references(&transaction)?;
+            }
             // The version is a compile-time integer, never caller-controlled SQL.
             transaction.execute_batch(&format!("PRAGMA user_version = {}", migration.version))?;
             transaction.commit()?;
             Ok(())
-        })?;
+        });
+        if migration.rebuilds_tables {
+            retry.run(|| Ok(connection.execute_batch("PRAGMA foreign_keys = ON")?))?;
+        }
+        outcome?;
+    }
+    Ok(())
+}
+
+/// A table rebuild must leave every reference pointing at a row.
+fn refuse_dangling_references(connection: &Connection) -> Result<()> {
+    let dangling = connection.prepare("PRAGMA foreign_key_check")?.exists([])?;
+    if dangling {
+        return Err(StoreError::Invalid {
+            what: "a migration left a reference to a missing row",
+        });
     }
     Ok(())
 }
@@ -550,6 +666,130 @@ mod tests {
         let store = crate::Store::open(&path).unwrap();
         let old = store.saved_sessions().get("old").unwrap().unwrap();
         assert!(!old.favorite);
+    }
+
+    /// A database as version 3 left it, with a session, a tunnel and a clip that
+    /// point at it, opened by this version.
+    fn open_version_3(path: &std::path::Path) -> crate::Store {
+        {
+            let connection = Connection::open(path).unwrap();
+            connection
+                .execute_batch("PRAGMA foreign_keys = ON")
+                .unwrap();
+            for migration in MIGRATIONS.iter().filter(|migration| migration.version <= 3) {
+                connection.execute_batch(migration.sql).unwrap();
+            }
+            connection.execute_batch("PRAGMA user_version = 3").unwrap();
+            insert_session(&connection, "default", "ssh", None, None, "disabled").unwrap();
+            connection
+                .execute("UPDATE saved_sessions SET scrollback_lines = 10000", [])
+                .unwrap();
+            insert_session(&connection, "chosen", "ssh", None, None, "only-copy").unwrap();
+            connection
+                .execute(
+                    "UPDATE saved_sessions SET scrollback_lines = 2000, favorite = 1 \
+                     WHERE id = 'chosen'",
+                    [],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO tunnels (id, name, session_id, direction, listen_host, \
+                     listen_port, enabled, created_at, updated_at) \
+                     VALUES ('t', 't', 'chosen', 'local', '127.0.0.1', 8080, 1, 1, 1)",
+                    [],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO clips (id, content, source, session_id, created_at, pinned) \
+                     VALUES ('c', 'x', 'copy', 'chosen', 1, 0)",
+                    [],
+                )
+                .unwrap();
+        }
+        crate::Store::open(path).unwrap()
+    }
+
+    #[test]
+    fn the_session_rebuild_keeps_every_row_and_what_points_at_it() {
+        let temp = TempDir::new();
+        let store = open_version_3(&temp.path().join("v3.db"));
+        let sessions = store.saved_sessions().list().unwrap();
+        assert_eq!(sessions.len(), 2);
+        let chosen = store.saved_sessions().get("chosen").unwrap().unwrap();
+        assert_eq!(chosen.scrollback_lines, Some(2000));
+        assert!(chosen.favorite);
+        assert_eq!(chosen.osc52_policy, crate::Osc52Policy::OnlyCopy);
+        assert!(!chosen.local_echo);
+        // The old default was never a choice: it now inherits.
+        let default = store.saved_sessions().get("default").unwrap().unwrap();
+        assert_eq!(default.scrollback_lines, None);
+
+        // Dropping the old table must not have cascaded into the tunnel or
+        // nulled the clip's reference.
+        assert_eq!(store.tunnels().list().unwrap().len(), 1);
+        let clip_session: Option<String> = store
+            .connection
+            .query_row("SELECT session_id FROM clips WHERE id = 'c'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(clip_session.as_deref(), Some("chosen"));
+        let foreign_keys: i64 = store
+            .connection
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            foreign_keys, 1,
+            "foreign keys are on again after the rebuild"
+        );
+        let dangling = store
+            .connection
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .exists([])
+            .unwrap();
+        assert!(!dangling);
+        // The references still hold: deleting the session still cascades.
+        assert!(store.saved_sessions().delete("chosen").unwrap());
+        assert_eq!(store.tunnels().list().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn profile_columns_enforce_their_ranges_and_default_to_inheriting() {
+        let store = crate::Store::open_in_memory().unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO credential_profiles (id, name, kind, created_at, updated_at) \
+                 VALUES ('p', 'p', 'agent', 1, 1)",
+                [],
+            )
+            .unwrap();
+        let profile = store.credential_profiles().get("p").unwrap().unwrap();
+        assert_eq!(profile.settings, crate::ProfileSettings::default());
+        for (column, bad, good) in [
+            ("default_port", 0, 22),
+            ("default_port", 65_536, 65_535),
+            ("keepalive_seconds", -1, 0),
+            ("keepalive_seconds", 86_401, 86_400),
+            ("connect_timeout_seconds", 0, 1),
+            ("connect_timeout_seconds", 301, 300),
+            ("font_size", 7, 8),
+            ("font_size", 33, 32),
+            ("scrollback_lines", 99, 100),
+            ("scrollback_lines", 100_001, 100_000),
+        ] {
+            let update = |value: i64| {
+                store.connection.execute(
+                    &format!("UPDATE credential_profiles SET {column} = ?1 WHERE id = 'p'"),
+                    [value],
+                )
+            };
+            assert_constraint_violation(update(bad));
+            update(good).unwrap();
+        }
     }
 
     #[test]

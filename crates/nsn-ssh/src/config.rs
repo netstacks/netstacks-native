@@ -42,7 +42,7 @@ pub enum AuthMethod {
 /// Keepalive policy for a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keepalive {
-    /// Idle time after which a keepalive request is sent.
+    /// Idle time after which a keepalive request is sent; zero sends none.
     pub interval: Duration,
     /// Unanswered keepalives tolerated before the connection is closed.
     /// Zero never closes the connection.

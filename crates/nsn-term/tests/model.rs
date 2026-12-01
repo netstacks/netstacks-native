@@ -574,3 +574,16 @@ fn has_selection_ignores_a_click_without_a_drag() {
     terminal.redraw();
     assert!(matches!(terminal.take_damage(), Damage::Full));
 }
+
+#[test]
+fn the_text_before_the_cursor_ends_at_the_cursor_without_trailing_space() {
+    let mut terminal = TerminalModel::new(20, 4, 10);
+    assert_eq!(terminal.text_before_cursor(), "");
+    terminal.feed(b"banner line\r\nrouter-1> ");
+    assert_eq!(terminal.text_before_cursor(), "router-1>");
+    terminal.feed(b"show\r\n");
+    assert_eq!(terminal.text_before_cursor(), "");
+    // A wide character counts once.
+    terminal.feed("\u{3042}# ".as_bytes());
+    assert_eq!(terminal.text_before_cursor(), "\u{3042}#");
+}

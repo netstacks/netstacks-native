@@ -12,32 +12,12 @@ use nsn_term::TerminalTheme;
 use super::{Hosted, HostedDialog, SettingsWindow};
 use crate::settings::{CustomTheme, Kind, Section, Setting, Settings, Value, keys};
 use crate::skin::{ChromeAction, recorded_chord};
+use crate::terminal_settings::font_family_options;
 use crate::tokens::{Color, Skin};
 use crate::widgets::{
     Button, ButtonVariant, Checkbox, Code, Control, Field, Form, IconName, Modal, ModalEvent,
     Picker, PickerEvent, PickerOption, TextArea, TextAreaEvent, TextField, TextFieldEvent,
 };
-
-/// The monospace families offered when installed, the old app's first
-/// (`components/SettingsPanel.tsx:158`), then the common ones of each system.
-const MONOSPACE_FAMILIES: &[&str] = &[
-    "Menlo",
-    "SF Mono",
-    "JetBrains Mono",
-    "Fira Code",
-    "Cascadia Code",
-    "Cascadia Mono",
-    "Source Code Pro",
-    "Consolas",
-    "Monaco",
-    "DejaVu Sans Mono",
-    "Liberation Mono",
-    "Noto Sans Mono",
-    "Ubuntu Mono",
-    "Hack",
-    "IBM Plex Mono",
-    "Roboto Mono",
-];
 
 /// A setting row's control, kept between frames.
 pub(super) enum RowControl {
@@ -736,18 +716,7 @@ fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec
             .map(|choice| PickerOption::new(choice.value, choice.label))
             .collect(),
         Kind::FontFamily => {
-            let installed = cx.text_system().all_font_names();
-            let stored = settings.value(setting).to_string();
-            let mut options = vec![PickerOption::new("", "System default")];
-            for family in MONOSPACE_FAMILIES {
-                if installed.iter().any(|name| name == family) {
-                    options.push(PickerOption::new(*family, *family));
-                }
-            }
-            if !stored.is_empty() && !options.iter().any(|option| option.value == stored) {
-                options.push(PickerOption::new(stored.clone(), stored));
-            }
-            options
+            font_family_options(cx, &settings.value(setting).to_string(), "System default")
         }
         Kind::TerminalTheme => {
             let mut options = vec![PickerOption::new("", "Match the application")];

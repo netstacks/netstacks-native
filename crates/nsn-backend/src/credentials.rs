@@ -4,7 +4,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use nsn_core::{BackendError, CredentialKind, CredentialProfile, CredentialRef, Secret};
+use nsn_core::{
+    BackendError, CredentialKind, CredentialProfile, CredentialRef, ProfileSettings, Secret,
+};
 
 /// What to do with the secret behind a credential profile when saving it.
 ///
@@ -44,6 +46,10 @@ pub struct CredentialDraft {
     pub kind: CredentialKind,
     /// Login name, if the profile fixes one.
     pub username: Option<String>,
+    /// The JSON array of commands sent after connecting, or none.
+    pub auto_commands: Option<String>,
+    /// The connection and terminal fields the profile's sessions inherit.
+    pub settings: ProfileSettings,
     /// What happens to the stored secret.
     pub secret: SecretChange,
 }

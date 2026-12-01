@@ -265,11 +265,12 @@ impl SettingsWindow {
             return;
         }
         let theme = self.theme;
+        let settings = self.model.read(cx).settings().clone();
         let dialog = cx.new(|dialog_cx| match (edit, duplicate) {
             (Some(original), true) => {
-                ProfileDialog::duplicate(original, source, theme, window, dialog_cx)
+                ProfileDialog::duplicate(original, &settings, source, theme, window, dialog_cx)
             }
-            (edit, _) => ProfileDialog::new(edit, source, theme, window, dialog_cx),
+            (edit, _) => ProfileDialog::new(edit, &settings, source, theme, window, dialog_cx),
         });
         let opener = self.root_focus.clone();
         dialog.update(cx, |dialog, dialog_cx| {

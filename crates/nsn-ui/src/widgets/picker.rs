@@ -59,17 +59,7 @@ impl Picker {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = name.into();
-        let this = cx.weak_entity();
-        let items = options
-            .iter()
-            .map(|option| {
-                let this = this.clone();
-                let value = option.value.clone();
-                PopoverItem::new(option.label.clone(), cx, move |_window, cx| {
-                    let _ = this.update(cx, |picker, picker_cx| picker.choose(&value, picker_cx));
-                })
-            })
-            .collect::<Vec<_>>();
+        let items = Self::items(&options, cx);
         let rows = options.len().clamp(1, 8);
         let height =
             u16::try_from(rows).unwrap_or(8) * theme.spacing.space_6 + theme.spacing.space_3;
@@ -98,6 +88,40 @@ impl Picker {
         picker.selected = picker.valid(selected);
         picker.refresh(cx);
         picker
+    }
+
+    /// One popover item per option.
+    fn items(options: &[PickerOption], cx: &mut Context<Self>) -> Vec<PopoverItem> {
+        let this = cx.weak_entity();
+        options
+            .iter()
+            .map(|option| {
+                let this = this.clone();
+                let value = option.value.clone();
+                PopoverItem::new(option.label.clone(), cx, move |_window, cx| {
+                    let _ = this.update(cx, |picker, picker_cx| picker.choose(&value, picker_cx));
+                })
+            })
+            .collect()
+    }
+
+    /// Rename the first option, the one that stands for "no value of its own",
+    /// as when the value it falls back to changes.
+    pub fn set_default_label(
+        &mut self,
+        label: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = self.options.first_mut() else {
+            return;
+        };
+        first.label = label.into();
+        let items = Self::items(&self.options, cx);
+        self.popover.update(cx, |popover, popover_cx| {
+            popover.set_items(items, window, popover_cx);
+        });
+        self.refresh(cx);
     }
 
     fn valid(&self, value: &str) -> String {

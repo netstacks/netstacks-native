@@ -3,14 +3,17 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Context, ElementId, Entity, FocusHandle};
+use std::ops::RangeInclusive;
+
+use gpui::{App, AppContext, Context, ElementId, Entity, FocusHandle, SharedString, WeakEntity};
 use nsn_core::{CredentialKind, CredentialProfile, Folder};
 use nsn_term::{CliFlavour, TerminalTheme};
 
 use super::DialogEvent;
+use crate::session_settings::group_digits;
 use crate::sessions_source::{SourceFailure, SourceReply};
 use crate::tokens::Theme;
-use crate::widgets::{Checkbox, Modal, PickerOption, TextField};
+use crate::widgets::{Button, Checkbox, Field, Modal, PickerOption, TextField};
 
 /// What a form's body shows besides its fields.
 #[derive(Default)]
@@ -129,11 +132,114 @@ pub(crate) fn await_save<D: Saving, T: Send + 'static>(
 pub(crate) fn field<T: 'static>(
     id: impl Into<ElementId>,
     label: &'static str,
-    placeholder: &'static str,
+    placeholder: impl Into<SharedString>,
     theme: Theme,
     cx: &mut Context<T>,
 ) -> Entity<TextField> {
     cx.new(|field_cx| TextField::new(id, label, placeholder, theme, field_cx))
+}
+
+/// Lets a widget in a form body mark its dialog as edited, so closing it asks
+/// before discarding. The body is built before the dialog's modal exists, so
+/// the hook is attached afterwards.
+#[derive(Clone, Default)]
+pub(crate) struct DirtyHook(Rc<RefCell<Option<WeakEntity<Modal>>>>);
+
+impl DirtyHook {
+    /// Point the hook at the dialog's modal.
+    pub(crate) fn attach(&self, modal: &Entity<Modal>) {
+        *self.0.borrow_mut() = Some(modal.downgrade());
+    }
+
+    /// The form was edited: mark the modal and draw it again.
+    pub(crate) fn mark(&self, window: &mut gpui::Window, cx: &mut App) {
+        let modal = self.0.borrow().as_ref().and_then(WeakEntity::upgrade);
+        if let Some(modal) = modal {
+            modal.update(cx, |modal, modal_cx| modal.set_dirty(true, modal_cx));
+        }
+        window.refresh();
+    }
+}
+
+/// An ordered list of commands to send after connecting: typed into a field,
+/// added with Enter, each removed with its own button.
+#[derive(Clone)]
+pub(crate) struct CommandList {
+    id: &'static str,
+    input: Entity<TextField>,
+    commands: Rc<RefCell<Vec<String>>>,
+    hook: DirtyHook,
+}
+
+impl CommandList {
+    pub(crate) fn new<T: 'static>(
+        id: &'static str,
+        commands: Vec<String>,
+        hook: &DirtyHook,
+        theme: Theme,
+        cx: &mut Context<T>,
+    ) -> Self {
+        Self {
+            id,
+            input: field(
+                id,
+                "Commands after connecting",
+                "Type a command, then Enter to add it",
+                theme,
+                cx,
+            ),
+            commands: Rc::new(RefCell::new(commands)),
+            hook: hook.clone(),
+        }
+    }
+
+    /// The field new commands are typed into.
+    pub(crate) fn input(&self) -> &Entity<TextField> {
+        &self.input
+    }
+
+    /// The commands, in the order they are sent.
+    pub(crate) fn commands(&self) -> Vec<String> {
+        self.commands.borrow().clone()
+    }
+
+    /// Enter in the field: add the typed command. Returns whether there was one.
+    pub(crate) fn add_typed(&self, cx: &mut App) -> bool {
+        let typed = self.input.read(cx).text().trim().to_owned();
+        if typed.is_empty() {
+            return false;
+        }
+        self.commands.borrow_mut().push(typed);
+        self.input.update(cx, TextField::clear);
+        true
+    }
+
+    /// The commands as rows, each with the button that removes it.
+    pub(crate) fn rows(&self, theme: Theme) -> Vec<Field> {
+        let commands = self.commands.borrow();
+        commands
+            .iter()
+            .enumerate()
+            .map(|(index, command)| {
+                let (list, hook) = (Rc::clone(&self.commands), self.hook.clone());
+                Field::row(command.clone()).accessory(
+                    Button::new(
+                        SharedString::from(format!("{}-remove-{index}", self.id)),
+                        "Remove",
+                        theme,
+                    )
+                    .on_click(move |_event, window, cx| {
+                        let mut list = list.borrow_mut();
+                        if index < list.len() {
+                            list.remove(index);
+                        }
+                        drop(list);
+                        hook.mark(window, cx);
+                    }),
+                )
+            })
+            .collect()
+    }
 }
 
 /// A checkbox row whose state the form reads when it submits.
@@ -143,6 +249,7 @@ pub(crate) struct CheckRow {
     on: Rc<Cell<bool>>,
     id: &'static str,
     label: &'static str,
+    hook: DirtyHook,
 }
 
 impl CheckRow {
@@ -152,7 +259,14 @@ impl CheckRow {
             on: Rc::new(Cell::new(on)),
             id,
             label,
+            hook: DirtyHook::default(),
         }
+    }
+
+    /// A click on the checkbox marks the dialog edited through `hook`.
+    pub(crate) fn with_hook(mut self, hook: &DirtyHook) -> Self {
+        self.hook = hook.clone();
+        self
     }
 
     pub(crate) fn focus(&self) -> FocusHandle {
@@ -170,12 +284,16 @@ impl CheckRow {
     /// The checkbox that shows and flips this row's state.
     pub(crate) fn checkbox(&self) -> Checkbox {
         let state = Rc::clone(&self.on);
+        let hook = self.hook.clone();
         Checkbox::new(
             self.id,
             self.label,
             state.get(),
             &self.focus,
-            move |_window, _cx| state.set(!state.get()),
+            move |window, cx| {
+                state.set(!state.get());
+                hook.mark(window, cx);
+            },
         )
     }
 }
@@ -199,30 +317,9 @@ impl EndpointError {
 
 /// The host and port a form may connect to. An empty port means 22.
 pub(crate) fn parse_endpoint(host: &str, port: &str) -> Result<(String, u16), EndpointError> {
-    let host = host.trim();
-    if host.is_empty() {
-        return Err(EndpointError::Host("Enter a host name or address."));
-    }
-    if host
-        .chars()
-        .any(|character| character.is_whitespace() || character.is_control())
-    {
-        return Err(EndpointError::Host(
-            "A host name has no spaces. Check it for a typing slip.",
-        ));
-    }
-    let port = port.trim();
-    let number = if port.is_empty() {
-        22
-    } else {
-        match port.parse::<u16>() {
-            Ok(number) if number > 0 => number,
-            _ => {
-                return Err(EndpointError::Port("The port is a number from 1 to 65535."));
-            }
-        }
-    };
-    Ok((host.to_owned(), number))
+    let host = parse_host(host).map_err(EndpointError::Host)?;
+    let number = parse_port(port).map_err(EndpointError::Port)?.unwrap_or(22);
+    Ok((host, number))
 }
 
 /// The user name typed in a form, or none when it is blank.
@@ -346,16 +443,52 @@ pub(crate) fn flavour_options() -> Vec<PickerOption> {
         .collect()
 }
 
-/// A keepalive interval typed in a form: empty means none.
-pub(crate) fn parse_keepalive(text: &str) -> Result<Option<u32>, &'static str> {
+/// A whole number in `range` typed in a form, or none when the field is empty
+/// and the value is inherited. `what` names the value in the refusal.
+pub(crate) fn parse_inherited(
+    text: &str,
+    range: &RangeInclusive<i64>,
+    what: &str,
+) -> Result<Option<i64>, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
-    match text.parse::<u32>() {
-        Ok(seconds @ 1..=86_400) => Ok(Some(seconds)),
-        _ => Err("The keepalive is a number of seconds from 1 to 86400, or empty for none."),
+    match text.parse::<i64>() {
+        Ok(number) if range.contains(&number) => Ok(Some(number)),
+        _ => Err(format!(
+            "{what} is a whole number from {} to {}, or empty to use the default.",
+            group_digits(*range.start()),
+            group_digits(*range.end())
+        )),
     }
+}
+
+/// A port typed in a form, or none when the field is empty.
+pub(crate) fn parse_port(port: &str) -> Result<Option<u16>, &'static str> {
+    let port = port.trim();
+    if port.is_empty() {
+        return Ok(None);
+    }
+    match port.parse::<u16>() {
+        Ok(number) if number > 0 => Ok(Some(number)),
+        _ => Err("The port is a number from 1 to 65535."),
+    }
+}
+
+/// The host typed in a form.
+pub(crate) fn parse_host(host: &str) -> Result<String, &'static str> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Err("Enter a host name or address.");
+    }
+    if host
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err("A host name has no spaces. Check it for a typing slip.");
+    }
+    Ok(host.to_owned())
 }
 
 #[cfg(test)]
@@ -398,15 +531,6 @@ mod tests {
             );
         }
         assert_eq!(parse_endpoint("h", "65535"), Ok(("h".to_owned(), 65535)));
-    }
-
-    #[test]
-    fn keepalive_is_empty_or_a_sane_number_of_seconds() {
-        assert_eq!(parse_keepalive(""), Ok(None));
-        assert_eq!(parse_keepalive(" 30 "), Ok(Some(30)));
-        for bad in ["0", "86401", "-5", "soon"] {
-            assert!(parse_keepalive(bad).is_err(), "{bad}");
-        }
     }
 
     #[test]
@@ -454,6 +578,7 @@ mod tests {
             snmp_community_record_id: None,
             auto_commands: None,
             jump_host_id: None,
+            settings: nsn_core::ProfileSettings::default(),
             created_at: 0,
             updated_at: 0,
         };
@@ -468,6 +593,36 @@ mod tests {
         let values = options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>();
         assert_eq!(values, ["", "k", "a"]);
         assert_eq!(options[1].label, "k (key from the vault)");
+    }
+
+    #[test]
+    fn an_empty_number_inherits_and_a_typed_one_must_be_in_range() {
+        let range = 100..=100_000;
+        assert_eq!(parse_inherited("", &range, "Scrollback"), Ok(None));
+        assert_eq!(
+            parse_inherited(" 100 ", &range, "Scrollback"),
+            Ok(Some(100))
+        );
+        assert_eq!(
+            parse_inherited("100000", &range, "Scrollback"),
+            Ok(Some(100_000))
+        );
+        for bad in ["99", "100001", "-1", "many", "1e3"] {
+            let error = parse_inherited(bad, &range, "Scrollback").unwrap_err();
+            assert_eq!(
+                error,
+                "Scrollback is a whole number from 100 to 100 000, or empty to use the default."
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_port_is_none_and_a_typed_one_is_1_to_65535() {
+        assert_eq!(parse_port(""), Ok(None));
+        assert_eq!(parse_port(" 2222 "), Ok(Some(2222)));
+        for bad in ["0", "65536", "ssh"] {
+            assert!(parse_port(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

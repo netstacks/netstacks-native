@@ -402,6 +402,27 @@ impl TerminalModel {
         self.bytes_fed
     }
 
+    /// The text of the line the cursor is on, up to the cursor, without trailing
+    /// spaces: what a prompt looks like to code that waits for one.
+    #[must_use]
+    pub fn text_before_cursor(&self) -> String {
+        let grid = self.term.grid();
+        let cursor = grid.cursor.point;
+        let row = &grid[cursor.line];
+        let mut text = String::new();
+        for column in 0..cursor.column.0.min(grid.columns()) {
+            let cell = &row[Column(column)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            text.push(if cell.c == '\0' { ' ' } else { cell.c });
+        }
+        text.trim_end().to_owned()
+    }
+
     /// Drain real events emitted by the VT engine.
     ///
     /// Clipboard-load requests are discarded even if a future configuration error
