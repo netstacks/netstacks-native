@@ -12,10 +12,10 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role, SharedString, Size,
-    Subscription, WeakEntity, Window, WindowButton, WindowButtonLayout, WindowControlArea,
-    WindowHandle, div, point, prelude::*, px, size,
+    AnyElement, App, ClipboardItem, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
+    SharedString, Size, Subscription, WeakEntity, Window, WindowButton, WindowButtonLayout,
+    WindowControlArea, WindowHandle, div, point, prelude::*, px, size,
 };
 use nsn_backend::{
     ClipCopy, ClipOrigin, HostKeyPromptKind, SessionPrompt, SessionStats, VaultFailure,
@@ -26,11 +26,11 @@ use nsn_term::{
     paste_line_count, paste_needs_review,
 };
 
-use crate::catalog_tree::{RowRef, build_sections, folder_row};
+use crate::catalog_tree::{RowRef, SortOrder, folder_row};
 use crate::clip_source::ClipSource;
 use crate::dialogs::{
-    DeleteDialog, DeleteTarget, DialogEvent, FolderDialog, HostKeyDialog, PaletteDialog,
-    ProfileDialog, QuickConnectDialog, SecretDialog, SessionDialog, SnippetDialog, UnpinDialog,
+    DeleteDialog, DialogEvent, FolderDialog, HostKeyDialog, PaletteDialog, ProfileDialog,
+    QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog, SnippetDialog, UnpinDialog,
     VaultDialog, VaultDialogKind,
 };
 use crate::host_key_source::HostKeySource;
@@ -56,8 +56,8 @@ use crate::widgets::icon::icon_size;
 use crate::widgets::{
     Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, ContextMenuItem,
     EmptyState, Form, Icon, IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent,
-    ModalSize, Popover, PopoverItem, PopoverKind, Surface, TextRole, Tone, surface, text,
-    title_block,
+    ModalSize, Popover, PopoverItem, PopoverKind, ResizeDrag, ResizeGhost, Surface, TextRole, Tone,
+    resize_handle, surface, text, title_block,
 };
 use nsn_core::HostKeyRecord;
 
@@ -65,6 +65,7 @@ mod arrange;
 mod details;
 mod groups;
 mod snippets;
+mod tree;
 
 pub use arrange::PaneHeaderAccessibility;
 pub(crate) use details::format_date;
@@ -151,6 +152,7 @@ enum DialogKind {
     Delete(Entity<DeleteDialog>),
     Unpin(Entity<UnpinDialog>),
     Snippet(Entity<SnippetDialog>),
+    SaveSession(Entity<SaveSessionDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -219,6 +221,11 @@ enum PaneDrop {
     },
     /// A dragged pane takes the place of the pane in `slot`, and that one its place.
     Swap {
+        /// The pane the pointer is over.
+        slot: usize,
+    },
+    /// Dragged sessions open in tabs of their own; `slot` is the pane the pointer is over.
+    Open {
         /// The pane the pointer is over.
         slot: usize,
     },
@@ -523,6 +530,12 @@ pub struct ShellView {
     /// What the tab or pane being dragged over the selected tab's panes would
     /// do if dropped now, with the pane the pointer is over.
     pane_drop: Option<(u64, PaneDrop)>,
+    /// How wide the sidebar is, in logical pixels.
+    sidebar_width: f32,
+    /// How the sidebar orders its sessions.
+    sidebar_sort: SortOrder,
+    /// The keyboard focus of the sidebar's resize handle.
+    resize_focus: FocusHandle,
     /// The terminal-area settings every pane follows.
     terminal_settings: TerminalSettings,
     /// The application's settings, which the window follows as they change.
@@ -655,6 +668,9 @@ impl ShellView {
             context_menu,
             context_target: None,
             pane_drop: None,
+            sidebar_width: f32::from(theme.size.sidebar),
+            sidebar_sort: SortOrder::default(),
+            resize_focus: cx.focus_handle().tab_stop(true),
             context_link: None,
             terminal_settings: TerminalSettings::default(),
             settings: None,
@@ -735,6 +751,7 @@ impl ShellView {
                 });
             }
         }
+        self.apply_sidebar_settings(&settings, cx);
         self.current = settings;
         self.apply_terminal_settings(terminal, cx);
         cx.notify();
@@ -1032,6 +1049,25 @@ impl ShellView {
             ChromeAction::NewTab => {
                 self.new_local_tab(None, window, cx);
             }
+            ChromeAction::ConnectSelected
+            | ChromeAction::ConnectSession
+            | ChromeAction::ConnectInNewTab
+            | ChromeAction::ConnectInSplit
+            | ChromeAction::DisconnectSession
+            | ChromeAction::ConnectAll
+            | ChromeAction::DuplicateSelection
+            | ChromeAction::AddFavorite
+            | ChromeAction::RemoveFavorite
+            | ChromeAction::CopyHost
+            | ChromeAction::NewSessionInFolder
+            | ChromeAction::NewSubfolder
+            | ChromeAction::RenameSelection
+            | ChromeAction::ExpandAll
+            | ChromeAction::CollapseAll
+            | ChromeAction::SaveRecent
+            | ChromeAction::RemoveRecent
+            | ChromeAction::SortSessions
+            | ChromeAction::RefreshSessions => self.perform_tree(action, window, cx),
             ChromeAction::CloseTab | ChromeAction::CloseAllAndExit => {
                 if let Some(active) = self.tab_strip.read(cx).active_id() {
                     self.tab_strip
@@ -1460,7 +1496,26 @@ impl ShellView {
             | ChromeAction::NewProfile
             | ChromeAction::EditSelection
             | ChromeAction::DeleteSelection
-            | ChromeAction::EditSession => self.sessions.is_some(),
+            | ChromeAction::EditSession
+            | ChromeAction::ConnectSelected
+            | ChromeAction::ConnectSession
+            | ChromeAction::ConnectInNewTab
+            | ChromeAction::ConnectInSplit
+            | ChromeAction::DisconnectSession
+            | ChromeAction::ConnectAll
+            | ChromeAction::DuplicateSelection
+            | ChromeAction::AddFavorite
+            | ChromeAction::RemoveFavorite
+            | ChromeAction::CopyHost
+            | ChromeAction::NewSessionInFolder
+            | ChromeAction::NewSubfolder
+            | ChromeAction::RenameSelection
+            | ChromeAction::ExpandAll
+            | ChromeAction::CollapseAll
+            | ChromeAction::SaveRecent
+            | ChromeAction::RemoveRecent
+            | ChromeAction::SortSessions
+            | ChromeAction::RefreshSessions => self.sessions.is_some(),
             // Create is offered until a vault exists; Unlock and Lock after that.
             ChromeAction::CreateVault => vault.is_some_and(|info| !info.state.exists),
             ChromeAction::UnlockVault | ChromeAction::LockVault => {
@@ -1475,6 +1530,9 @@ impl ShellView {
 
     /// Whether `action`, which exists, does something now, wherever the keyboard is.
     fn action_works(&self, action: ChromeAction, cx: &App) -> bool {
+        if let Some(works) = self.tree_action_works(action, cx) {
+            return works;
+        }
         let strip = self.tab_strip.read(cx);
         let tabs = strip.tabs().len();
         let active_index = strip
@@ -1536,12 +1594,6 @@ impl ShellView {
             | ChromeAction::Find => panes > 0,
             ChromeAction::ShowHostKey => self.active_host_key_endpoint(cx).is_some(),
             ChromeAction::EditSession => self.active_saved_session(cx).is_some(),
-            ChromeAction::EditSelection => self.selection_is_editable(cx),
-            ChromeAction::DeleteSelection => self
-                .selected_row(cx)
-                .as_deref()
-                .and_then(RowRef::parse)
-                .is_some(),
             ChromeAction::Reconnect => strip.active_tab().is_some_and(|tab| {
                 matches!(
                     tab.state,
@@ -1573,13 +1625,14 @@ impl ShellView {
     }
 
     /// Whether the sidebar's selected row is one Edit can open.
-    fn selection_is_editable(&self, cx: &App) -> bool {
-        self.selected_row(cx)
+    pub(super) fn selection_is_editable(&self, cx: &App) -> bool {
+        self.only_selected(cx)
             .as_deref()
             .and_then(RowRef::parse)
             .is_some_and(|row| match row {
-                RowRef::Session(id) | RowRef::Recent(id) => self
-                    .session(id)
+                RowRef::Session(_) | RowRef::Favorite(_) | RowRef::Recent(_) => row
+                    .saved_session(self.catalog().unwrap_or(&CatalogData::default()))
+                    .and_then(|id| self.session(id))
                     .is_some_and(|session| session.protocol == nsn_core::SessionProtocol::Ssh),
                 RowRef::Folder(_) => true,
                 RowRef::Profile(id) => self
@@ -1991,9 +2044,12 @@ impl ShellView {
                 self.perform(*action, window, cx);
             }
             (
-                DialogKind::QuickConnect(_) | DialogKind::Palette(_),
+                DialogKind::QuickConnect(_) | DialogKind::Palette(_) | DialogKind::SaveSession(_),
                 DialogEvent::Connect { target, title },
             ) => {
+                if matches!(finished.kind, DialogKind::SaveSession(_)) {
+                    self.reload_sessions(window, cx);
+                }
                 self.open_target(target.clone(), title.clone(), window, cx);
                 self.focus_active_terminal_unchecked(window, cx);
             }
@@ -2001,11 +2057,16 @@ impl ShellView {
                 DialogKind::Session(_)
                 | DialogKind::Folder(_)
                 | DialogKind::Profile(_)
-                | DialogKind::Delete(_),
+                | DialogKind::Delete(_)
+                | DialogKind::SaveSession(_),
                 DialogEvent::Answered { note },
             ) => {
                 self.note = note.clone().map(SharedString::from);
                 self.reload_sessions(window, cx);
+            }
+            (DialogKind::QuickConnect(_), DialogEvent::ConnectAndSave { target, title }) => {
+                self.save_and_connect(target, title, window, cx);
+                keyboard_returned = true;
             }
             (DialogKind::Unpin(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
@@ -2083,6 +2144,7 @@ impl ShellView {
             Some(DialogKind::Delete(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Unpin(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Snippet(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::SaveSession(dialog)) => dialog.read(cx).modal(),
             None => self.paste_modal.clone(),
         }
     }
@@ -2101,6 +2163,7 @@ impl ShellView {
             Some(DialogKind::Delete(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Unpin(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Snippet(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::SaveSession(dialog)) => dialog.clone().into_any_element(),
             None => gpui::Empty.into_any_element(),
         }
     }
@@ -2445,11 +2508,8 @@ impl ShellView {
                         sessions.expanded.insert(folder_row(&folder.id));
                     }
                 }
-                let rows = build_sections(&data, &sessions.expanded);
                 sessions.data = data;
-                sessions.sidebar.update(cx, |sidebar, sidebar_cx| {
-                    sidebar.set_sections(rows, sidebar_cx);
-                });
+                self.rebuild_sidebar(cx);
             }
             Ok(Err(failure)) => self.note = Some(SharedString::from(failure.text)),
             Err(_) => {
@@ -2460,54 +2520,10 @@ impl ShellView {
         cx.notify();
     }
 
-    fn on_sidebar_event(
-        &mut self,
-        event: &SidebarEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            SidebarEvent::Selected(_) => {
-                self.refresh_actions(window, cx);
-                cx.notify();
-            }
-            SidebarEvent::Expanded { id, expanded } => {
-                if let Some(sessions) = &mut self.sessions {
-                    if *expanded {
-                        sessions.expanded.insert(id.clone());
-                    } else {
-                        sessions.expanded.remove(id);
-                    }
-                }
-            }
-            SidebarEvent::Activated(id) => self.activate_row(id, window, cx),
-            SidebarEvent::DeleteRequested(_) => self.delete_selection(window, cx),
-        }
-    }
-
-    /// Enter or a double-click on a row that has no children.
-    fn activate_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match RowRef::parse(id) {
-            Some(RowRef::Session(session) | RowRef::Recent(session)) => {
-                let Some(name) = self.session(session).map(|found| found.name.clone()) else {
-                    return;
-                };
-                let target = ConnectTarget::Saved {
-                    backend: BackendIdentity::Local,
-                    id: session.to_owned(),
-                };
-                self.open_target(target, name, window, cx);
-                self.focus_active_terminal_unchecked(window, cx);
-            }
-            Some(RowRef::Profile(_)) => self.open_profile_dialog(true, window, cx),
-            Some(RowRef::Folder(_)) | None => {}
-        }
-    }
-
     fn edit_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_row(cx);
         match selected.as_deref().and_then(RowRef::parse) {
-            Some(RowRef::Session(_) | RowRef::Recent(_)) => {
+            Some(RowRef::Session(_) | RowRef::Favorite(_) | RowRef::Recent(_)) => {
                 self.open_session_dialog(true, window, cx);
             }
             Some(RowRef::Folder(_)) => self.open_folder_dialog(true, window, cx),
@@ -2516,40 +2532,23 @@ impl ShellView {
         }
     }
 
-    fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_open_dialog(cx) {
-            return;
-        }
-        let selected = self.selected_row(cx);
-        let target = match selected.as_deref().and_then(RowRef::parse) {
-            Some(RowRef::Session(id) | RowRef::Recent(id)) => {
-                self.session(id).map(|session| DeleteTarget::Session {
-                    id: session.id.clone(),
-                    name: session.name.clone(),
-                })
-            }
-            Some(RowRef::Folder(id)) => self.folder(id).map(|folder| DeleteTarget::Folder {
-                id: folder.id.clone(),
-                name: folder.name.clone(),
-            }),
-            Some(RowRef::Profile(id)) => self.profile(id).map(|profile| DeleteTarget::Profile {
-                id: profile.id.clone(),
-                name: profile.name.clone(),
-            }),
-            None => None,
-        };
-        let (Some(target), Some(sessions)) = (target, &self.sessions) else {
-            return;
-        };
-        let (source, theme) = (Rc::clone(&sessions.source), self.theme);
-        let opener = self.dialog_opener(window, cx);
-        let dialog =
-            cx.new(|dialog_cx| DeleteDialog::new(target, source, theme, window, dialog_cx));
-        let subscription = Self::subscribe_dialog(&dialog, window, cx);
-        dialog.update(cx, |dialog, dialog_cx| {
-            dialog.open(&opener, window, dialog_cx);
-        });
-        self.present(DialogKind::Delete(dialog), subscription, window, cx);
+    /// The drag handle on the sidebar's right edge: drag it, or use the arrow
+    /// keys while it has the keyboard, to set the width.
+    fn sidebar_handle(&self, cx: &mut Context<Self>) -> AnyElement {
+        resize_handle("sidebar-resize", "Resize sidebar", self.theme)
+            .debug_selector(|| "sidebar-resize".to_owned())
+            .absolute()
+            .top_0()
+            .right(px(-3.))
+            .track_focus(&self.resize_focus)
+            .aria_numeric_value(f64::from(self.sidebar_width))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                this.on_resize_key(event, cx);
+            }))
+            .on_drag(ResizeDrag, |_drag, _offset, _window, cx| {
+                cx.new(|_| ResizeGhost)
+            })
+            .into_any_element()
     }
 
     /// The control that gets focus back when a modal opened now closes.
@@ -2599,7 +2598,12 @@ impl ShellView {
         let mut connections = Vec::new();
         if let Some(data) = self.catalog() {
             items.extend(palette::sessions(data));
-            connections.clone_from(&data.snapshot.recents);
+            connections = data
+                .snapshot
+                .recents
+                .iter()
+                .filter_map(|recent| recent.saved_session_id.clone())
+                .collect();
         }
         let theme = self.theme;
         let opener = self.dialog_opener(window, cx);
@@ -2623,13 +2627,24 @@ impl ShellView {
         if !self.can_open_dialog(cx) {
             return;
         }
-        let Some(profiles) = self.catalog().map(|data| data.profiles.clone()) else {
+        let Some((profiles, recents)) = self.catalog().map(|data| {
+            (
+                data.profiles.clone(),
+                data.snapshot
+                    .recents
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        }) else {
             return;
         };
         let theme = self.theme;
         let opener = self.dialog_opener(window, cx);
-        let dialog =
-            cx.new(|dialog_cx| QuickConnectDialog::new(&profiles, theme, window, dialog_cx));
+        let dialog = cx.new(|dialog_cx| {
+            QuickConnectDialog::new(&profiles, &recents, theme, window, dialog_cx)
+        });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {
             dialog.open(&opener, window, dialog_cx);
@@ -2643,8 +2658,8 @@ impl ShellView {
         let selected = self.selected_row(cx);
         match selected.as_deref().and_then(RowRef::parse)? {
             RowRef::Folder(id) => Some(id.to_owned()),
-            RowRef::Session(id) | RowRef::Recent(id) => self.session(id)?.folder_id.clone(),
-            RowRef::Profile(_) => None,
+            RowRef::Session(id) | RowRef::Favorite(id) => self.session(id)?.folder_id.clone(),
+            RowRef::Recent(_) | RowRef::Profile(_) => None,
         }
     }
 
@@ -2652,7 +2667,11 @@ impl ShellView {
         let selected = self.selected_row(cx);
         let editing = if edit {
             match selected.as_deref().and_then(RowRef::parse) {
-                Some(RowRef::Session(id) | RowRef::Recent(id)) => self.session(id).cloned(),
+                Some(row @ (RowRef::Session(_) | RowRef::Favorite(_) | RowRef::Recent(_))) => self
+                    .catalog()
+                    .and_then(|data| row.saved_session(data))
+                    .and_then(|id| self.session(id))
+                    .cloned(),
                 _ => return,
             }
         } else {
@@ -2816,6 +2835,21 @@ impl ShellView {
             Some(DialogKind::Profile(dialog)) => Some(dialog.clone()),
             _ => None,
         }
+    }
+
+    /// The open Save as session dialog, which asks for a session name.
+    #[must_use]
+    pub fn save_session_dialog(&self) -> Option<Entity<SaveSessionDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::SaveSession(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The keyboard focus of the sidebar's resize handle, for tests and tools.
+    #[must_use]
+    pub fn resize_focus(&self) -> FocusHandle {
+        self.resize_focus.clone()
     }
 
     /// The open Delete confirmation.
@@ -3695,7 +3729,7 @@ impl ShellView {
         self.place_traffic_lights(sidebar_shown, window);
         let inset = f32::from(spacing.space_2);
         let content_left = if sidebar_shown {
-            inset * 2. + f32::from(theme.size.sidebar)
+            inset * 2. + self.sidebar_px()
         } else {
             0.
         };
@@ -3814,7 +3848,8 @@ impl ShellView {
                 .left(px(inset))
                 .top(px(inset))
                 .bottom(px(inset))
-                .w(px(f32::from(theme.size.sidebar)))
+                .w(px(self.sidebar_px()))
+                .child(self.sidebar_handle(cx))
                 .flex()
                 .flex_col()
                 .px(px(f32::from(spacing.space_2 + 2)))
@@ -3899,12 +3934,8 @@ impl ShellView {
                 IconName::Close,
             ));
         let (title, subtitle) = self.heading(cx);
-        let content_width = f32::from(self.viewport.width)
-            - if sidebar_shown {
-                f32::from(theme.size.sidebar)
-            } else {
-                0.
-            };
+        let content_width =
+            f32::from(self.viewport.width) - if sidebar_shown { self.sidebar_px() } else { 0. };
         let mut commands = vec![
             (ChromeAction::NewTab, IconName::Plus),
             (ChromeAction::QuickConnect, IconName::QuickConnect),
@@ -3979,8 +4010,10 @@ impl ShellView {
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(px(f32::from(theme.size.sidebar)))
+                .relative()
+                .w(px(self.sidebar_px()))
                 .h_full()
+                .child(self.sidebar_handle(cx))
                 .p(px(f32::from(spacing.space_2)))
                 .gap(px(f32::from(spacing.space_2)))
                 .children(self.sidebar_tree(cx))
@@ -4120,8 +4153,10 @@ impl ShellView {
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(px(f32::from(theme.size.sidebar)))
+                .relative()
+                .w(px(self.sidebar_px()))
                 .h_full()
+                .child(self.sidebar_handle(cx))
                 .child(
                     move_window(div().id("gnome-sidebar-header"))
                         .flex()
@@ -4196,6 +4231,19 @@ impl Render for ShellView {
                     this.open_fallback_menu(event.position, window, cx);
                 }),
             )
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ResizeDrag>, _window, cx| {
+                    let left = if this.skin == Skin::MacOs {
+                        f32::from(this.theme.spacing.space_2)
+                    } else {
+                        0.
+                    };
+                    this.set_sidebar_width(f32::from(event.event.position.x) - left, cx);
+                }),
+            )
+            .on_drop(cx.listener(|this, _drag: &ResizeDrag, _window, cx| {
+                this.save_sidebar_width(cx);
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.menu_popover.read(cx).is_open() {
                     this.menu_popover.update(cx, |popover, cx| {

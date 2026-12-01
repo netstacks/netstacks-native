@@ -82,9 +82,9 @@ pub(crate) trait Saving: gpui::EventEmitter<DialogEvent> + Sized + 'static {
 }
 
 /// Mark `dialog` busy, wait for `reply` and finish the dialog with `note` when it succeeds.
-pub(crate) fn await_save<D: Saving>(
+pub(crate) fn await_save<D: Saving, T: Send + 'static>(
     dialog: &mut D,
-    reply: SourceReply<()>,
+    reply: SourceReply<T>,
     note: String,
     window: &mut gpui::Window,
     cx: &mut Context<D>,
@@ -105,7 +105,7 @@ pub(crate) fn await_save<D: Saving>(
                 .modal_entity()
                 .update(cx, |modal, modal_cx| modal.set_busy(false, modal_cx));
             match outcome {
-                Ok(Ok(())) => {
+                Ok(Ok(_)) => {
                     dialog.set_outcome(DialogEvent::Answered { note: Some(note) });
                     dialog
                         .modal_entity()

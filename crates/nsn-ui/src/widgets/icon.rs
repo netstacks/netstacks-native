@@ -100,6 +100,16 @@ pub enum IconName {
     Shield,
     /// Reset a setting to its default.
     Reset,
+    /// A session that is not a favourite.
+    Star,
+    /// A favourite session.
+    StarFilled,
+    /// Change the sort order.
+    Sort,
+    /// Read the list again.
+    Refresh,
+    /// Connect a session.
+    Connect,
 }
 
 macro_rules! icon_files {
@@ -169,6 +179,11 @@ icon_files! {
     Keyboard => "keyboard",
     Shield => "shield",
     Reset => "reset",
+    Star => "star",
+    StarFilled => "star-filled",
+    Sort => "sort",
+    Refresh => "refresh",
+    Connect => "connect",
 }
 
 /// The application's assets: the icon set, compiled in.

@@ -30,6 +30,11 @@ pub enum StoreError {
         /// The newest version this binary understands.
         supported: u32,
     },
+    /// A change was refused because the result would not hold together.
+    Invalid {
+        /// What was wrong, as a fixed phrase.
+        what: &'static str,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -53,6 +58,7 @@ impl fmt::Display for StoreError {
                 formatter,
                 "database schema version {found} is newer than supported version {supported}"
             ),
+            Self::Invalid { what } => write!(formatter, "change refused: {what}"),
         }
     }
 }
@@ -62,7 +68,9 @@ impl std::error::Error for StoreError {
         match self {
             Self::Sqlite(error) => Some(error),
             Self::Io { source, .. } => Some(source),
-            Self::MissingEnvironment { .. } | Self::FutureSchema { .. } => None,
+            Self::MissingEnvironment { .. } | Self::FutureSchema { .. } | Self::Invalid { .. } => {
+                None
+            }
         }
     }
 }

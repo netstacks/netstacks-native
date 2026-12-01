@@ -352,19 +352,36 @@ impl TerminalService for LocalTerminals {
                 user,
                 credential,
                 ..
-            } => self.open_ssh(
-                SshTarget {
-                    host,
-                    port,
-                    user,
-                    credential,
-                    legacy_algorithms: false,
-                    keepalive: None,
-                    scrollback: DEFAULT_SCROLLBACK,
-                    osc52: CorePolicy::Disabled,
-                },
-                size,
-            ),
+            } => {
+                let credential_id = credential
+                    .as_ref()
+                    .map(|credential| credential.as_str().to_owned());
+                let handle = self.open_ssh(
+                    SshTarget {
+                        host: host.clone(),
+                        port,
+                        user: user.clone(),
+                        credential,
+                        legacy_algorithms: false,
+                        keepalive: None,
+                        scrollback: DEFAULT_SCROLLBACK,
+                        osc52: CorePolicy::Disabled,
+                    },
+                    size,
+                )?;
+                if let Err(error) = self
+                    .catalog
+                    .record_recent_direct(&host, port, user.as_deref(), credential_id.as_deref())
+                    .await
+                {
+                    // A missing recent is not worth refusing a connection for.
+                    warn!(
+                        code = nsn_core::UserFacing::code(&error),
+                        "the recent connection could not be recorded"
+                    );
+                }
+                Ok(handle)
+            }
             ConnectTarget::Saved { id, .. } => match self.resolve_saved(&id).await? {
                 Resolved::LocalShell(osc52) => self.open_local_shell(size, osc52),
                 Resolved::Ssh(ssh) => self.open_ssh(ssh, size),

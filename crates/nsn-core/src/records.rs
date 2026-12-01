@@ -210,6 +210,8 @@ pub struct SavedSession {
     pub record: bool,
     /// Whether SSH agent forwarding is explicitly enabled.
     pub agent_forwarding: bool,
+    /// Whether the session is starred in the sidebar's Favorites section.
+    pub favorite: bool,
     /// Creation timestamp.
     pub created_at: i64,
     /// Last modification timestamp.
@@ -347,6 +349,8 @@ pub struct SavedSessionPatch {
     pub record: RequiredPatch<bool>,
     /// Replace or retain SSH agent forwarding.
     pub agent_forwarding: RequiredPatch<bool>,
+    /// Replace or retain the favourite flag.
+    pub favorite: RequiredPatch<bool>,
 }
 
 /// A saved-session folder in a user-defined tree and ordering.
@@ -392,6 +396,27 @@ pub struct FolderPatch {
     pub parent_id: Patch<String>,
     /// Replace or retain the sibling position.
     pub position: RequiredPatch<i64>,
+}
+
+/// One node of the saved-session tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeNode {
+    /// A saved session, by identifier.
+    Session(String),
+    /// A folder, by identifier.
+    Folder(String),
+}
+
+/// Where a node of the saved-session tree goes: its folder and its place among
+/// the nodes of the same kind there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    /// The session or folder that moves.
+    pub node: TreeNode,
+    /// The folder it goes into, or none for the top level.
+    pub parent_id: Option<String>,
+    /// Its display position among its siblings of the same kind.
+    pub position: i64,
 }
 
 /// The authentication material represented by a credential profile.

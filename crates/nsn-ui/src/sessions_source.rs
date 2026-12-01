@@ -14,8 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use nsn_backend::{AppCore, Backend, CredentialDraft, SecretChange, SessionCatalogSnapshot};
 use nsn_core::{
     BackendError, BackendIdentity, CredentialKind, CredentialProfile, FolderPatch, NewFolder,
-    NewSavedSession, Osc52Policy, Patch, RequiredPatch, SavedSessionPatch, SessionProtocol,
-    UserFacing,
+    NewSavedSession, Osc52Policy, Patch, Placement, RequiredPatch, SavedSession, SavedSessionPatch,
+    SessionProtocol, TreeNode, UserFacing,
 };
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -128,8 +128,24 @@ pub trait SessionsSource {
     /// Read the sessions, folders, recents and credential profiles.
     fn load(&self) -> SourceReply<CatalogData>;
 
-    /// Create a session (`id` is none) or replace the fields of one.
-    fn save_session(&self, id: Option<&str>, draft: SessionDraft) -> SourceReply<()>;
+    /// Create a session (`id` is none) or replace the fields of one. The reply
+    /// is the session's id.
+    fn save_session(&self, id: Option<&str>, draft: SessionDraft) -> SourceReply<String>;
+
+    /// Star a session, or take its star off.
+    fn set_favorite(&self, id: &str, favorite: bool) -> SourceReply<()>;
+
+    /// Rename a session or a folder.
+    fn rename(&self, node: TreeNode, name: &str) -> SourceReply<()>;
+
+    /// Move sessions and folders, all or none.
+    fn arrange(&self, placements: Vec<Placement>) -> SourceReply<()>;
+
+    /// Forget one recent connection by its key.
+    fn remove_recent(&self, key: &str) -> SourceReply<()>;
+
+    /// Copy a session as "<name> (Copy)" next to the original.
+    fn duplicate_session(&self, id: &str) -> SourceReply<()>;
 
     /// Delete a session.
     fn delete_session(&self, id: &str) -> SourceReply<()>;
@@ -245,6 +261,56 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
     }
 }
 
+/// The position after the last session of `folder`.
+fn next_session_position(sessions: &[SavedSession], folder: Option<&String>) -> i64 {
+    sessions
+        .iter()
+        .filter(|session| session.folder_id.as_ref() == folder)
+        .map(|session| session.position)
+        .max()
+        .map_or(0, |last| last.saturating_add(1))
+}
+
+/// A new session with every setting of `original`, named "<name> (Copy)". It
+/// is not starred.
+fn copy_session(original: &SavedSession, id: String, position: i64) -> NewSavedSession {
+    let stamp = now();
+    NewSavedSession {
+        id,
+        name: format!("{} (Copy)", original.name),
+        folder_id: original.folder_id.clone(),
+        position,
+        protocol: original.protocol,
+        host: original.host.clone(),
+        port: original.port,
+        credential_profile_id: original.credential_profile_id.clone(),
+        credential_override_id: original.credential_override_id.clone(),
+        jump_host_id: original.jump_host_id.clone(),
+        cli_flavour: original.cli_flavour.clone(),
+        terminal_theme_id: original.terminal_theme_id.clone(),
+        font_family: original.font_family.clone(),
+        font_size: original.font_size,
+        scrollback_lines: original.scrollback_lines,
+        auto_reconnect: original.auto_reconnect,
+        console_host: original.console_host.clone(),
+        console_port: original.console_port,
+        console_wake_delay_ms: original.console_wake_delay_ms,
+        serial_device: original.serial_device.clone(),
+        serial_baud_rate: original.serial_baud_rate,
+        serial_parity: original.serial_parity,
+        serial_flow_control: original.serial_flow_control,
+        legacy_algorithms: original.legacy_algorithms,
+        keepalive_seconds: original.keepalive_seconds,
+        auto_commands: original.auto_commands.clone(),
+        osc52_policy: original.osc52_policy,
+        log_to_file: original.log_to_file,
+        record: original.record,
+        agent_forwarding: original.agent_forwarding,
+        created_at: stamp,
+        updated_at: stamp,
+    }
+}
+
 fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
     SavedSessionPatch {
         name: RequiredPatch::Set(draft.name),
@@ -271,7 +337,7 @@ impl SessionsSource for BackendSessionsSource {
         })
     }
 
-    fn save_session(&self, id: Option<&str>, draft: SessionDraft) -> SourceReply<()> {
+    fn save_session(&self, id: Option<&str>, draft: SessionDraft) -> SourceReply<String> {
         let backend = self.backend();
         let id = id.map(str::to_owned);
         self.reply(async move {
@@ -280,20 +346,83 @@ impl SessionsSource for BackendSessionsSource {
                 catalog
                     .update_session(&id, session_patch(draft), now())
                     .await?;
+                Ok(id)
             } else {
                 let snapshot = catalog.list().await?;
-                let position = snapshot
-                    .sessions
-                    .iter()
-                    .filter(|session| session.folder_id == draft.folder_id)
-                    .map(|session| session.position)
-                    .max()
-                    .map_or(0, |last| last.saturating_add(1));
-                catalog
+                let position = next_session_position(&snapshot.sessions, draft.folder_id.as_ref());
+                let created = catalog
                     .create_session(create_session(new_id()?, &draft, position))
                     .await?;
+                Ok(created.id)
             }
-            Ok(())
+        })
+    }
+
+    fn set_favorite(&self, id: &str, favorite: bool) -> SourceReply<()> {
+        let (backend, id) = (self.backend(), id.to_owned());
+        self.reply(async move {
+            let patch = SavedSessionPatch {
+                favorite: RequiredPatch::Set(favorite),
+                ..SavedSessionPatch::default()
+            };
+            backend
+                .sessions()
+                .update_session(&id, patch, now())
+                .await
+                .map(|_| ())
+        })
+    }
+
+    fn rename(&self, node: TreeNode, name: &str) -> SourceReply<()> {
+        let (backend, name) = (self.backend(), name.to_owned());
+        self.reply(async move {
+            let catalog = backend.sessions();
+            match node {
+                TreeNode::Session(id) => {
+                    let patch = SavedSessionPatch {
+                        name: RequiredPatch::Set(name),
+                        ..SavedSessionPatch::default()
+                    };
+                    catalog.update_session(&id, patch, now()).await.map(|_| ())
+                }
+                TreeNode::Folder(id) => {
+                    let patch = FolderPatch {
+                        name: RequiredPatch::Set(name),
+                        ..FolderPatch::default()
+                    };
+                    catalog.update_folder(&id, patch, now()).await.map(|_| ())
+                }
+            }
+        })
+    }
+
+    fn arrange(&self, placements: Vec<Placement>) -> SourceReply<()> {
+        let backend = self.backend();
+        self.reply(async move { backend.sessions().arrange(placements, now()).await })
+    }
+
+    fn remove_recent(&self, key: &str) -> SourceReply<()> {
+        let (backend, key) = (self.backend(), key.to_owned());
+        self.reply(async move { backend.sessions().remove_recent(&key).await.map(|_| ()) })
+    }
+
+    fn duplicate_session(&self, id: &str) -> SourceReply<()> {
+        let (backend, id) = (self.backend(), id.to_owned());
+        self.reply(async move {
+            let catalog = backend.sessions();
+            let snapshot = catalog.list().await?;
+            let original = snapshot
+                .sessions
+                .iter()
+                .find(|session| session.id == id)
+                .ok_or_else(|| BackendError::NotFound {
+                    resource: "saved session".to_owned(),
+                })?;
+            let position = next_session_position(&snapshot.sessions, original.folder_id.as_ref());
+            catalog
+                .create_session(copy_session(original, new_id()?, position))
+                .await
+                .map(|_| ())
         })
     }
 

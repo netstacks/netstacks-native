@@ -300,7 +300,27 @@ impl SessionsSource for FakeCatalog {
         }))
     }
 
-    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<()> {
+    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<String> {
+        answered(Ok("saved".to_owned()))
+    }
+
+    fn set_favorite(&self, _id: &str, _favorite: bool) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn rename(&self, _node: nsn_core::TreeNode, _name: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn arrange(&self, _placements: Vec<nsn_core::Placement>) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn remove_recent(&self, _key: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn duplicate_session(&self, _id: &str) -> SourceReply<()> {
         answered(Ok(()))
     }
 

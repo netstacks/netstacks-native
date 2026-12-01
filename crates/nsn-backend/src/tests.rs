@@ -3,8 +3,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use nsn_core::{
     BackendError, BackendIdentity, Capabilities, ConnectError, ConnectTarget, CredentialKind,
     CredentialProfile, CredentialRef, Folder, FolderPatch, HostKeyEndpoint, HostKeyRecord,
-    HostKeySource, NewFolder, NewSavedSession, Osc52Policy, Patch, PresentedHostKey, RequiredPatch,
-    SavedSession, SavedSessionPatch, Secret, SessionId, SessionProtocol, TermSize,
+    HostKeySource, NewFolder, NewSavedSession, Osc52Policy, Patch, Placement, PresentedHostKey,
+    RequiredPatch, SavedSession, SavedSessionPatch, Secret, SessionId, SessionProtocol, TermSize,
+    TreeNode,
 };
 use nsn_term::TerminalModel;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -99,6 +100,7 @@ impl SessionCatalog for FakeBackend {
             log_to_file: new.log_to_file,
             record: new.record,
             agent_forwarding: new.agent_forwarding,
+            favorite: false,
             created_at: new.created_at,
             updated_at: new.updated_at,
         };
@@ -166,6 +168,7 @@ impl SessionCatalog for FakeBackend {
         required!(log_to_file);
         required!(record);
         required!(agent_forwarding);
+        required!(favorite);
         if changed {
             session.updated_at = updated_at;
         }
@@ -176,7 +179,9 @@ impl SessionCatalog for FakeBackend {
         let mut catalog = self.catalog();
         let previous_len = catalog.sessions.len();
         catalog.sessions.retain(|session| session.id != id);
-        catalog.recents.retain(|recent| recent != id);
+        catalog
+            .recents
+            .retain(|recent| recent.saved_session_id.as_deref() != Some(id));
         Ok(catalog.sessions.len() != previous_len)
     }
 
@@ -247,6 +252,40 @@ impl SessionCatalog for FakeBackend {
             }
         }
         Ok(true)
+    }
+
+    async fn arrange(
+        &self,
+        placements: Vec<Placement>,
+        updated_at: i64,
+    ) -> Result<(), BackendError> {
+        let mut catalog = self.catalog();
+        for placement in placements {
+            match placement.node {
+                TreeNode::Session(id) => {
+                    if let Some(session) = catalog.sessions.iter_mut().find(|s| s.id == id) {
+                        session.folder_id = placement.parent_id;
+                        session.position = placement.position;
+                        session.updated_at = updated_at;
+                    }
+                }
+                TreeNode::Folder(id) => {
+                    if let Some(folder) = catalog.folders.iter_mut().find(|f| f.id == id) {
+                        folder.parent_id = placement.parent_id;
+                        folder.position = placement.position;
+                        folder.updated_at = updated_at;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn remove_recent(&self, key: &str) -> Result<bool, BackendError> {
+        let mut catalog = self.catalog();
+        let before = catalog.recents.len();
+        catalog.recents.retain(|recent| recent.key != key);
+        Ok(catalog.recents.len() != before)
     }
 }
 

@@ -16,6 +16,7 @@ mod palette;
 mod profile;
 mod quick_connect;
 pub mod randomart;
+mod save_session;
 mod secret;
 mod session;
 mod snippet;
@@ -29,6 +30,7 @@ pub use host_key::HostKeyDialog;
 pub use palette::{PaletteAccessibility, PaletteDialog, PaletteRowAccessibility};
 pub use profile::ProfileDialog;
 pub use quick_connect::QuickConnectDialog;
+pub use save_session::SaveSessionDialog;
 pub use secret::SecretDialog;
 pub use session::SessionDialog;
 pub use snippet::SnippetDialog;
@@ -50,6 +52,14 @@ pub enum DialogEvent {
     /// Quick connect or the command palette chose a target: open a tab for it.
     Connect {
         /// What to open.
+        target: nsn_core::ConnectTarget,
+        /// The tab's title: the host.
+        title: String,
+    },
+    /// Quick connect chose Connect & Save…: ask for a session name, save the
+    /// session, then open a tab for the target.
+    ConnectAndSave {
+        /// What to open once the session is saved.
         target: nsn_core::ConnectTarget,
         /// The tab's title: the host.
         title: String,

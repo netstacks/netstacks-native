@@ -113,7 +113,27 @@ impl SessionsSource for FakeCatalogue {
         answered(Ok(self.0.clone()))
     }
 
-    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<()> {
+    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<String> {
+        answered(Ok("saved".to_owned()))
+    }
+
+    fn set_favorite(&self, _id: &str, _favorite: bool) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn rename(&self, _node: nsn_core::TreeNode, _name: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn arrange(&self, _placements: Vec<nsn_core::Placement>) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn remove_recent(&self, _key: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn duplicate_session(&self, _id: &str) -> SourceReply<()> {
         answered(Ok(()))
     }
 
@@ -170,6 +190,7 @@ fn saved(id: &str, name: &str, host: &str) -> SavedSession {
         log_to_file: false,
         record: false,
         agent_forwarding: false,
+        favorite: false,
         created_at: 0,
         updated_at: 0,
     }
@@ -183,7 +204,15 @@ fn catalogue() -> CatalogData {
                 saved("s1", "core-rtr-01", "core.example.net"),
                 saved("s2", "edge-fw", "fw.example.net"),
             ],
-            recents: vec!["s2".to_owned()],
+            recents: vec![nsn_backend::RecentConnection {
+                key: "s2".to_owned(),
+                saved_session_id: Some("s2".to_owned()),
+                host: "core-rtr-02".to_owned(),
+                port: 22,
+                user: None,
+                credential_profile_id: None,
+                connected_at: 0,
+            }],
         },
         profiles: Vec::new(),
     }

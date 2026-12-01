@@ -83,6 +83,7 @@ fn saved(id: &str, name: &str) -> SavedSession {
         log_to_file: false,
         record: false,
         agent_forwarding: false,
+        favorite: false,
         created_at: 0,
         updated_at: 0,
     }
@@ -103,7 +104,27 @@ impl SessionsSource for TwoSessions {
         }))
     }
 
-    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<()> {
+    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<String> {
+        reply(Ok("saved".to_owned()))
+    }
+
+    fn set_favorite(&self, _id: &str, _favorite: bool) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn rename(&self, _node: nsn_core::TreeNode, _name: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn arrange(&self, _placements: Vec<nsn_core::Placement>) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn remove_recent(&self, _key: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn duplicate_session(&self, _id: &str) -> SourceReply<()> {
         reply(Ok(()))
     }
 

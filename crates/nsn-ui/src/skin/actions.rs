@@ -175,6 +175,45 @@ actions!(
         ShowSnippets,
         /// Open the settings window.
         OpenSettings,
+        // Sidebar and session tree (M1.5-T5).
+        /// Connect every session selected in the sidebar, folders included.
+        ConnectSelected,
+        /// Connect the session selected in the sidebar, reusing its ended tab.
+        ConnectSession,
+        /// Connect the selected session in a new tab.
+        ConnectInNewTab,
+        /// Connect the selected session in a split of the open tab.
+        ConnectInSplit,
+        /// Close the tabs of the selected session.
+        DisconnectSession,
+        /// Connect every session of the selection, folders included.
+        ConnectAll,
+        /// Duplicate the selected session or credential profile.
+        DuplicateSelection,
+        /// Star the selected session.
+        AddFavorite,
+        /// Take the star off the selected session.
+        RemoveFavorite,
+        /// Copy the selected session's host.
+        CopyHost,
+        /// Open the New session modal in the selected folder.
+        NewSessionInFolder,
+        /// Open the New folder modal inside the selected folder.
+        NewSubfolder,
+        /// Rename the selected session or folder in place.
+        RenameSelection,
+        /// Open every folder of the sidebar.
+        ExpandAll,
+        /// Close every folder of the sidebar.
+        CollapseAll,
+        /// Save the selected recent connection as a session.
+        SaveRecent,
+        /// Remove the selected recent connection.
+        RemoveRecent,
+        /// Change how the sidebar orders its sessions.
+        SortSessions,
+        /// Read the saved sessions again.
+        RefreshSessions,
     ]
 );
 
@@ -183,6 +222,9 @@ actions!(
 pub const TEXT_FIELD_CONTEXT: &str = "TextField";
 
 pub use crate::views::TERMINAL_CONTEXT;
+
+/// The key context of the sidebar tree, for the chords only it takes.
+pub const SIDEBAR_CONTEXT: &str = "Sidebar";
 
 /// An executable chrome action. Unimplemented product features have no variant.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -326,6 +368,44 @@ pub enum ChromeAction {
     Snippets,
     /// Open the settings window.
     Settings,
+    /// Connect every session selected in the sidebar (folders count as their sessions).
+    ConnectSelected,
+    /// Connect the selected session, reusing its ended tab.
+    ConnectSession,
+    /// Connect the selected session in a new tab.
+    ConnectInNewTab,
+    /// Connect the selected session in a split of the open tab.
+    ConnectInSplit,
+    /// Close the tabs of the selected session.
+    DisconnectSession,
+    /// Connect every session of the selection, folders included.
+    ConnectAll,
+    /// Duplicate the selected session or credential profile.
+    DuplicateSelection,
+    /// Star the selected session.
+    AddFavorite,
+    /// Take the star off the selected session.
+    RemoveFavorite,
+    /// Copy the selected session's host.
+    CopyHost,
+    /// New session in the selected folder.
+    NewSessionInFolder,
+    /// New folder inside the selected folder.
+    NewSubfolder,
+    /// Rename the selected session or folder in place.
+    RenameSelection,
+    /// Open every folder of the sidebar.
+    ExpandAll,
+    /// Close every folder of the sidebar.
+    CollapseAll,
+    /// Save the selected recent connection as a session.
+    SaveRecent,
+    /// Remove the selected recent connection.
+    RemoveRecent,
+    /// Change how the sidebar orders its sessions.
+    SortSessions,
+    /// Read the saved sessions again.
+    RefreshSessions,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -405,6 +485,25 @@ impl ChromeAction {
             Self::CommandPalette => "Command Palette",
             Self::Snippets => "Snippets…",
             Self::Settings => "Settings…",
+            Self::ConnectSelected => "Connect Selected",
+            Self::ConnectSession => "Connect",
+            Self::ConnectInNewTab => "Connect in New Tab",
+            Self::ConnectInSplit => "Connect in Split",
+            Self::DisconnectSession => "Disconnect",
+            Self::ConnectAll => "Connect All",
+            Self::DuplicateSelection => "Duplicate",
+            Self::AddFavorite => "Add to Favorites",
+            Self::RemoveFavorite => "Remove from Favorites",
+            Self::CopyHost => "Copy Host",
+            Self::NewSessionInFolder => "New Session in Folder…",
+            Self::NewSubfolder => "New Subfolder…",
+            Self::RenameSelection => "Rename",
+            Self::ExpandAll => "Expand All Folders",
+            Self::CollapseAll => "Collapse All Folders",
+            Self::SaveRecent => "Save as Session…",
+            Self::RemoveRecent => "Remove from Recent",
+            Self::SortSessions => "Sort Sessions",
+            Self::RefreshSessions => "Refresh",
         }
     }
 
@@ -483,6 +582,25 @@ impl ChromeAction {
             Self::CommandPalette,
             Self::Snippets,
             Self::Settings,
+            Self::ConnectSelected,
+            Self::ConnectSession,
+            Self::ConnectInNewTab,
+            Self::ConnectInSplit,
+            Self::DisconnectSession,
+            Self::ConnectAll,
+            Self::DuplicateSelection,
+            Self::AddFavorite,
+            Self::RemoveFavorite,
+            Self::CopyHost,
+            Self::NewSessionInFolder,
+            Self::NewSubfolder,
+            Self::RenameSelection,
+            Self::ExpandAll,
+            Self::CollapseAll,
+            Self::SaveRecent,
+            Self::RemoveRecent,
+            Self::SortSessions,
+            Self::RefreshSessions,
         ]);
         every
     }
@@ -522,6 +640,20 @@ impl ChromeAction {
                 | Self::CopyLink
                 | Self::OpenLink
         )
+    }
+
+    /// The menu label when `rows` sidebar rows are selected: the actions that act
+    /// on the whole selection say how many ("Connect All (3)", "Delete Selected
+    /// (3)") once it holds more than one.
+    #[must_use]
+    pub fn counted_label(self, rows: usize) -> SharedString {
+        match self {
+            Self::ConnectAll if rows > 1 => SharedString::from(format!("Connect All ({rows})")),
+            Self::DeleteSelection if rows > 1 => {
+                SharedString::from(format!("Delete Selected ({rows})"))
+            }
+            _ => self.menu_label(),
+        }
     }
 
     fn valid(self) -> bool {
@@ -619,6 +751,25 @@ impl ChromeAction {
             Self::CommandPalette => Box::new(ShowCommandPalette),
             Self::Snippets => Box::new(ShowSnippets),
             Self::Settings => Box::new(OpenSettings),
+            Self::ConnectSelected => Box::new(ConnectSelected),
+            Self::ConnectSession => Box::new(ConnectSession),
+            Self::ConnectInNewTab => Box::new(ConnectInNewTab),
+            Self::ConnectInSplit => Box::new(ConnectInSplit),
+            Self::DisconnectSession => Box::new(DisconnectSession),
+            Self::ConnectAll => Box::new(ConnectAll),
+            Self::DuplicateSelection => Box::new(DuplicateSelection),
+            Self::AddFavorite => Box::new(AddFavorite),
+            Self::RemoveFavorite => Box::new(RemoveFavorite),
+            Self::CopyHost => Box::new(CopyHost),
+            Self::NewSessionInFolder => Box::new(NewSessionInFolder),
+            Self::NewSubfolder => Box::new(NewSubfolder),
+            Self::RenameSelection => Box::new(RenameSelection),
+            Self::ExpandAll => Box::new(ExpandAll),
+            Self::CollapseAll => Box::new(CollapseAll),
+            Self::SaveRecent => Box::new(SaveRecent),
+            Self::RemoveRecent => Box::new(RemoveRecent),
+            Self::SortSessions => Box::new(SortSessions),
+            Self::RefreshSessions => Box::new(RefreshSessions),
         };
         Some(action)
     }
@@ -720,6 +871,25 @@ impl ActionSet {
             ChromeAction::DeleteSelection,
             ChromeAction::ToggleSidebar,
             ChromeAction::EditSession,
+            ChromeAction::ConnectSelected,
+            ChromeAction::ConnectSession,
+            ChromeAction::ConnectInNewTab,
+            ChromeAction::ConnectInSplit,
+            ChromeAction::DisconnectSession,
+            ChromeAction::ConnectAll,
+            ChromeAction::DuplicateSelection,
+            ChromeAction::AddFavorite,
+            ChromeAction::RemoveFavorite,
+            ChromeAction::CopyHost,
+            ChromeAction::NewSessionInFolder,
+            ChromeAction::NewSubfolder,
+            ChromeAction::RenameSelection,
+            ChromeAction::ExpandAll,
+            ChromeAction::CollapseAll,
+            ChromeAction::SaveRecent,
+            ChromeAction::RemoveRecent,
+            ChromeAction::SortSessions,
+            ChromeAction::RefreshSessions,
         ]);
         self
     }
@@ -826,6 +996,7 @@ pub struct ActionState {
     enabled: BTreeSet<ChromeAction>,
     /// The chords the user chose in Settings > Keyboard, over the table's.
     chords: UserShortcuts,
+    selection: usize,
 }
 
 impl ActionState {
@@ -837,6 +1008,7 @@ impl ActionState {
             shown,
             enabled,
             chords: UserShortcuts::default(),
+            selection: 0,
         }
     }
 
@@ -852,6 +1024,20 @@ impl ActionState {
     #[must_use]
     pub fn chord(&self, action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         self.chords.chord(action, skin)
+    }
+
+    /// How many sidebar rows are selected, for the labels that count them
+    /// ("Delete Selected (3)").
+    #[must_use]
+    pub const fn with_selection(mut self, rows: usize) -> Self {
+        self.selection = rows;
+        self
+    }
+
+    /// How many sidebar rows are selected.
+    #[must_use]
+    pub const fn selection(&self) -> usize {
+        self.selection
     }
 
     /// The actions that are shown.
@@ -967,7 +1153,17 @@ const fn terminal_chord(gpui: &'static str, display: &'static str) -> KeyChord {
     }
 }
 
-/// Resolve one action and skin to its default shortcut, from the one table.
+/// A chord bound only while the sidebar's tree has the keyboard, so the
+/// terminal and the text fields keep the key.
+const fn sidebar_chord(gpui: &'static str, display: &'static str) -> KeyChord {
+    KeyChord {
+        gpui,
+        display,
+        context: Some(SIDEBAR_CONTEXT),
+    }
+}
+
+/// Resolve one action and skin to its fixed shortcut, the one menus show.
 ///
 /// The user can choose another for a rebindable action in Settings >
 /// Keyboard ([`UserShortcuts`]); menus and key bindings use
@@ -1036,6 +1232,13 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         }
         (ChromeAction::Settings, Skin::MacOs) => Some(chord("cmd-,", "⌘,")),
         (ChromeAction::Settings, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-,", "Ctrl+,")),
+        (ChromeAction::ConnectSelected, Skin::MacOs) => {
+            Some(sidebar_chord("cmd-shift-enter", "⌘⇧↩"))
+        }
+        (ChromeAction::ConnectSelected, Skin::Windows11 | Skin::Gnome) => {
+            Some(sidebar_chord("ctrl-shift-enter", "Ctrl+Shift+Enter"))
+        }
+        (ChromeAction::RenameSelection, _) => Some(sidebar_chord("f2", "F2")),
         (ChromeAction::OpenMenu, Skin::Windows11) => Some(chord("alt", "Alt")),
         (ChromeAction::OpenMenu, Skin::Gnome) => Some(chord("f10", "F10")),
         _ => edit_shortcut(action, skin)
@@ -1227,7 +1430,7 @@ pub struct MenuGroup {
 pub fn menu_entry(action: ChromeAction, state: &ActionState, skin: Skin) -> MenuEntry {
     MenuEntry {
         action,
-        label: action.menu_label(),
+        label: action.counted_label(state.selection()),
         accelerator: state.chord(action, skin),
         enabled: state.is_enabled(action),
         separated: false,
@@ -1329,8 +1532,37 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
         (
             "Sessions",
             vec![
-                vec![ChromeAction::NewFolder, ChromeAction::NewProfile],
-                vec![ChromeAction::EditSelection, ChromeAction::DeleteSelection],
+                vec![
+                    ChromeAction::ConnectSession,
+                    ChromeAction::ConnectInNewTab,
+                    ChromeAction::ConnectInSplit,
+                    ChromeAction::ConnectSelected,
+                    ChromeAction::ConnectAll,
+                    ChromeAction::DisconnectSession,
+                ],
+                vec![
+                    ChromeAction::NewFolder,
+                    ChromeAction::NewSessionInFolder,
+                    ChromeAction::NewSubfolder,
+                    ChromeAction::NewProfile,
+                ],
+                vec![
+                    ChromeAction::EditSelection,
+                    ChromeAction::RenameSelection,
+                    ChromeAction::DuplicateSelection,
+                    ChromeAction::AddFavorite,
+                    ChromeAction::RemoveFavorite,
+                    ChromeAction::CopyHost,
+                    ChromeAction::SaveRecent,
+                    ChromeAction::RemoveRecent,
+                    ChromeAction::DeleteSelection,
+                ],
+                vec![
+                    ChromeAction::ExpandAll,
+                    ChromeAction::CollapseAll,
+                    ChromeAction::SortSessions,
+                    ChromeAction::RefreshSessions,
+                ],
             ],
         ),
         (
@@ -1418,6 +1650,9 @@ pub fn context_item(entry: &MenuEntry) -> Option<ContextMenuItem> {
         window.dispatch_action(action.boxed_clone(), cx);
     })
     .with_enabled(entry.enabled);
+    if entry.action == ChromeAction::DeleteSelection {
+        item = item.with_danger();
+    }
     if let Some(chord) = entry.accelerator {
         item = item.with_accelerator(chord.display);
     }

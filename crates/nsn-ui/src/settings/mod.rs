@@ -238,6 +238,10 @@ pub mod keys {
     pub const RESTORE_WINDOWS: &str = "general.restore_windows";
     /// Show the command palette button in the status line.
     pub const PALETTE_BUTTON: &str = "general.palette_button";
+    /// How wide the sidebar is, in logical pixels; `0` is the skin's own width.
+    pub const SIDEBAR_WIDTH: &str = "sidebar.width";
+    /// How the sidebar orders its sessions: `manual`, `name` or `recent`.
+    pub const SIDEBAR_SORT: &str = "sidebar.sort";
     /// The terminal font family; empty is the skin's.
     pub const FONT_FAMILY: &str = "terminal.font_family";
     /// The terminal font size in logical pixels.
@@ -273,6 +277,15 @@ pub mod keys {
     /// Every keyboard shortcut's key starts with this.
     pub const KEYBOARD_PREFIX: &str = "keyboard.";
 }
+
+/// The choices of the sidebar's sort order.
+pub const SIDEBAR_SORTS: &[Choice] = &[
+    choice("manual", "Your order"),
+    choice("name", "Name"),
+    choice("recent", "Recently used"),
+];
+/// The narrowest and widest the sidebar can be, in logical pixels.
+pub const SIDEBAR_WIDTH_RANGE: (i64, i64) = (200, 520);
 
 /// The choices of the cursor shape.
 pub const CURSOR_STYLES: &[Choice] = &[
@@ -376,6 +389,27 @@ fn fixed_declarations() -> Vec<Setting> {
             "Show the button that opens the command palette in the status line.",
         )
         .keywords(&["status bar", "command"]),
+        declare(
+            keys::SIDEBAR_WIDTH,
+            Kind::Int {
+                min: 0,
+                max: SIDEBAR_WIDTH_RANGE.1,
+            },
+            Value::Int(0),
+            (General, "Sidebar"),
+            "Sidebar width",
+            "In pixels, from 200 to 520, or 0 for the look's own width. Drag the sidebar's edge to change it.",
+        )
+        .keywords(&["panel", "resize", "navigation"]),
+        declare(
+            keys::SIDEBAR_SORT,
+            Kind::Choice(SIDEBAR_SORTS),
+            text("manual"),
+            (General, "Sidebar"),
+            "Sort sessions",
+            "How the sidebar orders folders and sessions. Your order is the one dragging sets.",
+        )
+        .keywords(&["order", "alphabetical", "recent"]),
         declare(
             keys::FONT_FAMILY,
             Kind::FontFamily,

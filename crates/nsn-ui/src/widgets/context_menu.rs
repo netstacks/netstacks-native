@@ -38,6 +38,7 @@ enum ItemKind {
         label: SharedString,
         accelerator: Option<SharedString>,
         enabled: bool,
+        danger: bool,
         checked: Option<bool>,
         on_select: Select,
     },
@@ -64,6 +65,7 @@ impl ContextMenuItem {
                 label: label.into(),
                 accelerator: None,
                 enabled: true,
+                danger: false,
                 checked: None,
                 on_select: Rc::new(on_select),
             },
@@ -117,6 +119,21 @@ impl ContextMenuItem {
             ItemKind::Separator => {}
         }
         self
+    }
+
+    /// Show the entry in the danger colour: it destroys something (Delete).
+    #[must_use]
+    pub const fn with_danger(mut self) -> Self {
+        if let ItemKind::Entry { danger, .. } = &mut self.kind {
+            *danger = true;
+        }
+        self
+    }
+
+    /// Whether the entry is shown in the danger colour.
+    #[must_use]
+    pub const fn is_danger(&self) -> bool {
+        matches!(&self.kind, ItemKind::Entry { danger: true, .. })
     }
 
     /// Make the entry a check item (`menuitemcheckbox`) and set its state.
@@ -216,6 +233,19 @@ pub enum MenuPlacement {
     /// Under a control (its bounds in the window), or above it when there is no
     /// room below.
     Below(Bounds<Pixels>),
+}
+
+/// The colour of an item's text: muted when disabled, the danger colour for an
+/// item that destroys something, else the text colour.
+fn item_color(item: &ContextMenuItem, theme: Theme) -> crate::tokens::Color {
+    let colors = theme.colors;
+    if !item.is_enabled() {
+        colors.fg.muted
+    } else if item.is_danger() {
+        colors.danger
+    } else {
+        colors.fg.text
+    }
 }
 
 /// What a [`ContextMenu`] reports to its owner.
@@ -666,11 +696,7 @@ impl ContextMenu {
         let enabled = item.is_enabled();
         let highlighted = self.highlighted.get(level) == Some(&Some(index));
         let expanded = self.path.get(level) == Some(&index);
-        let text_color = if enabled {
-            colors.fg.text
-        } else {
-            colors.fg.muted
-        };
+        let text_color = item_color(item, theme);
         let glyph = crate::widgets::icon::icon_size(theme.typography.caption);
         let this = self.this.clone();
         let hover_this = self.this.clone();

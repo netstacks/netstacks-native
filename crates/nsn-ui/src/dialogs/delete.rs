@@ -7,12 +7,16 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Subscription,
     Window,
 };
+use tokio::sync::oneshot;
 
 use super::DialogEvent;
 use super::form::{FormState, Saving, SharedForm, await_save};
-use crate::sessions_source::SessionsSource;
+use crate::sessions_source::{SessionsSource, SourceFailure};
 use crate::tokens::Theme;
 use crate::widgets::{Form, Modal, ModalEvent, ModalSize};
+
+/// How many names the confirmation lists before "and N more".
+const LISTED: usize = 8;
 
 /// What a delete confirmation is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +45,14 @@ pub enum DeleteTarget {
 }
 
 impl DeleteTarget {
+    fn name(&self) -> &str {
+        match self {
+            Self::Session { name, .. } | Self::Folder { name, .. } | Self::Profile { name, .. } => {
+                name
+            }
+        }
+    }
+
     fn title(&self) -> String {
         match self {
             Self::Session { name, .. } => format!("Delete session {name}?"),
@@ -73,13 +85,43 @@ impl DeleteTarget {
     }
 }
 
+/// The title of the confirmation for `targets`.
+fn title(targets: &[DeleteTarget]) -> String {
+    match targets {
+        [only] => only.title(),
+        many => format!("Delete {} items?", many.len()),
+    }
+}
+
+/// The text of the body: what happens, and for several items which they are.
+fn body_text(targets: &[DeleteTarget]) -> Vec<String> {
+    match targets {
+        [only] => vec![only.consequence().to_owned()],
+        many => {
+            let mut lines = vec![
+                "These are removed. Folders give their sessions to the top level, deleted profiles lose their stored secret, and tabs that are open stay open."
+                    .to_owned(),
+            ];
+            lines.extend(
+                many.iter()
+                    .take(LISTED)
+                    .map(|target| target.name().to_owned()),
+            );
+            if many.len() > LISTED {
+                lines.push(format!("and {} more", many.len() - LISTED));
+            }
+            lines
+        }
+    }
+}
+
 /// The alert modal that confirms a delete.
 ///
 /// It says what confirming does and opens on **Cancel**; Enter activates only
-/// the focused button (`docs/06` §6).
+/// the focused button (`docs/06` §6). With several targets it lists them.
 pub struct DeleteDialog {
     modal: Entity<Modal>,
-    target: DeleteTarget,
+    targets: Vec<DeleteTarget>,
     form: SharedForm,
     source: Rc<dyn SessionsSource>,
     outcome: Option<DialogEvent>,
@@ -87,26 +129,28 @@ pub struct DeleteDialog {
 }
 
 impl DeleteDialog {
-    /// Build the confirmation for `target`.
+    /// Build the confirmation for `targets`, which are not empty.
     pub fn new(
-        target: DeleteTarget,
+        targets: Vec<DeleteTarget>,
         source: Rc<dyn SessionsSource>,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let form: SharedForm = Rc::new(RefCell::new(FormState::default()));
-        let (body_form, consequence) = (Rc::clone(&form), target.consequence());
+        let (body_form, lines) = (Rc::clone(&form), body_text(&targets));
         let modal = cx.new(|modal_cx| {
             Modal::alert(
                 "delete-confirm",
-                target.title(),
+                title(&targets),
                 "Cancel",
                 "Delete",
                 move |_window, _cx| {
-                    Form::new()
-                        .text(consequence)
-                        .error(body_form.borrow().form_error())
+                    let mut body = Form::new();
+                    for line in &lines {
+                        body = body.text(line.clone());
+                    }
+                    body.error(body_form.borrow().form_error())
                 },
                 theme,
                 modal_cx,
@@ -122,7 +166,7 @@ impl DeleteDialog {
         );
         Self {
             modal,
-            target,
+            targets,
             form,
             source,
             outcome: None,
@@ -144,8 +188,8 @@ impl DeleteDialog {
 
     /// What this confirmation deletes.
     #[must_use]
-    pub const fn target(&self) -> &DeleteTarget {
-        &self.target
+    pub fn targets(&self) -> &[DeleteTarget] {
+        &self.targets
     }
 
     /// The failure text the body shows, if any.
@@ -158,13 +202,37 @@ impl DeleteDialog {
         if self.form.borrow().busy {
             return;
         }
-        let reply = match &self.target {
-            DeleteTarget::Session { id, .. } => self.source.delete_session(id),
-            DeleteTarget::Folder { id, .. } => self.source.delete_folder(id),
-            DeleteTarget::Profile { id, .. } => self.source.delete_profile(id),
+        let replies = self
+            .targets
+            .iter()
+            .map(|target| match target {
+                DeleteTarget::Session { id, .. } => self.source.delete_session(id),
+                DeleteTarget::Folder { id, .. } => self.source.delete_folder(id),
+                DeleteTarget::Profile { id, .. } => self.source.delete_profile(id),
+            })
+            .collect::<Vec<_>>();
+        let note = match self.targets.as_slice() {
+            [only] => only.done(),
+            many => format!("Deleted {} items", many.len()),
         };
-        let note = self.target.done();
-        await_save(self, reply, note, window, cx);
+        // One reply for the lot: it fails with the first failure, after every
+        // delete has been tried.
+        let (all, combined) = oneshot::channel::<Result<(), SourceFailure>>();
+        cx.spawn(async move |_this, _cx| {
+            let mut outcome = Ok(());
+            for reply in replies {
+                let result = match reply.await {
+                    Ok(result) => result,
+                    Err(_) => Err(SourceFailure::other("The catalogue did not answer.")),
+                };
+                if outcome.is_ok() {
+                    outcome = result;
+                }
+            }
+            let _ = all.send(outcome);
+        })
+        .detach();
+        await_save(self, combined, note, window, cx);
     }
 
     fn on_modal_event(&mut self, event: ModalEvent, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,5 +1,6 @@
 //! Typed repositories for each schema table.
 
+mod arrange;
 mod clips;
 mod controller_profiles;
 mod credential_profiles;
@@ -31,8 +32,8 @@ pub use host_keys::{HostKeyPatch, HostKeyRepository, NewHostKey};
 pub use jump_hosts::{JumpHost, JumpHostPatch, JumpHostRepository, NewJumpHost};
 pub use nsn_core::{
     CredentialKind, CredentialProfile, Folder, FolderPatch, HostKeyRecord as HostKey,
-    HostKeySource, NewFolder, NewSavedSession, Osc52Policy, Recording, SavedSession,
-    SavedSessionPatch, SerialFlowControl, SerialParity, SessionProtocol,
+    HostKeySource, NewFolder, NewSavedSession, Osc52Policy, Placement, Recording, SavedSession,
+    SavedSessionPatch, SerialFlowControl, SerialParity, SessionProtocol, TreeNode,
 };
 pub use recordings::{NewRecording, RecordingPatch, RecordingRepository};
 pub use saved_sessions::SavedSessionRepository;
@@ -49,6 +50,8 @@ pub use vault::{
 pub use window_layouts::{
     NewWindowLayout, WindowLayout, WindowLayoutPatch, WindowLayoutRepository,
 };
+
+pub(crate) use arrange::arrange as arrange_placements;
 
 use rusqlite::types::{Type, Value};
 use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};

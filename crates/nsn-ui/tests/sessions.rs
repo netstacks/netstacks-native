@@ -13,11 +13,12 @@ use gpui::{
     Entity, FocusHandle, Focusable, KeyUpEvent, Keystroke, Role, TestAppContext, VisualTestContext,
 };
 use nsn_backend::{
-    DeviceKeyAvailability, SecretChange, SessionCatalogSnapshot, VaultFailure, VaultState,
+    DeviceKeyAvailability, RecentConnection, SecretChange, SessionCatalogSnapshot, VaultFailure,
+    VaultState,
 };
 use nsn_core::{
     BackendIdentity, ConnectTarget, CredentialKind, CredentialProfile, CredentialRef, Folder,
-    Osc52Policy, SavedSession, Secret, SessionProtocol,
+    Osc52Policy, Placement, SavedSession, Secret, SessionProtocol, TreeNode,
 };
 use nsn_ui::dialogs::{DeleteTarget, SessionDialog, VaultDialogKind};
 use nsn_ui::inbox::EventSender;
@@ -111,6 +112,8 @@ struct FakeSessions {
     vault: RefCell<Vec<(String, String)>>,
     locked: Cell<bool>,
     next: Cell<u32>,
+    /// What the sidebar asked the catalogue to do, in order.
+    log: RefCell<Vec<String>>,
 }
 
 fn reply<T: Send + 'static>(value: Result<T, SourceFailure>) -> SourceReply<T> {
@@ -149,7 +152,7 @@ impl SessionsSource for FakeSessions {
         reply(Ok(self.data.borrow().clone()))
     }
 
-    fn save_session(&self, id: Option<&str>, draft: SessionDraft) -> SourceReply<()> {
+    fn save_session(&self, id: Option<&str>, draft: SessionDraft) -> SourceReply<String> {
         let mut data = self.data.borrow_mut();
         let new_id = self.fresh_id("s");
         let existing = id.and_then(|id| {
@@ -174,6 +177,95 @@ impl SessionsSource for FakeSessions {
         session.legacy_algorithms = draft.legacy_algorithms;
         session.keepalive_seconds = draft.keepalive_seconds.map(i64::from);
         session.terminal_theme_id = draft.terminal_theme_id;
+        let saved_id = session.id.clone();
+        reply(Ok(saved_id))
+    }
+
+    fn set_favorite(&self, id: &str, favorite: bool) -> SourceReply<()> {
+        self.log
+            .borrow_mut()
+            .push(format!("favorite {id} {favorite}"));
+        for session in &mut self.data.borrow_mut().snapshot.sessions {
+            if session.id == id {
+                session.favorite = favorite;
+            }
+        }
+        reply(Ok(()))
+    }
+
+    fn rename(&self, node: TreeNode, name: &str) -> SourceReply<()> {
+        let mut data = self.data.borrow_mut();
+        match node {
+            TreeNode::Session(id) => {
+                for session in &mut data.snapshot.sessions {
+                    if session.id == id {
+                        name.clone_into(&mut session.name);
+                    }
+                }
+            }
+            TreeNode::Folder(id) => {
+                for folder in &mut data.snapshot.folders {
+                    if folder.id == id {
+                        name.clone_into(&mut folder.name);
+                    }
+                }
+            }
+        }
+        reply(Ok(()))
+    }
+
+    fn arrange(&self, placements: Vec<Placement>) -> SourceReply<()> {
+        self.log
+            .borrow_mut()
+            .push(format!("arrange {}", placements.len()));
+        let mut data = self.data.borrow_mut();
+        for placement in placements {
+            match placement.node {
+                TreeNode::Session(id) => {
+                    for session in &mut data.snapshot.sessions {
+                        if session.id == id {
+                            session.folder_id.clone_from(&placement.parent_id);
+                            session.position = placement.position;
+                        }
+                    }
+                }
+                TreeNode::Folder(id) => {
+                    for folder in &mut data.snapshot.folders {
+                        if folder.id == id {
+                            folder.parent_id.clone_from(&placement.parent_id);
+                            folder.position = placement.position;
+                        }
+                    }
+                }
+            }
+        }
+        reply(Ok(()))
+    }
+
+    fn remove_recent(&self, key: &str) -> SourceReply<()> {
+        self.data
+            .borrow_mut()
+            .snapshot
+            .recents
+            .retain(|recent| recent.key != key);
+        reply(Ok(()))
+    }
+
+    fn duplicate_session(&self, id: &str) -> SourceReply<()> {
+        let copy_id = self.fresh_id("s");
+        let mut data = self.data.borrow_mut();
+        if let Some(original) = data
+            .snapshot
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+        {
+            let mut copy = original.clone();
+            copy.id = copy_id;
+            copy.name = format!("{} (Copy)", original.name);
+            copy.favorite = false;
+            data.snapshot.sessions.push(copy);
+        }
         reply(Ok(()))
     }
 
@@ -366,6 +458,7 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str, port: i64) -> S
         log_to_file: false,
         record: false,
         agent_forwarding: false,
+        favorite: false,
         created_at: 0,
         updated_at: 0,
     }
@@ -387,6 +480,19 @@ fn profile(id: &str, name: &str, kind: CredentialKind, user: Option<&str>) -> Cr
     }
 }
 
+/// A recent connection of the saved session `id`.
+fn recent(id: &str, host: &str, port: u16) -> RecentConnection {
+    RecentConnection {
+        key: id.to_owned(),
+        saved_session_id: Some(id.to_owned()),
+        host: host.to_owned(),
+        port,
+        user: None,
+        credential_profile_id: None,
+        connected_at: 100,
+    }
+}
+
 /// Two folders (one inside the other), three sessions, one recent and two profiles.
 fn seeded() -> CatalogData {
     let mut themed = saved("s3", "lab-sw", Some("f1"), "10.1.1.5", 2222);
@@ -399,7 +505,7 @@ fn seeded() -> CatalogData {
                 saved("s2", "edge-fw", Some("f2"), "fw.example.net", 22),
                 themed,
             ],
-            recents: vec!["s1".to_owned()],
+            recents: vec![recent("s1", "core.example.net", 22)],
         },
         profiles: vec![
             profile("p1", "Lab key", CredentialKind::Key, Some("netops")),
@@ -578,11 +684,12 @@ fn every_row_has_a_leading_mark_and_sessions_show_their_state(cx: &mut TestAppCo
     assert_eq!(
         marks(cx),
         [
+            // The Recent section comes first.
+            ("core-rtr-01".to_owned(), Some(IconName::Idle), None),
             ("Lab".to_owned(), Some(IconName::ChevronDown), None),
             ("Edge".to_owned(), Some(IconName::ChevronDown), None),
             ("edge-fw".to_owned(), Some(IconName::Idle), None),
             ("lab-sw".to_owned(), Some(IconName::Idle), None),
-            ("core-rtr-01".to_owned(), Some(IconName::Idle), None),
             ("core-rtr-01".to_owned(), Some(IconName::Idle), None),
             ("Lab key (key)".to_owned(), Some(IconName::Key), None),
             ("Agent (agent)".to_owned(), Some(IconName::Key), None),
@@ -627,19 +734,19 @@ fn the_tree_exposes_roles_names_levels_and_expanded_state(cx: &mut TestAppContex
     assert_eq!(
         shown,
         [
+            // The Recent section lists the session first, and the tree again.
+            ("core-rtr-01", 1, None),
             ("Lab", 1, Some(true)),
             ("Edge", 2, Some(true)),
             ("edge-fw", 3, None),
             ("lab-sw", 2, None),
-            ("core-rtr-01", 1, None),
-            // The Recent section lists the session again.
             ("core-rtr-01", 1, None),
             ("Lab key (key)", 1, None),
             ("Agent (agent)", 1, None),
         ]
     );
     assert_eq!(
-        (tree.rows[1].position_in_set, tree.rows[1].size_of_set),
+        (tree.rows[2].position_in_set, tree.rows[2].size_of_set),
         (1, 2)
     );
     assert!(h.shell.read_with(cx, ShellView::sidebar_shown));
@@ -649,7 +756,9 @@ fn the_tree_exposes_roles_names_levels_and_expanded_state(cx: &mut TestAppContex
 fn arrows_move_enter_opens_and_enter_on_a_folder_toggles(cx: &mut TestAppContext) {
     let (h, cx) = harness(seeded(), cx);
     h.focus_sidebar(cx);
-    // Down selects the first row, the "Lab" folder; Enter closes it.
+    // Down selects the first row, the recent session, and again the "Lab"
+    // folder; Enter closes it.
+    press("down", cx);
     press("down", cx);
     assert_eq!(
         h.sidebar(cx)
@@ -663,8 +772,8 @@ fn arrows_move_enter_opens_and_enter_on_a_folder_toggles(cx: &mut TestAppContext
             .map(|row| row.0.as_str())
             .collect::<Vec<_>>(),
         [
-            "Lab",
             "core-rtr-01",
+            "Lab",
             "core-rtr-01",
             "Lab key (key)",
             "Agent (agent)"
@@ -1210,11 +1319,11 @@ fn delete_asks_first_opens_on_cancel_and_deletes_only_on_confirm(cx: &mut TestAp
         .read_with(cx, |shell, _| shell.delete_dialog())
         .expect("open");
     assert_eq!(
-        dialog.read_with(cx, |d, _| d.target().clone()),
-        DeleteTarget::Session {
+        dialog.read_with(cx, |d, _| d.targets().to_vec()),
+        [DeleteTarget::Session {
             id: "s1".to_owned(),
             name: "core-rtr-01".to_owned()
-        }
+        }]
     );
     let modal = dialog.read_with(cx, |d, _| d.modal());
     let accessibility = modal.read_with(cx, |m, _| m.accessibility());
@@ -1615,7 +1724,31 @@ fn the_session_menu_items_exist_only_for_a_window_with_a_catalogue() {
             .iter()
             .map(|item| item.label.to_string())
             .collect::<Vec<_>>(),
-        ["New Folder…", "New Credential Profile…", "Edit…", "Delete…"]
+        [
+            "Connect",
+            "Connect in New Tab",
+            "Connect in Split",
+            "Connect Selected",
+            "Connect All",
+            "Disconnect",
+            "New Folder…",
+            "New Session in Folder…",
+            "New Subfolder…",
+            "New Credential Profile…",
+            "Edit…",
+            "Rename",
+            "Duplicate",
+            "Add to Favorites",
+            "Remove from Favorites",
+            "Copy Host",
+            "Save as Session…",
+            "Remove from Recent",
+            "Delete…",
+            "Expand All Folders",
+            "Collapse All Folders",
+            "Sort Sessions",
+            "Refresh",
+        ]
     );
 }
 

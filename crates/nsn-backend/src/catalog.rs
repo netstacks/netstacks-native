@@ -2,7 +2,8 @@
 
 use async_trait::async_trait;
 use nsn_core::{
-    BackendError, Folder, FolderPatch, NewFolder, NewSavedSession, SavedSession, SavedSessionPatch,
+    BackendError, Folder, FolderPatch, NewFolder, NewSavedSession, Placement, SavedSession,
+    SavedSessionPatch,
 };
 
 /// One point-in-time view of the saved-session sidebar.
@@ -12,8 +13,28 @@ pub struct SessionCatalogSnapshot {
     pub sessions: Vec<SavedSession>,
     /// Folder tree in display order.
     pub folders: Vec<Folder>,
-    /// Recently opened saved-session identifiers, most recent first.
-    pub recents: Vec<String>,
+    /// Recently opened connections, most recent first.
+    pub recents: Vec<RecentConnection>,
+}
+
+/// A connection that was opened lately, saved or typed into Quick connect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentConnection {
+    /// Stable identifier of the entry: the saved session's id, or `ssh:` and the
+    /// endpoint for a connection that was not saved.
+    pub key: String,
+    /// The saved session this opened, when it was one and it still exists.
+    pub saved_session_id: Option<String>,
+    /// Host name or address.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+    /// User name typed for a connection that was not saved.
+    pub user: Option<String>,
+    /// Credential profile chosen for a connection that was not saved.
+    pub credential_profile_id: Option<String>,
+    /// When it was opened, in seconds since the Unix epoch.
+    pub connected_at: i64,
 }
 
 /// Saved sessions, folders, ordering, and recents.
@@ -49,4 +70,16 @@ pub trait SessionCatalog: Send + Sync {
 
     /// Delete a folder, moving its sessions and subfolders to the root.
     async fn delete_folder(&self, id: &str) -> Result<bool, BackendError>;
+
+    /// Place sessions and folders in the tree, all or none: each goes into its
+    /// folder at its position. Fails, changing nothing, when a folder would end
+    /// up inside itself.
+    async fn arrange(
+        &self,
+        placements: Vec<Placement>,
+        updated_at: i64,
+    ) -> Result<(), BackendError>;
+
+    /// Forget one recent connection by its key, returning whether it was there.
+    async fn remove_recent(&self, key: &str) -> Result<bool, BackendError>;
 }

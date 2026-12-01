@@ -283,7 +283,7 @@ impl SettingsWindow {
             name: profile.name.clone(),
         };
         let dialog =
-            cx.new(|dialog_cx| DeleteDialog::new(target, source, theme, window, dialog_cx));
+            cx.new(|dialog_cx| DeleteDialog::new(vec![target], source, theme, window, dialog_cx));
         let opener = self.root_focus.clone();
         dialog.update(cx, |dialog, dialog_cx| {
             dialog.open(&opener, window, dialog_cx);

@@ -15,10 +15,10 @@ use nsn_backend::{
 use nsn_backend_local::{LocalBackend, capabilities_for};
 use nsn_core::{
     BackendError, BackendIdentity, Capabilities, ConnectError, ConnectTarget, CredentialKind,
-    CredentialRef, Folder, FolderPatch, NewFolder, NewSavedSession, Patch, RequiredPatch,
-    SavedSessionPatch, Secret, SessionProtocol, TermSize, UserFacing,
+    CredentialRef, Folder, FolderPatch, NewFolder, NewSavedSession, Patch, Placement,
+    RequiredPatch, SavedSessionPatch, Secret, SessionProtocol, TermSize, TreeNode, UserFacing,
 };
-use nsn_store::{NewCredentialProfile, Store};
+use nsn_store::{NewCredentialProfile, NewSetting, Store};
 use nsn_term::{FairMutex, Shell, TerminalModel};
 use nsn_vault::{KdfParams, Keychain, KeychainError, RecordKind, SharedStore, Vault};
 use tokio::sync::broadcast;
@@ -389,7 +389,23 @@ async fn a_trusted_key_skips_the_prompt_and_a_saved_session_opens_and_becomes_a_
         .expect("connected without a host-key prompt");
 
     let snapshot = h.backend.sessions().list().await.expect("list");
-    assert_eq!(snapshot.recents, vec!["core-rtr".to_owned()]);
+    // The second open was a direct target: it is a recent of its own, newest first.
+    let keys = snapshot
+        .recents
+        .iter()
+        .map(|recent| recent.key.as_str())
+        .collect::<Vec<_>>();
+    let direct = format!("ssh:@{}:{}", server.addr.ip(), server.addr.port());
+    assert_eq!(keys, [direct.as_str(), "core-rtr"]);
+    assert_eq!(
+        snapshot.recents[1].saved_session_id.as_deref(),
+        Some("core-rtr")
+    );
+    assert_eq!(snapshot.recents[1].host, server.addr.ip().to_string());
+    assert_eq!(
+        snapshot.recents[0].credential_profile_id.as_deref(),
+        Some("pw")
+    );
 }
 
 #[tokio::test]
@@ -942,10 +958,10 @@ mod local_shell {
                 .contains("saved-local")
         );
         completion(&mut handle).await.expect("started");
-        assert_eq!(
-            h.backend.sessions().list().await.expect("list").recents,
-            vec!["local-1".to_owned()]
-        );
+        let recents = h.backend.sessions().list().await.expect("list").recents;
+        assert_eq!(recents.len(), 1);
+        assert_eq!(recents[0].key, "local-1");
+        assert_eq!(recents[0].saved_session_id.as_deref(), Some("local-1"));
     }
 }
 
@@ -1552,4 +1568,179 @@ async fn the_backend_serves_snippets_that_survive_in_the_store() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].body, "show version");
     assert!(snippets.delete(&made.id).await.expect("delete"));
+}
+
+#[tokio::test]
+async fn a_favourite_is_a_patched_flag_that_new_sessions_start_without() {
+    let h = harness();
+    let catalog = h.backend.sessions();
+    let created = catalog
+        .create_session(saved_session("s1", SessionProtocol::Local, None, None))
+        .await
+        .expect("create");
+    assert!(!created.favorite);
+    let starred = catalog
+        .update_session(
+            "s1",
+            SavedSessionPatch {
+                favorite: RequiredPatch::Set(true),
+                ..SavedSessionPatch::default()
+            },
+            5,
+        )
+        .await
+        .expect("star");
+    assert!(starred.favorite);
+    assert!(catalog.list().await.expect("list").sessions[0].favorite);
+}
+
+fn folder(id: &str, parent: Option<&str>, position: i64) -> NewFolder {
+    NewFolder {
+        id: id.into(),
+        name: id.into(),
+        parent_id: parent.map(Into::into),
+        position,
+        created_at: 1,
+        updated_at: 1,
+    }
+}
+
+fn place(node: TreeNode, parent: Option<&str>, position: i64) -> Placement {
+    Placement {
+        node,
+        parent_id: parent.map(Into::into),
+        position,
+    }
+}
+
+#[tokio::test]
+async fn arranging_moves_and_reorders_together_and_refuses_a_folder_inside_itself() {
+    let h = harness();
+    let catalog = h.backend.sessions();
+    for new in [folder("a", None, 0), folder("b", Some("a"), 0)] {
+        catalog.create_folder(new).await.expect("folder");
+    }
+    for id in ["s1", "s2"] {
+        catalog
+            .create_session(saved_session(id, SessionProtocol::Local, None, None))
+            .await
+            .expect("session");
+    }
+    catalog.arrange(Vec::new(), 9).await.expect("nothing to do");
+    catalog
+        .arrange(
+            vec![
+                place(TreeNode::Session("s1".into()), Some("b"), 3),
+                place(TreeNode::Session("s2".into()), None, 0),
+                place(TreeNode::Folder("b".into()), None, 5),
+            ],
+            50,
+        )
+        .await
+        .expect("arrange");
+    let snapshot = catalog.list().await.expect("list");
+    let session = |id: &str| {
+        snapshot
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .expect("session")
+            .clone()
+    };
+    assert_eq!(session("s1").folder_id.as_deref(), Some("b"));
+    assert_eq!(session("s1").position, 3);
+    assert_eq!(session("s1").updated_at, 50);
+    assert_eq!(session("s2").folder_id, None);
+    let b = snapshot.folders.iter().find(|f| f.id == "b").expect("b");
+    assert_eq!((b.parent_id.clone(), b.position), (None, 5));
+
+    // `a` into `b` would loop (b is no longer a child of a, so use a into a).
+    let refused = catalog
+        .arrange(
+            vec![
+                place(TreeNode::Session("s2".into()), Some("a"), 7),
+                place(TreeNode::Folder("a".into()), Some("a"), 0),
+            ],
+            60,
+        )
+        .await;
+    assert!(refused.is_err());
+    let after = catalog.list().await.expect("list");
+    assert_eq!(after, snapshot, "a refused arrangement changes nothing");
+}
+
+async fn open_direct(h: &Harness, addr: std::net::SocketAddr, user: Option<&str>) {
+    let handle = h
+        .backend
+        .terminals()
+        .open(
+            ConnectTarget::Ssh {
+                backend: BackendIdentity::Local,
+                host: addr.ip().to_string(),
+                port: addr.port(),
+                user: user.map(str::to_owned),
+                credential: None,
+            },
+            SIZE,
+        )
+        .await
+        .expect("open");
+    drop(handle);
+}
+
+#[tokio::test]
+async fn direct_connections_are_recents_once_each_newest_first_and_can_be_removed() {
+    let server = TestServer::start().await;
+    let h = harness();
+    open_direct(&h, server.addr, Some("ops")).await;
+    open_direct(&h, server.addr, None).await;
+    open_direct(&h, server.addr, Some("ops")).await;
+    let catalog = h.backend.sessions();
+    let recents = catalog.list().await.expect("list").recents;
+    let users = recents
+        .iter()
+        .map(|recent| recent.user.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(users, [Some("ops"), None]);
+    assert!(
+        recents
+            .iter()
+            .all(|recent| recent.saved_session_id.is_none())
+    );
+    assert!(recents[0].connected_at > 0);
+    assert_eq!(recents[0].port, server.addr.port());
+
+    assert!(
+        catalog
+            .remove_recent(&recents[0].key)
+            .await
+            .expect("remove")
+    );
+    assert!(!catalog.remove_recent(&recents[0].key).await.expect("again"));
+    let left = catalog.list().await.expect("list").recents;
+    assert_eq!(left, vec![recents[1].clone()]);
+}
+
+#[tokio::test]
+async fn recents_written_before_times_were_kept_are_still_read_and_dead_ones_dropped() {
+    let h = harness();
+    let catalog = h.backend.sessions();
+    catalog
+        .create_session(saved_session("kept", SessionProtocol::Local, None, None))
+        .await
+        .expect("create");
+    h.store
+        .lock()
+        .expect("store")
+        .settings()
+        .create(&NewSetting {
+            key: "sessions.recents".into(),
+            value: "gone\nkept".into(),
+            updated_at: 1,
+        })
+        .expect("seed");
+    let recents = catalog.list().await.expect("list").recents;
+    assert_eq!(recents.len(), 1);
+    assert_eq!(recents[0].key, "kept");
+    assert_eq!(recents[0].connected_at, 0);
 }

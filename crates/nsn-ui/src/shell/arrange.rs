@@ -14,7 +14,7 @@ use gpui::{
 
 use super::{EditTarget, LocalTab, PANE_MENU, PaneDrag, PaneDrop, ShellView, TAB_MENU, TabGroup};
 use crate::panes::{Direction, Edge};
-use crate::skin::{ChromeAction, TabDrag, context_items};
+use crate::skin::{ChromeAction, SidebarDrag, TabDrag, context_items};
 use crate::widgets::{ContextMenuItem, DragPreview, MenuPlacement, drop_zone, pane_header};
 
 /// What assistive technology reads for one pane header of a split tab.
@@ -248,6 +248,19 @@ impl ShellView {
                 this.set_pane_drop(pane, drop, cx);
             }),
         )
+        .on_drag_move(cx.listener(
+            move |this, event: &DragMoveEvent<SidebarDrag>, _window, cx| {
+                this.on_session_drag_over(pane, event, cx);
+            },
+        ))
+        .on_drop(cx.listener(move |this, dragged: &SidebarDrag, window, cx| {
+            if let Some((target, drop @ (PaneDrop::Open { .. } | PaneDrop::Split { .. }))) =
+                this.pane_drop.take()
+                && target == pane
+            {
+                this.drop_sessions(dragged, drop, window, cx);
+            }
+        }))
         .on_drop(cx.listener(move |this, dragged: &TabDrag, window, cx| {
             if let Some((target, PaneDrop::Split { slot, edge })) = this.pane_drop.take()
                 && target == pane
@@ -297,7 +310,12 @@ impl ShellView {
 
     /// Remember what a drop over `pane` would do, or forget it when the
     /// pointer left that pane.
-    fn set_pane_drop(&mut self, pane: u64, drop: Option<PaneDrop>, cx: &mut Context<Self>) {
+    pub(super) fn set_pane_drop(
+        &mut self,
+        pane: u64,
+        drop: Option<PaneDrop>,
+        cx: &mut Context<Self>,
+    ) {
         let now = drop.map(|drop| (pane, drop));
         if now.is_some() {
             if now != self.pane_drop {
@@ -322,7 +340,7 @@ impl ShellView {
                 let (layout, index) = group.layout.insert(slot, edge)?;
                 layout.rect(index)?
             }
-            PaneDrop::Swap { slot } => group.layout.rect(slot)?,
+            PaneDrop::Swap { slot } | PaneDrop::Open { slot } => group.layout.rect(slot)?,
         };
         Some(
             drop_zone(self.theme)

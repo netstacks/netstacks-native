@@ -24,6 +24,11 @@
 //! line), `settings` (the settings window on General), `settings-<section>`
 //! (the window on another section: `settings-terminal`, `settings-keyboard`,
 //! `settings-appearance`, …) and `settings-search` (a search for "copy").
+//! line), `sidebar-search` (a search with results and the count footer),
+//! `sidebar-multi` (three rows selected), `sidebar-menu` (a session's context
+//! menu), `sidebar-hover` (the pointer over a session row: its host and port
+//! and its buttons), `sidebar-drag` (a session dragged over a folder, with its preview and
+//! drop zone) and `quick-connect-recent` (Quick connect with its recent list).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -57,7 +62,9 @@ use nsn_ui::shell::{
     ShellView, TabCommand, TabEvent, TabEventSender, TabPrompt, TabRequest, TabSource,
 };
 use nsn_ui::skin::actions::ToggleSidebar;
-use nsn_ui::skin::{ActionSet, ChromeAction, context_items, install_chrome, window_options};
+use nsn_ui::skin::{
+    ActionSet, ChromeAction, SidebarEvent, context_items, install_chrome, window_options,
+};
 use nsn_ui::snippets_source::SnippetsSource;
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
@@ -129,6 +136,12 @@ enum Scene {
     PaneMenu,
     Drop,
     TabDrop,
+    SidebarSearch,
+    SidebarMulti,
+    SidebarMenu,
+    SidebarDrag,
+    SidebarHover,
+    QuickConnectRecent,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -193,6 +206,12 @@ fn options() -> Options {
                 };
                 scene = Scene::Settings(SettingsScene::Section(section));
             }
+            "sidebar-search" => scene = Scene::SidebarSearch,
+            "sidebar-multi" => scene = Scene::SidebarMulti,
+            "sidebar-menu" => scene = Scene::SidebarMenu,
+            "sidebar-drag" => scene = Scene::SidebarDrag,
+            "sidebar-hover" => scene = Scene::SidebarHover,
+            "quick-connect-recent" => scene = Scene::QuickConnectRecent,
             "--light" => light = true,
             "--empty" => empty = true,
             "--size" => {
@@ -405,9 +424,44 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
         log_to_file: false,
         record: false,
         agent_forwarding: false,
+        favorite: false,
         created_at: 0,
         updated_at: 0,
     }
+}
+
+/// A recent connection of saved session `id`.
+fn recent(id: &str, host: &str, seconds_ago: i64) -> nsn_backend::RecentConnection {
+    nsn_backend::RecentConnection {
+        key: id.to_owned(),
+        saved_session_id: Some(id.to_owned()),
+        host: host.to_owned(),
+        port: 22,
+        user: None,
+        credential_profile_id: None,
+        connected_at: unix_now() - seconds_ago,
+    }
+}
+
+/// A connection that was typed into Quick connect, `seconds_ago` ago.
+fn typed_recent(user: &str, host: &str, seconds_ago: i64) -> nsn_backend::RecentConnection {
+    nsn_backend::RecentConnection {
+        key: format!("ssh:{user}:22"),
+        saved_session_id: None,
+        host: host.to_owned(),
+        port: 22,
+        user: Some(user.to_owned()),
+        credential_profile_id: Some("p1".to_owned()),
+        connected_at: unix_now() - seconds_ago,
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 /// A catalogue of folders and sessions that never changes, or an empty one.
@@ -429,7 +483,10 @@ impl SessionsSource for FakeCatalog {
                 ],
                 sessions: vec![
                     saved("s1", "core-rtr-01", Some("core"), "core-rtr-01.example.net"),
-                    saved("s2", "core-rtr-02", Some("core"), "core-rtr-02.example.net"),
+                    SavedSession {
+                        favorite: true,
+                        ..saved("s2", "core-rtr-02", Some("core"), "core-rtr-02.example.net")
+                    },
                     saved("s3", "core-rr-01", Some("core"), "core-rr-01.example.net"),
                     saved("s4", "pe-avl-01", Some("edge"), "pe-avl-01.example.net"),
                     saved("s5", "pe-avl-02", Some("edge"), "pe-avl-02.example.net"),
@@ -437,7 +494,11 @@ impl SessionsSource for FakeCatalog {
                     saved("s7", "xrd-lab-1", Some("lab"), "xrd-lab-1.example.net"),
                     saved("s8", "xrd-lab-2", Some("lab"), "xrd-lab-2.example.net"),
                 ],
-                recents: vec!["s1".to_owned(), "s4".to_owned()],
+                recents: vec![
+                    recent("s1", "core-rtr-01.example.net", 120),
+                    typed_recent("noc", "oob-gw.example.net", 3_600 * 3),
+                    recent("s4", "pe-avl-01.example.net", 3_600 * 30),
+                ],
             },
             profiles: vec![CredentialProfile {
                 id: "p1".to_owned(),
@@ -455,7 +516,27 @@ impl SessionsSource for FakeCatalog {
         }))
     }
 
-    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<()> {
+    fn save_session(&self, _id: Option<&str>, _draft: SessionDraft) -> SourceReply<String> {
+        reply(Ok("saved".to_owned()))
+    }
+
+    fn set_favorite(&self, _id: &str, _favorite: bool) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn rename(&self, _node: nsn_core::TreeNode, _name: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn arrange(&self, _placements: Vec<nsn_core::Placement>) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn remove_recent(&self, _key: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn duplicate_session(&self, _id: &str) -> SourceReply<()> {
         reply(Ok(()))
     }
 
@@ -550,7 +631,36 @@ fn act(
         }
         Scene::FolderForm => shell.perform(ChromeAction::NewFolder, window, cx),
         Scene::ProfileForm => shell.perform(ChromeAction::NewProfile, window, cx),
-        Scene::QuickConnect => shell.perform(ChromeAction::QuickConnect, window, cx),
+        Scene::QuickConnect | Scene::QuickConnectRecent => {
+            shell.perform(ChromeAction::QuickConnect, window, cx);
+        }
+        Scene::SidebarSearch => {
+            if let Some(sidebar) = shell.sidebar() {
+                let field = sidebar.read(cx).search_field();
+                field.update(cx, |field, cx| field.set_text("core", cx));
+            }
+        }
+        Scene::SidebarMulti => {
+            if let Some(sidebar) = shell.sidebar() {
+                sidebar.update(cx, |sidebar, cx| {
+                    sidebar.select("session:s1", cx);
+                    sidebar.toggle_selected("session:s4", cx);
+                    sidebar.toggle_selected("session:s7", cx);
+                });
+            }
+        }
+        Scene::SidebarMenu => {
+            if let Some(sidebar) = shell.sidebar() {
+                let at = sidebar_point(skin, false);
+                sidebar.update(cx, |sidebar, cx| {
+                    sidebar.select("session:s4", cx);
+                    cx.emit(SidebarEvent::ContextMenu {
+                        id: Some("session:s4".to_owned()),
+                        position: at,
+                    });
+                });
+            }
+        }
         Scene::Delete => {
             select(shell, "session:s1", cx);
             shell.perform(ChromeAction::DeleteSelection, window, cx);
@@ -580,6 +690,8 @@ fn act(
         }
         Scene::None
         | Scene::Drop
+        | Scene::SidebarDrag
+        | Scene::SidebarHover
         | Scene::TabDrop
         | Scene::HostKeyChanged
         | Scene::HostKeyNew
@@ -638,6 +750,45 @@ fn drag_tab(skin: Skin, over_area: bool, window: &mut gpui::Window, cx: &mut App
     } else {
         gpui::point(px(first.0), px(first.1))
     };
+    for event in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: from + gpui::point(px(6.), px(6.)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::none(),
+        }),
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::none(),
+        }),
+    ] {
+        window.dispatch_event(event, cx);
+    }
+}
+
+/// Where the sidebar's rows are, as the skin lays it out in the gallery's
+/// window: the "pe-avl-01" row, or the "Lab" folder, for the scenes that
+/// open a menu or drag a row.
+fn sidebar_point(skin: Skin, folder: bool) -> gpui::Point<gpui::Pixels> {
+    let (session, lab) = match skin {
+        Skin::MacOs => (427., 517.),
+        Skin::Windows11 => (466., 574.),
+        Skin::Gnome => (519., 633.),
+    };
+    gpui::point(px(110.), px(if folder { lab } else { session }))
+}
+
+/// Press on a session row and drag it over a folder, leaving the button down.
+fn drag_sidebar_row(skin: Skin, window: &mut gpui::Window, cx: &mut App) {
+    let from = sidebar_point(skin, false);
+    let to = sidebar_point(skin, true);
     for event in [
         PlatformInput::MouseDown(MouseDownEvent {
             button: MouseButton::Left,
@@ -833,6 +984,31 @@ fn main() {
                     .timer(Duration::from_millis(600))
                     .await;
                 let _ = window.update(cx, |shell, window, cx| act(scene, skin, shell, window, cx));
+                if scene == Scene::SidebarHover {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let any: AnyWindowHandle = window.into();
+                    let _ = any.update(cx, |_root, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: sidebar_point(skin, false),
+                                pressed_button: None,
+                                modifiers: Modifiers::none(),
+                            }),
+                            cx,
+                        );
+                    });
+                }
+                if scene == Scene::SidebarDrag {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let any: AnyWindowHandle = window.into();
+                    let _ = any.update(cx, |_root, window, cx| {
+                        drag_sidebar_row(skin, window, cx);
+                    });
+                }
                 if matches!(scene, Scene::Drop | Scene::TabDrop) {
                     cx.background_executor()
                         .timer(Duration::from_millis(300))

@@ -207,14 +207,14 @@ From `bugs/TRACKER.md` and the audits: `Option<Option<T>>` never clearing nullab
 | Target | Rows |
 |---|---|
 | M1-done | 108 |
-| M1.5-done | 33 |
-| M1.5 | 101 |
+| M1.5-done | 85 |
+| M1.5 | 48 |
 | M2 | 251 |
 | M3 | 132 |
 | M4 | 6 |
 | M5 | 37 |
 | M6 | 1 |
-| Dropped | 90 |
+| Dropped | 91 |
 | Total classified rows | 759 |
 
 Counts are of rows in the per-surface tables; the closing Dropped tables are extra, and a gesture listed in two surfaces counts twice.
@@ -717,9 +717,9 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 | Panel setting: Sidebar Overlay | Switch; sidebar floats over the terminal instead of pushing it. | Drop | Dropped | `components/PanelSettings.tsx:66` |
 | Panel setting: Hot Edges | Switch; mouse at the window edge (150 ms delay) reveals the hidden sidebar. | Drop | Dropped | `components/PanelSettings.tsx:76` |
 | Panel settings: Reset to Defaults | Button restoring the four panel switches. | Drop | Dropped | `components/PanelSettings.tsx:42` |
-| Sidebar resize handle | Drag handle on the sidebar's right edge sets its width (persisted). | Change | M1.5 | `App.tsx:7551` |
+| Sidebar resize handle | Drag handle on the sidebar's right edge sets its width (persisted). | Change | M1.5-done | `App.tsx:7551` |
 | Sidebar toggle (collapse) | Keyboard and menu toggle of the sidebar; auto-collapse is new-app behaviour below 900 px. | Keep | M1-done | `App.tsx:7399` |
-| Sessions / Groups sub-tabs | Segmented control at the top of the Sessions panel; choice persisted. | Change | M1.5 | `components/SessionPanel.tsx:1640` |
+| Sessions / Groups sub-tabs | Segmented control at the top of the Sessions panel; choice persisted. Dropped (owner, 2026-11-30): there is no tab-groups concept, so the sidebar has one tree. | Drop | Dropped | `components/SessionPanel.tsx:1640` |
 
 #### 16.9.2 Sessions panel header buttons and filters
 
@@ -728,93 +728,102 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 | New Session (+) button | Primary icon button; opens the Session settings dialog in create mode. | Keep | M1-done | `components/SessionPanel.tsx:1659` |
 | New Folder button | Creates "New Folder" at root and starts inline rename. | Keep | M1-done | `components/SessionPanel.tsx:1666` |
 | Local Shell button | Opens a local shell tab. | Keep | M2 | `components/SessionPanel.tsx:1673` |
-| Refresh button | Reloads sessions, folders, history; disabled while loading. | Keep | M1.5 | `components/SessionPanel.tsx:1680` |
-| Sort toggle button | Toggles folders-first vs sessions-first at each level; persisted; shows active state when reversed. | Keep | M1.5 | `components/SessionPanel.tsx:1688` |
+| Refresh button | Reloads sessions, folders, history; disabled while loading. | Keep | M1.5-done | `components/SessionPanel.tsx:1680` |
+| Sort toggle button | Toggles folders-first vs sessions-first at each level; persisted; shows active state when reversed. | Keep | M1.5-done | `components/SessionPanel.tsx:1688` |
 | Export CSV button | Downloads all sessions as netstacks-sessions.csv (name, host, port, folder, profile, console fields). | Keep | M2 | `components/SessionPanel.tsx:1696` |
 | Import CSV/JSON button | File picker (.json, .csv); shows counts and warnings in a toast. | Keep | M2 | `components/SessionPanel.tsx:1703` |
 | Download Example CSV Template button | Saves netstacks-example.csv showing the column set. | Keep | M2 | `components/SessionPanel.tsx:1710` |
-| Search field (Search sessions...) | Filters by name or host substring, case-insensitive; auto-expands matching folders; hides Favorites and Recent while active; clear (x) button. | Keep | M1.5 | `components/SessionPanel.tsx:1720` |
-| Search result footer | Shows "N sessions found" or "No sessions match ...". | Keep | M1.5 | `components/SessionPanel.tsx:1912` |
+| Search field (Search sessions...) | Filters by name or host substring, case-insensitive; auto-expands matching folders; hides Favorites and Recent while active; clear (x) button. | Keep | M1.5-done | `components/SessionPanel.tsx:1720` |
+| Search result footer | Shows "N sessions found" or "No sessions match ...". | Keep | M1.5-done | `components/SessionPanel.tsx:1912` |
 | Empty state | "No sessions configured. Click + to add one." | Keep | M1-done | `components/SessionPanel.tsx:1919` |
 | Loading and error state | "Loading sessions..." and an error line with Retry. | Keep | M1-done | `components/SessionPanel.tsx:1729` |
-| Favorites section header | Collapsible section (persisted) with star, count; hidden during search. | Keep | M1.5 | `components/SessionPanel.tsx:1751` |
-| Recent section header | Collapsible section (persisted), last 5 connections with count; hidden during search. | Keep | M1.5 | `components/SessionPanel.tsx:1811` |
+| Favorites section header | Collapsible section (persisted) with star, count; hidden during search. | Keep | M1.5-done | `components/SessionPanel.tsx:1751` |
+| Recent section header | Collapsible section (persisted), last 5 connections with count; hidden during search. | Keep | M1.5-done | `components/SessionPanel.tsx:1811` |
 
 #### 16.9.3 Tree rows: gestures, hover buttons, keyboard
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | Session row: click | Selects only this session (clears folder selection). | Keep | M1-done | `components/SessionPanel.tsx:1366` |
-| Session row: Cmd/Ctrl+click | Toggles this session in the multi-selection. | Keep | M1.5 | `components/SessionPanel.tsx:1259` |
-| Session row: Shift+click | Range-selects from the last clicked session in display order. | Keep | M1.5 | `components/SessionPanel.tsx:1259` |
+| Session row: Cmd/Ctrl+click | Toggles this session in the multi-selection. | Keep | M1.5-done | `components/SessionPanel.tsx:1259` |
+| Session row: Shift+click | Range-selects from the last clicked session in display order. | Keep | M1.5-done | `components/SessionPanel.tsx:1259` |
 | Session row: double-click | Connects (reuses a disconnected tab for the session if one exists). | Keep | M1-done | `components/SessionPanel.tsx:1367` |
-| Session row: hover reveals host:port | Second line with host:port expands on hover; tooltip shows host:port. | Keep | M1.5 | `components/SessionPanel.tsx:1395` |
-| Session row: Connect button (hover) | Small text button on the row; connects without changing selection. | Keep | M1.5 | `components/SessionPanel.tsx:1385` |
-| Session row: favorite star (hover) | Toggles favorite; persisted in localStorage, synced across windows. | Keep | M1.5 | `components/SessionPanel.tsx:1372` |
+| Session row: hover reveals host:port | Second line with host:port expands on hover; tooltip shows host:port. | Keep | M1.5-done | `components/SessionPanel.tsx:1395` |
+| Session row: Connect button (hover) | Small text button on the row; connects without changing selection. | Keep | M1.5-done | `components/SessionPanel.tsx:1385` |
+| Session row: favorite star (hover) | Toggles favorite; persisted in localStorage, synced across windows. | Keep | M1.5-done | `components/SessionPanel.tsx:1372` |
 | Session row: console icon | Shown when console host/port is configured; tooltip host:port. | Keep | M2 | `components/SessionPanel.tsx:1380` |
-| Folder row: click | Selects folder only (Cmd/Ctrl toggles, Shift range). Does not expand. | Keep | M1.5 | `components/SessionPanel.tsx:1434` |
+| Folder row: click | Selects folder only (Cmd/Ctrl toggles, Shift range). Does not expand. | Keep | M1.5-done | `components/SessionPanel.tsx:1434` |
 | Folder row: double-click | Toggles expand/collapse. | Keep | M1-done | `components/SessionPanel.tsx:1448` |
 | Folder row: chevron or icon click | Toggles expand/collapse. | Keep | M1-done | `components/SessionPanel.tsx:1453` |
-| Folder row: child count | Shows sessions plus subfolders (or matching sessions during search). | Keep | M1.5 | `components/SessionPanel.tsx:1491` |
-| Folder rename (inline) | Input with select-all; Enter or blur saves, Esc cancels; opened by New Folder, New Subfolder, Rename. | Keep | M1.5 | `components/SessionPanel.tsx:1472` |
-| Recent row: click | Connects the matching saved session; does nothing if the session was deleted. | Keep | M1.5 | `components/SessionPanel.tsx:1824` |
-| Recent row: x button | Removes the history entry (optimistic). | Keep | M1.5 | `components/SessionPanel.tsx:1844` |
-| Recent row: label | Session name or user@host, relative time ("2h ago"), tooltip user@host:port. | Keep | M1.5 | `components/SessionPanel.tsx:1836` |
-| Favorite row (in Favorites section) | Same as session row without DnD or selection; double-click connects; context menu works. | Keep | M1.5 | `components/SessionPanel.tsx:1766` |
+| Folder row: child count | Shows sessions plus subfolders (or matching sessions during search). | Keep | M1.5-done | `components/SessionPanel.tsx:1491` |
+| Folder rename (inline) | Input with select-all; Enter or blur saves, Esc cancels; opened by New Folder, New Subfolder, Rename. | Keep | M1.5-done | `components/SessionPanel.tsx:1472` |
+| Recent row: click | Connects the matching saved session; does nothing if the session was deleted. | Keep | M1.5-done | `components/SessionPanel.tsx:1824` |
+| Recent row: x button | Removes the history entry (optimistic). | Keep | M1.5-done | `components/SessionPanel.tsx:1844` |
+| Recent row: label | Session name or user@host, relative time ("2h ago"), tooltip user@host:port. | Keep | M1.5-done | `components/SessionPanel.tsx:1836` |
+| Favorite row (in Favorites section) | Same as session row without DnD or selection; double-click connects; context menu works. | Keep | M1.5-done | `components/SessionPanel.tsx:1766` |
 | Nested indentation and virtualization | 16 px per depth; virtualized list for large trees. | Keep | M1-done | `components/SessionPanel.tsx:1285` |
-| Keyboard: Shift+Enter | Connects all selected sessions (command "Connect Selected Sessions"). | Change | M1.5 | `hooks/useKeyboard.ts:100` |
+| Keyboard: Shift+Enter | Connects all selected sessions (command "Connect Selected Sessions"). | Change | M1.5-done | `hooks/useKeyboard.ts:100` |
 | Keyboard: arrows, Enter, type-ahead in tree | None in the old tree (mouse only). The new tree already has arrows and Enter. | Change | M1-done | `components/SessionPanel.tsx:1360` |
-| Keyboard: F2 rename, Delete | None in the old tree. | Change | M1.5 | `components/SessionPanel.tsx:1360` |
-| Selection cleared after Connect All | Selection resets once bulk connect finishes. | Keep | M1.5 | `components/SessionPanel.tsx:1538` |
+| Keyboard: F2 rename, Delete | None in the old tree. | Change | M1.5-done | `components/SessionPanel.tsx:1360` |
+| Selection cleared after Connect All | Selection resets once bulk connect finishes. | Keep | M1.5-done | `components/SessionPanel.tsx:1538` |
 
 #### 16.9.4 Right-click menus
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Session menu: Connect All (N) | Only when more than one session is selected; opens a tab per session; disabled while running. | Keep | M1.5 | `components/SessionPanel.tsx:1583` |
+| Session menu: Connect All (N) | Only when more than one session is selected; opens a tab per session; disabled while running. | Keep | M1.5-done | `components/SessionPanel.tsx:1583` |
 | Session menu: Broadcast Command... | Only with multi-selection; opens the broadcast dialog for the selected sessions. | Keep | M2 | `components/SessionPanel.tsx:1584` |
-| Session menu: Delete Selected (N) | Only with multi-selection; confirms, deletes, then removes folders it emptied. | Keep | M1.5 | `components/SessionPanel.tsx:1585` |
+| Session menu: Delete Selected (N) | Only with multi-selection; confirms, deletes, then removes folders it emptied. | Keep | M1.5-done | `components/SessionPanel.tsx:1585` |
 | Session menu: Connect | Connects, reusing a disconnected tab for the session. | Keep | M1-done | `components/SessionPanel.tsx:1590` |
-| Session menu: Connect in New Tab | Always opens a fresh tab. | Keep | M1.5 | `components/SessionPanel.tsx:1591` |
+| Session menu: Connect in New Tab | Always opens a fresh tab. | Keep | M1.5-done | `components/SessionPanel.tsx:1591` |
 | Session menu: Open Console / Open Console... | Opens the OOB console tab; if none configured, opens Settings on the Console tab with Save and Open Console. | Keep | M2 | `components/SessionPanel.tsx:1594` |
-| Session menu: Disconnect | Only while the session has a connected tab; closes those tabs. | Keep | M1.5 | `components/SessionPanel.tsx:1597` |
-| Session menu: Add to / Remove from Favorites | Toggles favorite. | Keep | M1.5 | `components/SessionPanel.tsx:1601` |
+| Session menu: Disconnect | Only while the session has a connected tab; closes those tabs. | Keep | M1.5-done | `components/SessionPanel.tsx:1597` |
+| Session menu: Add to / Remove from Favorites | Toggles favorite. | Keep | M1.5-done | `components/SessionPanel.tsx:1601` |
 | Session menu: Open Remote Window | Only for SSH Linux/auto-flavour sessions; deploys the remote agent and opens a window. | Drop | Dropped | `components/SessionPanel.tsx:1606` |
 | Session menu: Settings... | Opens Session settings for the session (new app: Edit session). | Keep | M1-done | `components/SessionPanel.tsx:1611` |
-| Session menu: Duplicate Session | Creates "<name> (Copy)" with all fields; forwards get fresh ids. | Keep | M1.5 | `components/SessionPanel.tsx:1612` |
+| Session menu: Duplicate Session | Creates "<name> (Copy)" with all fields; forwards get fresh ids. | Keep | M1.5-done | `components/SessionPanel.tsx:1612` |
 | Session menu: Export Session... | Downloads the session as JSON. | Keep | M2 | `components/SessionPanel.tsx:1614` |
 | Session menu: Delete Session | Checks jump-host dependents, confirms (lists dependents), deletes. | Keep | M1-done | `components/SessionPanel.tsx:1616` |
-| Folder menu: New Session in Folder | Opens Session settings with the folder preselected. | Keep | M1.5 | `components/SessionPanel.tsx:1622` |
-| Folder menu: New Subfolder | Creates a child folder, expands parent, starts inline rename. | Keep | M1.5 | `components/SessionPanel.tsx:1623` |
-| Folder menu: Rename Folder | Starts inline rename. | Keep | M1.5 | `components/SessionPanel.tsx:1625` |
-| Folder menu: Expand All Folders | Expands every folder. | Keep | M1.5 | `components/SessionPanel.tsx:1627` |
-| Folder menu: Collapse All Folders | Collapses every folder. | Keep | M1.5 | `components/SessionPanel.tsx:1628` |
+| Folder menu: New Session in Folder | Opens Session settings with the folder preselected. | Keep | M1.5-done | `components/SessionPanel.tsx:1622` |
+| Folder menu: New Subfolder | Creates a child folder, expands parent, starts inline rename. | Keep | M1.5-done | `components/SessionPanel.tsx:1623` |
+| Folder menu: Rename Folder | Starts inline rename. | Keep | M1.5-done | `components/SessionPanel.tsx:1625` |
+| Folder menu: Expand All Folders | Expands every folder. | Keep | M1.5-done | `components/SessionPanel.tsx:1627` |
+| Folder menu: Collapse All Folders | Collapses every folder. | Keep | M1.5-done | `components/SessionPanel.tsx:1628` |
 | Folder menu: Export Folder... | Downloads the folder subtree (sessions and subfolders) as JSON. | Keep | M2 | `components/SessionPanel.tsx:1630` |
 | Folder menu: Import Sessions... | File picker for JSON/CSV. | Keep | M2 | `components/SessionPanel.tsx:1631` |
 | Folder menu: Delete Folder | Confirms; sessions inside move to root. | Keep | M1-done | `components/SessionPanel.tsx:1633` |
-| Recent item menu | None in the old app (only the x button). | Change | M1.5 | `components/SessionPanel.tsx:1820` |
-| Favorites item menu | Same session menu as a normal row. | Keep | M1.5 | `components/SessionPanel.tsx:1770` |
-| Credential profile item menu (new tree row) | Old app has no profile row in the sidebar; profiles live in Settings, Profiles with Edit, Clone, Delete buttons. | Change | M1.5 | `components/ProfilesTab.tsx:151` |
-| Profile row buttons: Edit / Clone / Delete | Edit opens the editor, Clone opens it prefilled, Delete confirms. Delete is a danger style button. | Keep | M1.5 | `components/ProfilesTab.tsx:151` |
+| Recent item menu | None in the old app (only the x button). | Change | M1.5-done | `components/SessionPanel.tsx:1820` |
+| Favorites item menu | Same session menu as a normal row. | Keep | M1.5-done | `components/SessionPanel.tsx:1770` |
+| Credential profile item menu (new tree row) | Old app has no profile row in the sidebar; profiles live in Settings, Profiles with Edit, Clone, Delete buttons. | Change | M1.5-done | `components/ProfilesTab.tsx:151` |
+| Profile row buttons: Edit / Clone / Delete | Edit opens the editor, Clone opens it prefilled, Delete confirms. Delete is a danger style button. | Keep | M1.5-done | `components/ProfilesTab.tsx:151` |
 | Profile list: + New profile | Opens the editor in create mode. First profile is badged "default". | Keep | M1-done | `components/ProfilesTab.tsx:124` |
-| Sidebar empty area menu | No custom menu; the generic app menu shows only Select All over the sidebar. New app: New Session, New Folder, Import, Expand/Collapse All. | Change | M1.5 | `App.tsx:6664` |
-| Menu behaviour | A menu closes when another opens (session vs folder); dividers; danger items in red. | Keep | M1.5 | `components/SessionPanel.tsx:1531` |
+| Sidebar empty area menu | No custom menu; the generic app menu shows only Select All over the sidebar. New app: New Session, New Folder, Import, Expand/Collapse All. | Change | M1.5-done | `App.tsx:6664` |
+| Menu behaviour | A menu closes when another opens (session vs folder); dividers; danger items in red. | Keep | M1.5-done | `components/SessionPanel.tsx:1531` |
 
 #### 16.9.5 Drag and drop
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Drag a session into a folder | Pointer-based drag after 5 px; drop on the middle half of a folder row moves it inside. | Keep | M1.5 | `components/SessionPanel.tsx:842` |
-| Drag to reorder sessions | Drop on the top/bottom half of a session row inserts before/after; sort_order planned, siblings renumbered by 1000. | Keep | M1.5 | `components/SessionPanel.tsx:1060` |
-| Drag a session beside a folder | Top/bottom quarter of a folder header places it among that folder's parent's sessions. | Keep | M1.5 | `components/SessionPanel.tsx:925` |
-| Drag to root | Drop on empty list area moves to root (list highlights). | Keep | M1.5 | `components/SessionPanel.tsx:966` |
-| Drag a folder | Same drop zones; cycle guard blocks self and descendants (drop-invalid style). | Keep | M1.5 | `components/SessionPanel.tsx:1080` |
-| Drag multi-selection | Dragging a selected row moves all selected sessions (or folders) in order. | Keep | M1.5 | `components/SessionPanel.tsx:1029` |
-| Auto-expand on hover | A folder under the drag for 500 ms expands. | Keep | M1.5 | `components/SessionPanel.tsx:1013` |
-| Drag preview | Floating chip with the item name following the pointer. | Keep | M1.5 | `components/SessionPanel.tsx:1973` |
-| Drop insertion lines | Top/bottom line and inside highlight on the target. | Keep | M1.5 | `components/SessionPanel.tsx:1347` |
-| Drag a session onto the terminal area | Not in the old app (only tabs drag onto a group row). | Change | M1.5 | `components/GroupsPanel.tsx:133` |
+| Drag a session into a folder | Pointer-based drag after 5 px; drop on the middle half of a folder row moves it inside. | Keep | M1.5-done | `components/SessionPanel.tsx:842` |
+| Drag to reorder sessions | Drop on the top/bottom half of a session row inserts before/after; sort_order planned, siblings renumbered by 1000. | Keep | M1.5-done | `components/SessionPanel.tsx:1060` |
+| Drag a session beside a folder | Top/bottom quarter of a folder header places it among that folder's parent's sessions. | Keep | M1.5-done | `components/SessionPanel.tsx:925` |
+| Drag to root | Drop on empty list area moves to root (list highlights). | Keep | M1.5-done | `components/SessionPanel.tsx:966` |
+| Drag a folder | Same drop zones; cycle guard blocks self and descendants (drop-invalid style). | Keep | M1.5-done | `components/SessionPanel.tsx:1080` |
+| Drag multi-selection | Dragging a selected row moves all selected sessions (or folders) in order. | Keep | M1.5-done | `components/SessionPanel.tsx:1029` |
+| Auto-expand on hover | A folder under the drag for 500 ms expands. | Keep | M1.5-done | `components/SessionPanel.tsx:1013` |
+| Drag preview | Floating chip with the item name following the pointer. | Keep | M1.5-done | `components/SessionPanel.tsx:1973` |
+| Drop insertion lines | Top/bottom line and inside highlight on the target. | Keep | M1.5-done | `components/SessionPanel.tsx:1347` |
+| Drag a session onto the terminal area | Not in the old app (only tabs drag onto a group row). | Change | M1.5-done | `components/GroupsPanel.tsx:133` |
 | Drag a tab onto a group row | Adds the tab to that saved group (MIME application/x-tab-id). | Change | M2 | `components/GroupsPanel.tsx:145` |
+
+**How M1.5-T5 built the rows marked `M1.5-done` above** (differences from the old behaviour, each deliberate):
+
+- Favorites, Recent and Sessions are plain sections, not collapsible. Recent shows the last five connections and a typed connection (Quick connect) is a Recent row too. Its row label is the session name or `user@host:port`; the relative time ("2h ago") is shown in Quick connect's list, not in the sidebar.
+- A click on a folder selects it; its chevron, a double-click and Left and Right open and close it. New Folder and New Subfolder open the New folder form; Rename is inline (F2, or Enter on macOS; Enter commits and Esc cancels, there is no commit on blur).
+- Sort is one toggle that cycles your order, name and recently used (stored in the `sidebar.sort` setting); the old folders-first toggle is not built. Dragging between rows applies in your order only. The width is the `sidebar.width` setting.
+- Connect Selected is `⌘⇧Enter` or `Ctrl+Shift+Enter` while the tree has the keyboard (the old app used Shift+Enter); a selected folder stands for its sessions. Connect All and Delete Selected carry the count in the menu.
+- A session menu's Delete is the one item in the danger colour. The star of a favourite shows always; every other hover control, and the host and port, shows over the row's right end while the pointer is on it.
+- The credential profile's Duplicate opens the Duplicate credential profile form (T7), named "<name> copy"; the secret is not copied (the vault is not read by the UI).
 
 #### 16.9.6 Groups sub-tab (tab groups)
 
@@ -842,11 +851,11 @@ Verdict note: docs/00 says groups fold into folders and saved window layouts sta
 | Port (number) | 1-65535, default 22. | Keep | M1-done | `components/QuickConnectDialog.tsx:302` |
 | Credential Profile (select) | Required in standalone; "Select a profile..." default; enterprise default "Device's assigned profile" (optional). | Keep | M1-done | `components/QuickConnectDialog.tsx:292` |
 | Profile hint | "Will connect as: user (auth type)"; warning when no profiles exist. | Keep | M1-done | `components/QuickConnectDialog.tsx:339` |
-| Recent Connections list | Last 5 history entries user@host:port with relative time; click fills host, port and a matching-user profile. | Keep | M1.5 | `components/QuickConnectDialog.tsx:352` |
+| Recent Connections list | Last 5 history entries user@host:port with relative time; click fills host, port and a matching-user profile. | Keep | M1.5-done | `components/QuickConnectDialog.tsx:352` |
 | Connect button | Validates, records history, connects, closes. | Keep | M1-done | `components/QuickConnectDialog.tsx:352` |
-| Connect & Save... button | Standalone only; asks for a session name (default user@host), creates the saved session, then connects. | Keep | M1.5 | `components/QuickConnectDialog.tsx:383` |
+| Connect & Save... button | Standalone only; asks for a session name (default user@host), creates the saved session, then connects. | Keep | M1.5-done | `components/QuickConnectDialog.tsx:383` |
 | Cancel and Esc | Esc closes the dialog (or the save step first). | Keep | M1-done | `components/QuickConnectDialog.tsx:121` |
-| Save step: Session Name (text) | Placeholder "My Server"; Back and Save & Connect buttons. | Keep | M1.5 | `components/QuickConnectDialog.tsx:249` |
+| Save step: Session Name (text) | Placeholder "My Server"; Back and Save & Connect buttons. | Keep | M1.5-done | `components/QuickConnectDialog.tsx:249` |
 
 #### 16.9.8 Session settings dialog (fields)
 

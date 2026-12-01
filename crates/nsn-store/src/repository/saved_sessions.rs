@@ -22,6 +22,15 @@ const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
      created_at, updated_at";
 
+/// The columns a row is read with: the written ones, then those a new row defaults.
+const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
+     credential_profile_id, credential_override_id, jump_host_id, cli_flavour, \
+     terminal_theme_id, font_family, font_size, scrollback_lines, auto_reconnect, \
+     console_host, console_port, console_wake_delay_ms, serial_device, \
+     serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
+     keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
+     created_at, updated_at, favorite";
+
 impl<'connection> SavedSessionRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
         Self { connection }
@@ -80,7 +89,7 @@ impl<'connection> SavedSessionRepository<'connection> {
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn get(&self, id: &str) -> Result<Option<SavedSession>> {
-        let sql = format!("SELECT {COLUMNS} FROM saved_sessions WHERE id = ?1");
+        let sql = format!("SELECT {SELECT_COLUMNS} FROM saved_sessions WHERE id = ?1");
         optional(self.connection.query_row(&sql, [id], map_session))
     }
 
@@ -88,7 +97,8 @@ impl<'connection> SavedSessionRepository<'connection> {
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn list(&self) -> Result<Vec<SavedSession>> {
-        let sql = format!("SELECT {COLUMNS} FROM saved_sessions ORDER BY folder_id, position, id");
+        let sql =
+            format!("SELECT {SELECT_COLUMNS} FROM saved_sessions ORDER BY folder_id, position, id");
         let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map([], map_session)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -174,6 +184,7 @@ impl<'connection> SavedSessionRepository<'connection> {
         required!(log_to_file);
         required!(record);
         required!(agent_forwarding);
+        required!(favorite);
         update_by_id(
             self.connection,
             "saved_sessions",
@@ -231,6 +242,7 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         agent_forwarding: row.get(29)?,
         created_at: row.get(30)?,
         updated_at: row.get(31)?,
+        favorite: row.get(32)?,
     })
 }
 
@@ -339,6 +351,7 @@ mod tests {
             log_to_file: true,
             record: true,
             agent_forwarding: true,
+            favorite: false,
             created_at: 10,
             updated_at: 11,
         }
@@ -435,6 +448,7 @@ mod tests {
                     log_to_file: RequiredPatch::Set(false),
                     record: RequiredPatch::Set(false),
                     agent_forwarding: RequiredPatch::Set(false),
+                    favorite: RequiredPatch::Set(true),
                 },
                 12,
             )
@@ -471,6 +485,7 @@ mod tests {
                 log_to_file: false,
                 record: false,
                 agent_forwarding: false,
+                favorite: true,
                 updated_at: 12,
                 ..original.clone()
             })
@@ -509,6 +524,7 @@ mod tests {
                     log_to_file: RequiredPatch::Set(true),
                     record: RequiredPatch::Set(true),
                     agent_forwarding: RequiredPatch::Set(true),
+                    favorite: RequiredPatch::Keep,
                 },
                 13,
             )
@@ -545,6 +561,7 @@ mod tests {
                 log_to_file: true,
                 record: true,
                 agent_forwarding: true,
+                favorite: true,
                 updated_at: 13,
                 ..original
             })

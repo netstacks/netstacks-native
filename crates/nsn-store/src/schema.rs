@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 struct Migration {
     version: u32,
@@ -218,6 +218,12 @@ CREATE TABLE snippets (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+",
+    },
+    Migration {
+        version: 3,
+        sql: r"
+ALTER TABLE saved_sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
 ",
     },
 ];
@@ -527,6 +533,23 @@ mod tests {
                 SCHEMA_VERSION
             );
         }
+    }
+
+    #[test]
+    fn sessions_saved_before_favorites_open_as_not_favorite() {
+        let temp = TempDir::new();
+        let path = temp.path().join("v2.db");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for migration in MIGRATIONS.iter().filter(|migration| migration.version <= 2) {
+                connection.execute_batch(migration.sql).unwrap();
+            }
+            connection.execute_batch("PRAGMA user_version = 2").unwrap();
+            insert_session(&connection, "old", "ssh", None, None, "disabled").unwrap();
+        }
+        let store = crate::Store::open(&path).unwrap();
+        let old = store.saved_sessions().get("old").unwrap().unwrap();
+        assert!(!old.favorite);
     }
 
     #[test]

@@ -8,13 +8,13 @@ pub mod window;
 pub(crate) use actions::menu_plan;
 pub use actions::{
     ActionSet, ActionState, ChromeAction, GO_TO_TAB_COUNT, KeyChord, MenuEntry, MenuGroup,
-    TEXT_FIELD_CONTEXT, UserShortcuts, context_item, context_items, install_chrome, install_menus,
-    menu_entry, menu_tree, rebind_chrome, recorded_chord, shortcut, text_field_shortcuts,
-    user_chord,
+    SIDEBAR_CONTEXT, TEXT_FIELD_CONTEXT, UserShortcuts, context_item, context_items,
+    install_chrome, install_menus, menu_entry, menu_tree, rebind_chrome, recorded_chord, shortcut,
+    text_field_shortcuts, user_chord,
 };
 pub use sidebar::{
-    RowMark, Sidebar, SidebarAccessibility, SidebarEvent, SidebarRow, SidebarRowAccessibility,
-    SidebarSection,
+    DropTarget, RowButton, RowKind, RowMark, SectionTool, Sidebar, SidebarAccessibility,
+    SidebarDrag, SidebarEvent, SidebarRow, SidebarRowAccessibility, SidebarSection,
 };
 pub use tabs::{
     TabAccessibility, TabConnectionState, TabData, TabDrag, TabStrip, TabStripAccessibility,

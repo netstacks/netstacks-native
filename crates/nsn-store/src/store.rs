@@ -94,6 +94,17 @@ impl Store {
         schema::schema_version(&self.connection)
     }
 
+    /// Place sessions and folders in the tree, all or none: each goes into its
+    /// folder at its position, stamped `updated_at`. A folder cannot be placed
+    /// inside itself or its own subfolders.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite rejects the operation or the result would
+    /// put a folder inside itself.
+    pub fn arrange(&self, placements: &[crate::Placement], updated_at: i64) -> Result<()> {
+        crate::repository::arrange_placements(&self.connection, placements, updated_at)
+    }
+
     /// Access application settings.
     #[must_use]
     pub fn settings(&self) -> SettingRepository<'_> {
