@@ -136,8 +136,22 @@ pub enum TextRole {
 /// One line of chrome text that ends in an ellipsis when it does not fit.
 #[must_use]
 pub fn text(role: TextRole, theme: Theme, content: impl Into<SharedString>) -> Div {
+    styled(
+        role,
+        theme,
+        div().min_w_0().truncate().child(content.into()),
+    )
+}
+
+/// Chrome text that wraps onto more lines when it does not fit, as a card's
+/// second line does in the concepts.
+#[must_use]
+pub fn wrapped_text(role: TextRole, theme: Theme, content: impl Into<SharedString>) -> Div {
+    styled(role, theme, div().min_w_0().child(content.into()))
+}
+
+fn styled(role: TextRole, theme: Theme, line: Div) -> Div {
     let colors = theme.colors;
-    let line = div().min_w_0().truncate().child(content.into());
     match role {
         TextRole::Title => line
             .text_size(px(f32::from(theme.typography.heading)))

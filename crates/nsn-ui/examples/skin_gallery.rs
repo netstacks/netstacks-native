@@ -28,7 +28,11 @@
 //! `sidebar-multi` (three rows selected), `sidebar-menu` (a session's context
 //! menu), `sidebar-hover` (the pointer over a session row: its host and port
 //! and its buttons), `sidebar-drag` (a session dragged over a folder, with its preview and
-//! drop zone) and `quick-connect-recent` (Quick connect with its recent list).
+//! drop zone), `quick-connect-recent` (Quick connect with its recent list),
+//! `sidebar-folder-menu`, `sidebar-recent-menu` and `sidebar-empty-menu` (the
+//! menus of a folder, a recent connection and the empty area),
+//! `sidebar-collapsed` (the Recent section collapsed behind its heading) and
+//! `idle-countdown` (the status line counting down to the vault's idle lock).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -142,6 +146,11 @@ enum Scene {
     SidebarDrag,
     SidebarHover,
     QuickConnectRecent,
+    SidebarFolderMenu,
+    SidebarRecentMenu,
+    SidebarEmptyMenu,
+    SidebarCollapsed,
+    IdleCountdown,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -212,6 +221,11 @@ fn options() -> Options {
             "sidebar-drag" => scene = Scene::SidebarDrag,
             "sidebar-hover" => scene = Scene::SidebarHover,
             "quick-connect-recent" => scene = Scene::QuickConnectRecent,
+            "sidebar-folder-menu" => scene = Scene::SidebarFolderMenu,
+            "sidebar-recent-menu" => scene = Scene::SidebarRecentMenu,
+            "sidebar-empty-menu" => scene = Scene::SidebarEmptyMenu,
+            "sidebar-collapsed" => scene = Scene::SidebarCollapsed,
+            "idle-countdown" => scene = Scene::IdleCountdown,
             "--light" => light = true,
             "--empty" => empty = true,
             "--size" => {
@@ -649,17 +663,36 @@ fn act(
                 });
             }
         }
-        Scene::SidebarMenu => {
+        Scene::SidebarMenu
+        | Scene::SidebarFolderMenu
+        | Scene::SidebarRecentMenu
+        | Scene::SidebarEmptyMenu => {
+            let (row, at) = match scene {
+                Scene::SidebarFolderMenu => (Some("folder:lab"), sidebar_point(skin, true)),
+                Scene::SidebarRecentMenu => (Some("recent:s1"), sidebar_point(skin, false)),
+                Scene::SidebarEmptyMenu => (None, sidebar_point(skin, true)),
+                _ => (Some("session:s4"), sidebar_point(skin, false)),
+            };
             if let Some(sidebar) = shell.sidebar() {
-                let at = sidebar_point(skin, false);
                 sidebar.update(cx, |sidebar, cx| {
-                    sidebar.select("session:s4", cx);
+                    if let Some(row) = row {
+                        sidebar.select(row, cx);
+                    }
                     cx.emit(SidebarEvent::ContextMenu {
-                        id: Some("session:s4".to_owned()),
+                        id: row.map(str::to_owned),
                         position: at,
                     });
                 });
             }
+        }
+        Scene::SidebarCollapsed => {
+            if let Some(sidebar) = shell.sidebar() {
+                sidebar.update(cx, |sidebar, cx| sidebar.toggle_section("recent", cx));
+            }
+        }
+        Scene::IdleCountdown => {
+            cx.set_global(nsn_ui::idle::LockCountdown(Some(24)));
+            cx.notify();
         }
         Scene::Delete => {
             select(shell, "session:s1", cx);
@@ -778,9 +811,9 @@ fn drag_tab(skin: Skin, over_area: bool, window: &mut gpui::Window, cx: &mut App
 /// open a menu or drag a row.
 fn sidebar_point(skin: Skin, folder: bool) -> gpui::Point<gpui::Pixels> {
     let (session, lab) = match skin {
-        Skin::MacOs => (427., 517.),
-        Skin::Windows11 => (466., 574.),
-        Skin::Gnome => (519., 633.),
+        Skin::MacOs => (499., 589.),
+        Skin::Windows11 => (545., 653.),
+        Skin::Gnome => (608., 722.),
     };
     gpui::point(px(110.), px(if folder { lab } else { session }))
 }
@@ -1019,13 +1052,14 @@ fn main() {
                     });
                 }
                 if scene == Scene::SnippetForm {
-                    // Choose Edit on the first row, as the keyboard does.
+                    // Choose Edit on the first row, as the keyboard does: Tab
+                    // steps from the search field to the rows.
                     cx.background_executor()
                         .timer(Duration::from_millis(300))
                         .await;
                     let any: AnyWindowHandle = window.into();
                     let _ = any.update(cx, |_root, window, cx| {
-                        for key in ["down", "e"] {
+                        for key in ["tab", "e"] {
                             if let Ok(keystroke) = Keystroke::parse(key) {
                                 window.dispatch_keystroke(keystroke, cx);
                             }

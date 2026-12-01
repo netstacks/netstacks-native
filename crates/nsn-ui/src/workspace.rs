@@ -187,17 +187,25 @@ impl Workspace {
             .detach();
         let this = Rc::clone(self);
         cx.spawn(async move |cx| {
+            let mut wait = crate::idle::CHECK_EVERY;
             loop {
-                cx.background_executor()
-                    .timer(crate::idle::CHECK_EVERY)
-                    .await;
+                cx.background_executor().timer(wait).await;
                 let lock = cx.update(|cx| {
                     let minutes = this
                         .settings
                         .borrow()
                         .as_ref()
                         .and_then(|model| model.read(cx).settings().idle_lock_minutes());
-                    crate::idle::take_idle_lock(minutes, cx)
+                    let lock = crate::idle::take_idle_lock(minutes, cx);
+                    // The last seconds count down in every status line.
+                    let (changed, next) = crate::idle::update_countdown(minutes, cx);
+                    wait = next;
+                    if changed {
+                        for handle in this.windows() {
+                            let _ = handle.update(cx, |_shell, _window, cx| cx.notify());
+                        }
+                    }
+                    lock
                 });
                 if lock {
                     nsn_log::info!("locking the vault after the idle time");

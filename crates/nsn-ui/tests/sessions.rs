@@ -1808,3 +1808,165 @@ fn a_tab_opened_from_a_saved_session_can_edit_it_and_names_its_host(cx: &mut Tes
         Some("s1".to_owned())
     );
 }
+
+/// `(name, enabled)` of the rows of the open context menu, separators left out.
+fn menu_rows(h: &Harness, cx: &mut VisualTestContext) -> Vec<(String, bool)> {
+    let menu = h.shell.read_with(cx, |shell, _| shell.context_menu());
+    menu.read_with(cx, |menu, _| {
+        menu.accessibility()
+            .levels
+            .first()
+            .map_or_else(Vec::new, |level| {
+                level
+                    .iter()
+                    .filter(|item| !item.name.is_empty())
+                    .map(|item| (item.name.to_string(), item.enabled))
+                    .collect()
+            })
+    })
+}
+
+fn right_click_at(selector: String, cx: &mut VisualTestContext) {
+    let selector: &'static str = Box::leak(selector.into_boxed_str());
+    let at = cx.debug_bounds(selector).expect("drawn").center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+    flush(cx);
+}
+
+#[gpui::test]
+fn edit_session_is_in_the_tab_and_terminal_menus_of_a_saved_session_only(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    let local = h
+        .shell
+        .read_with(cx, |shell, cx| shell.tab_strip().read(cx).tabs()[0].id);
+    right_click_at(format!("terminal-tab-{local}"), cx);
+    assert!(
+        !menu_rows(&h, cx)
+            .iter()
+            .any(|(name, _)| name == "Edit Session…"),
+        "a local shell's tab menu has nothing to edit"
+    );
+    let menu = h.shell.read_with(cx, |shell, _| shell.context_menu());
+    menu.update_in(cx, nsn_ui::widgets::ContextMenu::close);
+    right_click_at("terminal-view".to_owned(), cx);
+    assert!(
+        !menu_rows(&h, cx)
+            .iter()
+            .any(|(name, _)| name == "Edit Session…")
+    );
+    menu.update_in(cx, nsn_ui::widgets::ContextMenu::close);
+
+    let saved = h.shell.update_in(cx, |shell, window, cx| {
+        shell.open_target(
+            ConnectTarget::Saved {
+                backend: BackendIdentity::Local,
+                id: "s1".to_owned(),
+            },
+            "core-rtr-01",
+            window,
+            cx,
+        )
+    });
+    flush(cx);
+    right_click_at("terminal-view".to_owned(), cx);
+    assert_eq!(
+        menu_rows(&h, cx).last(),
+        Some(&("Edit Session…".to_owned(), true)),
+        "the terminal menu ends with it, before any snippets"
+    );
+    menu.update_in(cx, nsn_ui::widgets::ContextMenu::close);
+    right_click_at(format!("terminal-tab-{saved}"), cx);
+    let rows = menu_rows(&h, cx);
+    assert_eq!(
+        rows.iter().take(2).cloned().collect::<Vec<_>>(),
+        [
+            ("Duplicate Tab".to_owned(), true),
+            ("Edit Session…".to_owned(), true)
+        ]
+    );
+    let selector: &'static str = "menu-item:Edit Session…";
+    let at = cx.debug_bounds(selector).expect("drawn").center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    flush(cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("the form opened");
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.editing().map(str::to_owned)),
+        Some("s1".to_owned())
+    );
+}
+
+#[gpui::test]
+fn show_sessions_shows_the_sidebar_and_gives_its_tree_the_keyboard(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    h.perform(ChromeAction::ToggleSidebar, cx);
+    assert!(!h.shell.read_with(cx, ShellView::sidebar_shown));
+    let state = h
+        .shell
+        .update_in(cx, |shell, window, cx| shell.menu_state(window, cx));
+    let commands = nsn_ui::palette::commands(&state, SKIN)
+        .into_iter()
+        .map(|item| item.label.to_string())
+        .collect::<Vec<_>>();
+    assert!(commands.contains(&"Show Sessions".to_owned()));
+    h.perform(ChromeAction::ShowSessions, cx);
+    assert!(h.shell.read_with(cx, ShellView::sidebar_shown));
+    let tree = h
+        .sidebar(cx)
+        .read_with(cx, |sidebar, _| sidebar.focus_handle());
+    assert!(focused_is(&tree, cx), "the tree has the keyboard");
+    // Again with the sidebar shown: it stays shown.
+    h.perform(ChromeAction::ShowSessions, cx);
+    assert!(h.shell.read_with(cx, ShellView::sidebar_shown));
+}
+
+#[gpui::test]
+fn the_status_line_counts_down_to_the_idle_lock_only_while_the_vault_is_open(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(seeded(), cx);
+    let status = |h: &Harness, cx: &mut VisualTestContext| {
+        h.shell
+            .read_with(cx, |shell, cx| shell.status_text(cx).to_string())
+    };
+    assert!(!status(&h, cx).contains("Vault locks"));
+    cx.update(|_, app| app.set_global(nsn_ui::idle::LockCountdown(Some(12))));
+    flush(cx);
+    let unlocked = h.shell.read_with(cx, |shell, _| {
+        shell.vault_info().map(|info| info.state.unlocked)
+    });
+    assert_eq!(unlocked, Some(true));
+    let card = h.shell.read_with(cx, ShellView::vault_status);
+    assert_eq!(
+        card,
+        Some((
+            "Vault unlocked",
+            "Locks in 15 min \u{b7} Standalone, no controller".to_owned()
+        )),
+        "the card says when the idle lock comes, as the concept does"
+    );
+    assert!(
+        status(&h, cx).starts_with("Vault locks in 12 s unless you type or click"),
+        "{}",
+        status(&h, cx)
+    );
+    // Typing ends the countdown.
+    cx.update(|_, app| nsn_ui::idle::note_input(app));
+    flush(cx);
+    assert!(!status(&h, cx).contains("Vault locks"));
+    // A locked vault has nothing to count down to.
+    h.sessions.locked.set(true);
+    h.perform(ChromeAction::LockVault, cx);
+    cx.update(|_, app| app.set_global(nsn_ui::idle::LockCountdown(Some(5))));
+    flush(cx);
+    assert_eq!(
+        h.shell.read_with(cx, |shell, _| shell
+            .vault_info()
+            .map(|info| info.state.unlocked)),
+        Some(false)
+    );
+    assert!(!status(&h, cx).contains("Vault locks"));
+}

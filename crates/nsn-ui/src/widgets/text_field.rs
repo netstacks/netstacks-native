@@ -9,7 +9,8 @@ use gpui::{
 };
 use zeroize::Zeroize;
 
-use super::gpui_color;
+use super::icon::icon_size;
+use super::{Icon, IconName, gpui_color, gpui_focus_ring};
 use crate::skin::actions::{CopySelection, Cut, Paste, PasteRaw, SelectAll, TEXT_FIELD_CONTEXT};
 use crate::tokens::Theme;
 
@@ -47,6 +48,8 @@ pub struct TextField {
     marked: Option<Range<usize>>,
     invalid: bool,
     masked: bool,
+    /// A search field shows a magnifier at its start.
+    search: bool,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -70,6 +73,7 @@ impl TextField {
             marked: None,
             invalid: false,
             masked: false,
+            search: false,
             theme,
             focus: cx.focus_handle().tab_stop(true),
         }
@@ -83,6 +87,14 @@ impl TextField {
     #[must_use]
     pub fn with_masked(mut self, masked: bool) -> Self {
         self.masked = masked;
+        self
+    }
+
+    /// Make the field a search field: it shows a magnifier at its start, as
+    /// the platforms' search fields and the concepts do.
+    #[must_use]
+    pub const fn with_search(mut self) -> Self {
+        self.search = true;
         self
     }
 
@@ -521,6 +533,13 @@ impl Render for TextField {
         let focus = self.focus.clone();
         let empty = self.text.is_empty();
         let copyable = self.selection().is_some() && !self.masked;
+        let magnifier = self.search.then(|| {
+            div().flex_none().flex().items_center().child(Icon::new(
+                IconName::Search,
+                icon_size(self.theme.typography.body),
+                gpui_color(colors.fg.muted),
+            ))
+        });
         div()
             .id(self.id.clone())
             .role(Role::TextInput)
@@ -557,8 +576,13 @@ impl Render for TextField {
             .h(px(f32::from(self.theme.spacing.space_6)))
             .px(px(f32::from(self.theme.spacing.space_2)))
             .rounded(px(f32::from(self.theme.radius.control)))
-            .border(px(f32::from(self.theme.focus.width)))
+            // A hairline like the pickers', and the focus ring outside it
+            // while the field has the keyboard, as a button shows it.
+            .border_1()
             .border_color(gpui_color(border))
+            .when(focused, |field| {
+                field.shadow(vec![gpui_focus_ring(self.theme)])
+            })
             .bg(gpui_color(colors.bg.panel))
             .text_color(gpui_color(colors.fg.text))
             .cursor_text()
@@ -572,13 +596,25 @@ impl Render for TextField {
                 .absolute()
                 .size_full(),
             )
-            .children(self.runs(focused))
-            .when(empty, |field| {
-                field.child(
-                    div()
-                        .text_color(gpui_color(colors.fg.muted))
-                        .child(self.placeholder.clone()),
-                )
-            })
+            .gap(px(f32::from(self.theme.spacing.space_1) + 2.))
+            .children(magnifier)
+            .child(
+                // The text and the caret, or the placeholder.
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(self.runs(focused))
+                    .when(empty, |line| {
+                        line.child(
+                            div()
+                                .text_color(gpui_color(colors.fg.muted))
+                                .child(self.placeholder.clone()),
+                        )
+                    }),
+            )
     }
 }

@@ -72,6 +72,7 @@ impl SnippetsView {
                 theme,
                 field_cx,
             )
+            .with_search()
         });
         let (body_notice, body_search, body_this) =
             (Rc::clone(&notice), search.clone(), cx.weak_entity());

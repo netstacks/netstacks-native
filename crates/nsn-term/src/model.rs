@@ -154,6 +154,8 @@ pub struct RenderRun {
 pub struct SnapshotLine {
     /// Attribute runs in column order.
     pub runs: Vec<RenderRun>,
+    /// Whether the terminal wrapped this row's text onto the next row.
+    pub wrapped: bool,
 }
 
 /// Owned cursor data for the visible viewport.
@@ -857,7 +859,10 @@ impl TerminalModel {
         let search_marks = self.visible_search_marks();
         let content = self.term.renderable_content();
         let mut lines: Vec<SnapshotLine> = (0..self.size.lines)
-            .map(|_| SnapshotLine { runs: Vec::new() })
+            .map(|_| SnapshotLine {
+                runs: Vec::new(),
+                wrapped: false,
+            })
             .collect();
         let mut previous_line = usize::MAX;
         let mut previous_hyperlink: Option<Hyperlink> = None;
@@ -879,6 +884,8 @@ impl TerminalModel {
                 continue;
             }
             let cell = indexed.cell;
+            lines[line_index].wrapped |=
+                column + 1 == self.size.columns && cell.flags.contains(Flags::WRAPLINE);
             if cell
                 .flags
                 .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)

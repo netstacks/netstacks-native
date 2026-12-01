@@ -40,7 +40,7 @@ pub use modal::{Modal, ModalAccessibility, ModalEvent, ModalLayout, ModalSize};
 pub use picker::{Picker, PickerEvent, PickerOption};
 pub use popover::{Popover, PopoverAccessibility, PopoverItem, PopoverKind};
 pub use resize::{ResizeDrag, ResizeGhost, resize_handle};
-pub use surface::{Surface, TextRole, pane_header, surface, text, title_block};
+pub use surface::{Surface, TextRole, pane_header, surface, text, title_block, wrapped_text};
 pub use text_area::{TextArea, TextAreaEvent};
 pub use text_field::{TextField, TextFieldEvent};
 pub use tooltip::Tooltip;

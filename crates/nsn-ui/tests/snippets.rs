@@ -791,7 +791,7 @@ fn a_window_without_snippets_ignores_the_action_and_shows_no_control(cx: &mut Te
 fn the_chord_follows_the_skin_table_and_collides_with_nothing() {
     let chord = |skin| shortcut(ChromeAction::Snippets, skin).expect("a chord");
     assert_eq!(chord(Skin::MacOs).gpui, "cmd-shift-s");
-    assert_eq!(chord(Skin::MacOs).display, "⌘⇧S");
+    assert_eq!(chord(Skin::MacOs).display, "⇧⌘S");
     assert_eq!(chord(Skin::Windows11).gpui, "ctrl-shift-s");
     assert_eq!(chord(Skin::Gnome).display, "Ctrl+Shift+S");
     for skin in [Skin::MacOs, Skin::Windows11, Skin::Gnome] {

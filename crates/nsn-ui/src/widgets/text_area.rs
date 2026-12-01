@@ -8,7 +8,7 @@ use gpui::{
     ScrollHandle, SharedString, UTF16Selection, Window, canvas, div, prelude::*, px, relative,
 };
 
-use super::gpui_color;
+use super::{gpui_color, gpui_focus_ring};
 use crate::skin::actions::{CopySelection, Cut, Paste, PasteRaw, SelectAll, TEXT_FIELD_CONTEXT};
 use crate::tokens::Theme;
 use crate::views::resolve_font_family;
@@ -617,8 +617,10 @@ impl Render for TextArea {
             .min_w(px(120.))
             .h(px(height))
             .rounded(px(f32::from(theme.radius.control)))
-            .border(px(f32::from(theme.focus.width)))
+            // The text field's hairline and focus ring.
+            .border_1()
             .border_color(gpui_color(border))
+            .when(focused, |area| area.shadow(vec![gpui_focus_ring(theme)]))
             .bg(gpui_color(colors.bg.panel))
             .text_color(gpui_color(colors.fg.text))
             .line_height(relative(1.4))

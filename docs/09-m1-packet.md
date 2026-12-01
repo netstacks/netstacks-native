@@ -110,7 +110,7 @@ In `nsn-ui` and `nsn-term`. No backend work.
 - **Paste:**
   - Paste goes through `encode_paste`.
   - Two or more lines open the **paste review** modal (`docs/03` §7, `docs/06` §6), built on T7's `Modal`. It shows the line count and the text, and offers trim and strip-trailing-newline as the paste-hygiene presets that exist today.
-  - Raw paste (`⌘⇧V` / `Ctrl+Shift+V` where it is not ordinary paste; follow `docs/06` §4) skips hygiene but not the modal.
+  - Raw paste (`⇧⌘V` / `Ctrl+Shift+V` where it is not ordinary paste; follow `docs/06` §4) skips hygiene but not the modal.
 - Shortcuts go in T8's table, and menu items appear because they work.
 
 Tests: find navigation and the count; Escape focus; copy text; a single line pastes without the modal; two lines open the modal with Cancel focused; confirm sends the encoded bytes.
@@ -169,12 +169,12 @@ Tests:
 
 Tests: CRUD through the UI against a fake backend; tree accessibility; Quick connect validation; the visual check with seeded sessions.
 
-Decisions are in `docs/06` §10 (**M1-T6 sessions**) and `docs/01` §3 (**M1-T6 decisions**): an empty catalogue draws no sidebar; Quick connect is `⌘⇧K` / `Ctrl+Shift+K` because `⌘K` is the command palette; a saved session has no user of its own; `CredentialSource` gained `save_profile` and `delete_profile`.
+Decisions are in `docs/06` §10 (**M1-T6 sessions**) and `docs/01` §3 (**M1-T6 decisions**): an empty catalogue draws no sidebar; Quick connect is `⇧⌘K` / `Ctrl+Shift+K` because `⌘K` is the command palette; a saved session has no user of its own; `CredentialSource` gained `save_profile` and `delete_profile`.
 
 ## M1-T7. Logs, canary and clipboard history
 
 - **Logging:** `tracing` to a rotating file in the data directory's `logs/`, at `info`. A `LogField` newtype makes a field name matching `password|secret|token|key|passphrase|cookie|authorization` a compile error (`docs/03` §3). Spans carry ids only.
-- **Clipboard history:** in `store.db` `clips`, with provenance, retention and pinning. Entries are scrubbed before storage by a **credentials-only** scrubber. Build that as the first slice of the `nsn-ai` sanitizer, limited to the credential forms in `docs/03` §4.3 and tested against the corpus forms it covers. The **Clipboard history** popover (`⌘⇧H` / `Ctrl+Shift+H`) inserts the chosen entry through the paste path, so hygiene still applies.
+- **Clipboard history:** in `store.db` `clips`, with provenance, retention and pinning. Entries are scrubbed before storage by a **credentials-only** scrubber. Build that as the first slice of the `nsn-ai` sanitizer, limited to the credential forms in `docs/03` §4.3 and tested against the corpus forms it covers. The **Clipboard history** popover (`⇧⌘H` / `Ctrl+Shift+H`) inserts the chosen entry through the paste path, so hygiene still applies.
 - **Canary test (`docs/03` §3):**
   1. Inject unique markers into a password, a key passphrase and device output.
   2. Run sessions against the fixture.

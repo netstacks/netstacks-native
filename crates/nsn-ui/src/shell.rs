@@ -57,7 +57,7 @@ use crate::widgets::{
     Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, ContextMenuItem,
     EmptyState, Form, Icon, IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent,
     ModalSize, Popover, PopoverItem, PopoverKind, ResizeDrag, ResizeGhost, Surface, TextRole, Tone,
-    resize_handle, surface, text, title_block,
+    resize_handle, surface, text, title_block, wrapped_text,
 };
 use nsn_core::HostKeyRecord;
 
@@ -256,8 +256,9 @@ const FALLBACK_MENU: [ChromeAction; 4] = [
 ];
 
 /// The terminal's context menu, in sections. The link actions join it, after
-/// the first section, when the right-click was over a link.
-const TERMINAL_MENU: [&[ChromeAction]; 3] = [
+/// the first section, when the right-click was over a link; Edit Session… is
+/// there only for a saved session's tab (`ShellView::tab_menu_state`).
+const TERMINAL_MENU: [&[ChromeAction]; 4] = [
     &[
         ChromeAction::Copy,
         ChromeAction::Paste,
@@ -272,12 +273,14 @@ const TERMINAL_MENU: [&[ChromeAction]; 3] = [
         ChromeAction::ScrollToBottom,
     ],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
+    &[ChromeAction::EditSession],
 ];
 
 /// The tab context menu, in sections (`docs/00` §16.5). Choosing the tab's
-/// right-click selects it first, so every item acts on it.
+/// right-click selects it first, so every item acts on it. Edit Session… is
+/// there only for a tab opened from a saved session (`ShellView::tab_menu_state`).
 const TAB_MENU: [&[ChromeAction]; 5] = [
-    &[ChromeAction::DuplicateTab],
+    &[ChromeAction::DuplicateTab, ChromeAction::EditSession],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
     &[ChromeAction::PopOutTab],
     &[
@@ -1112,6 +1115,8 @@ impl ShellView {
             ChromeAction::CloseAllTabs => self.close_tabs(false, cx),
             ChromeAction::CloseTabsToRight => self.close_tabs(true, cx),
             ChromeAction::ReopenClosedTab => self.reopen_closed_tab(window, cx),
+            ChromeAction::MoveTabLeft => self.move_active_tab(-1, cx),
+            ChromeAction::MoveTabRight => self.move_active_tab(1, cx),
             // Only a text field cuts: the action goes to whatever has the keyboard.
             ChromeAction::Cut => window.dispatch_action(Box::new(actions::Cut), cx),
             ChromeAction::Copy => self.copy_selection(cx),
@@ -1167,6 +1172,20 @@ impl ShellView {
                 {
                     find.find.update(cx, |find, cx| find.open(window, cx));
                 }
+            }
+            ChromeAction::ShowSessions => {
+                if !self.sidebar_shown(cx) {
+                    if self.is_narrow() {
+                        self.sidebar_opened_narrow = true;
+                    } else {
+                        self.sidebar_visible = true;
+                    }
+                }
+                if let Some(sidebar) = self.sidebar() {
+                    let handle = sidebar.read(cx).focus_handle();
+                    window.focus(&handle, cx);
+                }
+                cx.notify();
             }
             ChromeAction::ToggleSidebar => {
                 if self.is_narrow() {
@@ -1490,6 +1509,7 @@ impl ShellView {
             ChromeAction::ShowHostKey => self.host_keys.is_some(),
             ChromeAction::Snippets => self.snippets.is_some(),
             ChromeAction::ToggleSidebar
+            | ChromeAction::ShowSessions
             | ChromeAction::QuickConnect
             | ChromeAction::NewSession
             | ChromeAction::NewFolder
@@ -1616,7 +1636,10 @@ impl ShellView {
             | ChromeAction::CloseAllTabs
             | ChromeAction::DuplicateTab
             | ChromeAction::GoToLastTab => tabs > 0,
-            ChromeAction::CloseTabsToRight => active_index.is_some_and(|index| index + 1 < tabs),
+            ChromeAction::CloseTabsToRight | ChromeAction::MoveTabRight => {
+                active_index.is_some_and(|index| index + 1 < tabs)
+            }
+            ChromeAction::MoveTabLeft => active_index.is_some_and(|index| index > 0),
             ChromeAction::ReopenClosedTab => cx
                 .try_global::<ClosedTabs>()
                 .is_some_and(|closed| !closed.0.is_empty()),
@@ -1665,6 +1688,18 @@ impl ShellView {
     #[must_use]
     pub fn menu_state(&self, window: &Window, cx: &App) -> ActionState {
         self.action_state(self.edit_target(window, cx), window, cx)
+    }
+
+    /// The state a tab's or a terminal's context menu is built from: Edit
+    /// Session… is there only when the selected tab was opened from a saved
+    /// session, as in the old app (`docs/00` §16.4, §16.5).
+    fn tab_menu_state(&self, target: EditTarget, window: &Window, cx: &App) -> ActionState {
+        let state = self.action_state(target, window, cx);
+        if self.active_saved_session(cx).is_some() {
+            state
+        } else {
+            state.hiding(ChromeAction::EditSession)
+        }
     }
 
     fn action_state(&self, target: EditTarget, window: &Window, cx: &App) -> ActionState {
@@ -2936,12 +2971,16 @@ impl ShellView {
                 lines,
                 cell_width,
                 cell_height,
-            } => Some(TabCommand::Resize(WindowSize {
-                num_lines: u16::try_from(*lines).unwrap_or(u16::MAX),
-                num_cols: u16::try_from(*columns).unwrap_or(u16::MAX),
-                cell_width: *cell_width,
-                cell_height: *cell_height,
-            })),
+            } => {
+                // The status line shows the grid's size.
+                cx.notify();
+                Some(TabCommand::Resize(WindowSize {
+                    num_lines: u16::try_from(*lines).unwrap_or(u16::MAX),
+                    num_cols: u16::try_from(*columns).unwrap_or(u16::MAX),
+                    cell_width: *cell_width,
+                    cell_height: *cell_height,
+                }))
+            }
             TerminalViewEvent::ContextMenu { position, link } => {
                 self.note_pane_focused(id, window, cx);
                 self.open_terminal_menu(*position, link.clone(), window, cx);
@@ -2959,6 +2998,12 @@ impl ShellView {
             }
             TerminalViewEvent::SelectionChanged => {
                 self.refresh_actions(window, cx);
+                None
+            }
+            TerminalViewEvent::Zoomed => {
+                // The saved layout keeps each pane's zoom.
+                self.refresh_actions(window, cx);
+                cx.emit(ShellEvent::LayoutChanged);
                 None
             }
         };
@@ -2994,7 +3039,7 @@ impl ShellView {
     ) {
         self.context_link = link;
         window.prevent_default();
-        let state = self.action_state(EditTarget::Terminal, window, cx);
+        let state = self.tab_menu_state(EditTarget::Terminal, window, cx);
         let links = [ChromeAction::CopyLink, ChromeAction::OpenLink];
         let sections: Vec<&[ChromeAction]> = if self.context_link.is_some() {
             vec![
@@ -3002,6 +3047,7 @@ impl ShellView {
                 &links,
                 &TERMINAL_MENU[1],
                 &TERMINAL_MENU[2],
+                &TERMINAL_MENU[3],
             ]
         } else {
             TERMINAL_MENU.to_vec()
@@ -3254,9 +3300,17 @@ impl ShellView {
                 )
             },
         );
-        match &self.note {
+        let status = match &self.note {
             Some(note) => SharedString::from(format!("{note} · {tab}")),
             None => tab,
+        };
+        // Just before the idle lock, the status line says so.
+        let unlocked = self.vault_info().is_some_and(|info| info.state.unlocked);
+        match crate::idle::countdown(cx).filter(|_| unlocked) {
+            Some(seconds) => SharedString::from(format!(
+                "Vault locks in {seconds} s unless you type or click · {status}"
+            )),
+            None => status,
         }
     }
 
@@ -3576,8 +3630,11 @@ impl ShellView {
         (title, self.active_subtitle(cx))
     }
 
-    /// The vault and mode card at the bottom of the sidebar, when the window keeps a vault.
-    fn status_card(&self) -> Option<AnyElement> {
+    /// What the card at the bottom of the sidebar says, when the window keeps
+    /// a vault: the vault's state, then the mode and, while the vault is open,
+    /// when the idle lock takes it, as the concept shows ("Locks in 14 min").
+    #[must_use]
+    pub fn vault_status(&self, cx: &App) -> Option<(&'static str, String)> {
         let info = self.vault_info()?;
         let state = if !info.state.exists {
             "No vault yet"
@@ -3586,22 +3643,33 @@ impl ShellView {
         } else {
             "Vault locked"
         };
+        let locks = info
+            .state
+            .unlocked
+            .then(|| crate::idle::minutes_left(self.current.idle_lock_minutes(), cx))
+            .flatten();
+        let detail = match locks {
+            Some(minutes) => format!("Locks in {minutes} min \u{b7} Standalone, no controller"),
+            None => "Standalone, no controller".to_owned(),
+        };
+        Some((state, detail))
+    }
+
+    /// The vault and mode card at the bottom of the sidebar ([`Self::vault_status`]).
+    fn status_card(&self, cx: &App) -> Option<AnyElement> {
+        let (state, detail) = self.vault_status(cx)?;
         Some(
             surface(Surface::Card, self.theme)
                 .id("sidebar-status")
                 .role(Role::Status)
-                .aria_label(format!("{state}. Standalone, no controller"))
+                .aria_label(format!("{state}. {detail}"))
                 .flex()
                 .flex_col()
                 .flex_none()
                 .px(px(f32::from(self.theme.spacing.space_3)))
                 .py(px(f32::from(self.theme.spacing.space_2)))
                 .child(text(TextRole::Strong, self.theme, state))
-                .child(text(
-                    TextRole::Caption,
-                    self.theme,
-                    "Standalone, no controller",
-                ))
+                .child(wrapped_text(TextRole::Caption, self.theme, detail))
                 .into_any_element(),
         )
     }
@@ -3874,7 +3942,7 @@ impl ShellView {
                         ),
                 )
                 .children(self.sidebar_tree(cx))
-                .children(self.status_card())
+                .children(self.status_card(cx))
         });
         div()
             .relative()
@@ -4017,7 +4085,7 @@ impl ShellView {
                 .p(px(f32::from(spacing.space_2)))
                 .gap(px(f32::from(spacing.space_2)))
                 .children(self.sidebar_tree(cx))
-                .children(self.status_card())
+                .children(self.status_card(cx))
         });
         div()
             .flex_1()
@@ -4167,7 +4235,7 @@ impl ShellView {
                         .child(text(TextRole::Strong, theme, "NetStacks")),
                 )
                 .children(self.sidebar_tree(cx))
-                .children(self.status_card().map(|card| {
+                .children(self.status_card(cx).map(|card| {
                     div()
                         .flex_none()
                         .p(px(f32::from(spacing.space_1)))

@@ -897,12 +897,18 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
     cx.executor().advance_clock(Duration::from_secs(45));
     cx.run_until_parked();
     assert_eq!(vault.locks.get(), 0, "not idle for a minute yet");
+    assert_eq!(
+        cx.update(|cx| nsn_ui::idle::countdown(cx)),
+        Some(15),
+        "the last seconds count down"
+    );
     cx.executor().advance_clock(Duration::from_secs(30));
     cx.run_until_parked();
     assert_eq!(vault.locks.get(), 1);
     cx.executor().advance_clock(Duration::from_secs(120));
     cx.run_until_parked();
     assert_eq!(vault.locks.get(), 1, "one lock per idle spell");
+    assert_eq!(cx.update(|cx| nsn_ui::idle::countdown(cx)), None);
     // Typing starts a new spell.
     cx.update(nsn_ui::idle::note_input);
     cx.executor().advance_clock(Duration::from_secs(75));
@@ -1024,5 +1030,40 @@ fn the_text_area_edits_lines_selects_copies_and_pastes(cx: &mut TestAppContext) 
     assert_eq!(
         area.read_with(cx, |area, _| area.text().to_owned()),
         "\u{304b}"
+    );
+}
+
+#[gpui::test]
+fn the_trusted_hosts_filter_narrows_the_list_by_host_or_fingerprint(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::MacOs, &[], cx);
+    h.select(Section::TrustedHosts, cx);
+    let keys = h.view.read_with(cx, |view, _| view.host_keys().to_vec());
+    assert_eq!(keys.len(), 2);
+    let (first, second) = (
+        format!("form-field: {}:22", keys[0].endpoint_host),
+        format!("form-field: {}:22", keys[1].endpoint_host),
+    );
+    let drawn = |selector: &str, cx: &mut VisualTestContext| {
+        let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+        cx.debug_bounds(selector).is_some()
+    };
+    assert!(drawn(&first, cx) && drawn(&second, cx));
+    let filter = h.view.read_with(cx, |view, _| view.host_filter());
+    filter.update(cx, |field, cx| {
+        field.set_text(&keys[1].endpoint_host.to_uppercase(), cx);
+    });
+    flush(cx);
+    assert!(!drawn(&first, cx), "the other host is filtered out");
+    assert!(drawn(&second, cx));
+    let fingerprint = keys[0].fingerprint_sha256.as_str().to_owned();
+    filter.update(cx, |field, cx| field.set_text(&fingerprint, cx));
+    flush(cx);
+    assert!(drawn(&first, cx) && !drawn(&second, cx));
+    filter.update(cx, |field, cx| field.set_text("no-such-host", cx));
+    flush(cx);
+    assert!(!drawn(&first, cx) && !drawn(&second, cx));
+    assert!(
+        drawn("button: Clear All…", cx),
+        "Clear All still forgets every key"
     );
 }

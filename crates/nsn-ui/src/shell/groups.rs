@@ -507,6 +507,25 @@ impl ShellView {
         }
     }
 
+    /// Move the selected tab one place left (`step` -1) or right (1) in the
+    /// strip, as a drag would; it stays selected.
+    pub(super) fn move_active_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        let strip = self.tab_strip.read(cx);
+        let Some(active) = strip.active_id() else {
+            return;
+        };
+        let Some(to) = strip
+            .tabs()
+            .iter()
+            .position(|tab| tab.id == active)
+            .and_then(|from| from.checked_add_signed(step))
+        else {
+            return;
+        };
+        self.tab_strip
+            .update(cx, |strip, cx| strip.move_to(active, to, cx));
+    }
+
     /// Close every tab but the selected one.
     pub(super) fn close_other_tabs(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.tab_strip.read(cx).active_id() else {
@@ -840,6 +859,7 @@ impl ShellView {
                     SavedTarget::from_target(&tab.target).map(|target| SavedPane {
                         title: tab.title.to_string(),
                         target,
+                        zoom: tab.terminal.read(cx).zoom(),
                     })
                 })
                 .collect::<Option<Vec<_>>>();
@@ -884,6 +904,11 @@ impl ShellView {
                 if let Some(restored) = self.tabs.iter_mut().find(|candidate| candidate.id == id) {
                     restored.state = TabConnectionState::Closed;
                     restored.detail = Some(RESTORED_DETAIL.into());
+                }
+                if pane.zoom != 0
+                    && let Some(terminal) = self.terminal(id)
+                {
+                    terminal.update(cx, |terminal, cx| terminal.set_zoom(pane.zoom, cx));
                 }
                 ids.push(id);
             }

@@ -190,12 +190,12 @@ pub(crate) fn build_sections(
         },
     ];
     vec![
-        SidebarSection::new(FAVORITES, "Favorites", favorite_rows),
-        SidebarSection::new(RECENT, "Recent", recent_rows),
+        SidebarSection::new(FAVORITES, "Favorites", favorite_rows).collapsible(),
+        SidebarSection::new(RECENT, "Recent", recent_rows).collapsible(),
         SidebarSection::new(SESSIONS, "Sessions", root_rows)
             .searchable()
             .with_tools(tools),
-        SidebarSection::new(PROFILES, "Credentials", profile_rows),
+        SidebarSection::new(PROFILES, "Credentials", profile_rows).collapsible(),
     ]
 }
 
@@ -254,6 +254,7 @@ fn recent_row(recent: &RecentConnection, sessions: &[SavedSession]) -> SidebarRo
     SidebarRow::new(format!("recent:{}", recent.key), label)
         .with_mark(mark)
         .removable()
+        .connected_at(recent.connected_at)
 }
 
 /// The order the sessions and folders of a level are listed in.
@@ -705,6 +706,14 @@ mod tests {
         assert_eq!(rows[0].id.as_str(), "recent:s1");
         assert_eq!(rows[1].id.as_str(), "recent:ssh:ops@lab:2222");
         assert!(rows.iter().all(|row| row.removable));
+        // A recent row says how long ago it was made; an unknown time says nothing.
+        assert_eq!(rows[0].connected_at, Some(5));
+        assert!(
+            rows[0]
+                .description()
+                .is_some_and(|text| text.starts_with("connected ") && text.ends_with(" ago"))
+        );
+        assert_eq!((rows[1].connected_at, rows[1].description()), (None, None));
 
         data.snapshot.recents = ["s1", "s2", "s3", "s4", "s1", "s2"]
             .into_iter()

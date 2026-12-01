@@ -1,23 +1,25 @@
 //! Links in a snapshot: OSC 8 hyperlinks and plain `http(s)` URLs.
 //!
-//! Detection works on the visible rows only, one row at a time. A URL that the
-//! terminal wrapped onto the next row is therefore two partial matches; the
-//! first row's part is still a link to the part that is on it. Opening a link
+//! Detection works on the visible rows. A URL that the terminal wrapped onto
+//! the next rows is one link across them, found in the rows joined at their
+//! wraps; a link that starts above the top row is the part that is visible. Opening a link
 //! is the UI's decision and needs a modifier-click (`docs/03` §7); [`is_openable`]
 //! is the allow-list for what may be handed to the system.
 
 use crate::model::{RenderRun, TerminalSnapshot};
 
-/// A link on one visible row.
+/// A link on the visible rows: on one row, or across rows the terminal wrapped.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Link {
     /// The target the system would open.
     pub url: String,
-    /// Zero-based visible row.
+    /// Zero-based visible row the link starts on.
     pub line: usize,
-    /// First column of the link.
+    /// First column of the link, on [`Link::line`].
     pub start: usize,
-    /// Last column of the link, inclusive.
+    /// Zero-based visible row the link ends on; [`Link::line`] unless it wraps.
+    pub end_line: usize,
+    /// Last column of the link, inclusive, on [`Link::end_line`].
     pub end: usize,
     /// Whether the program declared the link (OSC 8) rather than it being
     /// recognised in the text.
@@ -25,10 +27,29 @@ pub struct Link {
 }
 
 impl Link {
-    /// Whether `column` is on the link.
+    /// Whether the cell at `line` and `column` is on the link.
     #[must_use]
-    pub const fn contains(&self, column: usize) -> bool {
-        self.start <= column && column <= self.end
+    pub const fn contains(&self, line: usize, column: usize) -> bool {
+        (line > self.line || (line == self.line && column >= self.start))
+            && (line < self.end_line || (line == self.end_line && column <= self.end))
+    }
+
+    /// The link's part on each row it covers, as `(line, first column, last
+    /// column)`, in a view `columns` wide.
+    #[must_use]
+    pub fn rows(&self, columns: usize) -> Vec<(usize, usize, usize)> {
+        let last = columns.saturating_sub(1);
+        (self.line..=self.end_line)
+            .map(|line| {
+                let start = if line == self.line { self.start } else { 0 };
+                let end = if line == self.end_line {
+                    self.end
+                } else {
+                    last
+                };
+                (line, start, end)
+            })
+            .collect()
     }
 }
 
@@ -56,11 +77,43 @@ impl TerminalSnapshot {
     #[must_use]
     pub fn link_at(&self, line: usize, column: usize) -> Option<Link> {
         let runs = &self.lines.get(line)?.runs;
-        declared_link(runs, line, column).or_else(|| {
-            detected_links(runs, line)
-                .into_iter()
-                .find(|link| link.contains(column))
-        })
+        declared_link(runs, line, column).or_else(|| self.detected_link(line, column))
+    }
+
+    /// The URL recognised in the text at a visible cell: in the row and the
+    /// rows it wraps onto or from, joined as one line of text.
+    fn detected_link(&self, line: usize, column: usize) -> Option<Link> {
+        let columns = self.columns.max(1);
+        let mut first = line;
+        while first > 0 && self.lines[first - 1].wrapped {
+            first -= 1;
+        }
+        let mut last = line;
+        while last + 1 < self.lines.len() && self.lines[last].wrapped {
+            last += 1;
+        }
+        let mut cells = Vec::new();
+        for (row, line) in self.lines[first..=last].iter().enumerate() {
+            let mut text = row_cells(&line.runs);
+            text.truncate(columns);
+            if first + row < last {
+                // A wrapped row is full; its blanks at the end are cells too.
+                text.resize(columns, ' ');
+            }
+            cells.extend(text);
+        }
+        let at = (line - first) * columns + column;
+        detected_spans(&cells)
+            .into_iter()
+            .find(|(start, end)| *start <= at && at < *end)
+            .map(|(start, end)| Link {
+                url: cells[start..end].iter().collect(),
+                line: first + start / columns,
+                start: start % columns,
+                end_line: first + (end - 1) / columns,
+                end: (end - 1) % columns,
+                declared: false,
+            })
     }
 }
 
@@ -84,6 +137,7 @@ fn declared_link(runs: &[RenderRun], line: usize, column: usize) -> Option<Link>
         url: url.clone(),
         line,
         start: runs[first].column,
+        end_line: line,
         end: runs[last].column + runs[last].columns - 1,
         declared: true,
     })
@@ -105,8 +159,8 @@ fn row_cells(runs: &[RenderRun]) -> Vec<char> {
     cells
 }
 
-fn detected_links(runs: &[RenderRun], line: usize) -> Vec<Link> {
-    let cells = row_cells(runs);
+/// Where the URLs in `cells` are, each as its first cell and the cell after it.
+fn detected_spans(cells: &[char]) -> Vec<(usize, usize)> {
     let mut links = Vec::new();
     let mut at = 0;
     while at < cells.len() {
@@ -125,13 +179,7 @@ fn detected_links(runs: &[RenderRun], line: usize) -> Vec<Link> {
         }
         let end = trim_url_end(&cells[at..end]) + at;
         if end > at + length {
-            links.push(Link {
-                url: cells[at..end].iter().collect(),
-                line,
-                start: at,
-                end: end - 1,
-                declared: false,
-            });
+            links.push((at, end));
         }
         at = end.max(at + 1);
     }
@@ -243,6 +291,40 @@ mod tests {
         let snapshot = snapshot(b"\x1b]8;;http://x.test\x07ab\x1b[1mcd\x1b[0m\x1b]8;;\x07");
         let link = snapshot.link_at(0, 3).expect("link");
         assert_eq!((link.start, link.end), (0, 3));
+    }
+
+    #[test]
+    fn a_url_the_terminal_wrapped_is_one_link_across_the_rows() {
+        let mut model = TerminalModel::new(20, 4, 10);
+        model.feed(b"go https://example.com/a/long/path ok");
+        let snapshot = model.snapshot();
+        assert!(snapshot.lines[0].wrapped && !snapshot.lines[1].wrapped);
+        let url = "https://example.com/a/long/path";
+        for (line, column) in [(0, 3), (0, 19), (1, 0), (1, 13)] {
+            let link = snapshot.link_at(line, column).expect("link");
+            assert_eq!(link.url, url, "{line}:{column}");
+            assert_eq!(
+                (link.line, link.start, link.end_line, link.end),
+                (0, 3, 1, 13)
+            );
+        }
+        let link = snapshot.link_at(1, 0).expect("link");
+        assert_eq!(link.rows(20), [(0, 3, 19), (1, 0, 13)]);
+        assert!(link.contains(1, 13) && !link.contains(1, 14) && !link.contains(0, 2));
+        assert!(snapshot.link_at(1, 15).is_none());
+    }
+
+    #[test]
+    fn rows_that_were_not_wrapped_are_not_joined() {
+        let mut model = TerminalModel::new(20, 4, 10);
+        model.feed(b"https://a.test/x\r\nmore");
+        let snapshot = model.snapshot();
+        assert!(!snapshot.lines[0].wrapped);
+        assert_eq!(
+            snapshot.link_at(0, 0).expect("link").url,
+            "https://a.test/x"
+        );
+        assert!(snapshot.link_at(1, 0).is_none());
     }
 
     #[test]

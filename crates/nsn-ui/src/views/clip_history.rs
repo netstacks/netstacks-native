@@ -9,13 +9,13 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AppContext, Context, Entity, IntoElement, Render, SharedString, WeakEntity, Window, px, size,
 };
 use nsn_backend::{ClipCopy, ClipEntry, ClipOrigin};
 
+use crate::ago::{age, unix_now};
 use crate::clip_source::{ClipReply, ClipSource};
 use crate::shell::ShellView;
 use crate::tokens::Theme;
@@ -160,7 +160,7 @@ impl ClipHistoryView {
             }
         };
         *self.notice.borrow_mut() = SharedString::from(notice);
-        let now = now_seconds();
+        let now = unix_now();
         let items = self
             .entries
             .iter()
@@ -230,14 +230,6 @@ impl Render for ClipHistoryView {
     }
 }
 
-fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0)
-}
-
 /// The row label: the first non-blank line, cut at [`PREVIEW_CHARS`], with the
 /// number of further lines.
 fn preview(content: &str) -> String {
@@ -261,20 +253,11 @@ fn detail(entry: &ClipEntry, now: i64) -> String {
         ClipOrigin::Selection => "copied",
         ClipOrigin::Osc52 => "set by the device",
     };
-    let when = age_text(now.saturating_sub(entry.copied_at));
+    let when = age(now.saturating_sub(entry.copied_at));
     if entry.tab.is_empty() {
         format!("{how} {when}")
     } else {
         format!("{} \u{b7} {how} {when}", entry.tab)
-    }
-}
-
-fn age_text(seconds: i64) -> String {
-    match seconds {
-        ..60 => "just now".to_owned(),
-        60..3_600 => format!("{} min ago", seconds / 60),
-        3_600..86_400 => format!("{} h ago", seconds / 3_600),
-        _ => format!("{} d ago", seconds / 86_400),
     }
 }
 
@@ -297,16 +280,6 @@ mod tests {
     }
 
     #[test]
-    fn ages_read_naturally() {
-        assert_eq!(age_text(-5), "just now");
-        assert_eq!(age_text(59), "just now");
-        assert_eq!(age_text(60), "1 min ago");
-        assert_eq!(age_text(3_599), "59 min ago");
-        assert_eq!(age_text(7_200), "2 h ago");
-        assert_eq!(age_text(172_800), "2 d ago");
-    }
-
-    #[test]
     fn details_name_the_tab_and_the_origin() {
         let entry = ClipEntry {
             id: "c".into(),
@@ -318,7 +291,7 @@ mod tests {
         };
         assert_eq!(
             detail(&entry, 1_130),
-            "core-rtr \u{b7} set by the device 2 min ago"
+            "core-rtr \u{b7} set by the device 2m ago"
         );
         let bare = ClipEntry {
             tab: String::new(),

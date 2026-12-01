@@ -204,20 +204,21 @@ From `bugs/TRACKER.md` and the audits: `Option<Option<T>>` never clearing nullab
 
 ### Summary
 
-| Target | Rows |
-|---|---|
-| M1-done | 108 |
-| M1.5-done | 85 |
-| M1.5 | 48 |
-| M2 | 251 |
-| M3 | 132 |
-| M4 | 6 |
-| M5 | 37 |
-| M6 | 1 |
-| Dropped | 91 |
-| Total classified rows | 759 |
+Recounted after M1.5-T8 (2026-12-01): no row reads plain `M1.5`; each one is `M1.5-done` or names the milestone it moved to and why.
 
-Counts are of rows in the per-surface tables; the closing Dropped tables are extra, and a gesture listed in two surfaces counts twice.
+| Target | 16.1 to 16.14 | 16.15 Settings | Rows |
+|---|---|---|---|
+| M1-done | 135 | 0 | 135 |
+| M1.5-done | 134 | 42 | 176 |
+| M2 | 187 | 117 | 304 |
+| M3 | 180 | 35 | 215 |
+| M4 | 8 | 0 | 8 |
+| M5 | 40 | 10 | 50 |
+| M6 | 3 | 0 | 3 |
+| Dropped | 114 | 35 | 149 |
+| Total classified rows | 801 | 239 | 1040 |
+
+Counts are of rows in the per-surface tables, by the milestone the Target cell ends with (in 16.15 the part after the section name; `M2 if kept` counts as M2); the closing "Dropped, excluded from this group" tables and 16.15.26 are extra, and a gesture listed in two surfaces counts twice. The earlier summary (759 rows) was counted before M1.5 added and split rows.
 
 ### Proposed M1.5: first-class terminal UI (129 rows)
 
@@ -295,7 +296,7 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | View > Toggle Full Screen | Predefined fullscreen item (Ctrl+Cmd+F on macOS by OS). | Keep | M1-done | `../src-tauri/src/main.rs:1457` |
 | Session > Reconnect (Cmd+Shift+R) | Reconnects the active terminal; enabled when connected, disconnected or error. | Keep | M1-done | `App.tsx:6327` |
 | Session > Toggle Multi-Send (Cmd+Shift+M) | Toggles broadcast of typed input to selected terminals; terminal tabs only. | Keep | M2 | `App.tsx:6340` |
-| Session > Connect Selected Sessions (Cmd+Shift+Enter) | Opens all sessions multi-selected in the sidebar; enabled when selection count > 0. | Keep | M1.5 | `App.tsx:6348` |
+| Session > Connect Selected Sessions (Cmd+Shift+Enter) | Opens all sessions multi-selected in the sidebar; enabled when selection count > 0. | Keep (the Sessions menu's **Connect Selected**, M1.5-T5; its chord is bound in the tree) | M1.5-done | `App.tsx:6348` |
 | Session > Open Remote Window... | Deploys agent on active SSH server and opens a window over a tunnel. | Drop | Dropped | `App.tsx:6190` |
 | Session > Start Troubleshooting... (Cmd+Shift+K) | Opens troubleshooting-session dialog (AI-led troubleshooting with recording). No home in docs/00. | Drop | Dropped | `App.tsx:6356` |
 | Tools > API Client... | Opens the API client. | Drop | Dropped | `App.tsx:6396` |
@@ -364,7 +365,7 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Zoom In (Cmd+=) | Increases terminal zoom step. | Keep | M1.5-done | `hooks/useKeyboard.ts:105` |
 | Zoom Out (Cmd+-) | Decreases zoom step. | Keep | M1.5-done | `hooks/useKeyboard.ts:106` |
 | Actual Size (Cmd+0) | Resets zoom. | Keep | M1.5-done | `hooks/useKeyboard.ts:107` |
-| Connect Selected Sessions (Cmd+Shift+Enter) | Opens all sidebar-selected sessions. | Keep | M1.5 | `hooks/useKeyboard.ts:108` |
+| Connect Selected Sessions (Cmd+Shift+Enter) | Opens all sidebar-selected sessions. | Keep (`⇧⌘↩`, `Ctrl+Shift+Enter`, while the tree has the keyboard, M1.5-T5) | M1.5-done | `hooks/useKeyboard.ts:108` |
 | Quick Look: Notes / Templates / Outputs (Cmd+Shift+E / L / U) | Opens docs sidebar at a category. | Drop | Dropped | `hooks/useKeyboard.ts:112` |
 | Save Document (Cmd+S) | Saves the active editable tab; passes through on other tabs. | Drop | Dropped | `hooks/useKeyboard.ts:116` |
 | Run Script (Cmd+Enter) | Runs active script tab; passes through elsewhere. | Drop | Dropped | `hooks/useKeyboard.ts:117` |
@@ -384,9 +385,9 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Terminal inline autocomplete: Tab accepts, Esc dismisses | When ghost suggestion shows, Tab accepts the first, Esc clears. No home in docs/00. | Drop | Dropped | `components/Terminal.tsx:3496` |
 | Terminal capture mode: Ctrl/Cmd+D completes, Esc cancels | Output-capture mode for saving to docs. | Drop | Dropped | `components/Terminal.tsx:2628` |
 | Find bar: Enter next, Shift+Enter previous, Esc closes | Keys inside the find input; case and regex toggles are checkboxes. | Keep | M1-done | `components/FindBar.tsx:48` |
-| Sidebar session click: Shift+click range, Cmd/Ctrl+click toggle | Multi-select sessions (and folders) for Connect Selected and bulk actions. | Keep | M1.5 | `components/SessionPanel.tsx:1260` |
+| Sidebar session click: Shift+click range, Cmd/Ctrl+click toggle | Multi-select sessions (and folders) for Connect Selected and bulk actions. | Keep (M1.5-T5) | M1.5-done | `components/SessionPanel.tsx:1260` |
 | Sidebar section bar: Left/Right/Up/Down | Arrow keys switch the activity-bar view in the macOS navigator bar. | Drop | Dropped | `components/SidebarSections.tsx:24` |
-| Sidebar folder rename: Enter commits, Esc cancels | Inline rename input. | Keep | M1.5 | `components/SessionPanel.tsx:1479` |
+| Sidebar folder rename: Enter commits, Esc cancels | Inline rename input. | Keep (M1.5-T5; leaving the field commits too since M1.5-T8) | M1.5-done | `components/SessionPanel.tsx:1479` |
 | Modal: Esc closes, Enter submits, Tab trapped | Enter submits only when not in a textarea, select or contenteditable and no modifier is held. | Keep | M1-done | `hooks/useModalKeyboard.ts:112` |
 | Modal / overlay Esc dismiss | Shared Escape dismiss for popovers and overlays. | Keep | M1-done | `hooks/useOverlayDismiss.ts:66` |
 | Paste review dialog: Enter pastes, Ctrl/Cmd+Enter pastes from editor | Enter on the dialog pastes; inside the text editor only Ctrl/Cmd+Enter does. | Keep | M1-done | `components/clip/PastePreview.tsx:59` |
@@ -406,6 +407,7 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 | Open palette (Cmd+Shift+P) | Overlay with search input focused, selection reset. Click outside or Esc closes. | Change | M1.5-done | `components/CommandPalette.tsx:271` |
 | Command rows | Each row shows category, label and shortcut (current rebound chord, glyphs on macOS); hover selects; disabled rows show "Not available in the current context" tooltip. | Change | M1.5-done | `components/CommandPalette.tsx:297` |
 | Filtering and ranking | Case-insensitive: label prefix, word prefix, substring, then category or description match. Enabled rows first, then rank, then alphabetical. | Keep | M1.5-done | `components/CommandPalette.tsx:103` |
+| Recently used items kept between runs | Not in the old app (no use ranking). New app: the palette ranks what was used lately, kept in memory (M1.5-T2). | New | M2 (moved from M1.5-T8: keeping the history needs a stored list that is application state rather than a setting, and the settings registry shows every key it declares; it comes with the M2 settings that keep state, beside the mapped keys and import) | `components/CommandPalette.tsx:103` |
 | Keys: Down/Tab next, Up/Shift+Tab previous, Enter runs, Esc closes | One cursor spans hits then commands; disabled rows skipped. | Keep | M1.5-done | `components/CommandPalette.tsx:196` |
 | Empty state | "No commands found" when nothing matches and no hits. | Keep | M1.5-done | `components/CommandPalette.tsx:295` |
 | Search hits: session / device | Opens the session (`netstacks:open-session`). docs/00: palette lists sessions, settings and trusted hosts. | Keep | M1.5-done | `App.tsx:2981` |
@@ -418,7 +420,7 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 | Commands: Session group | Reconnect, Toggle Multi-Send, Connect Selected Sessions. | Keep | M1.5-done | `App.tsx:6327` |
 | Commands: Window group | Show Next Tab, Show Previous Tab, Close All Tabs, Close Tabs to the Right, Reopen Closed Tab. | Keep | M1.5-done | `App.tsx:6368` |
 | Commands: Navigation group | Go to Tab 1..8 and Go to Last Tab (only when that many tabs exist). | Keep | M1.5-done | `App.tsx:6531` |
-| Commands: Show Sessions / Show Devices | Switches sidebar view and opens the sidebar; label depends on mode. | Change | M1.5 | `App.tsx:6611` |
+| Commands: Show Sessions / Show Devices | Switches sidebar view and opens the sidebar; label depends on mode. | Change (**Show Sessions** in the View menu and the palette shows the sidebar and gives its tree the keyboard, M1.5-T8; there is one sidebar view, so no switch; Show Devices comes with the controller's devices, M5) | M1.5-done | `App.tsx:6611` |
 | Commands: Show Topology | Switches sidebar to topology. | Change | M3 | `App.tsx:6616` |
 | Commands: Tools group (Snippets, Mapped Keys, Credential Vault, Recordings, Saved Layouts, Session Logs, Trusted Host Keys) | Each opens a Settings tab. Become settings-window pages. | Change | M2 | `App.tsx:6404` |
 | Commands: AI group (Toggle AI Assistant, AI Settings, AI Memory, AI: Open Chat, AI: Open Chat Tab) | Open AI surfaces. Become the popover. | Change | M3 | `App.tsx:6481` |
@@ -461,7 +463,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Right-click menu: AI: Suggest | Disabled without a selection; AI suggest action | Change (assistant popover) | M3 | `components/ContextMenu.tsx:595` |
 | Right-click menu: Copy (terminalCopy chord) | Disabled without a selection; copies selection with clipboard-history provenance | Keep | M1.5-done | `components/ContextMenu.tsx:612` |
 | Right-click menu: Paste (terminalPaste chord) | Reads OS clipboard; multi-line goes to paste review dialog, flavor preset applied | Keep | M1.5-done | `components/ContextMenu.tsx:626` |
-| Right-click menu: Session Settings | Only for saved sessions; opens session settings dialog | Change (modal, Edit session) | M1.5 | `components/ContextMenu.tsx:645` |
+| Right-click menu: Session Settings | Only for saved sessions; opens session settings dialog | Change (modal, Edit session; **Edit Session…** at the menu's end, only over a saved session's tab, M1.5-T8) | M1.5-done | `components/ContextMenu.tsx:645` |
 | Right-click menu: Start / Stop Session Logging | After a divider; toggles plain-text session log to file; LOG badge shown while on | Keep | M2 | `components/Terminal.tsx:3803` |
 | Right-click menu: Start / Stop Recording | Only with capability local_session_recording; asciicast recording; REC badge while on | Keep | M2 | `components/Terminal.tsx:3834` |
 | Right-click menu: Save Output to Docs... (Cmd/Ctrl+Shift+S) | Opens path dialog and saves buffer as a document | Drop (documents dropped) | Dropped | `components/Terminal.tsx:3858` |
@@ -502,7 +504,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Highlighting (keyword rules) | HighlightEngine decorates visible lines from presets | Keep | M2 | `components/Terminal.tsx:678` |
 | AI highlights toggle | Live AI scan of output for errors and anomalies (status bar button) | Drop (assistant never reads output unprompted) | Dropped | `components/StatusBar.tsx:897` |
 | Zoom in/out/reset (Cmd/Ctrl+= , -, 0) | View step applied on top of font size, clamped 9 to 24 px; saved as view.zoomStep | Keep | M1.5-done | `commands/zoom.ts:1` |
-| Ctrl/Cmd+wheel font size | Per-terminal font size 8 to 32, one px per notch, refits | Keep | M1.5 | `components/Terminal.tsx:2666` |
+| Ctrl/Cmd+wheel font size | Per-terminal font size 8 to 32, one px per notch, refits | Keep (M1.5-T3, with the zoom commands) | M1.5-done | `components/Terminal.tsx:2666` |
 | Redraw Terminal (View menu) | Rebuilds GPU glyph atlas and repaints; fixes garbled screen | Keep (owner packet: View > Redraw Terminal; it repaints the whole terminal) | M1.5-done | `App.tsx:6302` |
 | Clear scrollback / Reset terminal | Not present in old app (only via typing clear or reset) | Keep (add) | M1.5-done | `components/Terminal.tsx:2415` |
 | Find (Cmd/Ctrl+F) | Opens FindBar over the terminal; xterm search addon | Keep | M1-done | `components/Terminal.tsx:2618` |
@@ -552,6 +554,7 @@ Tab strip is a div row in `App.tsx` (no TabStrip component). Overflow is a hidde
 | Tab: middle-click close | Not present in old app | Keep (add) | M1.5-done | `App.tsx:7630` |
 | Tab: double-click | Not present (no rename) | Drop | Dropped | `App.tsx:7630` |
 | Tab: drag to reorder | Pointer drag in the bar; before/after drop marker | Keep | M1.5-done | `App.tsx:4372` |
+| Tab: move with the keyboard | Not present in old app (drag only) | Keep (add: **Move Tab Left** and **Right** in the Window menu and the palette; `⇧⌘←` and `⇧⌘→` in the terminal on macOS, as iTerm2, `Ctrl+Shift+PgUp` and `PgDn` elsewhere, as GNOME Terminal; M1.5-T8) | M1.5-done | `App.tsx:4372` |
 | Tab: drag to window edge to split | Drag into 60 px edge zone of terminal area splits with active tab; left/top puts dragged first | Keep | M1.5-done | `App.tsx:4510` |
 | Tab: drag out to new window | Not present; only context menu Pop Out | Change (stays the menu action Move Tab to New Window: GPUI cannot drag out of the window, `docs/02` §7) | M1-done | `App.tsx:4372` |
 | New tab button (+) | Opens new local terminal; no menu | Change (menu with local shell and Quick Connect) | M1-done | `App.tsx:7747` |
@@ -561,7 +564,7 @@ Tab strip is a div row in `App.tsx` (no TabStrip component). Overflow is a hidde
 | Tab context menu: Group Selected Tabs (n) (Cmd/Ctrl+G) | Only with 2 or more selected tabs; makes a tab group | Drop (groups fold into folders) | Dropped | `components/TabContextMenu.tsx:252` |
 | Tab context menu: Split Right | Splits with active terminal tab or a new local shell, horizontal | Keep | M1.5-done | `components/TabContextMenu.tsx:256` |
 | Tab context menu: Split Down | Same, vertical | Keep | M1.5-done | `components/TabContextMenu.tsx:257` |
-| Tab context menu: Session Settings | Only for saved sessions; opens settings dialog | Change (Edit session modal) | M1.5 | `components/TabContextMenu.tsx:259` |
+| Tab context menu: Session Settings | Only for saved sessions; opens settings dialog | Change (Edit session modal; **Edit Session…** after Duplicate Tab, only on a saved session's tab, M1.5-T8) | M1.5-done | `components/TabContextMenu.tsx:259` |
 | Tab context menu: Open Console | Saved session, not already console; opens out-of-band console | Keep | M2 | `components/TabContextMenu.tsx:260` |
 | Tab context menu: Device Details | Opens device details tab | Change (Session details popover) | M1-done | `components/TabContextMenu.tsx:261` |
 | Tab context menu: Share Session | Enterprise saved sessions only | Change (cap terminal.share) | M5 | `components/TabContextMenu.tsx:262` |
@@ -818,10 +821,10 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 
 **How M1.5-T5 built the rows marked `M1.5-done` above** (differences from the old behaviour, each deliberate):
 
-- Favorites, Recent and Sessions are plain sections, not collapsible. Recent shows the last five connections and a typed connection (Quick connect) is a Recent row too. Its row label is the session name or `user@host:port`; the relative time ("2h ago") is shown in Quick connect's list, not in the sidebar.
-- A click on a folder selects it; its chevron, a double-click and Left and Right open and close it. New Folder and New Subfolder open the New folder form; Rename is inline (F2, or Enter on macOS; Enter commits and Esc cancels, there is no commit on blur).
+- Favorites, Recent and Credentials collapse behind their headings since M1.5-T8 (a chevron button at the heading's end, shown on hover and while collapsed, as in Finder; Expand All Folders opens them again); the state is the window's, not stored. Sessions does not collapse. Recent shows the last five connections and a typed connection (Quick connect) is a Recent row too. Its row label is the session name or `user@host:port`, and since M1.5-T8 it ends with the relative time ("2h ago"), as Quick connect's list does.
+- A click on a folder selects it; its chevron, a double-click and Left and Right open and close it. New Folder and New Subfolder open the New folder form; Rename is inline (F2, or Enter on macOS; Enter commits and Esc cancels; since M1.5-T8 leaving the field commits, as in the old app).
 - Sort is one toggle that cycles your order, name and recently used (stored in the `sidebar.sort` setting); the old folders-first toggle is not built. Dragging between rows applies in your order only. The width is the `sidebar.width` setting.
-- Connect Selected is `⌘⇧Enter` or `Ctrl+Shift+Enter` while the tree has the keyboard (the old app used Shift+Enter); a selected folder stands for its sessions. Connect All and Delete Selected carry the count in the menu.
+- Connect Selected is `⇧⌘Enter` or `Ctrl+Shift+Enter` while the tree has the keyboard (the old app used Shift+Enter); a selected folder stands for its sessions. Connect All and Delete Selected carry the count in the menu.
 - A session menu's Delete is the one item in the danger colour. The star of a favourite shows always; every other hover control, and the host and port, shows over the row's right end while the pointer is on it.
 - The credential profile's Duplicate opens the Duplicate credential profile form (T7), named "<name> copy"; the secret is not copied (the vault is not read by the UI).
 
@@ -1328,7 +1331,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Enrichment | Enrichment | Change | Enrichment / M2 | `components/SettingsEnrichment.tsx:173` |
 | Documents | none | Drop | Dropped | `components/SettingsDocuments.tsx:66` |
 | Security (vault) | Security | Keep / Change | Security / M1.5-done (T7: idle lock, lock now, change master password, remember on this device; wipe M2) | `components/VaultSettings.tsx:268` |
-| Trusted Hosts | Trusted hosts | Keep | Trusted hosts / M1.5-done (T7: list, unpin, clear all with typed confirm; filter M2) | `components/HostKeysTab.tsx:124` |
+| Trusted Hosts | Trusted hosts | Keep | Trusted hosts / M1.5-done (T7: list, unpin, clear all with typed confirm; T8: filter) | `components/HostKeysTab.tsx:124` |
 | Recordings | Recordings | Keep | Recordings / M2 | `components/RecordingsTab.tsx:167` |
 | Layouts | General (saved layouts list) | Change | General / M2 | `components/LayoutsTab.tsx:127` |
 | Session Logs | Logs | Keep (files, not documents) | Logs / M2 | `components/SessionLogsTab.tsx:151` |
@@ -1544,7 +1547,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Change Master Password: Current, New, Confirm New (password fields) | Re-encrypts everything under new key | Keep | Security / M1.5-done (T7: re-wraps the key; secrets are not re-encrypted) | `components/VaultSettings.tsx:356-393` |
 | Touch ID Unlock: Enable (needs master password confirm), Enabled badge, Disable | Stores master password in OS keychain for biometric unlock | Change (OS key with ACL; macOS only) | Security / M1.5-done (T7: Remember on this device, the OS keychain device key on every OS where it exists) | `components/VaultSettings.tsx:421-445` |
 | Wipe Vault (danger button, confirm) | Deletes all secrets and master password | Keep (wipe) | Security / M2 | `components/VaultSettings.tsx:470` |
-| (not in tab) Idle lock timeout and warning dialog | Auto-lock after idle with countdown | Keep; needs a setting for the timeout | Security / M1.5-done (T7: timeout setting, default 15 min; no countdown warning) | `components/auth/AuthProvider.tsx:195` |
+| (not in tab) Idle lock timeout and warning dialog | Auto-lock after idle with countdown | Keep; needs a setting for the timeout | Security / M1.5-done (T7: timeout setting, default 15 min; T8: the sidebar card says "Locks in N min" and, in the last 30 s, the status line counts down, "Vault locks in 24 s unless you type or click"; a warning dialog is not built, the status line is the warning) | `components/auth/AuthProvider.tsx:195` |
 | (not in tab) Session Guard toggle and mode | See 16.15.2 | Change | Security / M2 | `components/SettingsPanel.tsx:201` |
 
 #### 16.15.14 Trusted Hosts tab
@@ -1553,7 +1556,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 |---|---|---|---|---|
 | Refresh (button) | Reloads list | Keep | Trusted hosts / M1.5-done (T7: the list reads again after every change; no button) | `components/HostKeysTab.tsx:128` |
 | Purge All (danger button, confirm; shown when list not empty) | Removes all trusted keys | Keep (delete, clear all) | Trusted hosts / M1.5-done (T7: typed confirmation) | `components/HostKeysTab.tsx:137` |
-| Filter by host, port, key type, fingerprint (search field) | Filters list; shows "Showing N of M" | Keep | Trusted hosts / M2 | `components/HostKeysTab.tsx:158` |
+| Filter by host, port, key type, fingerprint (search field) | Filters list; shows "Showing N of M" | Keep | Trusted hosts / M1.5-done (T8: a **Filter** field over the list matches host and port, key type and fingerprint; "No trusted host key matches the filter." when none does; no "Showing N of M") | `components/HostKeysTab.tsx:158` |
 | Row: host:port, key type badge, fingerprint; Revoke (button) | Next connection re-prompts | Keep | Trusted hosts / M1.5-done (T7: Unpin… through the shared unpin dialog) | `components/HostKeysTab.tsx:168-183` |
 
 #### 16.15.15 Recordings tab

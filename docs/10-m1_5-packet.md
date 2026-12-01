@@ -13,6 +13,8 @@
 
 **Stop after M1.5-T8, once the owner has checked it on their Mac.** Do not start M2 (`docs/05` §1) from this packet.
 
+**Status, 2026-12-01: ready for the owner's check.** T1 to T8 are built. Every M1.5 row of `docs/00` §16 reads `M1.5-done` or names the milestone it moved to and why (the palette's use history kept between runs moved to M2). The gallery (`examples/skin_gallery.rs`) has a scene for every M1.5 surface on the three skins, dark and light; `docs/06` §10, **M1.5-T8 polish**, lists what the screenshots led to and what to look at on the Mac. M1.5 is closed when the owner has run `./terminal-dev.sh --pull` and checked it.
+
 ## Ground rules
 
 Everything in `docs/09` "Ground rules" applies, plus:
@@ -45,7 +47,7 @@ T8 polish, gallery and the owner's check
 
 ## M1.5-T2. Command palette
 
-`⌘⇧P` on macOS and `Ctrl+Shift+P` elsewhere, also reachable from a header button and the status bar. Record it in `docs/06` §4, replacing the palette's `⌘K`. On macOS `⌘K` becomes Clear scrollback (T3), as in Terminal.app and iTerm.
+`⇧⌘P` on macOS and `Ctrl+Shift+P` elsewhere, also reachable from a header button and the status bar. Record it in `docs/06` §4, replacing the palette's `⌘K`. On macOS `⌘K` becomes Clear scrollback (T3), as in Terminal.app and iTerm.
 
 - A modal list built from the shared components. It searches every visible, enabled action, grouped File, Edit, View, Session, Window and Navigation, with its shortcut shown. It also searches saved sessions (Enter connects) and recent connections.
 - Ranking is fuzzy and favours prefixes and recently used items.
@@ -65,7 +67,7 @@ T8 polish, gallery and the owner's check
 ## M1.5-T4. Tabs and panes
 
 - **Tab context menu.** Duplicate Tab (a new session to the same target), Split Right, Split Down, Close Tab, Close Other Tabs, Close Tabs to the Right, Close All Tabs and Reopen Closed Tab.
-- **Reopen and navigation.** A closed-tab stack of at least 10, reopened with `⌘⇧T` or Ctrl+Shift+T (GNOME already uses Ctrl+Shift+T for New Tab, so it gets another chord; record which in `docs/06` §4). Go to Last Tab with `⌘9` or Ctrl+9. New Window.
+- **Reopen and navigation.** A closed-tab stack of at least 10, reopened with `⇧⌘T` or Ctrl+Shift+T (GNOME already uses Ctrl+Shift+T for New Tab, so it gets another chord; record which in `docs/06` §4). Go to Last Tab with `⌘9` or Ctrl+9. New Window.
 - **Tab drag.** Drag to reorder within the strip. Drag onto the terminal area's edges to split (a drop indicator shows the target half) or to add to an existing split. Dragging out to a new window stays a menu action, a GPUI limitation already in `docs/02` §7.
 - **Pane header.** Show a thin header with the pane title only when the tab is split. Its right-click menu: Move Up, Down, Left and Right; Remove from Split (it becomes its own tab); Add Tab to Split, with the other tabs in a submenu; Exit Split View; Close All and Exit. Drag the header to reorder panes.
 
@@ -73,7 +75,7 @@ T8 polish, gallery and the owner's check
 
 - **Search** above the tree filters sessions, folders and hosts as you type. The footer shows the result count.
 - **Sections.** A **Favorites** section (a star on hover and from the menu; needs a schema migration with a `favorite` flag) and **Recent**, each row removable with an × on hover. Sort toggle (name or recent) and a refresh button.
-- **Multi-select.** ⌘-click or Ctrl-click toggles a row and Shift-click selects a range. Then Connect Selected (`⌘⇧Enter`), Connect All (N) and Delete Selected (N), with a delete confirm listing them.
+- **Multi-select.** ⌘-click or Ctrl-click toggles a row and Shift-click selects a range. Then Connect Selected (`⇧⌘Enter`), Connect All (N) and Delete Selected (N), with a delete confirm listing them.
 - **Rename and delete keys.** F2, or Enter on macOS, renames inline. Enter commits and Esc cancels. Delete or Backspace deletes, through the confirm.
 - **Hover.** Reveals host:port, a Connect button and the star.
 - **Context menus:**
@@ -93,7 +95,7 @@ T8 polish, gallery and the owner's check
 ## M1.5-T6. Snippets (simple)
 
 - **Storage.** A new `snippets` table (migration) holds name, body, optional folder and an optional per-host filter. Snippets hold no secrets; say so in the dialog.
-- **Snippets popover.** Opened from the header, the menu, the palette and `⌘⇧S` or Ctrl+Shift+S. It has a list and a search. Enter inserts the snippet at the prompt through the paste path, so multi-line snippets get paste review, and it **never sends Return by itself**. It also has New, Edit and Delete, through a shared dialog.
+- **Snippets popover.** Opened from the header, the menu, the palette and `⇧⌘S` or Ctrl+Shift+S. It has a list and a search. Enter inserts the snippet at the prompt through the paste path, so multi-line snippets get paste review, and it **never sends Return by itself**. It also has New, Edit and Delete, through a shared dialog.
 - **Elsewhere.** The terminal right-click menu gets a Snippets submenu.
 - **Out of scope.** No variables or templating in v1 beyond plain text. Inline autocomplete and quick-calls are Dropped (owner).
 

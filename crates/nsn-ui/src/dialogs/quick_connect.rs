@@ -14,6 +14,7 @@ use super::DialogEvent;
 use super::form::{
     EndpointError, FormState, SharedForm, auth_options, field, parse_endpoint, parse_user,
 };
+use crate::ago::{ago, unix_now};
 use crate::catalog_tree::direct_label;
 use crate::tokens::Theme;
 use crate::widgets::{
@@ -395,50 +396,5 @@ impl EventEmitter<DialogEvent> for QuickConnectDialog {}
 impl Render for QuickConnectDialog {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.modal.clone()
-    }
-}
-
-/// Seconds since the Unix epoch, or 0 if the clock is before it.
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0)
-}
-
-/// How long ago `at` was, as "2h ago"; nothing when the time is unknown.
-pub(crate) fn ago(now: i64, at: i64) -> Option<String> {
-    if at <= 0 {
-        return None;
-    }
-    let seconds = now.saturating_sub(at).max(0);
-    Some(match seconds {
-        0..=59 => "just now".to_owned(),
-        60..=3599 => format!("{}m ago", seconds / 60),
-        3600..=86_399 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86_400),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ago;
-
-    #[test]
-    fn a_connection_time_reads_as_minutes_hours_or_days() {
-        assert_eq!(ago(1_000, 0), None);
-        assert_eq!(ago(1_000, 990).as_deref(), Some("just now"));
-        assert_eq!(ago(1_000, 1_000 - 120).as_deref(), Some("2m ago"));
-        assert_eq!(ago(100_000, 100_000 - 7_300).as_deref(), Some("2h ago"));
-        assert_eq!(
-            ago(1_000_000, 1_000_000 - 200_000).as_deref(),
-            Some("2d ago")
-        );
-        assert_eq!(
-            ago(10, 20).as_deref(),
-            Some("just now"),
-            "a clock that ran back"
-        );
     }
 }

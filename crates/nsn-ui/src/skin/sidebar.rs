@@ -79,6 +79,9 @@ pub struct SidebarSection {
     pub searchable: bool,
     /// Buttons at the right end of the heading.
     pub tools: Vec<SectionTool>,
+    /// Whether a click on the heading hides and shows the rows, as the
+    /// sections of Finder's sidebar do.
+    pub collapsible: bool,
 }
 
 impl SidebarSection {
@@ -95,7 +98,15 @@ impl SidebarSection {
             rows,
             searchable: false,
             tools: Vec::new(),
+            collapsible: false,
         }
+    }
+
+    /// Let a click on the heading hide and show the section's rows.
+    #[must_use]
+    pub const fn collapsible(mut self) -> Self {
+        self.collapsible = true;
+        self
     }
 
     /// Let the search field filter this section.
@@ -134,6 +145,9 @@ pub struct SidebarRow {
     pub removable: bool,
     /// Whether the row can be dragged, and dropped on.
     pub draggable: bool,
+    /// When the row's connection was last made (Unix seconds); the row says
+    /// how long ago at its end ("2h ago"), as Quick connect's list does.
+    pub connected_at: Option<i64>,
     expanded: bool,
 }
 
@@ -151,6 +165,7 @@ impl SidebarRow {
             favorite: None,
             removable: false,
             draggable: false,
+            connected_at: None,
             expanded: false,
         }
     }
@@ -206,6 +221,25 @@ impl SidebarRow {
     pub const fn removable(mut self) -> Self {
         self.removable = true;
         self
+    }
+
+    /// Say at the row's end how long ago its connection was made, at `at`
+    /// (Unix seconds; 0 is unknown and shows nothing).
+    #[must_use]
+    pub const fn connected_at(mut self, at: i64) -> Self {
+        self.connected_at = if at > 0 { Some(at) } else { None };
+        self
+    }
+
+    /// What assistive technology reads after the name: the host and port,
+    /// or how long ago the connection was made.
+    #[must_use]
+    pub fn description(&self) -> Option<SharedString> {
+        self.detail.clone().or_else(|| {
+            self.connected_at
+                .and_then(|at| crate::ago::ago(crate::ago::unix_now(), at))
+                .map(|ago| SharedString::from(format!("connected {ago}")))
+        })
     }
 
     /// Whether this row has descendants.
@@ -417,7 +451,7 @@ impl VisibleRow {
             size_of_set: self.size_of_set,
             icon,
             state,
-            description: self.row.detail.clone(),
+            description: self.row.description(),
             favorite: self.row.favorite,
             buttons: self.button_names(),
         }
@@ -444,8 +478,10 @@ struct DropMark {
 /// The inline rename of one row.
 struct Renaming {
     id: SharedString,
+    /// The name the row had, so an unchanged name renames nothing.
+    label: SharedString,
     field: Entity<TextField>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 /// A selectable, collapsible tree that disappears when every source is empty.
@@ -464,6 +500,9 @@ pub struct Sidebar {
     /// Whether dropping between rows orders them (the manual sort order).
     reorder: bool,
     renaming: Option<Renaming>,
+    /// The collapsible sections whose rows are hidden, by id. A search shows
+    /// them all the same.
+    collapsed: BTreeSet<SharedString>,
     drop: Option<DropMark>,
     expand_timer: Option<Task<()>>,
     _search_subscription: Subscription,
@@ -486,6 +525,7 @@ impl Sidebar {
                 theme,
                 field_cx,
             )
+            .with_search()
         });
         let subscription = cx.subscribe(&search, |this, _field, event: &TextFieldEvent, cx| {
             this.on_search_event(*event, cx);
@@ -503,6 +543,7 @@ impl Sidebar {
             query: String::new(),
             reorder: true,
             renaming: None,
+            collapsed: BTreeSet::new(),
             drop: None,
             expand_timer: None,
             _search_subscription: subscription,
@@ -666,6 +707,12 @@ impl Sidebar {
 
     /// Open every folder, or close every one.
     pub fn set_all_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        if expanded && !self.collapsed.is_empty() {
+            // Expanding everything shows the hidden sections too, so the
+            // keyboard has a way back to them.
+            self.collapsed.clear();
+            cx.notify();
+        }
         let mut changed = Vec::new();
         for section in &mut self.sections {
             set_expanded(&mut section.rows, expanded, &mut changed);
@@ -761,7 +808,8 @@ impl Sidebar {
     }
 
     /// Replace the name of a visible session or folder row with a text field
-    /// holding it, selected. Enter commits and Escape cancels.
+    /// holding it, selected. Enter commits and Escape cancels; leaving the
+    /// field (a click elsewhere) commits too, as Finder and Nautilus do.
     pub fn begin_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self
             .visible_rows()
@@ -784,33 +832,47 @@ impl Sidebar {
             field.select_all(field_cx);
             field
         });
-        let row_id = row.row.id.clone();
-        let subscription = cx.subscribe_in(
+        let edits = cx.subscribe_in(
             &field,
             window,
-            move |this, field, event: &TextFieldEvent, window, cx| match event {
-                TextFieldEvent::Submit => {
-                    let name = field.read(cx).text().trim().to_owned();
-                    this.end_rename(window, cx);
-                    if !name.is_empty() && name != label.as_str() {
-                        cx.emit(SidebarEvent::Renamed {
-                            id: row_id.to_string(),
-                            name,
-                        });
-                    }
-                }
+            |this, _field, event: &TextFieldEvent, window, cx| match event {
+                TextFieldEvent::Submit => this.commit_rename(true, window, cx),
                 TextFieldEvent::Cancelled => this.end_rename(window, cx),
                 TextFieldEvent::Changed | TextFieldEvent::SubmitBackward => {}
             },
         );
         let focus = field.read(cx).focus_handle(cx);
+        let blur = cx.on_blur(&focus, window, |this, window, cx| {
+            this.commit_rename(false, window, cx);
+        });
         self.renaming = Some(Renaming {
             id: row.row.id,
+            label,
             field,
-            _subscription: subscription,
+            _subscriptions: [edits, blur],
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// Finish the inline rename and ask for the new name when it is a
+    /// change. The tree takes the keyboard back after Enter (`refocus`); after
+    /// a blur the keyboard stays where it went.
+    fn commit_rename(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        let name = renaming.field.read(cx).text().trim().to_owned();
+        if refocus {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+        if !name.is_empty() && name != renaming.label.as_str() {
+            cx.emit(SidebarEvent::Renamed {
+                id: renaming.id.to_string(),
+                name,
+            });
+        }
     }
 
     fn end_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -824,19 +886,7 @@ impl Sidebar {
         match event {
             TextFieldEvent::Changed => {
                 self.query = self.search.read(cx).text().to_owned();
-                let visible = self
-                    .visible_rows()
-                    .into_iter()
-                    .map(|row| row.row.id)
-                    .collect::<BTreeSet<_>>();
-                let before = self.selection.len();
-                self.selection.retain(|id| visible.contains(id));
-                if self.cursor.as_ref().is_some_and(|id| !visible.contains(id)) {
-                    self.cursor = self.selection.iter().next().cloned();
-                }
-                if self.selection.len() != before {
-                    cx.emit(SidebarEvent::SelectionChanged);
-                }
+                self.keep_visible_selection(cx);
                 cx.notify();
             }
             TextFieldEvent::Cancelled => {
@@ -847,6 +897,52 @@ impl Sidebar {
             }
             TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
         }
+    }
+
+    /// Forget the selection of rows that are no longer shown (a search hid
+    /// them, or their section was collapsed).
+    fn keep_visible_selection(&mut self, cx: &mut Context<Self>) {
+        let visible = self
+            .visible_rows()
+            .into_iter()
+            .map(|row| row.row.id)
+            .collect::<BTreeSet<_>>();
+        let before = self.selection.len();
+        self.selection.retain(|id| visible.contains(id));
+        if self.cursor.as_ref().is_some_and(|id| !visible.contains(id)) {
+            self.cursor = self.selection.iter().next().cloned();
+        }
+        if self.selection.len() != before {
+            cx.emit(SidebarEvent::SelectionChanged);
+        }
+    }
+
+    /// Whether `section`'s rows are hidden behind its heading.
+    fn is_collapsed(&self, section: &SidebarSection) -> bool {
+        section.collapsible && self.collapsed.contains(&section.id)
+    }
+
+    /// Whether the section with id `section` is collapsed.
+    #[must_use]
+    pub fn section_collapsed(&self, section: &str) -> bool {
+        self.collapsed.contains(section)
+    }
+
+    /// Hide the rows of the collapsible section `section`, or show them again.
+    pub fn toggle_section(&mut self, section: &str, cx: &mut Context<Self>) {
+        if !self
+            .sections
+            .iter()
+            .any(|candidate| candidate.collapsible && candidate.id.as_str() == section)
+        {
+            return;
+        }
+        let id = SharedString::from(section.to_owned());
+        if !self.collapsed.remove(&id) {
+            self.collapsed.insert(id);
+        }
+        self.keep_visible_selection(cx);
+        cx.notify();
     }
 
     /// Every row of every section, expanded or not, in tree order.
@@ -870,6 +966,11 @@ impl Sidebar {
         let mut shown = Vec::new();
         for (index, section) in self.sections.iter().enumerate() {
             if section.rows.is_empty() || (!query.is_empty() && !section.searchable) {
+                continue;
+            }
+            if query.is_empty() && self.is_collapsed(section) {
+                // The heading stays, so a click shows the rows again.
+                shown.push((index, Vec::new()));
                 continue;
             }
             let mut visible = Vec::new();
@@ -1226,7 +1327,7 @@ impl Sidebar {
             .role(Role::TreeItem)
             .aria_label(row.row.label.clone())
             .when_some(state, |row, state| row.aria_description(state.label()))
-            .when_some(row.row.detail.clone(), |element, detail| {
+            .when_some(row.row.description(), |element, detail| {
                 element.aria_description(detail)
             })
             .aria_level(row.level)
@@ -1347,13 +1448,18 @@ impl Sidebar {
                     .child(row.row.label.clone()),
             ),
         };
-        if let Some(count) = row.count {
+        let note = row.count.map(|count| count.to_string()).or_else(|| {
+            row.row
+                .connected_at
+                .and_then(|at| crate::ago::ago(crate::ago::unix_now(), at))
+        });
+        if let Some(note) = note {
             element = element.child(
                 div()
                     .flex_none()
                     .text_size(px(f32::from(theme.typography.caption)))
                     .text_color(gpui_color(muted))
-                    .child(count.to_string()),
+                    .child(note),
             );
         }
         let overlay_fill = if selected {
@@ -1370,13 +1476,15 @@ impl Sidebar {
         element = element.children(always);
         if detail.is_some() || !on_hover.is_empty() {
             // Out of the layout, over the row's right end, while it is hovered:
-            // the host and port, then the buttons.
+            // the host and port, then the buttons. It covers at most half the
+            // row, so the name stays readable in a narrow sidebar.
             element = element.child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .right(px(f32::from(theme.spacing.space_1)))
+                    .max_w(gpui::relative(0.5))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1388,6 +1496,7 @@ impl Sidebar {
                     .group_hover(group.clone(), |style| style.opacity(1.))
                     .children(detail.map(|detail| {
                         div()
+                            .min_w_0()
                             .max_w(px(f32::from(theme.size.tab_max) / 2.))
                             .truncate()
                             .text_size(px(f32::from(theme.typography.caption)))
@@ -1524,6 +1633,40 @@ impl Sidebar {
                 cx.emit(SidebarEvent::Chrome(action));
             }))
         });
+        // A collapsible section's heading ends in a disclosure button, as the
+        // sections of Finder's sidebar do: it shows on hover, and stays while
+        // the rows are hidden so they can be shown again.
+        let group = SharedString::from(format!("sidebar-heading-group-{}", section.id));
+        let disclosure = section.collapsible.then(|| {
+            let collapsed = self.is_collapsed(section);
+            let id = section.id.to_string();
+            let (icon, name) = if collapsed {
+                (IconName::ChevronRight, format!("Show {}", section.title))
+            } else {
+                (IconName::ChevronDown, format!("Hide {}", section.title))
+            };
+            div()
+                .flex()
+                .items_center()
+                .when(!collapsed, |slot| {
+                    slot.opacity(0.)
+                        .group_hover(group.clone(), |style| style.opacity(1.))
+                })
+                .child(
+                    Button::icon(
+                        ElementId::from(format!("sidebar-disclosure-{}", section.id)),
+                        icon,
+                        name,
+                        theme,
+                    )
+                    .variant(ButtonVariant::Quiet)
+                    .toggled(!collapsed)
+                    .height(px(SMALL_BUTTON))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.toggle_section(&id, cx);
+                    })),
+                )
+        });
         div()
             .id(ElementId::from(format!("sidebar-heading-{}", section.id)))
             .role(Role::Heading)
@@ -1537,8 +1680,16 @@ impl Sidebar {
             .text_size(px(f32::from(theme.typography.caption)))
             .text_color(gpui_color(theme.colors.fg.muted))
             .font_weight(gpui::FontWeight::SEMIBOLD)
+            .group(group)
             .child(section.title.clone())
-            .child(div().flex().flex_row().items_center().children(tools))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .children(tools)
+                    .children(disclosure),
+            )
             .into_any_element()
     }
 }

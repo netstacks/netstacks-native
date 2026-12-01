@@ -488,7 +488,7 @@ fn the_shortcut_opens_the_popover_from_the_terminal(cx: &mut TestAppContext) {
 fn the_shortcut_follows_the_skin_table_and_collides_with_nothing() {
     let gpui = |skin| shortcut(ChromeAction::ClipboardHistory, skin).expect("a chord");
     assert_eq!(gpui(Skin::MacOs).gpui, "cmd-shift-h");
-    assert_eq!(gpui(Skin::MacOs).display, "⌘⇧H");
+    assert_eq!(gpui(Skin::MacOs).display, "⇧⌘H");
     assert_eq!(gpui(Skin::Windows11).gpui, "ctrl-shift-h");
     assert_eq!(gpui(Skin::Gnome).display, "Ctrl+Shift+H");
     for skin in [Skin::MacOs, Skin::Windows11, Skin::Gnome] {

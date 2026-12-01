@@ -84,7 +84,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         window.prevent_default();
-        let state = self.action_state(EditTarget::Nothing, window, cx);
+        let state = self.tab_menu_state(EditTarget::Nothing, window, cx);
         let items = context_items(&TAB_MENU, &state, self.skin);
         self.context_target = Some(EditTarget::Nothing);
         self.context_menu.update(cx, |menu, cx| {

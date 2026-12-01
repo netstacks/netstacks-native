@@ -370,7 +370,7 @@ fn the_chord_and_the_buttons_open_it_on_every_skin(cx: &mut TestAppContext) {
 fn the_chords_are_command_p_and_control_shift_p_and_conflict_with_nothing(cx: &mut TestAppContext) {
     let _ = cx;
     let chord = |skin| shortcut(ChromeAction::CommandPalette, skin).expect("a chord");
-    assert_eq!(chord(Skin::MacOs).display, "⌘⇧P");
+    assert_eq!(chord(Skin::MacOs).display, "⇧⌘P");
     assert_eq!(chord(Skin::Windows11).display, "Ctrl+Shift+P");
     assert_eq!(chord(Skin::Gnome).display, "Ctrl+Shift+P");
     for skin in SKINS {

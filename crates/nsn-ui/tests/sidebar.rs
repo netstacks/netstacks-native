@@ -957,7 +957,7 @@ fn connect_selected_opens_each_session_and_clears_the_selection(cx: &mut TestApp
         assert_eq!(
             chord.display,
             if skin == Skin::MacOs {
-                "⌘⇧↩"
+                "⇧⌘↩"
             } else {
                 "Ctrl+Shift+Enter"
             }
@@ -1722,4 +1722,89 @@ fn the_tree_names_every_row_and_marks_the_selection(cx: &mut TestAppContext) {
         .find(|row| row.id == "folder:f2")
         .expect("Edge");
     assert_eq!(edge.level, 2);
+}
+
+#[gpui::test]
+fn leaving_the_rename_field_commits_the_name_and_keeps_the_keyboard_where_it_went(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(Skin::Gnome, catalogue(), &[], cx);
+    // Focus events reach listeners only in an active window.
+    cx.update(|window, _| window.activate_window());
+    h.select("session:s4", cx);
+    h.focus_sidebar(cx);
+    press("f2", cx);
+    type_name(&h, "delta", cx);
+    let terminal = h
+        .shell
+        .read_with(cx, ShellView::active_terminal)
+        .expect("a terminal");
+    let handle = terminal.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, app| window.focus(&handle, app));
+    flush(cx);
+    let sidebar = h.sidebar(cx);
+    assert!(sidebar.read_with(cx, |sidebar, _| sidebar.renaming().is_none()));
+    assert_eq!(h.catalog.logged("rename Session(\"s4\") delta"), 1);
+    assert!(
+        cx.update(|window, _| handle.is_focused(window)),
+        "the terminal keeps the keyboard"
+    );
+
+    // An unchanged name renames nothing.
+    h.focus_sidebar(cx);
+    press("f2", cx);
+    cx.update(|window, app| window.focus(&handle, app));
+    flush(cx);
+    assert_eq!(h.catalog.logged("rename"), 1);
+}
+
+// ----- collapsible sections (M1.5-T8) -----------------------------------------------
+
+#[gpui::test]
+fn the_favorites_recent_and_credentials_headings_hide_and_show_their_rows(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::MacOs, catalogue(), &[], cx);
+    for section in ["Recent", "Credentials"] {
+        assert!(
+            bounds(&format!("button: Hide {section}"), cx).is_some(),
+            "{section} has a disclosure"
+        );
+    }
+    assert!(
+        bounds("button: Hide Sessions", cx).is_none(),
+        "the sessions always show"
+    );
+    let recent = h
+        .ids(cx)
+        .into_iter()
+        .filter(|id| id.starts_with("recent:"))
+        .collect::<Vec<_>>();
+    assert_eq!(recent.len(), 2);
+    h.select("recent:s1", cx);
+
+    let disclosure = bounds("button: Hide Recent", cx).expect("drawn");
+    click(disclosure.center(), Modifiers::default(), cx);
+    let sidebar = h.sidebar(cx);
+    assert!(sidebar.read_with(cx, |sidebar, _| sidebar.section_collapsed("recent")));
+    assert!(
+        !h.ids(cx).iter().any(|id| id.starts_with("recent:")),
+        "the rows are hidden"
+    );
+    assert!(h.selection(cx).is_empty(), "a hidden row is not selected");
+    let show = bounds("button: Show Recent", cx).expect("the heading stays with its button");
+    click(show.center(), Modifiers::default(), cx);
+    assert!(!sidebar.read_with(cx, |sidebar, _| sidebar.section_collapsed("recent")));
+    assert_eq!(
+        h.ids(cx)
+            .into_iter()
+            .filter(|id| id.starts_with("recent:"))
+            .collect::<Vec<_>>(),
+        recent
+    );
+
+    // Expand All shows a collapsed section again, for the keyboard.
+    sidebar.update(cx, |sidebar, cx| sidebar.toggle_section("profiles", cx));
+    flush(cx);
+    assert!(!h.ids(cx).iter().any(|id| id.starts_with("profile:")));
+    h.perform(ChromeAction::ExpandAll, cx);
+    assert!(h.ids(cx).iter().any(|id| id.starts_with("profile:")));
 }

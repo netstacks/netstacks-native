@@ -107,6 +107,7 @@ impl PaletteDialog {
                 theme,
                 field_cx,
             )
+            .with_search()
         });
         let display = Rc::new(RefCell::new(Display::default()));
         let reveal = Rc::new(Cell::new(None));

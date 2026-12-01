@@ -389,7 +389,7 @@ fn the_tab_menu_agrees_with_the_menu_bar_and_the_chords(cx: &mut TestAppContext)
 fn the_reopen_chord_differs_where_the_new_tab_chord_would_clash(cx: &mut TestAppContext) {
     assert_eq!(
         shortcut(ChromeAction::ReopenClosedTab, Skin::MacOs).map(|chord| chord.display),
-        Some("⌘⇧T")
+        Some("⇧⌘T")
     );
     assert_eq!(
         shortcut(ChromeAction::ReopenClosedTab, Skin::Windows11).map(|chord| chord.display),
@@ -1105,4 +1105,164 @@ fn the_palette_lists_the_tab_and_pane_actions_that_work_now(cx: &mut TestAppCont
         !split.contains(&"Move Pane Right".to_owned()),
         "the focused pane is the right one"
     );
+}
+
+// ----- moving a tab from the keyboard (M1.5-T8) ------------------------------------------
+
+#[gpui::test]
+fn move_tab_left_and_right_reorder_the_strip_and_stop_at_the_ends(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Windows11, cx);
+    let first = h.tab_ids(cx)[0];
+    let second = h.open("second", cx);
+    let third = h.open("third", cx);
+    let state = |h: &Harness, cx: &mut VisualTestContext| {
+        h.shell
+            .update_in(cx, |shell, window, cx| shell.menu_state(window, cx))
+    };
+    assert!(!state(&h, cx).is_enabled(ChromeAction::MoveTabRight));
+    assert!(state(&h, cx).is_enabled(ChromeAction::MoveTabLeft));
+
+    h.perform(ChromeAction::MoveTabLeft, cx);
+    assert_eq!(h.tab_ids(cx), [first, third, second]);
+    assert_eq!(h.active(cx), Some(third), "the moved tab stays selected");
+    assert_eq!(h.outline(cx), ["Local shell", "third", "second"]);
+    h.perform(ChromeAction::MoveTabLeft, cx);
+    assert_eq!(h.tab_ids(cx), [third, first, second]);
+    assert!(!state(&h, cx).is_enabled(ChromeAction::MoveTabLeft));
+
+    // The chord moves it back.
+    cx.simulate_keystrokes("ctrl-shift-pagedown");
+    flush(cx);
+    assert_eq!(h.tab_ids(cx), [first, third, second]);
+    h.select(second, cx);
+    assert!(!state(&h, cx).is_enabled(ChromeAction::MoveTabRight));
+}
+
+#[gpui::test]
+fn the_move_tab_chords_follow_each_platform_and_clash_with_nothing(cx: &mut TestAppContext) {
+    let _ = cx;
+    let expected = [
+        (
+            Skin::MacOs,
+            "cmd-shift-left",
+            "cmd-shift-right",
+            Some("Terminal"),
+        ),
+        (
+            Skin::Windows11,
+            "ctrl-shift-pageup",
+            "ctrl-shift-pagedown",
+            None,
+        ),
+        (
+            Skin::Gnome,
+            "ctrl-shift-pageup",
+            "ctrl-shift-pagedown",
+            None,
+        ),
+    ];
+    for (skin, left, right, context) in expected {
+        for (action, gpui) in [
+            (ChromeAction::MoveTabLeft, left),
+            (ChromeAction::MoveTabRight, right),
+        ] {
+            let chord = shortcut(action, skin).expect("a chord");
+            assert_eq!((chord.gpui, chord.context), (gpui, context), "{skin:?}");
+            let owners = ChromeAction::every()
+                .into_iter()
+                .filter(|other| shortcut(*other, skin).is_some_and(|bound| bound.gpui == gpui))
+                .collect::<Vec<_>>();
+            assert_eq!(owners, [action], "{skin:?}: {gpui} runs one action");
+        }
+        let tree = menu_tree(ActionSet::local_shell(skin, false), skin);
+        let window = tree
+            .iter()
+            .find(|group| group.name.as_ref() == "Window")
+            .expect("a Window menu");
+        let labels = window
+            .items
+            .iter()
+            .map(|entry| entry.label.to_string())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Move Tab Left".to_owned()), "{skin:?}");
+        assert!(labels.contains(&"Move Tab Right".to_owned()), "{skin:?}");
+    }
+}
+
+#[gpui::test]
+fn the_macos_move_tab_chord_is_the_terminals_so_a_field_keeps_it(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::MacOs, cx);
+    let first = h.tab_ids(cx)[0];
+    let second = h.open("second", cx);
+    h.shell.update_in(cx, |shell, window, cx| {
+        shell.focus_slot(0, window, cx);
+    });
+    flush(cx);
+    cx.simulate_keystrokes("cmd-shift-left");
+    flush(cx);
+    assert_eq!(
+        h.tab_ids(cx),
+        [second, first],
+        "the terminal takes the chord"
+    );
+}
+
+#[gpui::test]
+fn a_panes_zoom_is_saved_with_the_layout_and_restored(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, cx);
+    let changes = Rc::new(RefCell::new(0_usize));
+    let counted = Rc::clone(&changes);
+    cx.update(|_, app| {
+        app.subscribe(
+            &h.shell,
+            move |_shell, event: &nsn_ui::shell::ShellEvent, _cx| {
+                if *event == nsn_ui::shell::ShellEvent::LayoutChanged {
+                    *counted.borrow_mut() += 1;
+                }
+            },
+        )
+        .detach();
+    });
+    h.perform(ChromeAction::ZoomIn, cx);
+    h.perform(ChromeAction::ZoomIn, cx);
+    assert!(
+        *changes.borrow() >= 2,
+        "each zoom asks for the layout to be saved"
+    );
+    let shell = h.shell.clone();
+    let saved = cx.update(|window, app| shell.read(app).layout_snapshot(window, app));
+    assert_eq!(saved.tabs[0].panes[0].zoom, 2);
+
+    h.shell
+        .update_in(cx, |shell, window, cx| shell.restore(&saved, window, cx));
+    flush(cx);
+    assert_eq!(h.tab_ids(cx).len(), 2);
+    let zoom = h.shell.read_with(cx, |shell, cx| {
+        shell
+            .active_terminal(cx)
+            .map(|terminal| terminal.read(cx).zoom())
+    });
+    assert_eq!(zoom, Some(2), "the restored pane has its zoom back");
+}
+
+#[gpui::test]
+fn macos_chords_list_their_modifiers_in_the_platform_order(cx: &mut TestAppContext) {
+    let _ = cx;
+    // macOS menus write Control, Option, Shift, Command, then the key: ⇧⌘T.
+    let order = ['⌃', '⌥', '⇧', '⌘'];
+    for action in ChromeAction::every() {
+        let Some(chord) = shortcut(action, Skin::MacOs) else {
+            continue;
+        };
+        let ranks = chord
+            .display
+            .chars()
+            .filter_map(|glyph| order.iter().position(|modifier| *modifier == glyph))
+            .collect::<Vec<_>>();
+        assert!(
+            ranks.windows(2).all(|pair| pair[0] < pair[1]),
+            "{action:?}: {}",
+            chord.display
+        );
+    }
 }

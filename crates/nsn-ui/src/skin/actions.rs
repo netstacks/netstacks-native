@@ -64,6 +64,8 @@ actions!(
         Find,
         /// Toggle a sidebar that has rows.
         ToggleSidebar,
+        /// Show the sidebar and give its tree the keyboard.
+        ShowSessions,
         /// Toggle full-screen mode.
         FullScreen,
         /// Minimize the window.
@@ -84,6 +86,10 @@ actions!(
         CloseTabsToRight,
         /// Open the most recently closed tab again.
         ReopenClosedTab,
+        /// Move the active tab one place to the left.
+        MoveTabLeft,
+        /// Move the active tab one place to the right.
+        MoveTabRight,
         /// Quit the application.
         Quit,
         /// Open the drawn application menu.
@@ -257,6 +263,8 @@ pub enum ChromeAction {
     Find,
     /// Toggle the sidebar when it has content.
     ToggleSidebar,
+    /// Show the sidebar and give the session tree the keyboard.
+    ShowSessions,
     /// Toggle full-screen mode.
     FullScreen,
     /// Minimize the window.
@@ -277,6 +285,10 @@ pub enum ChromeAction {
     CloseTabsToRight,
     /// Open the most recently closed tab again.
     ReopenClosedTab,
+    /// Move the active tab one place to the left in the strip.
+    MoveTabLeft,
+    /// Move the active tab one place to the right in the strip.
+    MoveTabRight,
     /// Quit the application.
     Quit,
     /// Open the Windows overflow or GNOME primary menu.
@@ -430,6 +442,7 @@ impl ChromeAction {
             Self::ClipboardHistory => "Clipboard History",
             Self::Find => "Find",
             Self::ToggleSidebar => "Toggle Sidebar",
+            Self::ShowSessions => "Show Sessions",
             Self::FullScreen => "Full Screen",
             Self::Minimize => "Minimize",
             Self::Maximize => "Maximize",
@@ -440,6 +453,8 @@ impl ChromeAction {
             Self::DuplicateTab => "Duplicate Tab",
             Self::CloseTabsToRight => "Close Tabs to the Right",
             Self::ReopenClosedTab => "Reopen Closed Tab",
+            Self::MoveTabLeft => "Move Tab Left",
+            Self::MoveTabRight => "Move Tab Right",
             Self::Quit => "Quit NetStacks",
             Self::OpenMenu => "Application Menu",
             Self::Reconnect => "Reconnect",
@@ -527,6 +542,7 @@ impl ChromeAction {
             Self::ClipboardHistory,
             Self::Find,
             Self::ToggleSidebar,
+            Self::ShowSessions,
             Self::FullScreen,
             Self::Minimize,
             Self::Maximize,
@@ -537,6 +553,8 @@ impl ChromeAction {
             Self::DuplicateTab,
             Self::CloseTabsToRight,
             Self::ReopenClosedTab,
+            Self::MoveTabLeft,
+            Self::MoveTabRight,
             Self::Quit,
             Self::OpenMenu,
             Self::Reconnect,
@@ -672,6 +690,8 @@ impl ChromeAction {
 
     /// The GPUI action that key bindings and menus dispatch for this action.
     #[must_use]
+    // One arm per action: it grows with the table, not with branching.
+    #[allow(clippy::too_many_lines)]
     pub fn gpui_action(self) -> Option<Box<dyn Action>> {
         let action: Box<dyn Action> = match self {
             Self::NewTab => Box::new(NewTab),
@@ -696,6 +716,7 @@ impl ChromeAction {
             Self::ClipboardHistory => Box::new(ShowClipboardHistory),
             Self::Find => Box::new(Find),
             Self::ToggleSidebar => Box::new(ToggleSidebar),
+            Self::ShowSessions => Box::new(ShowSessions),
             Self::FullScreen => Box::new(FullScreen),
             Self::Minimize => Box::new(Minimize),
             Self::Maximize => Box::new(Maximize),
@@ -706,6 +727,8 @@ impl ChromeAction {
             Self::DuplicateTab => Box::new(DuplicateTab),
             Self::CloseTabsToRight => Box::new(CloseTabsToRight),
             Self::ReopenClosedTab => Box::new(ReopenClosedTab),
+            Self::MoveTabLeft => Box::new(MoveTabLeft),
+            Self::MoveTabRight => Box::new(MoveTabRight),
             Self::Quit => Box::new(Quit),
             Self::OpenMenu => Box::new(OpenMenu),
             Self::Reconnect => Box::new(Reconnect),
@@ -810,6 +833,8 @@ impl ActionSet {
             ChromeAction::DuplicateTab,
             ChromeAction::CloseTabsToRight,
             ChromeAction::ReopenClosedTab,
+            ChromeAction::MoveTabLeft,
+            ChromeAction::MoveTabRight,
             ChromeAction::Quit,
             ChromeAction::Reconnect,
             ChromeAction::SplitHorizontal,
@@ -870,6 +895,7 @@ impl ActionSet {
             ChromeAction::EditSelection,
             ChromeAction::DeleteSelection,
             ChromeAction::ToggleSidebar,
+            ChromeAction::ShowSessions,
             ChromeAction::EditSession,
             ChromeAction::ConnectSelected,
             ChromeAction::ConnectSession,
@@ -1071,6 +1097,16 @@ impl ActionState {
     pub fn is_enabled(&self, action: ChromeAction) -> bool {
         self.enabled.contains(&action)
     }
+
+    /// The same state without `action`, for a menu where it never applies to
+    /// what was right-clicked (Edit Session… over a local shell), so the menu
+    /// leaves it out rather than showing it disabled.
+    #[must_use]
+    pub fn hiding(mut self, action: ChromeAction) -> Self {
+        self.shown = self.shown.filtered(|shown| shown != action);
+        self.enabled.remove(&action);
+        self
+    }
 }
 
 impl From<&ActionSet> for ActionState {
@@ -1177,8 +1213,8 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::CloseTab, Skin::MacOs) => Some(chord("cmd-w", "⌘W")),
         (ChromeAction::CloseTab, Skin::Windows11) => Some(chord("ctrl-w", "Ctrl+W")),
         (ChromeAction::CloseTab, Skin::Gnome) => Some(chord("ctrl-shift-w", "Ctrl+Shift+W")),
-        (ChromeAction::NextTab, Skin::MacOs) => Some(chord("cmd-shift-]", "⌘⇧]")),
-        (ChromeAction::PreviousTab, Skin::MacOs) => Some(chord("cmd-shift-[", "⌘⇧[")),
+        (ChromeAction::NextTab, Skin::MacOs) => Some(chord("cmd-shift-]", "⇧⌘]")),
+        (ChromeAction::PreviousTab, Skin::MacOs) => Some(chord("cmd-shift-[", "⇧⌘[")),
         (ChromeAction::NextTab, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-tab", "Ctrl+Tab"))
         }
@@ -1195,11 +1231,11 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::GoToLastTab, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-9", "Ctrl+9"))
         }
-        (ChromeAction::ClipboardHistory, Skin::MacOs) => Some(chord("cmd-shift-h", "⌘⇧H")),
+        (ChromeAction::ClipboardHistory, Skin::MacOs) => Some(chord("cmd-shift-h", "⇧⌘H")),
         (ChromeAction::ClipboardHistory, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-h", "Ctrl+Shift+H"))
         }
-        (ChromeAction::Snippets, Skin::MacOs) => Some(chord("cmd-shift-s", "⌘⇧S")),
+        (ChromeAction::Snippets, Skin::MacOs) => Some(chord("cmd-shift-s", "⇧⌘S")),
         (ChromeAction::Snippets, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-s", "Ctrl+Shift+S"))
         }
@@ -1210,7 +1246,7 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::ToggleSidebar, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-b", "Ctrl+B"))
         }
-        (ChromeAction::QuickConnect, Skin::MacOs) => Some(chord("cmd-shift-k", "⌘⇧K")),
+        (ChromeAction::QuickConnect, Skin::MacOs) => Some(chord("cmd-shift-k", "⇧⌘K")),
         (ChromeAction::QuickConnect, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-k", "Ctrl+Shift+K"))
         }
@@ -1220,20 +1256,20 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::FullScreen, Skin::MacOs) => Some(chord("ctrl-cmd-f", "⌃⌘F")),
         (ChromeAction::FullScreen, Skin::Windows11 | Skin::Gnome) => Some(chord("f11", "F11")),
         (ChromeAction::Minimize, Skin::MacOs) => Some(chord("cmd-m", "⌘M")),
-        (ChromeAction::CloseWindow, Skin::MacOs) => Some(chord("cmd-shift-w", "⌘⇧W")),
+        (ChromeAction::CloseWindow, Skin::MacOs) => Some(chord("cmd-shift-w", "⇧⌘W")),
         (ChromeAction::CloseWindow, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("alt-f4", "Alt+F4"))
         }
         (ChromeAction::Quit, Skin::MacOs) => Some(chord("cmd-q", "⌘Q")),
         (ChromeAction::Quit, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-q", "Ctrl+Q")),
-        (ChromeAction::CommandPalette, Skin::MacOs) => Some(chord("cmd-shift-p", "⌘⇧P")),
+        (ChromeAction::CommandPalette, Skin::MacOs) => Some(chord("cmd-shift-p", "⇧⌘P")),
         (ChromeAction::CommandPalette, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-p", "Ctrl+Shift+P"))
         }
         (ChromeAction::Settings, Skin::MacOs) => Some(chord("cmd-,", "⌘,")),
         (ChromeAction::Settings, Skin::Windows11 | Skin::Gnome) => Some(chord("ctrl-,", "Ctrl+,")),
         (ChromeAction::ConnectSelected, Skin::MacOs) => {
-            Some(sidebar_chord("cmd-shift-enter", "⌘⇧↩"))
+            Some(sidebar_chord("cmd-shift-enter", "⇧⌘↩"))
         }
         (ChromeAction::ConnectSelected, Skin::Windows11 | Skin::Gnome) => {
             Some(sidebar_chord("ctrl-shift-enter", "Ctrl+Shift+Enter"))
@@ -1265,7 +1301,7 @@ fn edit_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::Paste, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-v", "Ctrl+Shift+V"))
         }
-        (ChromeAction::PasteRaw, Skin::MacOs) => Some(chord("cmd-shift-v", "⌘⇧V")),
+        (ChromeAction::PasteRaw, Skin::MacOs) => Some(chord("cmd-shift-v", "⇧⌘V")),
         (ChromeAction::PasteRaw, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-alt-shift-v", "Ctrl+Alt+Shift+V"))
         }
@@ -1279,20 +1315,31 @@ fn edit_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
 
 /// The chords of the Window menu's window and tab actions. Close All Tabs and
 /// Close Tabs to the Right are menu-only (owner, `docs/00` §16). GNOME's
-/// `Ctrl+Shift+T` is New Tab, so Reopen Closed Tab adds `Alt` there.
+/// `Ctrl+Shift+T` is New Tab, so Reopen Closed Tab adds `Alt` there. Move Tab
+/// Left and Right follow iTerm2 on macOS and GNOME Terminal elsewhere.
 fn window_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
     match (action, skin) {
-        (ChromeAction::NewWindow, Skin::MacOs) => Some(chord("cmd-alt-n", "⌘⌥N")),
+        (ChromeAction::NewWindow, Skin::MacOs) => Some(chord("cmd-alt-n", "⌥⌘N")),
         (ChromeAction::NewWindow, Skin::Windows11) => Some(chord("ctrl-shift-n", "Ctrl+Shift+N")),
         (ChromeAction::NewWindow, Skin::Gnome) => {
             Some(chord("ctrl-shift-alt-n", "Ctrl+Shift+Alt+N"))
         }
-        (ChromeAction::ReopenClosedTab, Skin::MacOs) => Some(chord("cmd-shift-t", "⌘⇧T")),
+        (ChromeAction::ReopenClosedTab, Skin::MacOs) => Some(chord("cmd-shift-t", "⇧⌘T")),
         (ChromeAction::ReopenClosedTab, Skin::Windows11) => {
             Some(chord("ctrl-shift-t", "Ctrl+Shift+T"))
         }
         (ChromeAction::ReopenClosedTab, Skin::Gnome) => {
             Some(chord("ctrl-shift-alt-t", "Ctrl+Shift+Alt+T"))
+        }
+        // iTerm2's chords on macOS, in the terminal only: a text field
+        // selects to the line's ends with them. GNOME Terminal's elsewhere.
+        (ChromeAction::MoveTabLeft, Skin::MacOs) => Some(terminal_chord("cmd-shift-left", "⇧⌘←")),
+        (ChromeAction::MoveTabRight, Skin::MacOs) => Some(terminal_chord("cmd-shift-right", "⇧⌘→")),
+        (ChromeAction::MoveTabLeft, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-pageup", "Ctrl+Shift+PgUp"))
+        }
+        (ChromeAction::MoveTabRight, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-pagedown", "Ctrl+Shift+PgDn"))
         }
         _ => None,
     }
@@ -1302,22 +1349,22 @@ fn window_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
 fn pane_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
     match (action, skin) {
         (ChromeAction::SplitHorizontal, Skin::MacOs) => Some(chord("cmd-d", "⌘D")),
-        (ChromeAction::SplitVertical, Skin::MacOs) => Some(chord("cmd-shift-d", "⌘⇧D")),
+        (ChromeAction::SplitVertical, Skin::MacOs) => Some(chord("cmd-shift-d", "⇧⌘D")),
         (ChromeAction::SplitHorizontal, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-d", "Ctrl+Shift+D"))
         }
         (ChromeAction::SplitVertical, Skin::Windows11 | Skin::Gnome) => {
             Some(chord("ctrl-shift-e", "Ctrl+Shift+E"))
         }
-        (ChromeAction::ClosePane, Skin::MacOs) => Some(chord("cmd-alt-w", "⌘⌥W")),
+        (ChromeAction::ClosePane, Skin::MacOs) => Some(chord("cmd-alt-w", "⌥⌘W")),
         (ChromeAction::ClosePane, Skin::Windows11) => Some(chord("ctrl-alt-w", "Ctrl+Alt+W")),
         (ChromeAction::ClosePane, Skin::Gnome) => {
             Some(chord("ctrl-shift-alt-w", "Ctrl+Shift+Alt+W"))
         }
-        (ChromeAction::FocusPaneLeft, Skin::MacOs) => Some(chord("cmd-alt-left", "⌘⌥←")),
-        (ChromeAction::FocusPaneRight, Skin::MacOs) => Some(chord("cmd-alt-right", "⌘⌥→")),
-        (ChromeAction::FocusPaneUp, Skin::MacOs) => Some(chord("cmd-alt-up", "⌘⌥↑")),
-        (ChromeAction::FocusPaneDown, Skin::MacOs) => Some(chord("cmd-alt-down", "⌘⌥↓")),
+        (ChromeAction::FocusPaneLeft, Skin::MacOs) => Some(chord("cmd-alt-left", "⌥⌘←")),
+        (ChromeAction::FocusPaneRight, Skin::MacOs) => Some(chord("cmd-alt-right", "⌥⌘→")),
+        (ChromeAction::FocusPaneUp, Skin::MacOs) => Some(chord("cmd-alt-up", "⌥⌘↑")),
+        (ChromeAction::FocusPaneDown, Skin::MacOs) => Some(chord("cmd-alt-down", "⌥⌘↓")),
         (ChromeAction::FocusPaneLeft, Skin::Windows11) => {
             Some(chord("ctrl-alt-left", "Ctrl+Alt+←"))
         }
@@ -1478,7 +1525,11 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
         (
             "View",
             vec![
-                vec![ChromeAction::ToggleSidebar, ChromeAction::FullScreen],
+                vec![
+                    ChromeAction::ToggleSidebar,
+                    ChromeAction::ShowSessions,
+                    ChromeAction::FullScreen,
+                ],
                 vec![
                     ChromeAction::ActualSize,
                     ChromeAction::ZoomIn,
@@ -1584,7 +1635,11 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::CloseAllTabs,
                     ChromeAction::ReopenClosedTab,
                 ],
-                vec![ChromeAction::PopOutTab],
+                vec![
+                    ChromeAction::MoveTabLeft,
+                    ChromeAction::MoveTabRight,
+                    ChromeAction::PopOutTab,
+                ],
                 vec![
                     ChromeAction::Minimize,
                     ChromeAction::Maximize,

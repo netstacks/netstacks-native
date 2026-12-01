@@ -72,6 +72,10 @@ pub struct SavedPane {
     pub title: String,
     /// What to connect to when the user reconnects.
     pub target: SavedTarget,
+    /// Whole pixels the pane's zoom added to the terminal font size; 0 in a
+    /// layout written before panes kept their zoom.
+    #[serde(default)]
+    pub zoom: i16,
 }
 
 /// The targets a restored pane can reconnect to.
@@ -226,6 +230,7 @@ mod tests {
         SavedPane {
             title: title.to_owned(),
             target,
+            zoom: 0,
         }
     }
 
@@ -356,6 +361,19 @@ mod tests {
         assert_eq!(SavedLayout::from_definition("{}"), None);
         let future = r#"{"version":2,"windows":[]}"#;
         assert_eq!(SavedLayout::from_definition(future), None);
+    }
+
+    #[test]
+    fn a_pane_keeps_its_zoom_and_an_older_layout_reads_as_unzoomed() {
+        let mut layout = sample();
+        layout.windows[0].tabs[0].panes[0].zoom = 3;
+        let text = layout.to_definition().expect("definition");
+        let restored = SavedLayout::from_definition(&text).expect("restored");
+        assert_eq!(restored.windows[0].tabs[0].panes[0].zoom, 3);
+        let older = text.replace(",\"zoom\":3", "").replace(",\"zoom\":0", "");
+        assert!(!older.contains("zoom"));
+        let restored = SavedLayout::from_definition(&older).expect("restored");
+        assert_eq!(restored.windows[0].tabs[0].panes[0].zoom, 0);
     }
 
     #[test]

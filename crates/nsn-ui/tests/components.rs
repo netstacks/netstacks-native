@@ -46,7 +46,7 @@ const STYLING: &[&str] = &[
 /// Chrome modules may lay out but must use `widgets::Button` for every button.
 const CHROME_ROOTS: &[&str] = &["src/skin"];
 
-/// The shortcut table writes key chords as the platforms print them (`⌘⇧K`,
+/// The shortcut table writes key chords as the platforms print them (`⇧⌘K`,
 /// `Ctrl+Alt+←`): text, not icons.
 const CHORD_NOTATION: &[&str] = &["src/skin/actions.rs"];
 

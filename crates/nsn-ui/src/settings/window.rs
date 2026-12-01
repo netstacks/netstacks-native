@@ -110,6 +110,8 @@ pub struct SettingsWindow {
     theme_error: Option<String>,
     profiles: Vec<CredentialProfile>,
     host_keys: Vec<HostKeyRecord>,
+    /// The field that narrows the Trusted Hosts list.
+    host_filter: Entity<TextField>,
     snippets: Vec<Snippet>,
     vault: Option<VaultInfo>,
     list_error: Option<String>,
@@ -155,6 +157,7 @@ impl SettingsWindow {
                 theme,
                 field_cx,
             )
+            .with_search()
         });
         let mut subscriptions = vec![
             cx.subscribe_in(
@@ -179,6 +182,25 @@ impl SettingsWindow {
                 cx.notify();
             }),
         ];
+        let host_filter = cx.new(|field_cx| {
+            TextField::new(
+                "settings-host-filter",
+                "Filter trusted hosts",
+                "Host, key type or fingerprint",
+                theme,
+                field_cx,
+            )
+            .with_search()
+        });
+        subscriptions.push(cx.subscribe_in(
+            &host_filter,
+            window,
+            |_this, field, event: &TextFieldEvent, _window, cx| match event {
+                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Cancelled => field.update(cx, TextField::clear),
+                TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
+            },
+        ));
         let font = resolve_font_family(
             theme.typography.font_ui,
             "sans-serif",
@@ -198,6 +220,7 @@ impl SettingsWindow {
             theme_error: None,
             profiles: Vec::new(),
             host_keys: Vec::new(),
+            host_filter,
             snippets: Vec::new(),
             vault: None,
             list_error: None,

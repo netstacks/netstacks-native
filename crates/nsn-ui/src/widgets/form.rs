@@ -981,6 +981,12 @@ impl Painter {
         accessories: Vec<AnyElement>,
         switch: bool,
     ) -> Option<AnyElement> {
+        // A field fills the line before its buttons; a read-only value keeps
+        // its width, so its buttons follow it (Vault: Unlocked [Lock Now]).
+        let grows = !matches!(
+            control,
+            Some(Control::Value(_) | Control::Short(_) | Control::Mono(_))
+        );
         let control = control.map(|control| self.control(label, control, switch));
         if accessories.is_empty() {
             return control;
@@ -992,7 +998,12 @@ impl Painter {
                 .items_center()
                 .min_w_0()
                 .gap(Self::px(self.theme.spacing.space_2))
-                .children(control.map(|control| div().flex_1().min_w_0().child(control)))
+                .children(control.map(|control| {
+                    div()
+                        .when(grows, gpui::Styled::flex_1)
+                        .min_w_0()
+                        .child(control)
+                }))
                 .children(accessories)
                 .into_any_element(),
         )

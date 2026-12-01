@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ago;
 pub mod backend_source;
 mod catalog_tree;
 pub mod clip_source;

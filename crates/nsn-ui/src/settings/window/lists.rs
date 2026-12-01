@@ -16,11 +16,24 @@ use crate::dialogs::{
 use crate::inbox::event_channel;
 use crate::shell::format_date;
 use crate::widgets::{
-    Button, ButtonVariant, Checkbox, Control, Field, Form, Modal, ModalEvent, Tone,
+    Button, ButtonVariant, Checkbox, Control, Field, Form, Modal, ModalEvent, TextField, Tone,
 };
 
 /// What the user types to clear every trusted host key.
 pub const CLEAR_CONFIRMATION: &str = "clear all";
+
+/// Whether the trusted key `key` matches the lower-case `filter`: its host and
+/// port, key type or fingerprint contains it. An empty filter matches all.
+fn host_key_matches(key: &HostKeyRecord, filter: &str) -> bool {
+    filter.is_empty()
+        || [
+            format!("{}:{}", key.endpoint_host, key.endpoint_port),
+            key.key_type.clone(),
+            key.fingerprint_sha256.as_str().to_owned(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(filter))
+}
 
 const fn kind_label(kind: CredentialKind) -> &'static str {
     match kind {
@@ -448,6 +461,12 @@ impl SettingsWindow {
         }
     }
 
+    /// The field that narrows the Trusted Hosts list.
+    #[must_use]
+    pub fn host_filter(&self) -> Entity<TextField> {
+        self.host_filter.clone()
+    }
+
     /// The trusted keys as last read.
     #[must_use]
     pub fn host_keys(&self) -> &[HostKeyRecord] {
@@ -464,7 +483,27 @@ impl SettingsWindow {
                 "No host keys are trusted yet. A host's key is trusted when you accept it at the first connection.",
             );
         }
-        for key in self.host_keys.clone() {
+        let filter = self.host_filter.read(cx).text().trim().to_lowercase();
+        if !self.host_keys.is_empty() {
+            rows = rows.field(Field::new(
+                "Filter",
+                Control::Text(self.host_filter.clone()),
+            ));
+        }
+        let shown = self
+            .host_keys
+            .iter()
+            .filter(|key| host_key_matches(key, &filter))
+            .cloned()
+            .collect::<Vec<_>>();
+        if shown.is_empty() && !self.host_keys.is_empty() {
+            rows = rows.status(
+                "settings-no-host-key-match",
+                Tone::Muted,
+                "No trusted host key matches the filter.",
+            );
+        }
+        for key in shown {
             let id = format!(
                 "host-unpin-{}-{}-{}",
                 key.endpoint_host,

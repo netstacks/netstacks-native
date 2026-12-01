@@ -121,6 +121,8 @@ pub enum TerminalViewEvent {
     Copied(String),
     /// Whether the terminal has a selection changed.
     SelectionChanged,
+    /// The terminal's zoom changed, so a saved layout should keep it.
+    Zoomed,
 }
 
 /// The key context of the terminal, for the chords that only it takes.
@@ -334,14 +336,29 @@ impl TerminalView {
         let zoom = self.zoom.saturating_add(steps).clamp(lowest, highest);
         if zoom != self.zoom {
             self.zoom = zoom;
+            cx.emit(TerminalViewEvent::Zoomed);
             cx.notify();
         }
+    }
+
+    /// Whole pixels this terminal's zoom adds to the font size (negative when
+    /// smaller), as a saved layout keeps it.
+    #[must_use]
+    pub const fn zoom(&self) -> i16 {
+        self.zoom
+    }
+
+    /// Zoom to `zoom` pixels over the font size, within the limits, as a
+    /// restored tab was.
+    pub fn set_zoom(&mut self, zoom: i16, cx: &mut Context<Self>) {
+        self.zoom_by(zoom.saturating_sub(self.zoom), cx);
     }
 
     /// Go back to the theme's font size.
     pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
         if self.zoom != 0 {
             self.zoom = 0;
+            cx.emit(TerminalViewEvent::Zoomed);
             cx.notify();
         }
     }
@@ -1017,28 +1034,45 @@ impl Render for TerminalView {
 
 impl TerminalView {
     /// The link's cells, carrying a tooltip with the URL so it is read before
-    /// it is opened (`docs/03` §7).
+    /// it is opened (`docs/03` §7): one area per row a wrapped link covers.
     fn link_overlay(
         &self,
         pad_x: Pixels,
         pad_y: Pixels,
         cell: (Pixels, Pixels),
         theme: Theme,
-    ) -> Option<impl IntoElement + use<>> {
-        let link = self.hover.as_ref()?;
+    ) -> Vec<impl IntoElement + use<>> {
+        let Some(link) = self.hover.as_ref() else {
+            return Vec::new();
+        };
+        let columns = self
+            .snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.columns);
         let url = SharedString::from(link.url.clone());
-        Some(
-            div()
-                .id("terminal-link")
-                .debug_selector(|| "terminal-link".to_owned())
-                .absolute()
-                .left(pad_x + cell.0 * link.start)
-                .top(pad_y + cell.1 * link.line)
-                .w(cell.0 * (link.end + 1 - link.start))
-                .h(cell.1)
-                .when(self.open_modifier, gpui::Styled::cursor_pointer)
-                .tooltip(move |_window, cx| Tooltip::view(url.clone(), theme, cx)),
-        )
+        link.rows(columns)
+            .into_iter()
+            .enumerate()
+            .map(|(part, (line, start, end))| {
+                let url = url.clone();
+                div()
+                    .id(("terminal-link", part))
+                    .debug_selector(move || {
+                        if part == 0 {
+                            "terminal-link".to_owned()
+                        } else {
+                            format!("terminal-link-{part}")
+                        }
+                    })
+                    .absolute()
+                    .left(pad_x + cell.0 * start)
+                    .top(pad_y + cell.1 * line)
+                    .w(cell.0 * (end + 1 - start))
+                    .h(cell.1)
+                    .when(self.open_modifier, gpui::Styled::cursor_pointer)
+                    .tooltip(move |_window, cx| Tooltip::view(url.clone(), theme, cx))
+            })
+            .collect()
     }
 
     /// The flash of the visual bell: the terminal's own foreground, faint.
@@ -1389,11 +1423,40 @@ struct PaintedRun {
     line: ShapedLine,
 }
 
+impl TerminalElement {
+    /// The hovered link's underline: a bar under its cells on each row it covers.
+    fn link_underline(
+        &self,
+        bounds: Bounds<Pixels>,
+        cell_width: Pixels,
+    ) -> Vec<(Bounds<Pixels>, Hsla)> {
+        let color = gpui_terminal_color(self.theme.foreground);
+        self.hover
+            .as_ref()
+            .map_or_default(|link| link.rows(self.snapshot.columns))
+            .into_iter()
+            .map(|(line, start, end)| {
+                (
+                    Bounds::new(
+                        point(
+                            bounds.origin.x + cell_width * start,
+                            bounds.origin.y + self.line_height * (line + 1) - px(2.),
+                        ),
+                        size(cell_width * (end + 1 - start), px(1.)),
+                    ),
+                    color,
+                )
+            })
+            .collect()
+    }
+}
+
 struct TerminalPaintState {
     backgrounds: Vec<(Bounds<Pixels>, Hsla)>,
     text: Vec<PaintedRun>,
     cursor: Option<(Bounds<Pixels>, Hsla, TerminalCursorShape)>,
-    link_underline: Option<(Bounds<Pixels>, Hsla)>,
+    /// The hovered link's underline, one bar per row it covers.
+    link_underline: Vec<(Bounds<Pixels>, Hsla)>,
 }
 
 impl Element for TerminalElement {
@@ -1469,6 +1532,12 @@ impl Element for TerminalElement {
         };
         if size_changed {
             cx.notify(self.entity_id);
+            // A view shown for the first time in this frame (a tab just
+            // selected) is not yet tracked by the window, so the notify above
+            // does not ask for a frame; the next frame renders it again and
+            // applies the new grid size.
+            let entity = self.entity_id;
+            window.on_next_frame(move |_window, cx| cx.notify(entity));
         }
 
         let default_background = gpui_terminal_color(self.theme.background);
@@ -1517,18 +1586,7 @@ impl Element for TerminalElement {
                     focused_cursor_shape(cursor.shape, self.focused),
                 )
             });
-        let link_underline = self.hover.as_ref().map(|link| {
-            (
-                Bounds::new(
-                    point(
-                        bounds.origin.x + cell_width * link.start,
-                        bounds.origin.y + self.line_height * (link.line + 1) - px(2.),
-                    ),
-                    size(cell_width * (link.end + 1 - link.start), px(1.)),
-                ),
-                gpui_terminal_color(self.theme.foreground),
-            )
-        });
+        let link_underline = self.link_underline(bounds, cell_width);
         TerminalPaintState {
             backgrounds,
             text,
@@ -1562,7 +1620,7 @@ impl Element for TerminalElement {
                     cx,
                 );
             }
-            if let Some((underline, color)) = prepaint.link_underline {
+            for (underline, color) in prepaint.link_underline.drain(..) {
                 window.paint_quad(fill(underline, color));
             }
             if let Some((cursor_bounds, color, shape)) = prepaint.cursor {
