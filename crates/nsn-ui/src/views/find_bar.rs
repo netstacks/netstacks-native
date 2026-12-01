@@ -97,6 +97,14 @@ impl FindBar {
         }
     }
 
+    /// Restyle with `theme`, as when the application's theme changes.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.field
+            .update(cx, |field, cx| field.set_theme(theme, cx));
+        cx.notify();
+    }
+
     /// Whether the bar is shown.
     #[must_use]
     pub const fn is_open(&self) -> bool {

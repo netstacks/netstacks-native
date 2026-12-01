@@ -534,12 +534,9 @@ impl TerminalView {
 
     /// Replace the UI theme and resolve its monospace family once for subsequent renders.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.resolved_font_family = resolve_font_family(
-            theme.typography.font_mono,
-            "monospace",
-            cx.text_system().as_ref(),
-        );
         self.theme = theme;
+        // The Font setting's family stays first; the skin's list follows it.
+        self.resolve_font(cx.text_system().as_ref());
         cx.notify();
     }
 

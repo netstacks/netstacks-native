@@ -550,6 +550,19 @@ impl Sidebar {
         }
     }
 
+    /// Restyle with `theme`, as when the application's theme changes.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.search
+            .update(cx, |field, cx| field.set_theme(theme, cx));
+        if let Some(renaming) = &self.renaming {
+            renaming
+                .field
+                .update(cx, |field, cx| field.set_theme(theme, cx));
+        }
+        cx.notify();
+    }
+
     /// Show these connection states on the session rows whose mark names them.
     pub fn set_states(
         &mut self,

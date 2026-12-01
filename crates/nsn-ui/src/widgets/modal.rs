@@ -462,6 +462,12 @@ impl Modal {
         }
     }
 
+    /// Restyle with `theme`, as when the application's theme changes.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     /// Set whether a change is under way, blocking every close path.
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         let change = if busy {

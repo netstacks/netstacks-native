@@ -8,7 +8,7 @@
 //! all through the shared dialog. Nothing waits on SQLite: every call goes
 //! through a [`SnippetsSource`] and its reply is awaited on the foreground.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
@@ -38,6 +38,8 @@ const NO_FOLDER: &str = "No folder";
 pub struct SnippetsView {
     popover: Entity<Popover>,
     search: Entity<TextField>,
+    /// The theme the popover's body draws its button with.
+    theme: Rc<Cell<Theme>>,
     source: Rc<dyn SnippetsSource>,
     shell: WeakEntity<ShellView>,
     this: WeakEntity<Self>,
@@ -74,8 +76,13 @@ impl SnippetsView {
             )
             .with_search()
         });
-        let (body_notice, body_search, body_this) =
-            (Rc::clone(&notice), search.clone(), cx.weak_entity());
+        let shared_theme = Rc::new(Cell::new(theme));
+        let (body_notice, body_search, body_this, body_theme) = (
+            Rc::clone(&notice),
+            search.clone(),
+            cx.weak_entity(),
+            Rc::clone(&shared_theme),
+        );
         let (request_this, request_shell) = (cx.weak_entity(), shell.clone());
         let initial_focus = search.read(cx).focus_handle(cx);
         let popover = cx.new(|popover_cx| {
@@ -110,7 +117,7 @@ impl SnippetsView {
                     .field(Field::new("Search", body_search.clone()))
                     .help(HINT)
                     .custom(
-                        Button::new("snippets-new", "New snippet\u{2026}", theme)
+                        Button::new("snippets-new", "New snippet\u{2026}", body_theme.get())
                             .variant(ButtonVariant::Secondary)
                             .on_click(move |_event, window, cx| {
                                 let _ = new_this.update(cx, |view, view_cx| {
@@ -142,6 +149,7 @@ impl SnippetsView {
         Self {
             popover,
             search,
+            theme: shared_theme,
             source,
             shell,
             this: cx.weak_entity(),
@@ -150,6 +158,15 @@ impl SnippetsView {
             host: None,
             _search_subscription: subscription,
         }
+    }
+
+    /// Restyle with `theme`, as when the application's theme changes.
+    pub fn set_theme(&self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme.set(theme);
+        self.popover
+            .update(cx, |popover, cx| popover.set_theme(theme, cx));
+        self.search
+            .update(cx, |field, cx| field.set_theme(theme, cx));
     }
 
     /// The popover entity, for focus and open-state checks.

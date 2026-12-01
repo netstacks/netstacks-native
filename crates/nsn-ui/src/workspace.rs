@@ -145,7 +145,7 @@ impl Workspace {
                 this.apply_shortcuts(&model, cx);
             }
             if event.keys.contains(setting_keys::APP_THEME) {
-                this.retheme_settings(cx);
+                this.apply_theme(cx);
             }
         })
         .detach();
@@ -241,17 +241,23 @@ impl Workspace {
         }
     }
 
-    /// The settings window shows a theme change at once: it opens again in
-    /// the new theme, where it was and on the page it was on.
-    fn retheme_settings(self: &Rc<Self>, cx: &mut App) {
+    /// Show the theme the Appearance setting and the system call for in every
+    /// window, at once: each terminal window restyles itself, and the
+    /// settings window opens again in it, where it was and on its page.
+    fn apply_theme(self: &Rc<Self>, cx: &mut App) {
+        let theme = self.window_theme(cx);
+        for handle in self.windows() {
+            let _ = handle.update(cx, |shell, window, cx| shell.set_theme(theme, window, cx));
+        }
         let Some(handle) = self.settings_window() else {
             return;
         };
         let place = handle
             .update(cx, |view, window, _cx| {
-                (window.window_bounds(), view.section())
+                (view.theme() != theme).then(|| (window.window_bounds(), view.section()))
             })
-            .ok();
+            .ok()
+            .flatten();
         let Some((bounds, section)) = place else {
             return;
         };
@@ -480,10 +486,10 @@ impl Workspace {
             Ok(handle) => {
                 if let Ok(view) = handle.entity(cx) {
                     let workspace = Rc::clone(self);
-                    cx.subscribe(&view, move |_view, event: &ShellEvent, cx| {
-                        if *event == ShellEvent::LayoutChanged {
-                            drop(workspace.save(cx, true));
-                        }
+                    cx.subscribe(&view, move |_view, event: &ShellEvent, cx| match event {
+                        ShellEvent::LayoutChanged => drop(workspace.save(cx, true)),
+                        ShellEvent::AppearanceChanged => workspace.apply_theme(cx),
+                        ShellEvent::WindowCloseRequested => {}
                     })
                     .detach();
                 }

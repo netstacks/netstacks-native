@@ -5,7 +5,8 @@
 //! cargo run -p nsn-ui --example skin_gallery -- <macos|windows|gnome> [scene] [--size WxH] [--light] [--empty]
 //! ```
 //!
-//! `--light` uses the light theme; `--empty` gives the window an empty
+//! `--relight` opens in the dark theme and then restyles the open window light,
+//! as switching the theme in Settings does. //! `--light` uses the light theme; `--empty` gives the window an empty
 //! catalogue and one local shell, to show the sidebar's empty state.
 //! Scenes: `none` (the default), `hostkey` (a changed host key), `hostkey-new`,
 //! `session-form`, `folder-form`, `profile-form`, `quick-connect`, `password`,
@@ -166,6 +167,7 @@ struct Options {
     scene: Scene,
     size: (f32, f32),
     light: bool,
+    relight: bool,
     empty: bool,
 }
 
@@ -173,7 +175,7 @@ fn options() -> Options {
     let mut skin = Skin::MacOs;
     let mut scene = Scene::None;
     let mut size = (1440., 900.);
-    let (mut light, mut empty) = (false, false);
+    let (mut light, mut empty, mut relight) = (false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -227,6 +229,7 @@ fn options() -> Options {
             "sidebar-collapsed" => scene = Scene::SidebarCollapsed,
             "idle-countdown" => scene = Scene::IdleCountdown,
             "--light" => light = true,
+            "--relight" => relight = true,
             "--empty" => empty = true,
             "--size" => {
                 let value = args.next().unwrap_or_default();
@@ -247,6 +250,7 @@ fn options() -> Options {
         scene,
         size,
         light,
+        relight,
         empty,
     }
 }
@@ -953,6 +957,7 @@ fn main() {
         scene,
         size: (width, height),
         light,
+        relight,
         empty,
     } = options();
     gpui_platform::application()
@@ -1017,6 +1022,12 @@ fn main() {
                     .timer(Duration::from_millis(600))
                     .await;
                 let _ = window.update(cx, |shell, window, cx| act(scene, skin, shell, window, cx));
+                if relight {
+                    // Restyle the open window, as switching the theme in Settings does.
+                    let _ = window.update(cx, |shell, window, cx| {
+                        shell.set_theme(tokens(skin, Theme::light()), window, cx);
+                    });
+                }
                 if scene == Scene::SidebarHover {
                     cx.background_executor()
                         .timer(Duration::from_millis(300))

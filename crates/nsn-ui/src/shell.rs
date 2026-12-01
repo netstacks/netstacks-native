@@ -79,6 +79,8 @@ pub enum ShellEvent {
     /// The window's tabs, panes or selected tab changed, so the layout kept
     /// between runs is out of date.
     LayoutChanged,
+    /// The system switched between light and dark, which the theme may follow.
+    AppearanceChanged,
 }
 
 /// Where a pane's session events are delivered: the window that shows the pane
@@ -555,6 +557,7 @@ pub struct ShellView {
     _tab_strip_subscription: Subscription,
     _paste_modal_subscription: Subscription,
     _activation_subscription: Subscription,
+    _appearance_subscription: Subscription,
     _context_menu_subscription: Subscription,
 }
 
@@ -622,18 +625,11 @@ impl ShellView {
             }
             cx.notify();
         });
-        let context_menu = cx.new(|menu_cx| ContextMenu::new("context-menu", theme, menu_cx));
-        let context_menu_subscription =
-            cx.subscribe_in(&context_menu, window, |this, _menu, event, window, cx| {
-                let ContextMenuEvent::Closed = event;
-                this.context_target = None;
-                this.refresh_actions(window, cx);
-                // The chosen item runs after this; the link goes once it has.
-                cx.spawn_in(window, async move |this, cx| {
-                    let _ = this.update(cx, ShellView::forget_context_link);
-                })
-                .detach();
-            });
+        // The theme may follow the system's light or dark.
+        let appearance_subscription = cx.observe_window_appearance(window, |_this, _window, cx| {
+            cx.emit(ShellEvent::AppearanceChanged);
+        });
+        let (context_menu, context_menu_subscription) = Self::build_context_menu(theme, window, cx);
         let current = Settings::defaults(Rc::new(Registry::new(skin, &actions)));
         let mut shell = Self {
             skin,
@@ -688,10 +684,32 @@ impl ShellView {
             _tab_strip_subscription: tab_strip_subscription,
             _paste_modal_subscription: paste_modal_subscription,
             _activation_subscription: activation_subscription,
+            _appearance_subscription: appearance_subscription,
             _context_menu_subscription: context_menu_subscription,
         };
         shell.refresh_actions(window, cx);
         shell
+    }
+
+    /// The window's context menu, and what its closing does.
+    fn build_context_menu(
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<ContextMenu>, Subscription) {
+        let context_menu = cx.new(|menu_cx| ContextMenu::new("context-menu", theme, menu_cx));
+        let subscription =
+            cx.subscribe_in(&context_menu, window, |this, _menu, event, window, cx| {
+                let ContextMenuEvent::Closed = event;
+                this.context_target = None;
+                this.refresh_actions(window, cx);
+                // The chosen item runs after this; the link goes once it has.
+                cx.spawn_in(window, async move |this, cx| {
+                    let _ = this.update(cx, ShellView::forget_context_link);
+                })
+                .detach();
+            });
+        (context_menu, subscription)
     }
 
     /// Give the window a clipboard history. Copies from terminal tabs are stored
@@ -739,24 +757,77 @@ impl ShellView {
         let default_theme = settings.terminal_theme();
         if default_theme != self.default_theme {
             self.default_theme = default_theme;
-            let theme = self.default_terminal_theme();
-            let unsaved = self
-                .tabs
-                .iter()
-                .filter(|tab| self.saved_theme(&tab.target).is_none())
-                .map(|tab| tab.id)
-                .collect::<Vec<_>>();
-            for tab in self.tabs.iter_mut().filter(|tab| unsaved.contains(&tab.id)) {
-                tab.theme = theme.clone();
-                tab.terminal.update(cx, |terminal, terminal_cx| {
-                    terminal.model().lock().set_theme(theme.clone());
-                    terminal_cx.notify();
-                });
-            }
+            self.repaint_unsaved_tabs(cx);
         }
         self.apply_sidebar_settings(&settings, cx);
         self.current = settings;
         self.apply_terminal_settings(terminal, cx);
+        cx.notify();
+    }
+
+    /// The theme the window is drawn with.
+    #[must_use]
+    pub const fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    /// Give the tabs whose saved session names no theme the default colours.
+    fn repaint_unsaved_tabs(&mut self, cx: &mut Context<Self>) {
+        let theme = self.default_terminal_theme();
+        let unsaved = self
+            .tabs
+            .iter()
+            .filter(|tab| self.saved_theme(&tab.target).is_none())
+            .map(|tab| tab.id)
+            .collect::<Vec<_>>();
+        for tab in self.tabs.iter_mut().filter(|tab| unsaved.contains(&tab.id)) {
+            tab.theme = theme.clone();
+            tab.terminal.update(cx, |terminal, terminal_cx| {
+                terminal.model().lock().set_theme(theme.clone());
+                terminal_cx.notify();
+            });
+        }
+    }
+
+    /// Restyle the whole window with `theme`, as when the Appearance setting
+    /// or the system switches between light and dark: the chrome, every
+    /// popover and menu, the paste review and every pane. Tabs that name no
+    /// terminal theme take the new content colour; an open dialog keeps its
+    /// look until it closes.
+    pub fn set_theme(&mut self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme == theme {
+            return;
+        }
+        self.theme = theme;
+        self.tab_strip
+            .update(cx, |strip, cx| strip.set_theme(theme, cx));
+        if let Some(sidebar) = self.sidebar() {
+            sidebar.update(cx, |sidebar, cx| sidebar.set_theme(theme, cx));
+        }
+        for popover in [&self.menu_popover, &self.split_menu] {
+            popover.update(cx, |popover, cx| popover.set_theme(theme, cx));
+        }
+        self.details.set_theme(theme, cx);
+        self.host_key_popover.set_theme(theme, cx);
+        if let Some(history) = &self.clip_history {
+            history.update(cx, |history, cx| history.set_theme(theme, cx));
+        }
+        if let Some(snippets) = &self.snippets {
+            snippets.update(cx, |snippets, cx| snippets.set_theme(theme, cx));
+        }
+        self.paste_modal
+            .update(cx, |modal, cx| modal.set_theme(theme, cx));
+        self.context_menu
+            .update(cx, |menu, cx| menu.set_theme(theme, cx));
+        for tab in &self.tabs {
+            tab.terminal
+                .update(cx, |terminal, cx| terminal.set_theme(theme, cx));
+            tab.find.update(cx, |find, cx| find.set_theme(theme, cx));
+        }
+        if self.default_theme.is_none() {
+            self.repaint_unsaved_tabs(cx);
+        }
+        window.refresh();
         cx.notify();
     }
 

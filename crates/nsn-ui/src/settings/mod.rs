@@ -513,8 +513,7 @@ fn fixed_declarations() -> Vec<Setting> {
             text("system"),
             (Appearance, "Application"),
             "Theme",
-            "Light or dark windows, or whichever the system uses. Settings shows it at once; \
-             terminal windows opened from now on use it.",
+            "Light or dark windows, or whichever the system uses. Every window changes at once.",
         )
         .keywords(&["dark mode", "light mode", "appearance"]),
         declare(

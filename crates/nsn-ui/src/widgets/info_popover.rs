@@ -118,6 +118,12 @@ impl InfoPopover {
         self.anchor_focus.clone()
     }
 
+    /// Restyle with `theme`, as when the application's theme changes.
+    pub fn set_theme(&self, theme: Theme, cx: &mut gpui::App) {
+        self.popover
+            .update(cx, |popover, cx| popover.set_theme(theme, cx));
+    }
+
     /// The popover, for chrome to place and for focus and open-state checks.
     #[must_use]
     pub fn popover(&self) -> Entity<Popover> {

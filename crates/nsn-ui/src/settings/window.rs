@@ -251,6 +251,12 @@ impl SettingsWindow {
         self.section
     }
 
+    /// The theme the window was opened with.
+    #[must_use]
+    pub const fn theme(&self) -> Theme {
+        self.theme
+    }
+
     /// The search field, for tests.
     #[must_use]
     pub fn search_field(&self) -> Entity<TextField> {

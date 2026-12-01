@@ -1346,7 +1346,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Theme (segmented: System, Light, Light (Deep), Dark; default System) | App theme; System follows OS. Light (Deep) is a slate-grey variant with dark activity bar. Applied live, persisted pre-paint | Change (light and dark plus system follow; Deep variant not in docs/06) | Appearance / M1.5-done (T7: system, light, dark; no Deep variant; applies to windows opened after the change, the settings window at once) | `components/SettingsPanel.tsx:89`, `lib/appTheme.ts:9` |
+| Theme (segmented: System, Light, Light (Deep), Dark; default System) | App theme; System follows OS. Light (Deep) is a slate-grey variant with dark activity bar. Applied live, persisted pre-paint | Change (light and dark plus system follow; Deep variant not in docs/06) | Appearance / M1.5-done (T7: system, light, dark; no Deep variant; every open window changes at once, and follows the system's switch) | `components/SettingsPanel.tsx:89`, `lib/appTheme.ts:9` |
 | Font Size (number 8-32, default 13; 14 on Windows) | Base UI font size in px for the whole app | Change (UI scale from skin tokens) | Appearance / M2 | `components/SettingsPanel.tsx:103` |
 | Font Family (select, default System Default) | UI font: System Default, VS Code (Segoe UI), Helvetica Neue, Inter, SF Mono, Menlo, JetBrains Mono, Fira Code | Change (skin-defined UI font; override optional) | Appearance / M2 | `components/SettingsPanel.tsx:117` |
 | Editor Font Size (number 8-32, default 13) | Size for document, script and config editors | Drop (editors dropped) | Dropped | `components/SettingsPanel.tsx:135` |

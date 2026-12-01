@@ -138,6 +138,12 @@ impl TextField {
         cx.notify();
     }
 
+    /// Restyle with `theme`, as when the application's theme changes.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     /// Mark the content as rejected: the border turns to the danger colour.
     pub fn set_invalid(&mut self, invalid: bool, cx: &mut Context<Self>) {
         if self.invalid != invalid {

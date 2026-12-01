@@ -217,6 +217,14 @@ impl TabStrip {
         }
     }
 
+    /// Restyle with `theme`, as when the application's theme changes.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.overflow
+            .update(cx, |popover, cx| popover.set_theme(theme, cx));
+        cx.notify();
+    }
+
     /// All tab data, including overflow entries.
     #[must_use]
     pub fn tabs(&self) -> &[TabData] {

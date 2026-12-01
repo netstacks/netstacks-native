@@ -1067,3 +1067,92 @@ fn the_trusted_hosts_filter_narrows_the_list_by_host_or_fingerprint(cx: &mut Tes
         "Clear All still forgets every key"
     );
 }
+
+// ----- the application theme ---------------------------------------------------
+
+#[gpui::test]
+fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppContext) {
+    let skin = Skin::Windows11;
+    let settings = FakeSettings::with(&[(keys::APP_THEME, "dark")]);
+    let actions = ActionSet::local_shell(skin, false)
+        .with_windows()
+        .with_settings();
+    cx.update(|app| install_chrome(app, skin, &actions).expect("chrome installs"));
+    let source: Rc<dyn SettingsSource> = settings.clone();
+    let workspace = Workspace::new(
+        skin,
+        tokens(skin, Theme::dark()),
+        actions,
+        Services {
+            tabs: Rc::new(FakeTabs::default()),
+            clips: None,
+            snippets: None,
+            vault: None,
+            sessions: None,
+            host_keys: None,
+            layouts: None,
+            settings: Some(source),
+        },
+        |_| WindowOptions::default(),
+    );
+    cx.update(|app| workspace.start(app));
+    cx.run_until_parked();
+    let shell = workspace.windows()[0];
+    let dark = tokens(skin, Theme::dark());
+    let light = tokens(skin, Theme::light());
+    let window_theme = |cx: &mut TestAppContext| {
+        cx.update(|app| {
+            shell
+                .read_with(app, |shell, _| shell.theme())
+                .expect("the shell")
+        })
+    };
+    let terminal_background = |cx: &mut TestAppContext| {
+        cx.update(|app| {
+            shell
+                .read_with(app, |shell, app| {
+                    let terminal = shell.active_terminal(app).expect("a terminal");
+                    terminal.read(app).model().lock().theme().background
+                })
+                .expect("the shell")
+        })
+    };
+    assert_eq!(window_theme(cx), dark);
+    cx.update(|app| workspace.show_settings(app));
+    cx.run_until_parked();
+    let opened = workspace.settings_window().expect("the settings window");
+    let model = cx.update(|app| workspace.settings_model(app));
+    cx.update(|app| {
+        model.update(app, |model, cx| {
+            model
+                .set(keys::APP_THEME, &Value::Text("light".to_owned()), cx)
+                .expect("a theme");
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(window_theme(cx), light, "the open window restyles");
+    let content = light.colors.bg.content;
+    let background = terminal_background(cx);
+    assert_eq!(
+        (background.r, background.g, background.b),
+        (content.red, content.green, content.blue),
+        "a tab with no theme of its own takes the light content colour"
+    );
+    let reopened = workspace.settings_window().expect("the settings window");
+    assert_ne!(opened.window_id(), reopened.window_id());
+    assert_eq!(
+        cx.update(|app| reopened.read_with(app, |view, _| view.theme()))
+            .expect("the settings window"),
+        light
+    );
+    // Back to dark.
+    cx.update(|app| {
+        model.update(app, |model, cx| {
+            model
+                .set(keys::APP_THEME, &Value::Text("dark".to_owned()), cx)
+                .expect("a theme");
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(window_theme(cx), dark);
+}

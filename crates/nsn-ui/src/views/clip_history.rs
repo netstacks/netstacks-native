@@ -92,6 +92,12 @@ impl ClipHistoryView {
         }
     }
 
+    /// Restyle with `theme`, as when the application's theme changes.
+    pub fn set_theme(&self, theme: Theme, cx: &mut Context<Self>) {
+        self.popover
+            .update(cx, |popover, cx| popover.set_theme(theme, cx));
+    }
+
     /// The popover entity, for focus and open-state checks.
     #[must_use]
     pub fn popover(&self) -> Entity<Popover> {
