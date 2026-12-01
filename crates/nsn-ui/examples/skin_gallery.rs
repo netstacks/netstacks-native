@@ -33,7 +33,9 @@
 //! `sidebar-folder-menu`, `sidebar-recent-menu` and `sidebar-empty-menu` (the
 //! menus of a folder, a recent connection and the empty area),
 //! `sidebar-collapsed` (the Recent section collapsed behind its heading) and
-//! `idle-countdown` (the status line counting down to the vault's idle lock).
+//! `idle-countdown` (the status line counting down to the vault's idle lock),
+//! `command-warning` (the alert for a reload), `command-warning-indicator` (its
+//! badge while the line is typed) and `guard-hold` (Session Guard's hold).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -47,8 +49,9 @@ use gpui::{
     MouseMoveEvent, PlatformInput, WindowBounds, px, size,
 };
 use nsn_backend::{
-    DeviceKeyAvailability, HostKeyPrompt, HostKeyPromptKind, SecretPrompt, SecretPromptKind,
-    SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft, VaultFailure, VaultState,
+    DeviceKeyAvailability, GuardAnswer, GuardPrompt, HostKeyPrompt, HostKeyPromptKind,
+    SecretPrompt, SecretPromptKind, SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft,
+    VaultFailure, VaultState,
 };
 use nsn_core::{BackendIdentity, ConnectTarget};
 use nsn_core::{
@@ -64,7 +67,7 @@ use nsn_ui::sessions_source::{
 use nsn_ui::settings::{Registry, Section, SettingsModel, SettingsServices, SettingsWindow, keys};
 use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{
-    ShellView, TabCommand, TabEvent, TabEventSender, TabPrompt, TabRequest, TabSource,
+    ShellView, TabCommand, TabEvent, TabEventSender, TabGuardHold, TabPrompt, TabRequest, TabSource,
 };
 use nsn_ui::skin::actions::ToggleSidebar;
 use nsn_ui::skin::{
@@ -152,6 +155,9 @@ enum Scene {
     SidebarEmptyMenu,
     SidebarCollapsed,
     IdleCountdown,
+    CommandWarning,
+    CommandWarningIndicator,
+    GuardHold,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -228,6 +234,9 @@ fn options() -> Options {
             "sidebar-empty-menu" => scene = Scene::SidebarEmptyMenu,
             "sidebar-collapsed" => scene = Scene::SidebarCollapsed,
             "idle-countdown" => scene = Scene::IdleCountdown,
+            "command-warning" => scene = Scene::CommandWarning,
+            "command-warning-indicator" => scene = Scene::CommandWarningIndicator,
+            "guard-hold" => scene = Scene::GuardHold,
             "--light" => light = true,
             "--relight" => relight = true,
             "--empty" => empty = true,
@@ -301,6 +310,8 @@ struct FakeTabs {
     scene: Scene,
     opened: Cell<usize>,
     sessions: RefCell<Vec<TabEventSender>>,
+    /// The answer ends of holds, kept so that a hold stays open.
+    holds: RefCell<Vec<tokio_mpsc::Receiver<GuardAnswer>>>,
 }
 
 impl TabSource for FakeTabs {
@@ -325,6 +336,18 @@ impl TabSource for FakeTabs {
             let prompt = match self.scene {
                 Scene::HostKeyChanged => Some(host_key_prompt(true)),
                 Scene::HostKeyNew => Some(host_key_prompt(false)),
+                Scene::GuardHold => {
+                    let (respond, answers) = tokio_mpsc::channel(1);
+                    self.holds.borrow_mut().push(answers);
+                    events.send(TabEvent::GuardHold(TabGuardHold(GuardPrompt {
+                        line: "shutdown".to_owned(),
+                        rule: "iface:core-rtr-01:GigabitEthernet1/0/24 carries this session and VLAN 10 has no spanning-tree alternate; this command will sever the session".to_owned(),
+                        objects: vec!["iface:core-rtr-01:GigabitEthernet1/0/24".to_owned()],
+                        block_lines: 1,
+                        respond,
+                    })));
+                    None
+                }
                 Scene::Password => {
                     let (respond, _answers) = tokio_mpsc::channel::<Secret<String>>(1);
                     Some(SessionPrompt::Secret(SecretPrompt {
@@ -630,6 +653,8 @@ impl SnippetsSource for FakeSnippets {
 }
 
 /// What the scene does once the window is up.
+// One arm per scene reads best as one function.
+#[allow(clippy::too_many_lines)]
 fn act(
     scene: Scene,
     skin: Skin,
@@ -694,6 +719,9 @@ fn act(
                 sidebar.update(cx, |sidebar, cx| sidebar.toggle_section("recent", cx));
             }
         }
+        Scene::CommandWarning | Scene::CommandWarningIndicator => {
+            type_reload(scene == Scene::CommandWarning, shell, cx);
+        }
         Scene::IdleCountdown => {
             cx.set_global(nsn_ui::idle::LockCountdown(Some(24)));
             cx.notify();
@@ -733,6 +761,7 @@ fn act(
         | Scene::HostKeyChanged
         | Scene::HostKeyNew
         | Scene::Password
+        | Scene::GuardHold
         | Scene::Settings(_) => {}
     }
 }
@@ -991,6 +1020,7 @@ fn main() {
                                 scene,
                                 opened: Cell::new(0),
                                 sessions: RefCell::default(),
+                                holds: RefCell::default(),
                             }),
                             window,
                             cx,
@@ -1245,4 +1275,18 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
     })
     .detach();
     cx.activate(true);
+}
+
+/// The user has typed a reload and the device echoed it; then Enter, or one more key.
+fn type_reload(enter: bool, shell: &ShellView, cx: &mut gpui::Context<ShellView>) {
+    if let Some(terminal) = shell.active_terminal(cx) {
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed(b"reload in 5", cx);
+            cx.emit(TerminalViewEvent::Input(if enter {
+                b"\r".to_vec()
+            } else {
+                b" ".to_vec()
+            }));
+        });
+    }
 }

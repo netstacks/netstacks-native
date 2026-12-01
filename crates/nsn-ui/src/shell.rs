@@ -14,11 +14,11 @@ use std::time::Instant;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
-    SharedString, Size, Subscription, WeakEntity, Window, WindowButton, WindowButtonLayout,
+    SharedString, Size, Subscription, Task, WeakEntity, Window, WindowButton, WindowButtonLayout,
     WindowControlArea, WindowHandle, div, point, prelude::*, px, size,
 };
 use nsn_backend::{
-    ClipCopy, ClipOrigin, HostKeyPromptKind, SessionPrompt, SessionStats, VaultFailure,
+    ClipCopy, ClipOrigin, GuardPrompt, HostKeyPromptKind, SessionPrompt, SessionStats, VaultFailure,
 };
 use nsn_core::{BackendIdentity, ConnectTarget, NextAction, UserFacing};
 use nsn_term::{
@@ -28,10 +28,11 @@ use nsn_term::{
 
 use crate::catalog_tree::{RowRef, SortOrder, folder_row};
 use crate::clip_source::ClipSource;
+use crate::command_safety::CommandWatch;
 use crate::dialogs::{
-    DeleteDialog, DialogEvent, FolderDialog, HostKeyDialog, PaletteDialog, ProfileDialog,
-    QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog, SnippetDialog, UnpinDialog,
-    VaultDialog, VaultDialogKind,
+    CommandWarningDialog, DeleteDialog, DialogEvent, FolderDialog, GuardHoldDialog, HostKeyDialog,
+    PaletteDialog, ProfileDialog, QuickConnectDialog, SaveSessionDialog, SecretDialog,
+    SessionDialog, SnippetDialog, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
@@ -57,13 +58,14 @@ use crate::widgets::{
     Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, ContextMenuItem,
     EmptyState, Form, Icon, IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent,
     ModalSize, Popover, PopoverItem, PopoverKind, ResizeDrag, ResizeGhost, Surface, TextRole, Tone,
-    resize_handle, surface, text, title_block, wrapped_text,
+    badge_row, resize_handle, surface, text, title_block, wrapped_text,
 };
 use nsn_core::HostKeyRecord;
 
 mod arrange;
 mod details;
 mod groups;
+mod safety;
 mod snippets;
 mod tree;
 
@@ -120,6 +122,10 @@ struct LocalTab {
     /// When the open session came up.
     connected_at: Option<Instant>,
     route: Route,
+    /// What was typed since the last Enter, for the command warning.
+    watch: CommandWatch,
+    /// The timer that looks at an Enter waiting for the device's echo.
+    enter_timer: Option<Task<()>>,
     /// Listeners of the window that shows the pane; replaced when it moves.
     subscriptions: Vec<Subscription>,
 }
@@ -139,7 +145,15 @@ struct TabGroup {
 struct PendingPrompt {
     tab: u64,
     generation: u64,
-    prompt: SessionPrompt,
+    prompt: PromptKind,
+}
+
+/// What a session asks the user.
+enum PromptKind {
+    /// A host key, password, passphrase or keyboard-interactive answer.
+    Session(SessionPrompt),
+    /// Session Guard held a line.
+    Guard(GuardPrompt),
 }
 
 enum DialogKind {
@@ -155,6 +169,10 @@ enum DialogKind {
     Unpin(Entity<UnpinDialog>),
     Snippet(Entity<SnippetDialog>),
     SaveSession(Entity<SaveSessionDialog>),
+    /// The command warning, before a risky line is sent.
+    Warning(Entity<CommandWarningDialog>),
+    /// Session Guard held a line.
+    Hold(Entity<GuardHoldDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -322,6 +340,10 @@ pub struct PasteReview {
     pub text: String,
     /// The hygiene presets currently applied.
     pub hygiene: PasteHygiene,
+    /// The lines the command warning would stop, each with why. Empty when none.
+    pub findings: Vec<String>,
+    /// Whether any finding is a dangerous command.
+    pub dangerous: bool,
     tab: u64,
 }
 
@@ -359,6 +381,8 @@ pub enum TabEvent {
     Stats(Arc<SessionStats>),
     /// The terminal model changed and needs a redraw.
     Output,
+    /// Session Guard held a line and waits for the user's answer on the prompt's own channel.
+    GuardHold(TabGuardHold),
     /// The session needs the user: a host key, a password, a passphrase or an answer.
     ///
     /// The shell queues the prompt, shows its modal and sends the answer on the
@@ -389,6 +413,18 @@ pub struct TabPrompt(pub SessionPrompt);
 impl fmt::Debug for TabPrompt {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("TabPrompt")
+    }
+}
+
+/// A line Session Guard held, handed to the shell to show.
+///
+/// It has no useful `Debug`: the line is something the user typed.
+#[derive(Clone)]
+pub struct TabGuardHold(pub GuardPrompt);
+
+impl fmt::Debug for TabGuardHold {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("TabGuardHold")
     }
 }
 
@@ -958,6 +994,8 @@ impl ShellView {
                     .downcast::<Self>()
                     .map(|handle| (handle, id)),
             )),
+            watch: CommandWatch::default(),
+            enter_timer: None,
             subscriptions,
         });
         (id, model)
@@ -1435,9 +1473,14 @@ impl ShellView {
                 if let Some(terminal) = self.terminal(id) {
                     terminal.update(cx, TerminalView::notify_damage);
                 }
+                self.on_echo_output(id, window, cx);
             }
             TabEvent::Prompt(TabPrompt(prompt)) => {
                 self.on_prompt(id, generation, prompt, window, cx);
+            }
+            TabEvent::GuardHold(TabGuardHold(prompt)) => {
+                state_changed = false;
+                self.on_guard_hold(id, generation, prompt, window, cx);
             }
             TabEvent::Failed(failure) => self.fail_tab(id, failure, cx),
             TabEvent::Closed(detail) => self.set_connection_state(
@@ -2028,7 +2071,7 @@ impl ShellView {
         self.prompts.push_back(PendingPrompt {
             tab: id,
             generation,
-            prompt,
+            prompt: PromptKind::Session(prompt),
         });
         self.pump_prompts(window, cx);
     }
@@ -2057,7 +2100,16 @@ impl ShellView {
         let theme = self.theme;
         let opener = self.opener_for(pending.tab, cx);
         let (kind, subscription) = match pending.prompt {
-            SessionPrompt::HostKey(prompt) => {
+            PromptKind::Guard(prompt) => {
+                let dialog =
+                    cx.new(|dialog_cx| GuardHoldDialog::new(&prompt, theme, window, dialog_cx));
+                let subscription = Self::subscribe_dialog(&dialog, window, cx);
+                dialog.update(cx, |dialog, dialog_cx| {
+                    dialog.open(&opener, window, dialog_cx);
+                });
+                (DialogKind::Hold(dialog), subscription)
+            }
+            PromptKind::Session(SessionPrompt::HostKey(prompt)) => {
                 let dialog =
                     cx.new(|dialog_cx| HostKeyDialog::new(&prompt, theme, window, dialog_cx));
                 let subscription = Self::subscribe_dialog(&dialog, window, cx);
@@ -2066,7 +2118,7 @@ impl ShellView {
                 });
                 (DialogKind::HostKey(dialog), subscription)
             }
-            SessionPrompt::Secret(prompt) => {
+            PromptKind::Session(SessionPrompt::Secret(prompt)) => {
                 let dialog =
                     cx.new(|dialog_cx| SecretDialog::new(&prompt, theme, window, dialog_cx));
                 let subscription = Self::subscribe_dialog(&dialog, window, cx);
@@ -2174,6 +2226,7 @@ impl ShellView {
                 self.save_and_connect(target, title, window, cx);
                 keyboard_returned = true;
             }
+            (DialogKind::Warning(_), event) => self.on_warning_answer(finished.tab, event, cx),
             (DialogKind::Unpin(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
             }
@@ -2231,6 +2284,12 @@ impl ShellView {
                 DialogKind::Secret(dialog) => {
                     dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
                 }
+                DialogKind::Warning(dialog) => {
+                    dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
+                }
+                DialogKind::Hold(dialog) => {
+                    dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
+                }
                 _ => {}
             }
         }
@@ -2251,6 +2310,8 @@ impl ShellView {
             Some(DialogKind::Unpin(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Snippet(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::SaveSession(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Warning(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Hold(dialog)) => dialog.read(cx).modal(),
             None => self.paste_modal.clone(),
         }
     }
@@ -2270,6 +2331,8 @@ impl ShellView {
             Some(DialogKind::Unpin(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Snippet(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::SaveSession(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Warning(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Hold(dialog)) => dialog.clone().into_any_element(),
             None => gpui::Empty.into_any_element(),
         }
     }
@@ -3036,7 +3099,10 @@ impl ShellView {
             return;
         };
         let command = match event {
-            TerminalViewEvent::Input(bytes) => Some(TabCommand::Write(bytes.clone())),
+            TerminalViewEvent::Input(bytes) => {
+                self.on_typed(id, bytes, window, cx);
+                None
+            }
             TerminalViewEvent::Resized {
                 columns,
                 lines,
@@ -3232,9 +3298,12 @@ impl ShellView {
                 strip_trailing_newline: true,
             }
         };
+        let (findings, dangerous) = self.paste_findings(active, &text);
         *self.paste_review.borrow_mut() = Some(PasteReview {
             text,
             hygiene,
+            findings,
+            dangerous,
             tab: active,
         });
         let opener = terminal.read(cx).focus_handle(cx);
@@ -3656,10 +3725,12 @@ impl ShellView {
             .child(tab.find.clone())
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(tab.terminal.clone()),
+                    .child(tab.terminal.clone())
+                    .children(badge_row(self.theme, self.badges_of(pane))),
             )
             .into_any_element()
     }
@@ -4663,26 +4734,36 @@ fn paste_review_body(
             }
         })
     };
-    Form::new()
-        .status("paste-review-lines", Tone::Muted, summary)
-        .checkbox(toggle(
-            "paste-trim",
-            "Trim trailing spaces on each line",
-            current.hygiene.trim,
-            trim_focus,
-            |hygiene| hygiene.trim = !hygiene.trim,
-        ))
-        .checkbox(toggle(
-            "paste-strip-newline",
-            "Remove the final line break",
-            current.hygiene.strip_trailing_newline,
-            strip_focus,
-            |hygiene| hygiene.strip_trailing_newline = !hygiene.strip_trailing_newline,
-        ))
-        .code(
-            None::<SharedString>,
-            Code::new("paste-review-text", "Text to paste", current.cleaned()).max_height(320.),
-        )
+    let mut body = Form::new().status("paste-review-lines", Tone::Muted, summary);
+    if !current.findings.is_empty() {
+        let tone = if current.dangerous {
+            Tone::Danger
+        } else {
+            Tone::Warning
+        };
+        body = body.toned(tone, "The command warning would stop these lines:");
+        for finding in &current.findings {
+            body = body.toned(tone, format!("\u{2022} {finding}"));
+        }
+    }
+    body.checkbox(toggle(
+        "paste-trim",
+        "Trim trailing spaces on each line",
+        current.hygiene.trim,
+        trim_focus,
+        |hygiene| hygiene.trim = !hygiene.trim,
+    ))
+    .checkbox(toggle(
+        "paste-strip-newline",
+        "Remove the final line break",
+        current.hygiene.strip_trailing_newline,
+        strip_focus,
+        |hygiene| hygiene.strip_trailing_newline = !hygiene.strip_trailing_newline,
+    ))
+    .code(
+        None::<SharedString>,
+        Code::new("paste-review-text", "Text to paste", current.cleaned()).max_height(320.),
+    )
 }
 
 /// The drawn application menu: the menu tree, item for item, with each

@@ -16,6 +16,7 @@ mod palette;
 mod profile;
 mod quick_connect;
 pub mod randomart;
+mod safety;
 mod save_session;
 mod secret;
 mod session;
@@ -30,6 +31,7 @@ pub use host_key::HostKeyDialog;
 pub use palette::{PaletteAccessibility, PaletteDialog, PaletteRowAccessibility};
 pub use profile::ProfileDialog;
 pub use quick_connect::QuickConnectDialog;
+pub use safety::{CommandWarningDialog, GuardHoldDialog};
 pub use save_session::SaveSessionDialog;
 pub use secret::SecretDialog;
 pub use session::SessionDialog;
@@ -47,6 +49,8 @@ pub enum DialogEvent {
     },
     /// The user closed the dialog without answering.
     Cancelled,
+    /// The command warning: the user chose a command to type instead of the line.
+    Alternative(String),
     /// The command palette chose a command: perform it once the palette has closed.
     Command(crate::skin::ChromeAction),
     /// Quick connect or the command palette chose a target: open a tab for it.

@@ -17,8 +17,12 @@ use nsn_ssh::{
     ConnectConfig, HostKeyHook, PtyRequest, SecretSource, ShellEvent, ShellSession, SshError,
     connect,
 };
+use nsn_term::command_line::ECHO_TICK;
+use nsn_term::guard::GuardMode;
 use tokio::sync::{broadcast, mpsc};
+use tokio::time::{MissedTickBehavior, interval};
 
+use crate::guard::{Guarded, Outcome};
 use crate::host_keys::LocalHostKeys;
 use crate::local_shell::signal_byte;
 use crate::session::{SessionTask, window_size};
@@ -105,12 +109,17 @@ pub(crate) struct SshPlan {
     pub(crate) config: ConnectConfig,
     pub(crate) host_keys: LocalHostKeys,
     pub(crate) stored_password: Option<Secret<String>>,
+    /// Session Guard for this session, when it is on and the flavour is one it knows.
+    pub(crate) guard: Option<GuardMode>,
 }
 
 /// Connect, open a shell, and run it until it closes or the tab goes away.
 pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let target = plan.config.endpoint.to_string();
     let user = plan.config.username.clone();
+    let guard = plan
+        .guard
+        .map(|mode| (plan.config.endpoint.host().to_owned(), mode));
     let stats = Arc::clone(&task.stats);
     let hook = Arc::new(SessionHostKeys {
         store: plan.host_keys,
@@ -170,7 +179,7 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     }
     task.complete(Ok(()));
     task.publish(SessionEvent::Connected);
-    let reason = pump(&mut task, &mut shell, size).await;
+    let reason = pump(&mut task, &mut shell, size, guard).await;
     task.publish(SessionEvent::Closed(reason));
 }
 
@@ -190,9 +199,23 @@ async fn pump(
     task: &mut SessionTask,
     shell: &mut ShellSession,
     size: TermSize,
+    guard: Option<(String, GuardMode)>,
 ) -> SessionCloseReason {
     let mut grid = window_size(size);
+    // Session Guard, when it is on: between the keyboard and the device. Without
+    // it the outcomes channel never yields and the ticker never runs.
+    let (mut guard, mut outcomes) = match guard {
+        Some((device, mode)) => {
+            let (gate, outcomes) =
+                Guarded::new(&device, mode, Arc::clone(&task.model), task.events.clone());
+            (Some(gate), outcomes)
+        }
+        None => (None, mpsc::unbounded_channel().1),
+    };
+    let mut ticker = interval(ECHO_TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
+        let awaiting_echo = guard.as_ref().is_some_and(Guarded::is_awaiting_echo);
         tokio::select! {
             event = shell.recv() => match event {
                 Some(ShellEvent::Output(bytes)) => {
@@ -202,6 +225,10 @@ async fn pump(
                             break;
                         }
                     }
+                    if let Some(gate) = &mut guard {
+                        let outcome = gate.output(&bytes);
+                        write_guarded(task, shell, outcome, &mut ticker).await;
+                    }
                     if feed.exit {
                         shell.close().await;
                     }
@@ -209,13 +236,26 @@ async fn pump(
                 Some(ShellEvent::Closed(reason)) => return reason,
                 None => return SessionCloseReason::ConnectionLost,
             },
-            input = task.input.recv() => match input {
-                Some(TermInput::Bytes(bytes)) => {
-                    task.stats.record_sent(bytes.len());
-                    if let Err(error) = shell.write(bytes).await {
-                        warn!(session = %task.id, code = nsn_core::UserFacing::code(&error), "input could not be sent");
-                    }
+            decision = outcomes.recv(), if guard.is_some() => {
+                if let (Some(gate), Some(decision)) = (&mut guard, decision) {
+                    let outcome = gate.decide(decision);
+                    write_guarded(task, shell, outcome, &mut ticker).await;
                 }
+            }
+            _ = ticker.tick(), if awaiting_echo => {
+                if let Some(gate) = &mut guard {
+                    let outcome = gate.tick();
+                    write_guarded(task, shell, outcome, &mut ticker).await;
+                }
+            }
+            input = task.input.recv() => match input {
+                Some(TermInput::Bytes(bytes)) => match &mut guard {
+                    Some(gate) => {
+                        let outcome = gate.input(&bytes);
+                        write_guarded(task, shell, outcome, &mut ticker).await;
+                    }
+                    None => send(task, shell, bytes).await,
+                },
                 Some(TermInput::Resize(size)) => {
                     grid = window_size(size);
                     task.resize_model(size);
@@ -231,5 +271,29 @@ async fn pump(
                 }
             },
         }
+    }
+}
+
+/// Write input bytes to the device and count them.
+async fn send(task: &SessionTask, shell: &mut ShellSession, bytes: Vec<u8>) {
+    task.stats.record_sent(bytes.len());
+    if let Err(error) = shell.write(bytes).await {
+        warn!(session = %task.id, code = nsn_core::UserFacing::code(&error), "input could not be sent");
+    }
+}
+
+/// Carry out what Session Guard decided: write the bytes it let through, and
+/// start the echo ticker afresh when an Enter began to wait.
+async fn write_guarded(
+    task: &SessionTask,
+    shell: &mut ShellSession,
+    outcome: Outcome,
+    ticker: &mut tokio::time::Interval,
+) {
+    if outcome.awaiting_echo {
+        ticker.reset();
+    }
+    for bytes in outcome.writes {
+        send(task, shell, bytes).await;
     }
 }

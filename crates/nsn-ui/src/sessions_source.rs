@@ -97,6 +97,8 @@ pub struct SessionDraft {
     pub keepalive_seconds: Option<u32>,
     /// Built-in terminal theme id.
     pub terminal_theme_id: Option<String>,
+    /// The device's CLI flavour, or none for Auto.
+    pub cli_flavour: Option<String>,
 }
 
 /// The values of the folder form.
@@ -236,7 +238,7 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         credential_profile_id: draft.credential_profile_id.clone(),
         credential_override_id: None,
         jump_host_id: None,
-        cli_flavour: None,
+        cli_flavour: draft.cli_flavour.clone(),
         terminal_theme_id: draft.terminal_theme_id.clone(),
         font_family: None,
         font_size: None,
@@ -323,6 +325,7 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
             .keepalive_seconds
             .map_or(Patch::Clear, |seconds| Patch::Set(i64::from(seconds))),
         terminal_theme_id: draft.terminal_theme_id.map_or(Patch::Clear, Patch::Set),
+        cli_flavour: draft.cli_flavour.map_or(Patch::Clear, Patch::Set),
         ..SavedSessionPatch::default()
     }
 }

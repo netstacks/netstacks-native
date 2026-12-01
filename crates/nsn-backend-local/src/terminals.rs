@@ -13,7 +13,8 @@ use nsn_core::{
 };
 use nsn_log::{Instrument, warn};
 use nsn_ssh::{AgentLocation, AuthMethod, ConnectConfig, Keepalive};
-use nsn_term::{LocalShellOptions, Osc52Policy, Shell};
+use nsn_term::guard::GuardMode;
+use nsn_term::{CliFlavour, LocalShellOptions, Osc52Policy, Shell};
 
 use crate::catalog::LocalCatalog;
 use crate::credentials::LocalCredentials;
@@ -25,6 +26,10 @@ use crate::ssh::{self, SshPlan};
 
 /// Unanswered keepalives tolerated before an SSH session is closed.
 const KEEPALIVE_MISSES: usize = 3;
+/// The settings Session Guard reads when a session opens.
+const GUARD_PREFIX: &str = "guard.";
+const GUARD_ENABLED: &str = "guard.enabled";
+const GUARD_MODE: &str = "guard.mode";
 
 /// An SSH target with every default applied.
 struct SshTarget {
@@ -36,6 +41,8 @@ struct SshTarget {
     keepalive: Option<Duration>,
     scrollback: usize,
     osc52: CorePolicy,
+    /// Session Guard for this session, when it is on and the CLI flavour is one it knows.
+    guard: Option<GuardMode>,
 }
 
 /// Opens interactive sessions for the local backend.
@@ -141,6 +148,39 @@ impl LocalTerminals {
         Ok(handle)
     }
 
+    /// Whether Session Guard runs for a new session, and how: the settings `guard.enabled`
+    /// and `guard.mode`, read when the session opens (so a change applies to new sessions),
+    /// and only for the one flavour the predicate understands (`docs/11` M2-T2).
+    async fn guard_mode(&self, flavour: CliFlavour) -> Option<GuardMode> {
+        if flavour != CliFlavour::CiscoIos {
+            return None;
+        }
+        let stored = self
+            .db
+            .run("reading the Session Guard settings", |store| {
+                Ok(store
+                    .settings()
+                    .list()?
+                    .into_iter()
+                    .filter(|setting| setting.key.starts_with(GUARD_PREFIX))
+                    .map(|setting| (setting.key, setting.value))
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap_or_default();
+        let value = |key: &str| {
+            stored
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+        };
+        (value(GUARD_ENABLED) == Some("true")).then(|| {
+            value(GUARD_MODE)
+                .and_then(GuardMode::from_id)
+                .unwrap_or(GuardMode::DryRun)
+        })
+    }
+
     /// Resolve a saved definition into the target it opens.
     async fn resolve_saved(&self, id: &str) -> Result<Resolved, ConnectError> {
         let session_id = id.to_owned();
@@ -184,6 +224,9 @@ impl LocalTerminals {
                         .map(Duration::from_secs),
                     scrollback,
                     osc52: saved.osc52_policy,
+                    guard: self
+                        .guard_mode(CliFlavour::from_id(saved.cli_flavour.as_deref()))
+                        .await,
                 }))
             }
             SessionProtocol::Telnet | SessionProtocol::Serial | SessionProtocol::Console => {
@@ -281,6 +324,7 @@ async fn prepare(
         config,
         host_keys,
         stored_password,
+        guard: target.guard,
     })
 }
 
@@ -366,6 +410,8 @@ impl TerminalService for LocalTerminals {
                         keepalive: None,
                         scrollback: DEFAULT_SCROLLBACK,
                         osc52: CorePolicy::Disabled,
+                        // A direct connection has no declared flavour.
+                        guard: None,
                     },
                     size,
                 )?;

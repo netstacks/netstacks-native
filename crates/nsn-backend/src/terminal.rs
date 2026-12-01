@@ -87,6 +87,10 @@ pub struct GuardPrompt {
     pub line: String,
     /// Deterministic local Guard rule or controller policy rule that held it.
     pub rule: String,
+    /// The objects the line acts on, as Guard names them. Empty when the rule names none.
+    pub objects: Vec<String>,
+    /// How many lines the hold covers: one for a typed line, more for a pasted block.
+    pub block_lines: usize,
     /// Runtime-ward decision channel.
     pub respond: mpsc::Sender<GuardAnswer>,
 }

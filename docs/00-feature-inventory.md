@@ -526,8 +526,8 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Capture syntax: >> docs/path and command then redirect to docs/path | Typed redirect saves output to a document; indicator with byte count, Ctrl+D complete, Esc cancel | Drop (documents dropped) | Dropped | `components/Terminal.tsx:2072` |
 | Inline AI suggestion | Ghost text from AI while typing; Tab accepts, Esc dismisses | Change (assistant proposes into input on request only) | M3 | `components/Terminal.tsx:3496` |
 | Next-step suggestions after command | Chips of suggested follow-up commands | Drop (autonomous suggestion) | Dropped | `components/Terminal.tsx:4112` |
-| Command-safety warning dialog | Modal on dangerous line before Enter; Proceed, Cancel (Ctrl-U wipe), Use alternative; indicator while typing | Keep (modal) | M2 | `components/Terminal.tsx:3741` |
-| Session Guard hold dialog | Modal when Guard holds a command; Proceed or Cancel sent back | Change (hold modal, deterministic predicate) | M2 | `components/Terminal.tsx:3774` |
+| Command-safety warning dialog | Modal on dangerous line before Enter; Proceed, Cancel (Ctrl-U wipe), Use alternative; indicator while typing | Keep (modal; as built the badge row shows a warning icon while the line matches, Cancel is focused and wipes the line, an alternative is typed without Return) | M2-done (T2) | `components/Terminal.tsx:3741` |
+| Session Guard hold dialog | Modal when Guard holds a command; Proceed or Cancel sent back | Change (hold modal, deterministic predicate; as built the line stays on the device and Cancel wipes it with Ctrl-U, and an unanswered hold cancels after 60 s) | M2-done (T2) | `components/Terminal.tsx:3774` |
 | Reconnect overlay | Over terminal when dropped; countdown, attempt count | Keep | M2 | `components/ReconnectOverlay.tsx:50` |
 | Reconnect overlay: Reconnect Now / Connect | Immediate reconnect (Connect on restored tab) | Keep | M1-done | `components/ReconnectOverlay.tsx:78` |
 | Reconnect overlay: Cancel | Stops the countdown | Keep | M2 | `components/ReconnectOverlay.tsx:83` |
@@ -1244,8 +1244,8 @@ Notes: docs/06 §6 modal list: Quick connect, New or edit session, Unknown host 
 | Broadcast command dialog (covered by "Broadcast confirm") | Title "Broadcast Command to N Sessions"; first 5 sessions plus "+n more"; Command textarea (Cmd+Enter runs); Timeout select 10/30/60/120 s; Execute, Cancel | Change (confirm modal lists targets, docs/00 §3) | M2 | `components/BroadcastCommandDialog.tsx:218` |
 | Broadcast dialog: results list | Per session expandable row with status icon (success, error, timeout, auth failed) and output | Keep | M2 | `components/BroadcastCommandDialog.tsx:300` |
 | Broadcast dialog: Copy All, Export Results | Copy all outputs; export as Markdown | Keep | M2 | `components/BroadcastCommandDialog.tsx:357` |
-| Command warning dialog | Alert dialog "Command Warning" or "Dangerous Command"; command and bullet list; "Consider instead" alternative buttons; Cancel focused, Enter is a no-op; buttons Cancel, Continue or Proceed Anyway (danger) | Keep (docs/00 command-safety warning; not on docs/06 §6 list, add it) | M2 | `components/CommandWarningDialog.tsx:38` |
-| Guard hold dialog (covered by "Guard hold") | Alert "Session Guard: this will sever your session"; command, block line count, reason, affected objects, error text; Esc cancels, Enter no-op; buttons Cancel, Send anyway (danger) | Keep | M2 | `components/GuardHoldDialog.tsx:40` |
+| Command warning dialog | Alert dialog "Command Warning" or "Dangerous Command"; command and bullet list; "Consider instead" alternative buttons; Cancel focused, Enter is a no-op; buttons Cancel, Continue or Proceed Anyway (danger) | Keep (added to the docs/06 §6 list) | M2-done (T2) | `components/CommandWarningDialog.tsx:38` |
+| Guard hold dialog (covered by "Guard hold") | Alert "Session Guard: this will sever your session"; command, block line count, reason, affected objects, error text; Esc cancels, Enter no-op; buttons Cancel, Send anyway (danger) | Keep | M2-done (T2) | `components/GuardHoldDialog.tsx:40` |
 | Name prompt modal | Small dialog with one text field; used for new folder, new item names; confirm disabled while empty; Enter confirms | Change (replaced by per-feature modals; folder modal already exists) | M1-done | `components/NamePromptModal.tsx:39` |
 | Confirm dialog | Alert dialog with title, body, optional destructive style; buttons Cancel, Confirm (autofocus on confirm); Esc resolves false | Change (Cancel focused per docs/06 §6; Delete confirm covers it) | M1-done | `components/ConfirmDialog.tsx:137` |
 | Vault gate: setup | Full-screen "Create a master password" with Password and Confirm fields, "Setting up..." state; submit button | Keep (Vault create modal) | M1-done | `components/VaultUnlockGate.tsx:365` |
@@ -1366,8 +1366,8 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Line Numbers (toggle, default off) | Gutter with line numbers beside terminal | Undecided (propose Drop; not in docs) | Terminal / M2 if kept | `components/SettingsPanel.tsx:253` |
 | GPU-Accelerated Rendering (toggle, default on) | WebGL renderer on or off if text garbles | Drop (GPUI renders on the GPU always) | Dropped | `components/SettingsPanel.tsx:261` |
 | Hover Lookups (toggle, default on) | Popup with MAC vendor and reverse DNS on hover | Keep (merges with Enrichment enable switch) | Enrichment / M2 | `components/SettingsPanel.tsx:269` |
-| Session Guard (toggle, default off) | Recognise commands that would sever own SSH session; applies to new sessions; IOS flavor, standalone only | Change (keep predicate and hold modal, drop probe login) | Security / M2 | `components/SettingsPanel.tsx:201` |
-| Session Guard Mode (select: Dry run trace only, Enforce hold and ask; default Dry run) | Dry run logs trace only; Enforce holds the command and asks | Change | Security / M2 | `components/SettingsPanel.tsx:209` |
+| Session Guard (toggle, default off) | Recognise commands that would sever own SSH session; applies to new sessions; IOS flavor, standalone only | Change (keep predicate and hold modal, drop probe login; as built facts come only from the session's own output and are believed for 600 s; Cisco IOS or IOS-XE flavour only) | Security / M2-done (T2) | `components/SettingsPanel.tsx:201` |
+| Session Guard Mode (select: Dry run trace only, Enforce hold and ask; default Dry run) | Dry run logs trace only; Enforce holds the command and asks | Change | Security / M2-done (T2) | `components/SettingsPanel.tsx:209` |
 | (gap) Scrollback lines, cursor style, cursor blink, bell, right-click behaviour | No global setting in old app; scrollback is only per profile/session (default 10000, see 16.15.9); the rest do not exist | Undecided (new options the terminal needs now) | Terminal / M1.5-done (T3 behaviour, T7 rows: scrollback for tabs that are not saved sessions) | `components/ProfileEditorDialog.tsx:124` |
 
 #### 16.15.3 General tab: Status Bar section
@@ -1507,7 +1507,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | Highlight detected network identifiers (toggle, default on) | Underlines IPs, MACs, hostnames, ASNs; right-click for lookups | Change (hover enrichment popover) | Enrichment / M2 | `components/SettingsHighlighting.tsx:704` |
-| Warn on dangerous commands (toggle, default on) | Warning while typing reload, wr erase, shutdown; Enter opens confirmation with safe alternatives | Keep (command-safety warning, M2) | Security / M2 | `components/SettingsHighlighting.tsx:714` |
+| Warn on dangerous commands (toggle, default on) | Warning while typing reload, wr erase, shutdown; Enter opens confirmation with safe alternatives | Keep (command-safety warning, M2) | Security / M2-done (T2) | `components/SettingsHighlighting.tsx:714` |
 | + Add rule (button) | New rule | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:736` |
 | Search rules (search field), Filter by category (select, All Categories default) | Filters list | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:742-748` |
 | Import Preset (button) | Modal listing presets (cisco, juniper, linux, network) with Select All and "Already exists" flags | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:756,1123` |
@@ -1548,7 +1548,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Touch ID Unlock: Enable (needs master password confirm), Enabled badge, Disable | Stores master password in OS keychain for biometric unlock | Change (OS key with ACL; macOS only) | Security / M1.5-done (T7: Remember on this device, the OS keychain device key on every OS where it exists) | `components/VaultSettings.tsx:421-445` |
 | Wipe Vault (danger button, confirm) | Deletes all secrets and master password | Keep (wipe) | Security / M2 | `components/VaultSettings.tsx:470` |
 | (not in tab) Idle lock timeout and warning dialog | Auto-lock after idle with countdown | Keep; needs a setting for the timeout | Security / M1.5-done (T7: timeout setting, default 15 min; T8: the sidebar card says "Locks in N min" and, in the last 30 s, the status line counts down, "Vault locks in 24 s unless you type or click"; a warning dialog is not built, the status line is the warning) | `components/auth/AuthProvider.tsx:195` |
-| (not in tab) Session Guard toggle and mode | See 16.15.2 | Change | Security / M2 | `components/SettingsPanel.tsx:201` |
+| (not in tab) Session Guard toggle and mode | See 16.15.2 | Change | Security / M2-done (T2) | `components/SettingsPanel.tsx:201` |
 
 #### 16.15.14 Trusted Hosts tab
 

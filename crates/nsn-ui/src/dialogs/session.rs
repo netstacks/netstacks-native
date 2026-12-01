@@ -12,11 +12,12 @@ use gpui::{
     Subscription, Window,
 };
 use nsn_core::{CredentialProfile, SavedSession};
+use nsn_term::CliFlavour;
 
 use super::DialogEvent;
 use super::form::{
     CheckRow, EndpointError, FormState, Saving, SharedForm, auth_options, await_save, field,
-    folder_options, parse_endpoint, parse_keepalive, theme_options,
+    flavour_options, folder_options, parse_endpoint, parse_keepalive, theme_options,
 };
 use crate::sessions_source::{CatalogData, SessionDraft, SessionsSource};
 use crate::tokens::Theme;
@@ -43,6 +44,7 @@ pub struct SessionDialog {
     legacy: CheckRow,
     keepalive: Entity<TextField>,
     theme_picker: Entity<Picker>,
+    flavour: Entity<Picker>,
     form: SharedForm,
     source: Rc<dyn SessionsSource>,
     outcome: Option<DialogEvent>,
@@ -59,6 +61,7 @@ struct Fields {
     legacy: CheckRow,
     keepalive: Entity<TextField>,
     theme_picker: Entity<Picker>,
+    flavour: Entity<Picker>,
 }
 
 impl Fields {
@@ -110,6 +113,18 @@ impl Fields {
                 picker_cx,
             )
         });
+        let flavour = cx.new(|picker_cx| {
+            Picker::new(
+                "session-flavour",
+                "CLI flavour",
+                flavour_options(),
+                edit.and_then(|session| session.cli_flavour.as_deref())
+                    .filter(|id| CliFlavour::from_id(Some(id)) != CliFlavour::Auto)
+                    .unwrap_or(""),
+                theme,
+                picker_cx,
+            )
+        });
         let legacy = CheckRow::new(
             "session-legacy",
             "Enable legacy SSH algorithms",
@@ -143,6 +158,7 @@ impl Fields {
             legacy,
             keepalive,
             theme_picker,
+            flavour,
         }
     }
 }
@@ -171,6 +187,7 @@ impl SessionDialog {
             legacy: fields.legacy.clone(),
             keepalive: fields.keepalive.clone(),
             theme_picker: fields.theme_picker.clone(),
+            flavour: fields.flavour.clone(),
             profiles: catalog.profiles.clone(),
         };
         let title = if edit.is_some() {
@@ -198,6 +215,7 @@ impl SessionDialog {
             .with_focusable(fields.auth.read(modal_cx).focus_handle(modal_cx))
             .with_focusable(fields.keepalive.read(modal_cx).focus_handle(modal_cx))
             .with_focusable(fields.theme_picker.read(modal_cx).focus_handle(modal_cx))
+            .with_focusable(fields.flavour.read(modal_cx).focus_handle(modal_cx))
             .with_action(fields.legacy.focus())
         });
         let subscriptions = Self::subscribe(&modal, &fields, window, cx);
@@ -212,6 +230,7 @@ impl SessionDialog {
             legacy: fields.legacy,
             keepalive: fields.keepalive,
             theme_picker: fields.theme_picker,
+            flavour: fields.flavour,
             form,
             source,
             outcome: None,
@@ -230,7 +249,12 @@ impl SessionDialog {
             window,
             |this, _modal, event: &ModalEvent, window, cx| this.on_modal_event(*event, window, cx),
         )];
-        for picker in [&fields.folder, &fields.auth, &fields.theme_picker] {
+        for picker in [
+            &fields.folder,
+            &fields.auth,
+            &fields.theme_picker,
+            &fields.flavour,
+        ] {
             subscriptions.push(cx.subscribe_in(
                 picker,
                 window,
@@ -311,6 +335,12 @@ impl SessionDialog {
         self.theme_picker.clone()
     }
 
+    /// The CLI flavour picker.
+    #[must_use]
+    pub fn flavour_picker(&self) -> Entity<Picker> {
+        self.flavour.clone()
+    }
+
     /// Whether **Enable legacy SSH algorithms** is ticked.
     #[must_use]
     pub fn legacy_algorithms(&self) -> bool {
@@ -381,6 +411,7 @@ impl SessionDialog {
             legacy_algorithms: self.legacy.is_on(),
             keepalive_seconds,
             terminal_theme_id: optional(&self.theme_picker),
+            cli_flavour: optional(&self.flavour),
         })
     }
 
@@ -469,6 +500,7 @@ struct Body {
     legacy: CheckRow,
     keepalive: Entity<TextField>,
     theme_picker: Entity<Picker>,
+    flavour: Entity<Picker>,
     profiles: Vec<CredentialProfile>,
 }
 
@@ -495,6 +527,9 @@ impl Body {
             .field(text(Target::Port, &self.port))
             .field(Field::new("Authentication", self.auth.clone()).help(user_note))
             .field(Field::new("Terminal theme", self.theme_picker.clone()))
+            .field(Field::new("CLI flavour", self.flavour.clone()).help(
+                "Which vendor's command line this device speaks. The command warning and Session Guard use it.",
+            ))
             .field(text(Target::Keepalive, &self.keepalive))
             .checkbox(self.legacy.checkbox())
     }

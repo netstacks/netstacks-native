@@ -274,6 +274,12 @@ pub mod keys {
     pub const CLIPS_MAX_AGE_DAYS: &str = "clips.max_age_days";
     /// Minutes without input before the vault locks; `0` never.
     pub const IDLE_LOCK_MINUTES: &str = "vault.idle_lock_minutes";
+    /// Warn before a dangerous command is sent (the command warning).
+    pub const COMMAND_SAFETY: &str = "command_safety.enabled";
+    /// Session Guard: hold a command that would cut the session's own connection.
+    pub const GUARD_ENABLED: &str = "guard.enabled";
+    /// What Session Guard does when it trips: `dry-run` or `enforce`.
+    pub const GUARD_MODE: &str = "guard.mode";
     /// Every keyboard shortcut's key starts with this.
     pub const KEYBOARD_PREFIX: &str = "keyboard.";
 }
@@ -316,6 +322,12 @@ pub const IDLE_LOCKS: &[Choice] = &[
     choice("30", "After 30 minutes"),
     choice("60", "After 1 hour"),
     choice("0", "Never"),
+];
+
+/// The choices of Session Guard's mode.
+pub const GUARD_MODES: &[Choice] = &[
+    choice("dry-run", "Dry run: only log what would be held"),
+    choice("enforce", "Enforce: hold the command and ask"),
 ];
 
 /// The smallest and largest terminal font size, as zoom allows.
@@ -562,6 +574,33 @@ fn fixed_declarations() -> Vec<Setting> {
             "Lock the vault after this long with no typing or clicking in any window.",
         )
         .keywords(&["timeout", "auto lock", "inactivity"]),
+        declare(
+            keys::COMMAND_SAFETY,
+            Kind::Bool,
+            Value::Bool(true),
+            (Security, "Command safety"),
+            "Warn on dangerous commands",
+            "Ask before Enter sends a line such as reload or write erase, and offer safer commands instead.",
+        )
+        .keywords(&["command warning", "reload", "destructive", "confirm"]),
+        declare(
+            keys::GUARD_ENABLED,
+            Kind::Bool,
+            Value::Bool(false),
+            (Security, "Session Guard"),
+            "Session Guard",
+            "Recognise a command that would cut this session's own connection. Applies to new sessions, and only to Cisco IOS or IOS-XE sessions.",
+        )
+        .keywords(&["guard", "sever", "shutdown", "lockout", "ios"]),
+        declare(
+            keys::GUARD_MODE,
+            Kind::Choice(GUARD_MODES),
+            text("dry-run"),
+            (Security, "Session Guard"),
+            "Guard mode",
+            "Dry run only logs what would have been held. Enforce holds the command and asks.",
+        )
+        .keywords(&["guard", "dry run", "enforce", "hold"]),
     ]
 }
 

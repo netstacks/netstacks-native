@@ -6,6 +6,7 @@ mod ago;
 pub mod backend_source;
 mod catalog_tree;
 pub mod clip_source;
+mod command_safety;
 pub mod dialogs;
 pub mod host_key_source;
 pub mod idle;

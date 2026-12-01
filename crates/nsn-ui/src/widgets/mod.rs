@@ -1,6 +1,7 @@
 //! The shared widget set: buttons, icons, forms, modals, popovers, context
 //! menus and surfaces.
 
+pub mod badge;
 pub mod bar;
 pub mod button;
 pub mod context_menu;
@@ -25,6 +26,7 @@ use gpui::{
     Window, point, px,
 };
 
+pub use badge::{Badge, badge_row};
 pub use bar::Bar;
 pub use button::{Button, ButtonVariant};
 pub use context_menu::{

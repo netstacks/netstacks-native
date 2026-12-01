@@ -647,6 +647,52 @@ impl TerminalModel {
         self.overlay_damage = true;
     }
 
+    /// The text of the cursor's logical line up to the cursor: the rows a long
+    /// line wrapped onto joined, wide-character spacers skipped. It is what
+    /// the device has echoed, prompt included, and is `None` while the
+    /// alternate screen shows a full-screen program.
+    #[must_use]
+    pub fn cursor_line_text(&self) -> Option<String> {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let grid = self.term.grid();
+        let cursor = grid.cursor.point;
+        let mut first = cursor.line;
+        let top = grid.topmost_line();
+        while first > top {
+            let above = Line(first.0 - 1);
+            if grid[Point::new(above, Column(self.size.columns - 1))]
+                .flags
+                .contains(Flags::WRAPLINE)
+            {
+                first = above;
+            } else {
+                break;
+            }
+        }
+        let mut text = String::new();
+        let mut line = first;
+        while line <= cursor.line {
+            let last = if line == cursor.line {
+                cursor.column.0
+            } else {
+                self.size.columns
+            };
+            for column in 0..last {
+                let cell = &grid[Point::new(line, Column(column))];
+                if !cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    text.push(cell.c);
+                }
+            }
+            line = Line(line.0 + 1);
+        }
+        Some(text)
+    }
+
     /// Copy the active selection as plain text, without escape sequences or attributes.
     #[must_use]
     pub fn copy_selection(&self) -> Option<String> {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext, Context, ElementId, Entity, FocusHandle};
 use nsn_core::{CredentialKind, CredentialProfile, Folder};
-use nsn_term::TerminalTheme;
+use nsn_term::{CliFlavour, TerminalTheme};
 
 use super::DialogEvent;
 use crate::sessions_source::{SourceFailure, SourceReply};
@@ -329,6 +329,21 @@ pub(crate) fn theme_options() -> Vec<PickerOption> {
             .map(|theme| PickerOption::new(theme.id, theme.name)),
     );
     options
+}
+
+/// The CLI flavours a session can declare. Auto, which is none, comes first.
+pub(crate) fn flavour_options() -> Vec<PickerOption> {
+    CliFlavour::ALL
+        .into_iter()
+        .map(|flavour| {
+            let value = if flavour == CliFlavour::Auto {
+                ""
+            } else {
+                flavour.id()
+            };
+            PickerOption::new(value, flavour.label())
+        })
+        .collect()
 }
 
 /// A keepalive interval typed in a form: empty means none.

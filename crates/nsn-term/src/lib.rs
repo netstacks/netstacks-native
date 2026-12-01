@@ -2,13 +2,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod command_line;
+pub mod flavour;
 pub mod generator;
+pub mod guard;
 pub mod highlight;
 pub mod input;
 pub mod links;
 pub mod local_shell;
 pub mod model;
 mod osc7;
+pub mod safety;
 pub mod theme;
 
 pub use alacritty_terminal::event::{Event as TerminalEvent, WindowSize};
@@ -16,6 +20,7 @@ pub use alacritty_terminal::sync::FairMutex;
 pub use alacritty_terminal::term::{ClipboardType, TermMode};
 pub use alacritty_terminal::tty::{ChildEvent, Options as LocalShellOptions, Shell};
 pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
+pub use flavour::CliFlavour;
 pub use generator::OutputGenerator;
 pub use highlight::{HighlightRule, HighlightStyle, PatternError};
 pub use input::{PasteHygiene, paste_line_count, paste_needs_review};

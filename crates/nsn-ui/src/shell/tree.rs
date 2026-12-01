@@ -559,6 +559,7 @@ impl ShellView {
             legacy_algorithms: false,
             keepalive_seconds: None,
             terminal_theme_id: None,
+            cli_flavour: None,
         };
         let (source, theme) = (std::rc::Rc::clone(&sessions.source), self.theme);
         let suggested = direct_label(&found);
@@ -606,6 +607,7 @@ impl ShellView {
             legacy_algorithms: false,
             keepalive_seconds: None,
             terminal_theme_id: None,
+            cli_flavour: None,
         };
         let suggested = user
             .as_ref()

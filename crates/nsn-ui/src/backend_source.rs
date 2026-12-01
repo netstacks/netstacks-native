@@ -10,16 +10,16 @@ use std::sync::mpsc;
 use std::thread;
 
 use nsn_backend::{
-    AppCore, Backend, GuardAnswer, GuardEvent, SessionCloseReason, SessionEvent, TermInput,
-    TerminalHandle, WakeHub,
+    AppCore, Backend, GuardEvent, SessionCloseReason, SessionEvent, TermInput, TerminalHandle,
+    WakeHub,
 };
 use nsn_core::{BackendIdentity, ConnectTarget, TermSize};
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc as tokio_mpsc};
 
 use crate::shell::{
-    AttachedModel, TabCommand, TabEvent, TabEventSender, TabFailure, TabPrompt, TabRequest,
-    TabSource,
+    AttachedModel, TabCommand, TabEvent, TabEventSender, TabFailure, TabGuardHold, TabPrompt,
+    TabRequest, TabSource,
 };
 
 /// Opens every tab as a local-shell session of the local backend.
@@ -178,9 +178,9 @@ fn relay(event: SessionEvent, tab: &TabEventSender) -> bool {
         SessionEvent::Closed(reason) => tab.send(TabEvent::Closed(close_text(&reason))),
         // The shell shows the modal and answers on the prompt's own channel.
         SessionEvent::Prompt(prompt) => tab.send(TabEvent::Prompt(TabPrompt(prompt))),
+        // The shell shows the hold and answers on the prompt's own channel.
         SessionEvent::Guarded(GuardEvent::Held(prompt)) => {
-            let _ = prompt.respond.try_send(GuardAnswer::Cancel);
-            true
+            tab.send(TabEvent::GuardHold(TabGuardHold(prompt)))
         }
     }
 }
