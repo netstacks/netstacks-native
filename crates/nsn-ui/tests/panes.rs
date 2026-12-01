@@ -654,6 +654,7 @@ fn workspace(
             host_keys: Some(trust.clone()),
             layouts: Some(layouts.clone()),
             settings: None,
+            enrichment: None,
         },
         |_| WindowOptions::default(),
     )

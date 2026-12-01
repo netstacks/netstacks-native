@@ -469,20 +469,20 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Right-click menu: Save Output to Docs... (Cmd/Ctrl+Shift+S) | Opens path dialog and saves buffer as a document | Drop (documents dropped) | Dropped | `components/Terminal.tsx:3858` |
 | Right-click menu: Visualize Traceroute / MTR | Only when selection parses as traceroute output; opens topology view of hops | Keep (Traceroute dialog) | M3 | `components/Terminal.tsx:3879` |
 | Right-click menu: custom command items | Divider then user-defined custom commands (static ones always, detection ones on match); needs local_integrations | Keep (as saved commands) | M2 | `components/ContextMenu.tsx:677` |
-| Right-click on detected token: Ping (value) | IPv4/IPv6/hostname: types ping into the session; label shows Private/Multicast/Loopback badge | Keep | M2 | `components/ContextMenu.tsx:1020` |
-| Right-click on detected token: Traceroute | IP, hostname, CIDR-less: runs traceroute in the session | Keep | M2 | `components/ContextMenu.tsx:1026` |
-| Right-click on detected token: MTR | IP or hostname: runs mtr in the session | Keep | M2 | `components/ContextMenu.tsx:1032` |
-| Right-click on detected token: DNS Reverse Lookup | IP: reverse DNS lookup command | Keep | M2 | `components/ContextMenu.tsx:1038` |
-| Right-click on detected token: Whois Lookup | IP, hostname, CIDR: whois | Keep | M2 | `components/ContextMenu.tsx:1044` |
-| Right-click on detected token: OUI Lookup: (mac) | MAC: vendor lookup | Keep | M2 | `components/ContextMenu.tsx:1055` |
-| Right-click on detected token: DNS Lookup: (host) | Hostname: DNS lookup | Keep | M2 | `components/ContextMenu.tsx:1066` |
+| Right-click on detected token: Ping (value) | IPv4/IPv6/hostname: types ping into the session; label shows Private/Multicast/Loopback badge | Keep (typed at the prompt **without Return**, as snippets are; the old app sent CR. The badge is dropped: the card says what an address is) | M2-done (T4) | `components/ContextMenu.tsx:1020` |
+| Right-click on detected token: Traceroute | IP, hostname, CIDR-less: runs traceroute in the session | Keep (typed without Return) | M2-done (T4) | `components/ContextMenu.tsx:1026` |
+| Right-click on detected token: MTR | IP or hostname: runs mtr in the session | Keep (typed without Return) | M2-done (T4) | `components/ContextMenu.tsx:1032` |
+| Right-click on detected token: DNS Reverse Lookup | IP: reverse DNS lookup command | Change (**Reverse Lookup** opens the lookup card on its DNS section, through `hickory-resolver` and the system configuration; no command is typed) | M2-done (T4) | `components/ContextMenu.tsx:1038` |
+| Right-click on detected token: Whois Lookup | IP, hostname, CIDR: whois | Drop (owner, 2026-12-01: laptop whois is out of M2; the old app ran the system `whois` binary and external binaries are refused, section 10. The AS section of the card, Team Cymru DNS, covers the AS) | Dropped | `components/ContextMenu.tsx:1044` |
+| Right-click on detected token: OUI Lookup: (mac) | MAC: vendor lookup | Keep (opens the card on the vendor section; the vendor comes from the bundled IEEE registry, longest prefix across MA-L, MA-M and MA-S) | M2-done (T4) | `components/ContextMenu.tsx:1055` |
+| Right-click on detected token: DNS Lookup: (host) | Hostname: DNS lookup | Change (opens the card on its DNS section: the A and AAAA records) | M2-done (T4) | `components/ContextMenu.tsx:1066` |
 | Right-click on detected token: SNMP Stats: (interface) | Interface name, only with saved session plus profile; opens SNMP quick-look popover | Keep (popover) | M3 | `components/ContextMenu.tsx:1099` |
-| Right-click on detected token: Show Interface: (interface) | Types show interface command | Keep | M2 | `components/ContextMenu.tsx:1108` |
-| Right-click on detected token: Show VLAN Info: (vlan) | Types show vlan command | Keep | M2 | `components/ContextMenu.tsx:1117` |
-| Right-click on detected token: Calculate Subnet / Ping Network (cidr) | CIDR: subnet calculation and network ping | Keep | M2 | `components/ContextMenu.tsx:1127` |
-| Right-click on detected token: ASN Lookup: (asn) | ASN: lookup | Keep | M2 | `components/ContextMenu.tsx:1158` |
-| Right-click on detected token: Copy: (value) | Last item after divider; copies normalised value | Keep | M2 | `components/ContextMenu.tsx:1170` |
-| Right-click on detected token: custom command items | Detection-typed custom commands appended | Keep | M2 | `components/Terminal.tsx:3913` |
+| Right-click on detected token: Show Interface: (interface) | Types show interface command | Change (an AI action in the old app, not a typed command; with SNMP Stats it moves to the assistant) | M3 | `components/ContextMenu.tsx:1108` |
+| Right-click on detected token: Show VLAN Info: (vlan) | Types show vlan command | Change (an AI action in the old app; moves to the assistant) | M3 | `components/ContextMenu.tsx:1117` |
+| Right-click on detected token: Calculate Subnet / Ping Network (cidr) | CIDR: subnet calculation and network ping | Change (**Calculate Subnet** opens the card with the facts computed locally: network, mask, wildcard, broadcast, hosts; the old app sent an AI prompt. **Ping Network** is typed without Return) | M2-done (T4) | `components/ContextMenu.tsx:1127` |
+| Right-click on detected token: ASN Lookup: (asn) | ASN: lookup | Change (Team Cymru DNS, opt-in and off by default: the item appears only once the source is on, because it sends the value to a third party) | M2-done (T4) | `components/ContextMenu.tsx:1158` |
+| Right-click on detected token: Copy: (value) | Last item after divider; copies normalised value | Keep (the identifier's items head the menu, with **Look Up**, the keyboard path to the card; Copy is the last of them) | M2-done (T4) | `components/ContextMenu.tsx:1170` |
+| Right-click on detected token: custom command items | Detection-typed custom commands appended | Drop (open question 10: the Custom Actions tab is dropped, section 16.15.26; the Snippets submenu covers the need) | Dropped | `components/Terminal.tsx:3913` |
 | Mouse selection (drag) | xterm drag selection; double-click selects word, triple-click selects line; no block mode | Keep | M1-done | `components/Terminal.tsx:2415` |
 | Copy-on-select | Setting terminal.copyOnSelect (session or profile override); on mouseup copies selection | Keep | M1.5-done | `components/Terminal.tsx:2646` |
 | Middle-click paste | Pastes clipboard unless remote app has mouse tracking on; setting terminal.middleClickPaste | Keep | M1.5-done | `components/Terminal.tsx:2655` |
@@ -497,8 +497,8 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Drop files on terminal | Tauri native drop routes image files to the paste-image handler | Change (SFTP drag and drop) | M2 | `components/Terminal.tsx:1189` |
 | Link detection: URLs | xterm WebLinksAddon; click opens in default browser, toast on failure | Keep | M1.5-done | `components/Terminal.tsx:2432` |
 | Link detection: OSC 8 hyperlinks | No custom handler; xterm default | Keep (alacritty OSC 8, docs/00 section 3) | M1.5-done | `components/Terminal.tsx:2418` |
-| Link detection: IPs, hostnames, MACs, CIDR, VLAN, interface, ASN | useDetection recognises these for the right-click menu only; not underlined or clickable | Keep (context menu) | M2 | `hooks/useDetection.ts` |
-| Hover enrichment popup | Link providers per matcher; after hover delay (default 500 ms) shows streaming card per source; x, Ctrl/Cmd or click snoozes token 30 s | Keep (popover, D-085) | M2 | `lib/enrichPopup.ts:1` |
+| Link detection: IPs, hostnames, MACs, CIDR, VLAN, interface, ASN | useDetection recognises these for the right-click menu only; not underlined or clickable | Keep (context menu), and the identifier under the pointer is underlined (merges section 16.15.11). Built into `nsn-term` as nine matchers, found on demand for the cell under the pointer, never while the device tracks the mouse or a selection is dragged. The interface forms are two matchers, Cisco and Junos, each with its own switch, and gated by the saved session's CLI flavour (an undeclared flavour allows both; the old app, with no flavour, skipped them) | M2-done (T4) | `hooks/useDetection.ts` |
+| Hover enrichment popup | Link providers per matcher; after hover delay (default 500 ms) shows streaming card per source; x, Ctrl/Cmd or click snoozes token 30 s | Keep (popover, D-085). One shared popover hangs from the token's cells without taking the keyboard; each source's section reads "Looking up…" until it answers; answers are cached 300 s; an answer for an earlier token is dropped; × , Escape, Ctrl or ⌘, a click or a key snooze the token for 30 s | M2-done (T4) | `lib/enrichPopup.ts:1` |
 | Hover enrichment: AI Digest button | Optional button swaps source sections for an LM summary; setting off by default | Change (assistant, sanitizer) | M3 | `lib/enrichPopup.ts:5` |
 | Hover tooltips on highlight matches | Mouse over a highlighted span shows its rule tooltip; Ctrl/Cmd closes | Keep | M2 | `components/Terminal.tsx:3256` |
 | Highlighting (keyword rules) | HighlightEngine decorates visible lines from presets | Keep | M2 | `components/Terminal.tsx:678` |
@@ -1365,7 +1365,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Middle-Click Paste (toggle, default on) | Paste on middle click; ignored while remote app uses the mouse | Keep | Terminal / M1.5-done (T7) | `components/SettingsPanel.tsx:193` |
 | Line Numbers (toggle, default off) | Gutter with line numbers beside terminal | Undecided (propose Drop; not in docs) | Terminal / M2 if kept | `components/SettingsPanel.tsx:253` |
 | GPU-Accelerated Rendering (toggle, default on) | WebGL renderer on or off if text garbles | Drop (GPUI renders on the GPU always) | Dropped | `components/SettingsPanel.tsx:261` |
-| Hover Lookups (toggle, default on) | Popup with MAC vendor and reverse DNS on hover | Keep (merges with Enrichment enable switch) | Enrichment / M2 | `components/SettingsPanel.tsx:269` |
+| Hover Lookups (toggle, default on) | Popup with MAC vendor and reverse DNS on hover | Keep (merges with Enrichment enable switch) | M2-done (T4) | `components/SettingsPanel.tsx:269` |
 | Session Guard (toggle, default off) | Recognise commands that would sever own SSH session; applies to new sessions; IOS flavor, standalone only | Change (keep predicate and hold modal, drop probe login; as built facts come only from the session's own output and are believed for 600 s; Cisco IOS or IOS-XE flavour only) | Security / M2-done (T2) | `components/SettingsPanel.tsx:201` |
 | Session Guard Mode (select: Dry run trace only, Enforce hold and ask; default Dry run) | Dry run logs trace only; Enforce holds the command and asks | Change | Security / M2-done (T2) | `components/SettingsPanel.tsx:209` |
 | (gap) Scrollback lines, cursor style, cursor blink, bell, right-click behaviour | No global setting in old app; scrollback is only per profile/session (default 10000, see 16.15.9); the rest do not exist | Undecided (new options the terminal needs now) | Terminal / M1.5-done (T3 behaviour, T7 rows: scrollback for tabs that are not saved sessions) | `components/ProfileEditorDialog.tsx:124` |
@@ -1506,7 +1506,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Highlight detected network identifiers (toggle, default on) | Underlines IPs, MACs, hostnames, ASNs; right-click for lookups | Change (hover enrichment popover) | Enrichment / M2 | `components/SettingsHighlighting.tsx:704` |
+| Highlight detected network identifiers (toggle, default on) | Underlines IPs, MACs, hostnames, ASNs; right-click for lookups | Change (hover enrichment popover; merged into the Enrichment switch, and the underline shows under the pointer) | M2-done (T4) | `components/SettingsHighlighting.tsx:704` |
 | Warn on dangerous commands (toggle, default on) | Warning while typing reload, wr erase, shutdown; Enter opens confirmation with safe alternatives | Keep (command-safety warning, M2) | Security / M2-done (T2) | `components/SettingsHighlighting.tsx:714` |
 | + Add rule (button) | New rule | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:736` |
 | Search rules (search field), Filter by category (select, All Categories default) | Filters list | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:742-748` |
@@ -1528,13 +1528,13 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Enable hover enrichment (toggle, default on) | Master switch for hover popovers | Keep | Enrichment / M2 | `components/SettingsEnrichment.tsx:177` |
-| Hover delay (select Instant, N ms; default 500) | Dwell time before popover; Ctrl or Cmd tap dismisses | Keep | Enrichment / M2 | `components/SettingsEnrichment.tsx:185` |
+| Enable hover enrichment (toggle, default on) | Master switch for hover popovers | Keep (key `enrichment.enabled`) | M2-done (T4) | `components/SettingsEnrichment.tsx:177` |
+| Hover delay (select Instant, N ms; default 500) | Dwell time before popover; Ctrl or Cmd tap dismisses | Keep (key `enrichment.delay`: Instant, 250, 500, 1000, 2000 ms) | M2-done (T4) | `components/SettingsEnrichment.tsx:185` |
 | Show AI Digest button (toggle, default off) | Adds AI summary button to popover | Change (via assistant popover, sanitized) | Enrichment / M3 | `components/SettingsEnrichment.tsx:199` |
-| Backup: Export TOML, Import TOML... (buttons), Overwrite existing rows on import (toggle) | Export or import all matchers and sources | Undecided (propose Drop with custom matchers) | Enrichment / M2 if kept | `components/SettingsEnrichment.tsx:213-232` |
-| Matchers list: Add, row with enable and edit | Token types recognized in output, each with assigned sources | Change (built-in OUI, DNS, ASN matchers; custom ones not in docs) | Enrichment / M2 | `components/SettingsEnrichment.tsx:250` |
-| Matcher editor: Name, Priority, Description, Patterns (one regex per line), CLI flavors, Assigned sources, Test against sample text, Delete | Custom token matcher | Undecided (propose Keep built-ins only) | Enrichment / M2 | `components/SettingsEnrichment.tsx:510-580` |
-| Sources list: per-source enable checkbox ("Use X for hover lookups") | Enables built-in lookups | Keep | Enrichment / M2 | `components/SettingsEnrichment.tsx:302-339` |
+| Backup: Export TOML, Import TOML... (buttons), Overwrite existing rows on import (toggle) | Export or import all matchers and sources | Drop (open question 11: with the custom matchers there is nothing to back up; the settings are in the settings table) | Dropped | `components/SettingsEnrichment.tsx:213-232` |
+| Matchers list: Add, row with enable and edit | Token types recognized in output, each with assigned sources | Change (the nine built-in matchers, one enable switch each, keys `enrichment.matcher.<id>`; no Add or edit: open question 11) | M2-done (T4) | `components/SettingsEnrichment.tsx:250` |
+| Matcher editor: Name, Priority, Description, Patterns (one regex per line), CLI flavors, Assigned sources, Test against sample text, Delete | Custom token matcher | Drop (open question 11: built-ins only) | Dropped | `components/SettingsEnrichment.tsx:510-580` |
+| Sources list: per-source enable checkbox ("Use X for hover lookups") | Enables built-in lookups | Keep (five sources, keys `enrichment.source.<id>`: OUI vendor, address type, DNS, AS (Team Cymru, **off by default**: it sends the value to a third party), subnet) | M2-done (T4) | `components/SettingsEnrichment.tsx:302-339` |
 | Source editor: Name, Kind (api_resource or builtin), Description, API resource, Method, Path template, Response unwrap, Test source, Picked fields (key, label, format), Live preview | Custom HTTP source through API Resources | Drop (API client dropped; NetBox is controller work) | Dropped | `components/SettingsEnrichment.tsx:692-814` |
 
 #### 16.15.13 Security tab (vault)

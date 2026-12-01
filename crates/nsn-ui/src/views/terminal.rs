@@ -10,18 +10,18 @@ use std::time::Duration;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Element, ElementId, EntityId, EventEmitter,
     FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, KeyDownEvent, Keystroke, LayoutId, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, ScrollEvent, ShapedLine,
-    SharedString, Size, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, div,
-    fill, outline, point, prelude::*, px, relative, rgb, size,
+    InspectorElementId, KeyDownEvent, Keystroke, LayoutId, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role,
+    ScrollEvent, ShapedLine, SharedString, Size, StrikethroughStyle, Style, TextAlign, TextRun,
+    UnderlineStyle, Window, div, fill, outline, point, prelude::*, px, relative, rgb, size,
 };
 use nsn_term::input::{
     self as term_input, MouseButton as ReportButton, MouseModifiers, MousePoint, MouseWheel,
 };
 use nsn_term::{
-    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, FairMutex, Link, PatternError,
-    RenderRun, Scroll as TerminalScroll, SearchOptions, SearchStatus, SelectionSide, TermMode,
-    TerminalModel, TerminalSize, TerminalSnapshot as ModelSnapshot, TerminalTheme,
+    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, Extent, FairMutex, Link,
+    PatternError, RenderRun, Scroll as TerminalScroll, SearchOptions, SearchStatus, SelectionSide,
+    TermMode, TerminalModel, TerminalSize, TerminalSnapshot as ModelSnapshot, TerminalTheme, Token,
     UnderlineStyle as TerminalUnderlineStyle,
 };
 
@@ -112,7 +112,16 @@ pub enum TerminalViewEvent {
         position: Point<Pixels>,
         /// The link under the pointer.
         link: Option<Link>,
+        /// The identifier under the pointer, when there is no link.
+        token: Option<TokenTarget>,
     },
+    /// The pointer rested on an identifier long enough for its card.
+    TokenHover(TokenTarget),
+    /// The pointer left the identifier a card was shown for.
+    TokenLeft,
+    /// A key or a click dismissed the identifier's card: it stays quiet for a
+    /// while.
+    TokenDismissed,
     /// A click asked to paste the clipboard: a middle-click, or a right-click
     /// when the setting says so. The paste still goes through paste review.
     PasteRequested,
@@ -123,6 +132,15 @@ pub enum TerminalViewEvent {
     SelectionChanged,
     /// The terminal's zoom changed, so a saved layout should keep it.
     Zoomed,
+}
+
+/// An identifier in the text and where it is on the window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenTarget {
+    /// What was found.
+    pub token: Token,
+    /// The cells of the identifier's first row, in window coordinates.
+    pub anchor: Bounds<Pixels>,
 }
 
 /// The key context of the terminal, for the chords that only it takes.
@@ -191,6 +209,14 @@ pub struct TerminalView {
     hover: Option<Link>,
     /// The open-link modifier was down at the last pointer move.
     open_modifier: bool,
+    /// The identifier under the pointer: underlined, and after the hover delay
+    /// the card opens for it.
+    token: Option<Token>,
+    /// Whether the card was opened for [`TerminalView::token`].
+    token_shown: bool,
+    /// Bumped whenever the identifier under the pointer changes, so a timer
+    /// set for an earlier one finds it is stale.
+    token_generation: u64,
     blink: Blink,
     bell: BellFlash,
 }
@@ -253,6 +279,9 @@ impl TerminalView {
             snapshot: None,
             hover: None,
             open_modifier: false,
+            token: None,
+            token_shown: false,
+            token_generation: 0,
             blink: Blink {
                 on: true,
                 wanted: false,
@@ -446,6 +475,7 @@ impl TerminalView {
 
     fn after_local_change(&mut self, cx: &mut Context<Self>) {
         self.hover = None;
+        self.forget_token(cx);
         let mut model = self.lock_model();
         let _ = model.take_damage();
         drop(model);
@@ -709,6 +739,7 @@ impl TerminalView {
         }
         let mode = self.lock_model().mode();
         if let Some(bytes) = terminal_key_bytes(&event.keystroke, mode) {
+            self.dismiss_token(cx);
             self.blink.on = true;
             self.lock_model().scroll_to_bottom();
             cx.stop_propagation();
@@ -795,9 +826,14 @@ impl TerminalView {
                     cx.emit(TerminalViewEvent::PasteRequested);
                 } else {
                     let link = cell.and_then(|(column, line, _)| self.link_at(line, column));
+                    let token = match (&link, cell) {
+                        (None, Some((x, y, _))) => self.token_target_at(y, x),
+                        _ => None,
+                    };
                     cx.emit(TerminalViewEvent::ContextMenu {
                         position: event.position,
                         link,
+                        token,
                     });
                 }
             }
@@ -811,6 +847,9 @@ impl TerminalView {
                 let Some((column, line, side)) = cell else {
                     return;
                 };
+                // A click on the identifier's card is not what this is; a click on
+                // the terminal is the user moving on.
+                self.dismiss_token(cx);
                 // ⌘-click or Ctrl-click follows a link; a plain click only selects.
                 if event.modifiers.secondary(cx)
                     && let Some(link) = self.link_at(line, column)
@@ -847,10 +886,12 @@ impl TerminalView {
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let mode = self.lock_model().mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
-            // The device has the mouse, so nothing is a link to open.
+            // The device has the mouse, so nothing is a link to open or an
+            // identifier to look up.
             if self.hover.take().is_some() {
                 cx.notify();
             }
+            self.forget_token(cx);
             if let Some((column, line, _)) = self.grid_point(event.position)
                 && self.last_reported_cell != Some((column, line))
                 && let Some(report) = term_input::mouse_motion_report(
@@ -887,11 +928,142 @@ impl TerminalView {
                 .and_then(|(column, line, _)| self.link_at(line, column))
         };
         let modifier = event.modifiers.secondary(cx);
+        let token = if link.is_none() && !self.selection.dragging && event.pressed_button.is_none()
+        {
+            self.grid_point(event.position)
+                .and_then(|(column, line, _)| self.token_at(line, column))
+        } else {
+            None
+        };
         if link != self.hover || modifier != self.open_modifier {
             self.hover = link;
             self.open_modifier = modifier;
             cx.notify();
         }
+        self.follow_token(token, cx);
+    }
+
+    /// Ctrl or ⌘ went down or up. Going down is the tap that dismisses the
+    /// identifier's card.
+    fn on_modifiers_changed(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
+        let modifier = event.modifiers.secondary(cx);
+        if modifier == self.open_modifier {
+            return;
+        }
+        self.open_modifier = modifier;
+        if modifier {
+            self.dismiss_token(cx);
+        }
+        cx.notify();
+    }
+
+    /// The identifier at a visible cell, found by the matchers that are on.
+    fn token_at(&self, line: usize, column: usize) -> Option<Token> {
+        let enrich = &self.settings.enrich;
+        if !enrich.enabled {
+            return None;
+        }
+        self.snapshot
+            .as_ref()?
+            .token_at(line, column, enrich.matchers)
+    }
+
+    /// The identifier at a visible cell and where its first row is on the window.
+    fn token_target_at(&self, line: usize, column: usize) -> Option<TokenTarget> {
+        self.token_at(line, column)
+            .map(|token| self.token_target(token))
+    }
+
+    /// `token` with where its first row is on the window, as of the last frame.
+    #[must_use]
+    pub fn token_target(&self, token: Token) -> TokenTarget {
+        let geometry = *self.geometry.borrow();
+        let columns = self
+            .snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.columns);
+        let (line, start, end) = token.extent.rows(columns).first().copied().unwrap_or((
+            token.extent.line,
+            token.extent.start,
+            token.extent.end,
+        ));
+        let anchor = Bounds::new(
+            point(
+                geometry.bounds.origin.x + geometry.cell_width * start,
+                geometry.bounds.origin.y + geometry.line_height * line,
+            ),
+            size(
+                geometry.cell_width * (end + 1 - start),
+                geometry.line_height,
+            ),
+        );
+        TokenTarget { token, anchor }
+    }
+
+    /// The pointer is now over `token`, or over none. A new one is underlined
+    /// at once and gets its card after the hover delay, unless the open-link
+    /// modifier is down.
+    fn follow_token(&mut self, token: Option<Token>, cx: &mut Context<Self>) {
+        if token == self.token {
+            return;
+        }
+        let left = self.token_shown;
+        self.token = token;
+        self.token_shown = false;
+        self.token_generation = self.token_generation.wrapping_add(1);
+        if left {
+            cx.emit(TerminalViewEvent::TokenLeft);
+        }
+        cx.notify();
+        let Some(token) = &self.token else {
+            return;
+        };
+        let enrich = &self.settings.enrich;
+        if self.open_modifier || enrich.sources_for(token.kind).is_empty() {
+            return;
+        }
+        if enrich.delay.is_zero() {
+            self.show_token(cx);
+            return;
+        }
+        let (generation, delay) = (self.token_generation, enrich.delay);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.token_generation == generation {
+                    view.show_token(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The delay is up and the pointer is still on the identifier: ask for its card.
+    fn show_token(&mut self, cx: &mut Context<Self>) {
+        if self.selection.dragging || self.open_modifier || self.token_shown {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.token_shown = true;
+        cx.emit(TerminalViewEvent::TokenHover(self.token_target(token)));
+    }
+
+    /// The user moved on from the identifier under the pointer (a key, a
+    /// click, Ctrl or ⌘): its card closes and it stays quiet.
+    fn dismiss_token(&mut self, cx: &mut Context<Self>) {
+        self.token_generation = self.token_generation.wrapping_add(1);
+        if self.token_shown {
+            self.token_shown = false;
+            cx.emit(TerminalViewEvent::TokenDismissed);
+        }
+    }
+
+    /// Nothing is under the pointer any more: the screen changed, or the
+    /// device took the mouse.
+    fn forget_token(&mut self, cx: &mut Context<Self>) {
+        self.follow_token(None, cx);
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
@@ -981,9 +1153,15 @@ impl Render for TerminalView {
             )
             .on_mouse_down(MouseButton::Right, cx.listener(TerminalView::on_mouse_down))
             .on_mouse_move(cx.listener(|this, event, _window, cx| this.on_mouse_move(event, cx)))
+            .on_modifiers_changed(cx.listener(|this, event, _window, cx| {
+                this.on_modifiers_changed(event, cx);
+            }))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 if !hovered && this.hover.take().is_some() {
                     cx.notify();
+                }
+                if !hovered {
+                    this.forget_token(cx);
                 }
             }))
             .on_mouse_up(
@@ -1017,7 +1195,11 @@ impl Render for TerminalView {
                 },
                 focused,
                 cursor_visible,
-                hover: self.hover.clone(),
+                hover: self
+                    .hover
+                    .as_ref()
+                    .map(Link::extent)
+                    .or_else(|| self.token.as_ref().map(|token| token.extent)),
                 entity_id: cx.entity_id(),
                 font_size,
                 line_height,
@@ -1407,7 +1589,7 @@ struct TerminalElement {
     weight: FontWeight,
     focused: bool,
     cursor_visible: bool,
-    hover: Option<Link>,
+    hover: Option<Extent>,
     entity_id: EntityId,
     font_size: Pixels,
     line_height: Pixels,
@@ -1430,7 +1612,7 @@ impl TerminalElement {
         let color = gpui_terminal_color(self.theme.foreground);
         self.hover
             .as_ref()
-            .map_or_default(|link| link.rows(self.snapshot.columns))
+            .map_or_default(|extent| extent.rows(self.snapshot.columns))
             .into_iter()
             .map(|(line, start, end)| {
                 (

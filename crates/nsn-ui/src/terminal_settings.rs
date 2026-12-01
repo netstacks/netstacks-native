@@ -7,7 +7,7 @@
 use gpui::{App, SharedString};
 use nsn_term::CursorShape;
 
-use crate::settings::{DEFAULT_FONT_SIZE, Settings, keys};
+use crate::settings::{DEFAULT_FONT_SIZE, EnrichSettings, Settings, keys};
 use crate::widgets::PickerOption;
 
 /// The monospace families offered when installed, the old app's first
@@ -126,6 +126,8 @@ pub struct TerminalSettings {
     pub font_size: u16,
     /// How heavy the text is.
     pub weight: TextWeight,
+    /// Hover cards and identifier detection.
+    pub enrich: EnrichSettings,
 }
 
 impl Default for TerminalSettings {
@@ -140,6 +142,7 @@ impl Default for TerminalSettings {
             font_family: None,
             font_size: u16::try_from(DEFAULT_FONT_SIZE).unwrap_or(14),
             weight: TextWeight::Normal,
+            enrich: EnrichSettings::default(),
         }
     }
 }
@@ -175,6 +178,7 @@ impl TerminalSettings {
             } else {
                 TextWeight::Normal
             },
+            enrich: EnrichSettings::from_settings(settings),
         }
     }
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use nsn_backend::{
-    Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, FileService,
+    Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, Enrichment, FileService,
     HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SettingsStore, SnippetStore,
     TerminalService, TopologyService, VaultService, WakeHub,
 };
@@ -17,6 +17,7 @@ use crate::catalog::LocalCatalog;
 use crate::clips::LocalClips;
 use crate::credentials::LocalCredentials;
 use crate::db::Db;
+use crate::enrich::LocalEnrichment;
 use crate::host_keys::LocalHostKeys;
 use crate::layouts::LocalLayouts;
 use crate::settings::LocalSettings;
@@ -46,6 +47,7 @@ pub struct LocalBackend {
     catalog: LocalCatalog,
     clips: LocalClips,
     credentials: LocalCredentials,
+    enrichment: LocalEnrichment,
     host_keys: LocalHostKeys,
     layouts: LocalLayouts,
     settings: LocalSettings,
@@ -94,6 +96,7 @@ impl LocalBackend {
             catalog,
             clips,
             credentials,
+            enrichment: LocalEnrichment::new(),
             host_keys,
             layouts,
             settings,
@@ -164,6 +167,10 @@ impl Backend for LocalBackend {
 
     fn snippets(&self) -> Option<&dyn SnippetStore> {
         Some(&self.snippets)
+    }
+
+    fn enrichment(&self) -> Option<&dyn Enrichment> {
+        Some(&self.enrichment)
     }
 
     fn events(&self) -> broadcast::Receiver<BackendEvent> {

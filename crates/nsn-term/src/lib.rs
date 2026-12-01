@@ -14,6 +14,7 @@ pub mod model;
 mod osc7;
 pub mod safety;
 pub mod theme;
+pub mod tokens;
 
 pub use alacritty_terminal::event::{Event as TerminalEvent, WindowSize};
 pub use alacritty_terminal::sync::FairMutex;
@@ -24,10 +25,11 @@ pub use flavour::CliFlavour;
 pub use generator::OutputGenerator;
 pub use highlight::{HighlightRule, HighlightStyle, PatternError};
 pub use input::{PasteHygiene, paste_line_count, paste_needs_review};
-pub use links::{Link, is_openable};
+pub use links::{Extent, Link, is_openable};
 pub use model::{
     CellStyle, CursorSnapshot, Damage, GridPoint, LineDamage, Osc52Policy, RenderRun, Scroll,
     SearchMatch, SearchOptions, SearchStatus, SelectionSide, SnapshotLine, TerminalModel,
     TerminalSize, TerminalSnapshot, UnderlineStyle,
 };
 pub use theme::{TerminalTheme, rgb};
+pub use tokens::{Matcher, Matchers, Token, TokenKind};

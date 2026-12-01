@@ -13,6 +13,7 @@ mod catalog;
 mod clips;
 mod credentials;
 mod db;
+mod enrich;
 mod guard;
 mod host_keys;
 mod layouts;

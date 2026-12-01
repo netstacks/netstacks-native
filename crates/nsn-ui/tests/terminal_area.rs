@@ -18,7 +18,7 @@ use gpui::{
 use nsn_term::{CursorShape, TerminalModel};
 use nsn_ui::inbox::EventSender;
 use nsn_ui::sessions_source::SourceReply;
-use nsn_ui::settings::{Registry, SettingsModel, Value, keys};
+use nsn_ui::settings::{EnrichSettings, Registry, SettingsModel, Value, keys};
 use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
 use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, menu_tree, shortcut};
@@ -1195,9 +1195,16 @@ fn copy_on_select_puts_the_selection_on_the_clipboard(cx: &mut TestAppContext) {
 fn settings_are_read_from_the_model_and_apply_live(cx: &mut TestAppContext) {
     let (s, cx) = shell(cx);
     let terminal = s.terminal(cx);
+    // The window has no enrichment to ask, so the terminal detects nothing.
     assert_eq!(
         terminal.read_with(cx, |view, _| view.settings().clone()),
-        TerminalSettings::default()
+        TerminalSettings {
+            enrich: EnrichSettings {
+                enabled: false,
+                ..EnrichSettings::default()
+            },
+            ..TerminalSettings::default()
+        }
     );
     let source = FakeSettings::with(&[
         (keys::COPY_ON_SELECT, "true"),

@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::clip_source::ClipSource;
+use crate::enrichment_source::EnrichmentSource;
 use crate::host_key_source::HostKeySource;
 use crate::layout::{SavedBounds, SavedLayout};
 use crate::layout_source::LayoutSource;
@@ -53,6 +54,8 @@ pub struct Services {
     pub host_keys: Option<Rc<dyn HostKeySource>>,
     /// The layout of the last run.
     pub layouts: Option<Rc<dyn LayoutSource>>,
+    /// Hover enrichment of identifiers in terminal text.
+    pub enrichment: Option<Rc<dyn EnrichmentSource>>,
     /// The application settings.
     pub settings: Option<Rc<dyn SettingsSource>>,
 }
@@ -295,7 +298,7 @@ impl Workspace {
             }
         }
         let (width, height) = match self.skin {
-            Skin::MacOs => (880., 560.),
+            Skin::MacOs => (1040., 560.),
             Skin::Windows11 => (1000., 700.),
             Skin::Gnome => (900., 680.),
         };
@@ -307,6 +310,7 @@ impl Workspace {
             sessions: self.services.sessions.clone(),
             host_keys: self.services.host_keys.clone(),
             snippets: self.services.snippets.clone(),
+            enrichment: self.services.enrichment.clone(),
             vault: self.services.vault.clone(),
         };
         let (skin, theme, actions) = (self.skin, self.window_theme(cx), self.actions.clone());
@@ -464,6 +468,9 @@ impl Workspace {
                 }
                 if let Some(snippets) = &services.snippets {
                     shell.set_snippets_source(Rc::clone(snippets), window, cx);
+                }
+                if let Some(enrichment) = &services.enrichment {
+                    shell.set_enrichment_source(Rc::clone(enrichment), cx);
                 }
                 if let Some(vault) = &services.vault {
                     shell.set_vault_source(Rc::clone(vault), window, cx);

@@ -1,6 +1,7 @@
 //! Virtualized terminal and data-table views.
 
 pub mod clip_history;
+pub mod enrich;
 pub mod find_bar;
 pub mod snippets;
 pub mod table;
@@ -11,6 +12,7 @@ use std::sync::Arc;
 use gpui::{SharedString, TextSystem};
 
 pub use clip_history::ClipHistoryView;
+pub use enrich::{CardContent, CardSection, EnrichCard, SectionState};
 pub use find_bar::{FindBar, FindBarEvent, FindState};
 pub use snippets::{SnippetsView, snippet_menu_items};
 pub use table::{
@@ -19,7 +21,7 @@ pub use table::{
     TableRowAccessibility, TableSource, TableView,
 };
 pub use terminal::{
-    TERMINAL_CONTEXT, TerminalAccessibility, TerminalView, TerminalViewEvent,
+    TERMINAL_CONTEXT, TerminalAccessibility, TerminalView, TerminalViewEvent, TokenTarget,
     default_terminal_theme,
 };
 

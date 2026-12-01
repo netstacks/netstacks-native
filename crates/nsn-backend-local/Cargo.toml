@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+hickory-resolver.workspace = true
 nsn-ai = { path = "../nsn-ai" }
 nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }

@@ -38,6 +38,7 @@ use super::{Section, SettingsModel};
 use crate::dialogs::{
     ChangePasswordDialog, DeleteDialog, ProfileDialog, SnippetDialog, UnpinDialog, VaultDialog,
 };
+use crate::enrichment_source::EnrichmentSource;
 use crate::host_key_source::HostKeySource;
 use crate::sessions_source::SessionsSource;
 use crate::skin::actions::{CloseWindow, OpenSettings, Quit};
@@ -51,7 +52,7 @@ use crate::widgets::{
 };
 
 /// The width of the macOS settings window; its height follows the page.
-const MACOS_WIDTH: f32 = 880.;
+const MACOS_WIDTH: f32 = 1040.;
 /// The widest a page's column grows on macOS and GNOME, as their settings do.
 const PAGE_COLUMN: f32 = 640.;
 
@@ -65,6 +66,8 @@ pub struct SettingsServices {
     pub host_keys: Option<Rc<dyn HostKeySource>>,
     /// The snippets.
     pub snippets: Option<Rc<dyn SnippetsSource>>,
+    /// Hover enrichment, which has a page of its own.
+    pub enrichment: Option<Rc<dyn EnrichmentSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
 }
@@ -273,6 +276,7 @@ impl SettingsWindow {
                 Section::TrustedHosts => self.services.host_keys.is_some(),
                 Section::Snippets => self.services.snippets.is_some(),
                 Section::Security => self.services.vault.is_some(),
+                Section::Enrichment => self.services.enrichment.is_some(),
                 _ => true,
             })
             .collect()

@@ -255,6 +255,12 @@ pub struct Popover {
     items: Vec<PopoverItem>,
     initial_focus: Option<FocusHandle>,
     open_request: Option<SelectionCallback>,
+    on_dismiss: Option<SelectionCallback>,
+    /// Where the panel hangs when it has no anchor button: a rectangle in
+    /// window coordinates (see [`Popover::open_at`]).
+    free_anchor: Option<Bounds<Pixels>>,
+    /// Where focus goes when a free panel closes.
+    restore_focus: Option<FocusHandle>,
     anchor_focus: FocusHandle,
     close_focus: FocusHandle,
     anchor_bounds: ScrollHandle,
@@ -293,6 +299,9 @@ impl Popover {
             items: Vec::new(),
             initial_focus: None,
             open_request: None,
+            on_dismiss: None,
+            free_anchor: None,
+            restore_focus: None,
             anchor_focus: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_stop(false),
             anchor_bounds: ScrollHandle::new(),
@@ -380,6 +389,18 @@ impl Popover {
         self
     }
 
+    /// Run `handler` when the user dismisses the panel: its close button or
+    /// Escape. Closing by choosing an item, by an outside click or from code
+    /// does not call it.
+    #[must_use]
+    pub fn with_dismiss_handler(
+        mut self,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+
     /// Set the focusable items used by list and menu keyboard navigation.
     #[must_use]
     pub fn with_items(mut self, items: impl IntoIterator<Item = PopoverItem>) -> Self {
@@ -450,6 +471,69 @@ impl Popover {
         cx.notify();
     }
 
+    /// Open this popover hanging from `anchor`, a rectangle in window
+    /// coordinates, instead of from its anchor button, which is then not
+    /// shown: a card for something on the screen, such as a token in the
+    /// terminal. The panel opens below the rectangle, or above it when there
+    /// is no room below.
+    ///
+    /// With `take_focus` the keyboard moves into the panel (its first item)
+    /// and, when the panel closes, goes to `restore`. Without it the keyboard
+    /// stays where it is: a card the pointer asked for must not take the
+    /// keys from a terminal being typed in.
+    pub fn open_at(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        take_focus: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.free_anchor = Some(anchor);
+        self.restore_focus = take_focus.cloned();
+        if self.open {
+            // Already open (the pointer moved to another token): the panel
+            // follows the new anchor and keeps the keyboard where it is.
+            self.position = None;
+            cx.notify();
+            return;
+        }
+        let keep = window.focused(cx);
+        self.open(window, cx);
+        if take_focus.is_none() {
+            // `open` scheduled focus for the panel; a card opened by the
+            // pointer leaves it where it was.
+            self.focus_generation
+                .set(self.focus_generation.get().wrapping_add(1));
+            if let Some(keep) = keep {
+                window.focus(&keep, cx);
+            }
+        }
+    }
+
+    /// The user dismissed the panel: tell the owner, then close.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.on_dismiss.clone() {
+            handler(window, cx);
+        }
+        self.close(window, cx);
+    }
+
+    /// Where focus goes when the panel closes: the free anchor's owner's
+    /// handle, or the anchor button.
+    fn return_focus(&self) -> Option<FocusHandle> {
+        if self.free_anchor.is_some() {
+            self.restore_focus.clone()
+        } else {
+            Some(self.anchor_focus.clone())
+        }
+    }
+
+    /// The rectangle the panel hangs from.
+    fn anchor_rect(&self) -> Bounds<Pixels> {
+        self.free_anchor
+            .unwrap_or_else(|| self.anchor_bounds.bounds())
+    }
+
     /// Restyle with `theme`, as when the application's theme changes.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
@@ -462,8 +546,9 @@ impl Popover {
             return;
         }
         self.close_without_focus(window, cx);
-        let anchor = self.anchor_focus.clone();
-        self.schedule_focus(&anchor, window, cx);
+        if let Some(target) = self.return_focus() {
+            self.schedule_focus(&target, window, cx);
+        }
     }
 
     /// Toggle the popover and apply the corresponding focus rule.
@@ -579,7 +664,7 @@ impl Popover {
         match event.keystroke.key.as_str() {
             "escape" => {
                 cx.stop_propagation();
-                self.close(window, cx);
+                self.dismiss(window, cx);
             }
             "tab" if self.kind == PopoverKind::Menu => {
                 cx.stop_propagation();
@@ -711,7 +796,7 @@ impl Popover {
     /// focus back to the anchor unless the callback moved it.
     fn select_handler(&self, index: usize) -> impl Fn(&mut Window, &mut App) + 'static {
         let this = self.this.clone();
-        let anchor = self.anchor_focus.clone();
+        let anchor = self.return_focus();
         let on_select = self.items[index].on_select.clone();
         move |window, cx| {
             let previous = window.focused(cx);
@@ -719,9 +804,11 @@ impl Popover {
                 popover.close_without_focus(window, cx);
             });
             on_select(window, cx);
-            if window.focused(cx) == previous {
+            if window.focused(cx) == previous
+                && let Some(anchor) = &anchor
+            {
                 let _ = this.update(cx, |popover, cx| {
-                    popover.schedule_focus(&anchor, window, cx);
+                    popover.schedule_focus(anchor, window, cx);
                 });
             }
         }
@@ -950,7 +1037,7 @@ impl Popover {
                 .height(px(f32::from(theme.size.button.saturating_sub(4))))
                 .focus(&self.close_focus)
                 .on_click(move |_event, window, cx| {
-                    let _ = this.update(cx, |popover, cx| popover.close(window, cx));
+                    let _ = this.update(cx, |popover, cx| popover.dismiss(window, cx));
                 }),
             )
             .into_any_element()
@@ -1015,8 +1102,10 @@ impl Render for Popover {
             .flex_none()
             .when(self.anchor_variant == ButtonVariant::Field, |root| {
                 root.w_full().min_w_0()
-            })
-            .child(self.anchor(cx));
+            });
+        if self.free_anchor.is_none() {
+            root = root.child(self.anchor(cx));
+        }
         if !self.open {
             return root;
         }
@@ -1026,22 +1115,25 @@ impl Render for Popover {
         let panel_size = fitted_panel_size(self.panel_size, viewport, margin);
         // A dropdown keeps its list height and scrolls; any other popover grows
         // to its content, up to the room below its anchor or, detached, the window.
-        let max_height = if self.dropdown {
-            panel_size.height
-        } else if self.position.is_some() {
-            (viewport.height - margin * 2.).max(px(0.))
+        let anchor_rect = self.anchor_rect();
+        let whole_window = (viewport.height - margin * 2.).max(px(0.));
+        let (placement, max_height) = if self.free_anchor.is_some() {
+            let (hang, height) = free_placement(anchor_rect, panel_size, viewport, margin + gap);
+            (hang, height.max(px(0.)).min(whole_window))
         } else {
-            let below = viewport.height - self.anchor_bounds.bounds().bottom() - margin - gap;
-            below
-                .max(panel_size.height)
-                .min((viewport.height - margin * 2.).max(px(0.)))
+            let max_height = if self.dropdown {
+                panel_size.height
+            } else if self.position.is_some() {
+                whole_window
+            } else {
+                let below = viewport.height - anchor_rect.bottom() - margin - gap;
+                below.max(panel_size.height).min(whole_window)
+            };
+            (
+                placement(anchor_rect, panel_size, viewport, margin + gap),
+                max_height,
+            )
         };
-        let placement = placement(
-            self.anchor_bounds.bounds(),
-            panel_size,
-            viewport,
-            margin + gap,
-        );
         let body = self
             .body
             .as_ref()
@@ -1076,6 +1168,7 @@ impl Render for Popover {
         };
         let accessibility = self.accessibility();
         let this = self.this.clone();
+        let free_anchor = self.free_anchor;
         let anchor_bounds = self.anchor_bounds.clone();
         let detached = self.position.is_some();
         let radius = if self.dropdown {
@@ -1091,7 +1184,10 @@ impl Render for Popover {
             .on_drag_move(cx.listener(Popover::on_drag_move))
             .when(!detached, |content| {
                 content.on_mouse_down_out(move |event, window, cx| {
-                    if !anchor_bounds.bounds().contains(&event.position) {
+                    if !free_anchor
+                        .unwrap_or_else(|| anchor_bounds.bounds())
+                        .contains(&event.position)
+                    {
                         let _ = this.update(cx, |popover, cx| {
                             popover.close_without_focus(window, cx);
                         });
@@ -1148,7 +1244,7 @@ impl Render for Popover {
                 .snap_to_window_with_margin(margin)
                 .child(panel),
             None => anchored()
-                .attach(self.anchor_bounds.bounds(), placement.target_corner)
+                .attach(anchor_rect, placement.target_corner)
                 .anchor(placement.panel_anchor)
                 .offset(placement.offset)
                 .snap_to_window_with_margin(margin)
@@ -1179,6 +1275,39 @@ struct Placement {
     target_corner: Anchor,
     panel_anchor: Anchor,
     offset: Point<Pixels>,
+}
+
+/// Where a panel hangs from a free anchor, and how tall it may be: below the
+/// anchor when a short panel fits there, otherwise above it when more room is
+/// there, otherwise beside it.
+fn free_placement(
+    anchor: Bounds<Pixels>,
+    panel: Size<Pixels>,
+    viewport: Size<Pixels>,
+    reserved: Pixels,
+) -> (Placement, Pixels) {
+    let below = viewport.height - anchor.bottom() - reserved;
+    let above = anchor.top() - reserved;
+    let wanted = panel.height.min(px(200.));
+    if below >= wanted || below >= above {
+        (
+            Placement {
+                target_corner: Anchor::BottomLeft,
+                panel_anchor: Anchor::TopLeft,
+                offset: point(px(0.), reserved),
+            },
+            below,
+        )
+    } else {
+        (
+            Placement {
+                target_corner: Anchor::TopLeft,
+                panel_anchor: Anchor::BottomLeft,
+                offset: point(px(0.), -reserved),
+            },
+            above,
+        )
+    }
 }
 
 fn placement(

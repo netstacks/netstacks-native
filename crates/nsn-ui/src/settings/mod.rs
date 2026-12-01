@@ -15,6 +15,7 @@
 //! highlighting, enrichment, recordings, logs and mapped keys in M2; AI in
 //! M3; controllers in M5), with the kinds they need (a colour, a path).
 
+mod enrichment;
 mod model;
 mod theme;
 mod values;
@@ -22,6 +23,7 @@ mod window;
 
 use gpui::SharedString;
 
+pub use enrichment::{EnrichSettings, matcher_key, source_key};
 pub use model::{SettingsChanged, SettingsModel};
 pub use theme::{CustomTheme, ThemeError};
 pub use values::{AppTheme, Settings, Value};
@@ -52,11 +54,13 @@ pub enum Section {
     Snippets,
     /// The vault.
     Security,
+    /// Hover cards and detected identifiers.
+    Enrichment,
 }
 
 impl Section {
     /// Every section, in the order the window lists them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Terminal,
         Self::Appearance,
@@ -66,6 +70,7 @@ impl Section {
         Self::TrustedHosts,
         Self::Snippets,
         Self::Security,
+        Self::Enrichment,
     ];
 
     /// The section's name.
@@ -81,6 +86,7 @@ impl Section {
             Self::TrustedHosts => "Trusted Hosts",
             Self::Snippets => "Snippets",
             Self::Security => "Security",
+            Self::Enrichment => "Enrichment",
         }
     }
 
@@ -97,6 +103,7 @@ impl Section {
             Self::TrustedHosts => "trusted-hosts",
             Self::Snippets => "snippets",
             Self::Security => "security",
+            Self::Enrichment => "enrichment",
         }
     }
 
@@ -113,6 +120,7 @@ impl Section {
             Self::TrustedHosts => IconName::Shield,
             Self::Snippets => IconName::Snippets,
             Self::Security => IconName::Lock,
+            Self::Enrichment => IconName::Info,
         }
     }
 
@@ -129,6 +137,7 @@ impl Section {
             Self::TrustedHosts => &["host key", "fingerprint", "known hosts", "ssh", "unpin"],
             Self::Snippets => &["command", "text", "insert"],
             Self::Security => &["vault", "master password", "lock", "remember", "idle"],
+            Self::Enrichment => &["hover", "lookup", "dns", "oui", "asn", "detect", "popup"],
         }
     }
 
@@ -704,6 +713,7 @@ impl Registry {
     #[must_use]
     pub fn new(skin: Skin, actions: &ActionSet) -> Self {
         let mut settings = fixed_declarations();
+        settings.extend(enrichment::declarations());
         settings.extend(chord_declarations(skin, actions));
         Self { skin, settings }
     }

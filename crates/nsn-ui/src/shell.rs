@@ -54,8 +54,8 @@ use crate::titles;
 use crate::tokens::{Skin, Theme};
 use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::{
-    ClipHistoryView, FindBar, FindBarEvent, SnippetsView, TerminalView, TerminalViewEvent,
-    default_terminal_theme, resolve_font_family,
+    ClipHistoryView, EnrichCard, FindBar, FindBarEvent, SnippetsView, TerminalView,
+    TerminalViewEvent, TokenTarget, default_terminal_theme, resolve_font_family,
 };
 use crate::widgets::icon::icon_size;
 use crate::widgets::{
@@ -68,6 +68,7 @@ use nsn_core::HostKeyRecord;
 
 mod arrange;
 mod details;
+mod enrich;
 mod groups;
 mod safety;
 mod snippets;
@@ -564,6 +565,8 @@ pub struct ShellView {
     spawner: Option<Rc<dyn WindowSpawner>>,
     clip_history: Option<Entity<ClipHistoryView>>,
     snippets: Option<Entity<SnippetsView>>,
+    /// The lookup card of identifiers in the terminal, when the backend serves enrichment.
+    enrich: Option<Entity<EnrichCard>>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
     prompts: VecDeque<PendingPrompt>,
@@ -708,6 +711,7 @@ impl ShellView {
             spawner: None,
             clip_history: None,
             snippets: None,
+            enrich: None,
             paste_modal,
             paste_review,
             prompts: VecDeque::new(),
@@ -869,6 +873,9 @@ impl ShellView {
         if let Some(snippets) = &self.snippets {
             snippets.update(cx, |snippets, cx| snippets.set_theme(theme, cx));
         }
+        if let Some(card) = &self.enrich {
+            card.update(cx, |card, cx| card.set_theme(theme, cx));
+        }
         self.paste_modal
             .update(cx, |modal, cx| modal.set_theme(theme, cx));
         self.context_menu
@@ -946,7 +953,7 @@ impl ShellView {
     /// The terminal-area settings of the pane opened on `target`: the window's,
     /// with the font its saved session or profile sets.
     fn tab_settings(&self, target: &ConnectTarget) -> TerminalSettings {
-        let mut settings = self.terminal_settings.clone();
+        let mut settings = self.served_terminal_settings(target);
         if let Some(values) = self.effective_for(target) {
             if values.font_family.origin != Origin::Application {
                 settings.font_family = (!values.font_family.value.is_empty())
@@ -3305,9 +3312,25 @@ impl ShellView {
                     cell_height: *cell_height,
                 }))
             }
-            TerminalViewEvent::ContextMenu { position, link } => {
+            TerminalViewEvent::ContextMenu {
+                position,
+                link,
+                token,
+            } => {
                 self.note_pane_focused(id, window, cx);
-                self.open_terminal_menu(*position, link.clone(), window, cx);
+                self.open_terminal_menu(*position, link.clone(), token.as_ref(), id, window, cx);
+                None
+            }
+            TerminalViewEvent::TokenHover(target) => {
+                self.token_hover(id, target, window, cx);
+                None
+            }
+            TerminalViewEvent::TokenLeft => {
+                self.token_left(window, cx);
+                None
+            }
+            TerminalViewEvent::TokenDismissed => {
+                self.token_dismissed(window, cx);
                 None
             }
             TerminalViewEvent::PasteRequested => {
@@ -3393,6 +3416,8 @@ impl ShellView {
         &mut self,
         position: Point<Pixels>,
         link: Option<Link>,
+        token: Option<&TokenTarget>,
+        pane: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3411,7 +3436,12 @@ impl ShellView {
         } else {
             TERMINAL_MENU.to_vec()
         };
-        let mut items = context_items(&sections, &state, self.skin);
+        let mut items = token.map_or_else(Vec::new, |target| {
+            let mut items = self.token_context_items(pane, target, cx);
+            items.push(ContextMenuItem::separator());
+            items
+        });
+        items.extend(context_items(&sections, &state, self.skin));
         let snippets = self.snippet_context_items(cx);
         if !snippets.is_empty() {
             items.push(ContextMenuItem::separator());
@@ -4727,6 +4757,7 @@ impl Render for ShellView {
             .child(self.paste_modal.clone())
             .child(self.dialog_element())
             .child(self.context_menu.clone())
+            .children(self.enrich.clone())
     }
 }
 

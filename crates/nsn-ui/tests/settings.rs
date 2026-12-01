@@ -18,12 +18,14 @@ use gpui::{
     VisualTestContext, WindowOptions,
 };
 use nsn_backend::{
-    DeviceKeyAvailability, Snippet, SnippetDraft, VaultFailure, VaultFailureKind, VaultState,
+    DeviceKeyAvailability, EnrichRequest, Snippet, SnippetDraft, SourceAnswer, VaultFailure,
+    VaultFailureKind, VaultState,
 };
 use nsn_core::{
     Acted, CredentialKind, CredentialProfile, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource as TrustSource, Secret,
 };
+use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::host_key_source::HostKeySource;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::palette;
@@ -346,6 +348,18 @@ impl SessionsSource for FakeCatalog {
     }
 }
 
+/// An enrichment source that never answers: the page is listed because it exists.
+struct FakeEnrichment;
+
+impl EnrichmentSource for FakeEnrichment {
+    fn lookup(
+        &self,
+        _request: EnrichRequest,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<SourceAnswer> {
+        tokio::sync::mpsc::unbounded_channel().1
+    }
+}
+
 /// Snippets held in memory.
 #[derive(Default)]
 struct FakeSnippets;
@@ -431,6 +445,7 @@ fn harness<'a>(
         host_keys: Some(trust.clone()),
         snippets: Some(Rc::new(FakeSnippets)),
         vault: Some(vault.clone()),
+        enrichment: Some(Rc::new(FakeEnrichment)),
     };
     let window_model = model.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -711,6 +726,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             host_keys: None,
             layouts: None,
             settings: Some(settings.clone()),
+            enrichment: None,
         },
         |_| WindowOptions::default(),
     );
@@ -890,6 +906,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             host_keys: None,
             layouts: None,
             settings: Some(settings),
+            enrichment: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1093,6 +1110,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             host_keys: None,
             layouts: None,
             settings: Some(source),
+            enrichment: None,
         },
         |_| WindowOptions::default(),
     );

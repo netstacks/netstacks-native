@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod clips;
 pub mod core;
 pub mod credentials;
+pub mod enrichment;
 pub mod files;
 pub mod host_keys;
 pub mod layouts;
@@ -27,6 +28,7 @@ pub use catalog::*;
 pub use clips::*;
 pub use core::*;
 pub use credentials::*;
+pub use enrichment::*;
 pub use files::*;
 pub use host_keys::*;
 pub use layouts::*;
@@ -108,6 +110,14 @@ pub trait Backend: Send + Sync {
     ///
     /// Defaults to absent so a backend that has none says nothing.
     fn layouts(&self) -> Option<&dyn LayoutStore> {
+        None
+    }
+
+    /// Hover enrichment of tokens in terminal text, absent when the backend
+    /// serves none.
+    ///
+    /// Defaults to absent so a backend that has none says nothing.
+    fn enrichment(&self) -> Option<&dyn Enrichment> {
         None
     }
 

@@ -50,16 +50,18 @@ use gpui::{
     MouseMoveEvent, PlatformInput, WindowBounds, px, size,
 };
 use nsn_backend::{
-    DeviceKeyAvailability, GuardAnswer, GuardPrompt, HostKeyPrompt, HostKeyPromptKind,
-    SecretPrompt, SecretPromptKind, SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft,
-    VaultFailure, VaultState,
+    DeviceKeyAvailability, EnrichRequest, EnrichSource, Fact, GuardAnswer, GuardPrompt,
+    HostKeyPrompt, HostKeyPromptKind, Outcome, SecretPrompt, SecretPromptKind,
+    SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft, SourceAnswer, VaultFailure,
+    VaultState,
 };
 use nsn_core::{BackendIdentity, ConnectTarget};
 use nsn_core::{
     CredentialKind, CredentialProfile, Folder, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource, Osc52Policy, PresentedHostKey, SavedSession, Secret, SessionProtocol,
 };
-use nsn_term::SelectionSide;
+use nsn_term::{Matchers, SelectionSide, TokenKind};
+use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::host_key_source::HostKeySource as TrustStore;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::sessions_source::{
@@ -140,6 +142,12 @@ enum Scene {
     ContextMenu,
     TerminalMenu,
     TerminalMenuLink,
+    /// The lookup card of a MAC, an address and a prefix, as the pointer opens it.
+    EnrichMac,
+    EnrichIp,
+    EnrichCidr,
+    /// The terminal's menu over an address.
+    TokenMenu,
     Palette,
     PaletteQuery,
     Snippets,
@@ -213,6 +221,10 @@ fn options() -> Options {
             "context-menu" => scene = Scene::ContextMenu,
             "terminal-menu" => scene = Scene::TerminalMenu,
             "terminal-menu-link" => scene = Scene::TerminalMenuLink,
+            "enrich-popover-mac" => scene = Scene::EnrichMac,
+            "enrich-popover-ip" => scene = Scene::EnrichIp,
+            "enrich-popover-cidr" => scene = Scene::EnrichCidr,
+            "token-menu" => scene = Scene::TokenMenu,
             "palette" => scene = Scene::Palette,
             "palette-query" => scene = Scene::PaletteQuery,
             "snippets" => scene = Scene::Snippets,
@@ -756,6 +768,9 @@ fn act(
             cx.set_global(nsn_ui::idle::LockCountdown(Some(24)));
             cx.notify();
         }
+        Scene::EnrichMac | Scene::EnrichIp | Scene::EnrichCidr | Scene::TokenMenu => {
+            print_identifiers(shell, cx);
+        }
         Scene::Delete => {
             select(shell, "session:s1", cx);
             shell.perform(ChromeAction::DeleteSelection, window, cx);
@@ -1036,7 +1051,95 @@ fn right_click_terminal(
         cx.emit(TerminalViewEvent::ContextMenu {
             position,
             link: link.filter(|_| over_link),
+            token: None,
         });
+    });
+}
+
+/// An enrichment source that answers at once with what a lab would.
+struct FakeEnrichment;
+
+impl EnrichmentSource for FakeEnrichment {
+    fn lookup(&self, request: EnrichRequest) -> tokio::sync::mpsc::UnboundedReceiver<SourceAnswer> {
+        let (answers, receiver) = tokio::sync::mpsc::unbounded_channel();
+        for source in request.sources {
+            let outcome = match (source, request.kind) {
+                (EnrichSource::OuiVendor, _) => Outcome::Facts(vec![
+                    Fact::new("Vendor", "Cisco Systems, Inc"),
+                    Fact::new("Registry", "MA-L 001B21"),
+                ]),
+                (EnrichSource::MacType, _) => Outcome::Nothing,
+                (EnrichSource::Dns, _) => {
+                    Outcome::Facts(vec![Fact::new("PTR", "gw-avl-01.lab.example.net")])
+                }
+                (EnrichSource::Asn, _) => Outcome::NotFound("No origin AS".to_owned()),
+                (EnrichSource::Subnet, _) => Outcome::Facts(vec![
+                    Fact::new("Network", "10.20.30.0/24"),
+                    Fact::new("Netmask", "255.255.255.0"),
+                    Fact::new("Wildcard", "0.0.0.255"),
+                    Fact::new("Broadcast", "10.20.30.255"),
+                    Fact::new("First host", "10.20.30.1"),
+                    Fact::new("Last host", "10.20.30.254"),
+                    Fact::new("Usable hosts", "254"),
+                ]),
+            };
+            let _ = answers.send(SourceAnswer { source, outcome });
+        }
+        receiver
+    }
+}
+
+/// The kind of identifier a scene shows, and the output that contains it.
+const fn token_scene(scene: Scene) -> Option<TokenKind> {
+    match scene {
+        Scene::EnrichMac => Some(TokenKind::Mac),
+        Scene::EnrichCidr => Some(TokenKind::Cidr),
+        Scene::EnrichIp | Scene::TokenMenu => Some(TokenKind::Ipv4),
+        _ => None,
+    }
+}
+
+/// Print a few lines with identifiers in them on the active terminal.
+fn print_identifiers(shell: &mut ShellView, cx: &mut gpui::Context<ShellView>) {
+    if let Some(terminal) = shell.active_terminal(cx) {
+        terminal.update(cx, |terminal, cx| {
+            terminal.feed(
+                b"\r\ncore-rtr-01#show ip arp\r\nAddress        Age  Hardware Addr     Interface\r\n10.20.30.40     12  001b.213c.4d5e   Gi0/1\r\n10.20.30.0/24 is directly connected, Gi0/1\r\n",
+                cx,
+            );
+        });
+    }
+}
+
+/// The pointer is on the first identifier of the scene's kind: the card opens
+/// as the hover delay would open it, or the menu as a right-click does.
+fn point_at_identifier(scene: Scene, shell: &mut ShellView, cx: &mut gpui::Context<ShellView>) {
+    let (Some(kind), Some(terminal)) = (token_scene(scene), shell.active_terminal(cx)) else {
+        return;
+    };
+    let snapshot = terminal.read(cx).model().lock().snapshot();
+    let found = (0..snapshot.lines.len()).find_map(|line| {
+        (0..snapshot.columns).find_map(|column| {
+            snapshot
+                .token_at(line, column, Matchers::all())
+                .filter(|token| token.kind == kind)
+        })
+    });
+    let Some(token) = found else {
+        return;
+    };
+    let target = terminal.read(cx).token_target(token);
+    terminal.update(cx, |_terminal, cx| {
+        if scene == Scene::TokenMenu {
+            cx.emit(TerminalViewEvent::ContextMenu {
+                position: target.anchor.origin
+                    + gpui::point(target.anchor.size.width, target.anchor.size.height),
+                link: None,
+                token: Some(target),
+            });
+        } else {
+            cx.emit(TerminalViewEvent::TokenHover(target));
+        }
     });
 }
 
@@ -1091,6 +1194,7 @@ fn main() {
                         shell.set_vault_source(Rc::new(FakeVault { exists }), window, cx);
                         shell.set_sessions_source(Rc::new(FakeCatalog { empty }), window, cx);
                         shell.set_snippets_source(Rc::new(FakeSnippets), window, cx);
+                        shell.set_enrichment_source(Rc::new(FakeEnrichment), cx);
                         if !empty {
                             for (id, name) in OPEN {
                                 let target = ConnectTarget::Saved {
@@ -1118,6 +1222,15 @@ fn main() {
                     // Restyle the open window, as switching the theme in Settings does.
                     let _ = window.update(cx, |shell, window, cx| {
                         shell.set_theme(tokens(skin, Theme::light()), window, cx);
+                    });
+                }
+                if token_scene(scene).is_some() {
+                    // The output has been painted, so the cells have a place.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let _ = window.update(cx, |shell, _window, cx| {
+                        point_at_identifier(scene, shell, cx);
                     });
                 }
                 if scene == Scene::SidebarHover {
@@ -1300,10 +1413,11 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         host_keys: Some(Rc::new(FakeTrust)),
         snippets: Some(Rc::new(FakeSnippets)),
         vault: Some(Rc::new(FakeVault { exists: true })),
+        enrichment: Some(Rc::new(FakeEnrichment)),
     };
     let mut options = window_options(skin);
     let (width, height) = match skin {
-        Skin::MacOs => (880., 560.),
+        Skin::MacOs => (1040., 560.),
         Skin::Windows11 => (1000., 700.),
         Skin::Gnome => (900., 680.),
     };

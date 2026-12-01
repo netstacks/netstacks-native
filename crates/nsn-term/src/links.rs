@@ -30,11 +30,51 @@ impl Link {
     /// Whether the cell at `line` and `column` is on the link.
     #[must_use]
     pub const fn contains(&self, line: usize, column: usize) -> bool {
+        self.extent().contains(line, column)
+    }
+
+    /// The link's part on each row it covers, as `(line, first column, last
+    /// column)`, in a view `columns` wide.
+    #[must_use]
+    pub fn rows(&self, columns: usize) -> Vec<(usize, usize, usize)> {
+        self.extent().rows(columns)
+    }
+
+    /// The cells the link covers.
+    #[must_use]
+    pub const fn extent(&self) -> Extent {
+        Extent {
+            line: self.line,
+            start: self.start,
+            end_line: self.end_line,
+            end: self.end,
+        }
+    }
+}
+
+/// A run of cells on the visible rows: on one row, or across rows the
+/// terminal wrapped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Extent {
+    /// Zero-based visible row the run starts on.
+    pub line: usize,
+    /// First column, on [`Extent::line`].
+    pub start: usize,
+    /// Zero-based visible row the run ends on.
+    pub end_line: usize,
+    /// Last column, inclusive, on [`Extent::end_line`].
+    pub end: usize,
+}
+
+impl Extent {
+    /// Whether the cell at `line` and `column` is in the run.
+    #[must_use]
+    pub const fn contains(&self, line: usize, column: usize) -> bool {
         (line > self.line || (line == self.line && column >= self.start))
             && (line < self.end_line || (line == self.end_line && column <= self.end))
     }
 
-    /// The link's part on each row it covers, as `(line, first column, last
+    /// The run's part on each row it covers, as `(line, first column, last
     /// column)`, in a view `columns` wide.
     #[must_use]
     pub fn rows(&self, columns: usize) -> Vec<(usize, usize, usize)> {
@@ -84,6 +124,27 @@ impl TerminalSnapshot {
     /// rows it wraps onto or from, joined as one line of text.
     fn detected_link(&self, line: usize, column: usize) -> Option<Link> {
         let columns = self.columns.max(1);
+        let (first, cells) = self.wrapped_cells(line);
+        let at = (line - first) * columns + column;
+        detected_spans(&cells)
+            .into_iter()
+            .find(|(start, end)| *start <= at && at < *end)
+            .map(|(start, end)| Link {
+                url: cells[start..end].iter().collect(),
+                line: first + start / columns,
+                start: start % columns,
+                end_line: first + (end - 1) / columns,
+                end: (end - 1) % columns,
+                declared: false,
+            })
+    }
+}
+
+impl TerminalSnapshot {
+    /// The text of the row `line` and the rows it wraps onto or from, one
+    /// character per column, and the visible row the text starts on.
+    pub(crate) fn wrapped_cells(&self, line: usize) -> (usize, Vec<char>) {
+        let columns = self.columns.max(1);
         let mut first = line;
         while first > 0 && self.lines[first - 1].wrapped {
             first -= 1;
@@ -102,18 +163,7 @@ impl TerminalSnapshot {
             }
             cells.extend(text);
         }
-        let at = (line - first) * columns + column;
-        detected_spans(&cells)
-            .into_iter()
-            .find(|(start, end)| *start <= at && at < *end)
-            .map(|(start, end)| Link {
-                url: cells[start..end].iter().collect(),
-                line: first + start / columns,
-                start: start % columns,
-                end_line: first + (end - 1) / columns,
-                end: (end - 1) % columns,
-                declared: false,
-            })
+        (first, cells)
     }
 }
 

@@ -8,6 +8,7 @@ mod catalog_tree;
 pub mod clip_source;
 mod command_safety;
 pub mod dialogs;
+pub mod enrichment_source;
 pub mod host_key_source;
 pub mod idle;
 pub mod inbox;
@@ -36,6 +37,7 @@ use gpui::App;
 
 use backend_source::BackendTabSource;
 use clip_source::{BackendClipSource, ClipSource};
+use enrichment_source::{BackendEnrichmentSource, EnrichmentSource};
 use host_key_source::{BackendHostKeySource, HostKeySource};
 use layout_source::{BackendLayoutSource, LayoutSource};
 use nsn_backend::AppCore;
@@ -77,6 +79,9 @@ pub fn run(core: &AppCore) {
     // Windows and tabs are restored only when the backend keeps a layout.
     let layouts =
         BackendLayoutSource::local(core).map(|layouts| Rc::new(layouts) as Rc<dyn LayoutSource>);
+    // Hover enrichment exists only when the backend serves it.
+    let enrichment = BackendEnrichmentSource::local(core)
+        .map(|enrichment| Rc::new(enrichment) as Rc<dyn EnrichmentSource>);
     // The terminal settings have their defaults when the backend keeps none.
     let settings = BackendSettingsSource::local(core)
         .map(|settings| Rc::new(settings) as Rc<dyn SettingsSource>);
@@ -120,6 +125,7 @@ pub fn run(core: &AppCore) {
                     sessions,
                     host_keys,
                     layouts,
+                    enrichment,
                     settings,
                 },
                 window_options,
