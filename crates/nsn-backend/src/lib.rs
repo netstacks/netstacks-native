@@ -9,6 +9,7 @@ pub mod core;
 pub mod credentials;
 pub mod enrichment;
 pub mod files;
+pub mod highlighting;
 pub mod host_keys;
 pub mod layouts;
 pub mod recordings;
@@ -30,6 +31,7 @@ pub use core::*;
 pub use credentials::*;
 pub use enrichment::*;
 pub use files::*;
+pub use highlighting::*;
 pub use host_keys::*;
 pub use layouts::*;
 pub use recordings::*;
@@ -132,6 +134,13 @@ pub trait Backend: Send + Sync {
     ///
     /// Defaults to absent so a backend that has none says nothing.
     fn snippets(&self) -> Option<&dyn SnippetStore> {
+        None
+    }
+
+    /// Highlight rules, absent when the backend keeps none.
+    ///
+    /// Defaults to absent so a backend that has none says nothing.
+    fn highlights(&self) -> Option<&dyn HighlightStore> {
         None
     }
 

@@ -18,14 +18,15 @@ use gpui::{
     VisualTestContext, WindowOptions,
 };
 use nsn_backend::{
-    DeviceKeyAvailability, EnrichRequest, Snippet, SnippetDraft, SourceAnswer, VaultFailure,
-    VaultFailureKind, VaultState,
+    DeviceKeyAvailability, EnrichRequest, HighlightRule, HighlightRuleDraft, Snippet, SnippetDraft,
+    SourceAnswer, VaultFailure, VaultFailureKind, VaultState,
 };
 use nsn_core::{
     Acted, CredentialKind, CredentialProfile, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource as TrustSource, Secret,
 };
 use nsn_ui::enrichment_source::EnrichmentSource;
+use nsn_ui::highlights_source::HighlightsSource;
 use nsn_ui::host_key_source::HostKeySource;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::palette;
@@ -384,6 +385,28 @@ impl SnippetsSource for FakeSnippets {
     }
 }
 
+/// Highlight rules: none kept.
+#[derive(Default)]
+struct FakeHighlights;
+
+impl HighlightsSource for FakeHighlights {
+    fn list(&self) -> SourceReply<Vec<HighlightRule>> {
+        answered(Ok(Vec::new()))
+    }
+
+    fn save(&self, _id: Option<&str>, _draft: HighlightRuleDraft) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn import(&self, drafts: Vec<HighlightRuleDraft>) -> SourceReply<usize> {
+        answered(Ok(drafts.len()))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+}
+
 /// Tabs that open with nothing behind them.
 #[derive(Default)]
 struct FakeTabs {
@@ -444,6 +467,7 @@ fn harness<'a>(
         sessions: Some(Rc::new(FakeCatalog)),
         host_keys: Some(trust.clone()),
         snippets: Some(Rc::new(FakeSnippets)),
+        highlights: Some(Rc::new(FakeHighlights)),
         vault: Some(vault.clone()),
         enrichment: Some(Rc::new(FakeEnrichment)),
     };
@@ -721,6 +745,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             tabs,
             clips: None,
             snippets: None,
+            highlights: None,
             vault: None,
             sessions: None,
             host_keys: None,
@@ -901,6 +926,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             tabs: Rc::new(FakeTabs::default()),
             clips: None,
             snippets: None,
+            highlights: None,
             vault: Some(vault.clone()),
             sessions: None,
             host_keys: None,
@@ -1105,6 +1131,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             tabs: Rc::new(FakeTabs::default()),
             clips: None,
             snippets: None,
+            highlights: None,
             vault: None,
             sessions: None,
             host_keys: None,

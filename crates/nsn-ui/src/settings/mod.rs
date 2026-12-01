@@ -27,7 +27,10 @@ pub use enrichment::{EnrichSettings, matcher_key, source_key};
 pub use model::{SettingsChanged, SettingsModel};
 pub use theme::{CustomTheme, ThemeError};
 pub use values::{AppTheme, Settings, Value};
-pub use window::{CLEAR_CONFIRMATION, SettingsServices, SettingsWindow, SettingsWindowEvent};
+pub use window::{
+    CLEAR_CONFIRMATION, EXPORT_NAME, ImportFormat, SettingsServices, SettingsWindow,
+    SettingsWindowEvent,
+};
 
 use crate::skin::{ActionSet, ChromeAction, menu_plan, shortcut};
 use crate::tokens::Skin;
@@ -52,6 +55,8 @@ pub enum Section {
     TrustedHosts,
     /// The snippets.
     Snippets,
+    /// The highlight rules.
+    Highlighting,
     /// The vault.
     Security,
     /// Hover cards and detected identifiers.
@@ -60,7 +65,7 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order the window lists them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::General,
         Self::Terminal,
         Self::Appearance,
@@ -69,8 +74,9 @@ impl Section {
         Self::Profiles,
         Self::TrustedHosts,
         Self::Snippets,
-        Self::Security,
+        Self::Highlighting,
         Self::Enrichment,
+        Self::Security,
     ];
 
     /// The section's name.
@@ -85,6 +91,7 @@ impl Section {
             Self::Profiles => "Credential Profiles",
             Self::TrustedHosts => "Trusted Hosts",
             Self::Snippets => "Snippets",
+            Self::Highlighting => "Highlighting",
             Self::Security => "Security",
             Self::Enrichment => "Enrichment",
         }
@@ -102,6 +109,7 @@ impl Section {
             Self::Profiles => "profiles",
             Self::TrustedHosts => "trusted-hosts",
             Self::Snippets => "snippets",
+            Self::Highlighting => "highlighting",
             Self::Security => "security",
             Self::Enrichment => "enrichment",
         }
@@ -119,6 +127,7 @@ impl Section {
             Self::Profiles => IconName::Key,
             Self::TrustedHosts => IconName::Shield,
             Self::Snippets => IconName::Snippets,
+            Self::Highlighting => IconName::Regex,
             Self::Security => IconName::Lock,
             Self::Enrichment => IconName::Info,
         }
@@ -136,6 +145,15 @@ impl Section {
             Self::Profiles => &["credential", "password", "key", "login", "user"],
             Self::TrustedHosts => &["host key", "fingerprint", "known hosts", "ssh", "unpin"],
             Self::Snippets => &["command", "text", "insert"],
+            Self::Highlighting => &[
+                "keyword",
+                "colour",
+                "color",
+                "rule",
+                "preset",
+                "regex",
+                "securecrt",
+            ],
             Self::Security => &["vault", "master password", "lock", "remember", "idle"],
             Self::Enrichment => &["hover", "lookup", "dns", "oui", "asn", "detect", "popup"],
         }
@@ -185,6 +203,9 @@ pub enum Kind {
     ThemeJson,
     /// The chord of an action, in GPUI's syntax, or empty for none.
     Chord(ChromeAction),
+    /// A colour as `#rrggbb` or `#rrggbbaa`, or empty for none: a swatch and a
+    /// palette popover.
+    Colour,
 }
 
 /// Where a setting's value applies.
@@ -295,6 +316,8 @@ pub mod keys {
     pub const GUARD_MODE: &str = "guard.mode";
     /// Every keyboard shortcut's key starts with this.
     pub const KEYBOARD_PREFIX: &str = "keyboard.";
+    /// Colour matches of the highlight rules in terminal output.
+    pub const HIGHLIGHT_ENABLED: &str = "highlight.enabled";
 }
 
 /// The choices of the sidebar's sort order.
@@ -394,7 +417,7 @@ impl Setting {
 // One table of every setting reads best as one function.
 #[allow(clippy::too_many_lines)]
 fn fixed_declarations() -> Vec<Setting> {
-    use Section::{Appearance, Clipboard, General, Security, Terminal};
+    use Section::{Appearance, Clipboard, General, Highlighting, Security, Terminal};
     vec![
         declare(
             keys::RESTORE_WINDOWS,
@@ -606,6 +629,15 @@ fn fixed_declarations() -> Vec<Setting> {
             "Unpinned clips older than this are removed, from 1 to 365 days.",
         )
         .keywords(&["clipboard history", "retention", "age", "expire"]),
+        declare(
+            keys::HIGHLIGHT_ENABLED,
+            Kind::Bool,
+            Value::Bool(true),
+            (Highlighting, "Output"),
+            "Highlight output",
+            "Colour the text that matches a rule below. Turn it off to see the device's own colours.",
+        )
+        .keywords(&["keyword", "colour", "color", "rules"]),
         declare(
             keys::IDLE_LOCK_MINUTES,
             Kind::Choice(IDLE_LOCKS),

@@ -96,6 +96,15 @@ impl Setting {
                     .map(|_| Value::Text(stored.to_owned()))
                     .map_err(|error| error.to_string())
             }
+            Kind::Colour => {
+                if trimmed.is_empty() {
+                    Ok(Value::Text(String::new()))
+                } else {
+                    nsn_backend::normalize_colour(trimmed)
+                        .map(Value::Text)
+                        .ok_or_else(|| "Enter a colour such as #00d4d4.".to_owned())
+                }
+            }
             Kind::Chord(_) => {
                 if trimmed.is_empty()
                     || Keystroke::parse_with_os(trimmed, OperatingSystem::Mac).is_ok()

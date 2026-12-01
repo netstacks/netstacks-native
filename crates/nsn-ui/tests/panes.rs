@@ -649,6 +649,7 @@ fn workspace(
             tabs: source.clone(),
             clips: None,
             snippets: None,
+            highlights: None,
             vault: None,
             sessions: None,
             host_keys: Some(trust.clone()),

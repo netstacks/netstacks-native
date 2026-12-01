@@ -15,6 +15,7 @@ mod credentials;
 mod db;
 mod enrich;
 mod guard;
+mod highlights;
 mod host_keys;
 mod layouts;
 mod local_shell;

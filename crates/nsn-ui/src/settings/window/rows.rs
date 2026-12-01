@@ -15,8 +15,9 @@ use crate::skin::{ChromeAction, recorded_chord};
 use crate::terminal_settings::font_family_options;
 use crate::tokens::{Color, Skin};
 use crate::widgets::{
-    Button, ButtonVariant, Checkbox, Code, Control, Field, Form, IconName, Modal, ModalEvent,
-    Picker, PickerEvent, PickerOption, TextArea, TextAreaEvent, TextField, TextFieldEvent,
+    Button, ButtonVariant, Checkbox, Code, ColourEvent, ColourField, Control, Field, Form,
+    IconName, Modal, ModalEvent, Picker, PickerEvent, PickerOption, TextArea, TextAreaEvent,
+    TextField, TextFieldEvent,
 };
 
 /// A setting row's control, kept between frames.
@@ -41,6 +42,11 @@ pub(super) enum RowControl {
     },
     /// A shortcut, recorded from the keyboard.
     Chord(FocusHandle),
+    /// A colour, chosen from a palette or typed as hex.
+    Colour {
+        field: Entity<ColourField>,
+        _subscription: Subscription,
+    },
 }
 
 fn id(prefix: &str, key: &str) -> SharedString {
@@ -132,6 +138,34 @@ impl SettingsWindow {
                 );
                 RowControl::Json {
                     area,
+                    _subscription: subscription,
+                }
+            }
+            Kind::Colour => {
+                let stored = settings.value(setting).to_string();
+                let terminal = nsn_term::TerminalTheme::default();
+                let field = cx.new(|field_cx| {
+                    let mut field = ColourField::new(
+                        id("setting", &key),
+                        setting.label.clone(),
+                        &terminal,
+                        true,
+                        theme,
+                        field_cx,
+                    );
+                    field.set_value((!stored.is_empty()).then_some(stored.as_str()), field_cx);
+                    field
+                });
+                let subscription = cx.subscribe_in(
+                    &field,
+                    window,
+                    move |this, field, _event: &ColourEvent, _window, cx| {
+                        let value = field.read(cx).value().unwrap_or_default().to_owned();
+                        this.write(&key, &Value::Text(value), cx);
+                    },
+                );
+                RowControl::Colour {
+                    field,
                     _subscription: subscription,
                 }
             }
@@ -265,6 +299,12 @@ impl SettingsWindow {
                         area.update(cx, |area, area_cx| area.set_text(&value, area_cx));
                     }
                 }
+                Some(RowControl::Colour { field, .. }) => {
+                    let shown = (!value.is_empty()).then_some(value.as_str());
+                    if field.read(cx).value() != shown {
+                        field.update(cx, |field, field_cx| field.set_value(shown, field_cx));
+                    }
+                }
                 Some(RowControl::Toggle(_) | RowControl::Chord(_)) | None => {}
             }
         }
@@ -314,6 +354,7 @@ impl SettingsWindow {
             (Some(RowControl::Choice { picker, .. }), _) => {
                 Field::new(label.clone(), picker.clone())
             }
+            (Some(RowControl::Colour { field, .. }), _) => Field::new(label.clone(), field.clone()),
             (Some(RowControl::Json { area, .. }), _) => Field::new(label.clone(), area.clone())
                 .error(self.theme_error.clone())
                 .accessory(
@@ -733,7 +774,9 @@ fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec
             }
             options
         }
-        Kind::Bool | Kind::Int { .. } | Kind::ThemeJson | Kind::Chord(_) => Vec::new(),
+        Kind::Bool | Kind::Int { .. } | Kind::ThemeJson | Kind::Chord(_) | Kind::Colour => {
+            Vec::new()
+        }
     }
 }
 

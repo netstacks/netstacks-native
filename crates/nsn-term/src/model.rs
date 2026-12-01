@@ -16,7 +16,9 @@ use alacritty_terminal::term::{
 };
 use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 
-use crate::highlight::{HighlightRule, HighlightStyle, PatternError};
+use crate::highlight::{
+    HighlightRule, HighlightSpan, HighlightStyle, MAX_MATCHES_PER_LINE, PatternError,
+};
 use crate::input::encode_paste;
 use crate::osc7::Osc7Scanner;
 use crate::theme::TerminalTheme;
@@ -184,9 +186,21 @@ pub struct TerminalSnapshot {
     pub display_offset: usize,
     /// Active terminal modes.
     pub mode: TermMode,
+    /// The stretches the highlight rules matched, the winning rule first
+    /// where they overlap.
+    pub highlights: Vec<HighlightSpan>,
 }
 
 impl TerminalSnapshot {
+    /// The highlight span that covers the cell at `line` and `column`: the
+    /// one of the most important rule where several overlap.
+    #[must_use]
+    pub fn highlight_at(&self, line: usize, column: usize) -> Option<&HighlightSpan> {
+        self.highlights
+            .iter()
+            .find(|span| span.contains(line, column))
+    }
+
     /// Visible plain text with trailing spaces removed from each line.
     #[must_use]
     pub fn plain_text(&self) -> String {
@@ -904,13 +918,15 @@ impl TerminalModel {
         search.revision = revision;
     }
 
-    /// Replace all regex highlight overlays.
-    pub fn set_highlight_rules(&mut self, rules: Vec<HighlightRule>) {
+    /// Replace all regex highlight overlays. Where rules overlap, the one with the
+    /// lowest priority number wins, attribute by attribute.
+    pub fn set_highlight_rules(&mut self, mut rules: Vec<HighlightRule>) {
+        rules.sort_by_key(HighlightRule::priority);
         self.highlight_rules = rules;
         self.overlay_damage = true;
     }
 
-    /// Current highlight rules, in overlay application order.
+    /// Current highlight rules, most important first.
     #[must_use]
     pub fn highlight_rules(&self) -> &[HighlightRule] {
         &self.highlight_rules
@@ -922,7 +938,7 @@ impl TerminalModel {
     /// scrollback size. The terminal grid itself is never modified.
     #[must_use]
     pub fn snapshot(&mut self) -> TerminalSnapshot {
-        let overlays = self.visible_highlights();
+        let (overlays, highlights) = self.visible_highlights();
         let search_marks = self.visible_search_marks();
         let content = self.term.renderable_content();
         let mut lines: Vec<SnapshotLine> = (0..self.size.lines)
@@ -1009,22 +1025,36 @@ impl TerminalModel {
             );
         }
 
-        let blinking = self.term.cursor_style().blinking;
-        let cursor = point_to_viewport(content.display_offset, content.cursor.point)
-            .filter(|point| point.line < self.size.lines)
-            .map(|point| CursorSnapshot {
-                column: point.column.0,
-                line: point.line,
-                shape: content.cursor.shape,
-                blinking,
-            });
         TerminalSnapshot {
             lines,
-            cursor,
+            cursor: self.cursor_snapshot(
+                content.display_offset,
+                content.cursor.point,
+                content.cursor.shape,
+            ),
             columns: self.size.columns,
             display_offset: content.display_offset,
             mode: content.mode,
+            highlights,
         }
+    }
+
+    /// The cursor as the viewport shows it, absent when its line is off screen.
+    fn cursor_snapshot(
+        &self,
+        display_offset: usize,
+        point: Point,
+        shape: CursorShape,
+    ) -> Option<CursorSnapshot> {
+        let blinking = self.term.cursor_style().blinking;
+        point_to_viewport(display_offset, point)
+            .filter(|viewport| viewport.line < self.size.lines)
+            .map(|viewport| CursorSnapshot {
+                column: viewport.column.0,
+                line: viewport.line,
+                shape,
+                blinking,
+            })
     }
 
     /// Per-cell search marks for the viewport. Empty when no search has matches.
@@ -1073,23 +1103,37 @@ impl TerminalModel {
         marks
     }
 
-    fn visible_highlights(&mut self) -> Vec<Vec<HighlightStyle>> {
+    fn visible_highlights(&mut self) -> (Vec<Vec<HighlightStyle>>, Vec<HighlightSpan>) {
         if self.highlight_rules.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        let mut overlays =
-            vec![vec![HighlightStyle::default(); self.size.columns]; self.size.lines];
+        let columns = self.size.columns;
         let offset = i32::try_from(self.display_offset()).unwrap_or(i32::MAX);
         let top = Line(-offset);
         let last_line = i32::try_from(self.size.lines - 1).unwrap_or(i32::MAX);
         let bottom = Line(last_line - offset);
         let start = Point::new(top, Column(0));
         let end = Point::new(bottom, self.term.grid().last_column());
+        // Rules are kept most important first, so they take the per-line
+        // budget before the ones they would hide.
+        let mut counts = vec![0_usize; self.size.lines];
+        let mut spans = Vec::new();
+        let mut painted: Vec<(HighlightStyle, usize, usize, usize)> = Vec::new();
         for rule in &mut self.highlight_rules {
+            let (style, id, name) = (rule.style, rule.id().to_owned(), rule.name().to_owned());
             let matches = RegexIter::new(start, end, Direction::Right, &self.term, &mut rule.regex);
             for found in matches {
                 let first_line = found.start().line.0.max(top.0);
                 let last_line = found.end().line.0.min(bottom.0);
+                let Ok(first_row) = usize::try_from(first_line + offset) else {
+                    continue;
+                };
+                if counts
+                    .get(first_row)
+                    .is_none_or(|count| *count >= MAX_MATCHES_PER_LINE)
+                {
+                    continue;
+                }
                 for logical_line in first_line..=last_line {
                     let Ok(viewport_line) = usize::try_from(logical_line + offset) else {
                         continue;
@@ -1100,21 +1144,32 @@ impl TerminalModel {
                         0
                     };
                     let last_column = if logical_line == found.end().line.0 {
-                        found.end().column.0.min(self.size.columns - 1)
+                        found.end().column.0.min(columns - 1)
                     } else {
-                        self.size.columns - 1
+                        columns - 1
                     };
-                    for style in overlays[viewport_line]
-                        .iter_mut()
-                        .take(last_column + 1)
-                        .skip(first_column)
-                    {
-                        style.overlay(rule.style);
+                    if let Some(count) = counts.get_mut(viewport_line) {
+                        *count += 1;
                     }
+                    painted.push((style, viewport_line, first_column, last_column));
+                    spans.push(HighlightSpan {
+                        line: viewport_line,
+                        start: first_column,
+                        end: last_column,
+                        rule_id: id.clone(),
+                        rule_name: name.clone(),
+                    });
                 }
             }
         }
-        overlays
+        // The most important rule paints last, so its attributes win.
+        let mut overlays = vec![vec![HighlightStyle::default(); columns]; self.size.lines];
+        for (style, line, first, last) in painted.into_iter().rev() {
+            for cell in overlays[line].iter_mut().take(last + 1).skip(first) {
+                cell.overlay(style);
+            }
+        }
+        (overlays, spans)
     }
 }
 
@@ -1228,12 +1283,29 @@ fn from_point(point: Point) -> GridPoint {
     }
 }
 
+/// `over` laid on `under` with `alpha` out of 255.
+fn blend(under: Rgb, over: Rgb, alpha: u8) -> Rgb {
+    let mix = |under: u8, over: u8| {
+        let alpha = u16::from(alpha);
+        let mixed = (u16::from(over) * alpha + u16::from(under) * (255 - alpha) + 127) / 255;
+        u8::try_from(mixed).unwrap_or(u8::MAX)
+    };
+    Rgb {
+        r: mix(under.r, over.r),
+        g: mix(under.g, over.g),
+        b: mix(under.b, over.b),
+    }
+}
+
 fn apply_highlight(style: &mut CellStyle, overlay: HighlightStyle) {
     if let Some(foreground) = overlay.foreground {
         style.foreground = foreground;
     }
     if let Some(background) = overlay.background {
-        style.background = background;
+        style.background = match overlay.background_tint {
+            Some(tint) => blend(style.background, background, tint),
+            None => background,
+        };
     }
     if let Some(bold) = overlay.bold {
         style.bold = bold;
@@ -1396,10 +1468,8 @@ mod tests {
     #[test]
     fn no_highlight_rules_allocate_no_overlay_grid() {
         let mut terminal = TerminalModel::new(80, 24, 100);
-        assert_eq!(
-            terminal.visible_highlights(),
-            Vec::<Vec<HighlightStyle>>::new()
-        );
+        let (overlays, spans) = terminal.visible_highlights();
+        assert!(overlays.is_empty() && spans.is_empty());
     }
 
     #[test]

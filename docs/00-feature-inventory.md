@@ -500,8 +500,8 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Link detection: IPs, hostnames, MACs, CIDR, VLAN, interface, ASN | useDetection recognises these for the right-click menu only; not underlined or clickable | Keep (context menu), and the identifier under the pointer is underlined (merges section 16.15.11). Built into `nsn-term` as nine matchers, found on demand for the cell under the pointer, never while the device tracks the mouse or a selection is dragged. The interface forms are two matchers, Cisco and Junos, each with its own switch, and gated by the saved session's CLI flavour (an undeclared flavour allows both; the old app, with no flavour, skipped them) | M2-done (T4) | `hooks/useDetection.ts` |
 | Hover enrichment popup | Link providers per matcher; after hover delay (default 500 ms) shows streaming card per source; x, Ctrl/Cmd or click snoozes token 30 s | Keep (popover, D-085). One shared popover hangs from the token's cells without taking the keyboard; each source's section reads "Looking up…" until it answers; answers are cached 300 s; an answer for an earlier token is dropped; × , Escape, Ctrl or ⌘, a click or a key snooze the token for 30 s | M2-done (T4) | `lib/enrichPopup.ts:1` |
 | Hover enrichment: AI Digest button | Optional button swaps source sections for an LM summary; setting off by default | Change (assistant, sanitizer) | M3 | `lib/enrichPopup.ts:5` |
-| Hover tooltips on highlight matches | Mouse over a highlighted span shows its rule tooltip; Ctrl/Cmd closes | Keep | M2 | `components/Terminal.tsx:3256` |
-| Highlighting (keyword rules) | HighlightEngine decorates visible lines from presets | Keep | M2 | `components/Terminal.tsx:678` |
+| Hover tooltips on highlight matches | Mouse over a highlighted span shows its rule tooltip; Ctrl/Cmd closes | Keep | M2-done (T3) | `components/Terminal.tsx:3256` |
+| Highlighting (keyword rules) | HighlightEngine decorates visible lines from presets | Keep (applied at render time to the visible rows, so scrollback and matches split across reads are covered; the old engine injected SGR codes into future output only; 64 matches per line) | M2-done (T3) | `components/Terminal.tsx:678` |
 | AI highlights toggle | Live AI scan of output for errors and anomalies (status bar button) | Drop (assistant never reads output unprompted) | Dropped | `components/StatusBar.tsx:897` |
 | Zoom in/out/reset (Cmd/Ctrl+= , -, 0) | View step applied on top of font size, clamped 9 to 24 px; saved as view.zoomStep | Keep | M1.5-done | `commands/zoom.ts:1` |
 | Ctrl/Cmd+wheel font size | Per-terminal font size 8 to 32, one px per notch, refits | Keep (M1.5-T3, with the zoom commands) | M1.5-done | `components/Terminal.tsx:2666` |
@@ -1327,7 +1327,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Profiles | Profiles | Keep | Profiles / M1.5-done (T7: list, edit, duplicate, delete through the profile dialog) | `components/ProfilesTab.tsx:116` |
 | Jump Hosts | Jump hosts | Keep | Jump hosts / M2 | `components/JumpHostsTab.tsx:232` |
 | Tunnels | Tunnels | Change | Tunnels / M2 | `components/SettingsTunnels.tsx:286` |
-| Highlighting | Highlighting | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:701` |
+| Highlighting | Highlighting | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:701` |
 | Enrichment | Enrichment | Change | Enrichment / M2 | `components/SettingsEnrichment.tsx:173` |
 | Documents | none | Drop | Dropped | `components/SettingsDocuments.tsx:66` |
 | Security (vault) | Security | Keep / Change | Security / M1.5-done (T7: idle lock, lock now, change master password, remember on this device; wipe M2) | `components/VaultSettings.tsx:268` |
@@ -1508,21 +1508,21 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 |---|---|---|---|---|
 | Highlight detected network identifiers (toggle, default on) | Underlines IPs, MACs, hostnames, ASNs; right-click for lookups | Change (hover enrichment popover; merged into the Enrichment switch, and the underline shows under the pointer) | M2-done (T4) | `components/SettingsHighlighting.tsx:704` |
 | Warn on dangerous commands (toggle, default on) | Warning while typing reload, wr erase, shutdown; Enter opens confirmation with safe alternatives | Keep (command-safety warning, M2) | Security / M2-done (T2) | `components/SettingsHighlighting.tsx:714` |
-| + Add rule (button) | New rule | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:736` |
-| Search rules (search field), Filter by category (select, All Categories default) | Filters list | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:742-748` |
-| Import Preset (button) | Modal listing presets (cisco, juniper, linux, network) with Select All and "Already exists" flags | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:756,1123` |
-| Import from SecureCRT words.ini, Import from JSON (buttons/modals) | File imports with select-all and duplicate flags | Keep (SecureCRT importer in M2) | Highlighting / M2 | `components/SettingsHighlighting.tsx:1222,1309` |
-| Export (button) | Writes rules to JSON | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:765` |
-| Rule list: grouped by category; badges Global, Session, Regex; enable state | Select a row to edit | Keep (per-session scope kept) | Highlighting / M2 | `components/SettingsHighlighting.tsx:819-824` |
-| Editor: Name (text) | Rule name | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:874` |
-| Editor: Pattern (text), Regex (toggle) | Literal or regex | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:890` |
-| Editor: Matching Options: Case Sensitive, Whole Word (checkboxes) | Match mode | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:922-942` |
-| Editor: Colors FG, BG (color pickers) | Rule colors | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:949-959` |
-| Editor: Text Style Bold, Italic, Underline (checkboxes) | Text attributes | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:970-996` |
-| Editor: Category (select, default Custom), Priority (number, default 100) | Grouping and ordering | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:1005-1020` |
-| Editor: Scope (radio Global or This session only), Enabled (checkbox) | Scope and on/off | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:1036-1069` |
-| Editor: Test Pattern (text) | Live match preview on sample text | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:1075` |
-| Save, Delete (confirm modal) | Persist or remove rule | Keep | Highlighting / M2 | `components/SettingsHighlighting.tsx:1108` |
+| + Add rule (button) | New rule | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:736` |
+| Search rules (search field), Filter by category (select, All Categories default) | Filters list | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:742-748` |
+| Import Preset (button) | Modal listing presets (cisco, juniper, linux, network) with Select All and "Already exists" flags | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:756,1123` |
+| Import from SecureCRT words.ini, Import from JSON (buttons/modals) | File imports with select-all and duplicate flags | Keep (SecureCRT importer in M2) | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:1222,1309` |
+| Export (button) | Writes rules to JSON | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:765` |
+| Rule list: grouped by category; badges Global, Session, Regex; enable state | Select a row to edit | Keep (per-session scope kept) | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:819-824` |
+| Editor: Name (text) | Rule name | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:874` |
+| Editor: Pattern (text), Regex (toggle) | Literal or regex | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:890` |
+| Editor: Matching Options: Case Sensitive, Whole Word (checkboxes) | Match mode | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:922-942` |
+| Editor: Colors FG, BG (color pickers) | Rule colors | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:949-959` |
+| Editor: Text Style Bold, Italic, Underline (checkboxes) | Text attributes | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:970-996` |
+| Editor: Category (select, default Custom), Priority (number, default 100) | Grouping and ordering | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:1005-1020` |
+| Editor: Scope (radio Global or This session only), Enabled (checkbox) | Scope and on/off | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:1036-1069` |
+| Editor: Test Pattern (text) | Live match preview on sample text | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:1075` |
+| Save, Delete (confirm modal) | Persist or remove rule | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:1108` |
 
 #### 16.15.12 Enrichment tab
 

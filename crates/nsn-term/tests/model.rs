@@ -4,8 +4,8 @@
 #![allow(clippy::unreadable_literal)]
 
 use nsn_term::{
-    Damage, HighlightRule, HighlightStyle, Osc52Policy, Scroll, SearchOptions, SelectionSide,
-    TerminalEvent, TerminalModel, TerminalTheme, rgb,
+    Damage, HighlightRule, HighlightStyle, MAX_MATCHES_PER_LINE, Osc52Policy, PatternMode, Scroll,
+    SearchOptions, SelectionSide, TerminalEvent, TerminalModel, TerminalTheme, rgb,
 };
 
 fn run_containing<'a>(
@@ -586,4 +586,183 @@ fn the_text_before_the_cursor_ends_at_the_cursor_without_trailing_space() {
     // A wide character counts once.
     terminal.feed("\u{3042}# ".as_bytes());
     assert_eq!(terminal.text_before_cursor(), "\u{3042}#");
+}
+
+fn word_rule(
+    pattern: &str,
+    whole_word: bool,
+    case_sensitive: bool,
+    priority: i64,
+) -> HighlightRule {
+    HighlightRule::from_pattern(
+        pattern,
+        PatternMode {
+            regex: false,
+            case_sensitive,
+            whole_word,
+        },
+        HighlightStyle {
+            foreground: Some(rgb(0x00ff00)),
+            ..HighlightStyle::default()
+        },
+    )
+    .expect("rule")
+    .with_identity(pattern, pattern, priority)
+}
+
+#[test]
+fn a_match_split_across_reads_and_wrapped_rows_is_highlighted() {
+    let mut terminal = TerminalModel::new(10, 4, 100);
+    terminal.set_highlight_rules(vec![word_rule("interface down", false, false, 10)]);
+    // Eight columns of padding, then the match, which wraps over two more rows.
+    terminal.feed(b"12345678 inter");
+    terminal.feed(b"face ");
+    terminal.feed(b"down");
+    let snapshot = terminal.snapshot();
+    let highlighted = |line: usize, column: usize| snapshot.highlight_at(line, column).is_some();
+    assert!(!highlighted(0, 7));
+    assert!(highlighted(0, 9), "first row of the wrapped match");
+    assert!(highlighted(1, 0) && highlighted(1, 9), "second row, whole");
+    assert!(
+        highlighted(2, 0) && highlighted(2, 2) && !highlighted(2, 3),
+        "third row"
+    );
+    assert_eq!(
+        snapshot
+            .highlights
+            .iter()
+            .map(|span| span.line)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+}
+
+#[test]
+fn rules_cover_scrollback_when_the_view_is_scrolled_back() {
+    let mut terminal = TerminalModel::new(20, 3, 100);
+    terminal.set_highlight_rules(vec![word_rule("needle", false, false, 10)]);
+    terminal.feed(b"needle\r\nb\r\nc\r\nd\r\ne");
+    assert_eq!(terminal.snapshot().highlights.len(), 0);
+    terminal.scroll(Scroll::Delta(10));
+    let snapshot = terminal.snapshot();
+    assert_eq!(snapshot.highlights.len(), 1);
+    assert_eq!(snapshot.highlights[0].rule_name, "needle");
+}
+
+#[test]
+fn whole_word_and_case_modes_are_honoured() {
+    let mut terminal = TerminalModel::new(40, 2, 0);
+    terminal.feed(b"up update UP up.");
+    terminal.set_highlight_rules(vec![word_rule("up", true, true, 10)]);
+    let columns = terminal
+        .snapshot()
+        .highlights
+        .iter()
+        .map(|span| span.start)
+        .collect::<Vec<_>>();
+    assert_eq!(columns, vec![0, 13]);
+    terminal.set_highlight_rules(vec![word_rule("up", true, false, 10)]);
+    let columns = terminal
+        .snapshot()
+        .highlights
+        .iter()
+        .map(|span| span.start)
+        .collect::<Vec<_>>();
+    assert_eq!(columns, vec![0, 10, 13]);
+}
+
+#[test]
+fn the_lowest_priority_number_wins_where_rules_overlap() {
+    let mut terminal = TerminalModel::new(30, 2, 0);
+    terminal.feed(b"interface down");
+    let loud = HighlightRule::from_pattern(
+        "down",
+        PatternMode {
+            regex: false,
+            case_sensitive: false,
+            whole_word: false,
+        },
+        HighlightStyle {
+            foreground: Some(rgb(0xff0000)),
+            ..HighlightStyle::default()
+        },
+    )
+    .expect("rule")
+    .with_identity("loud", "Loud", 1);
+    let broad = HighlightRule::from_pattern(
+        "interface down",
+        PatternMode {
+            regex: false,
+            case_sensitive: false,
+            whole_word: false,
+        },
+        HighlightStyle {
+            foreground: Some(rgb(0x0000ff)),
+            bold: Some(true),
+            ..HighlightStyle::default()
+        },
+    )
+    .expect("rule")
+    .with_identity("broad", "Broad", 50);
+    // Order of the list does not matter, priority does.
+    for rules in [vec![loud.clone(), broad.clone()], vec![broad, loud]] {
+        terminal.set_highlight_rules(rules);
+        let snapshot = terminal.snapshot();
+        assert_eq!(snapshot.highlight_at(0, 12).expect("span").rule_id, "loud");
+        assert_eq!(snapshot.highlight_at(0, 2).expect("span").rule_id, "broad");
+        let down = run_containing(&snapshot, "down");
+        assert_eq!(down.style.foreground, rgb(0xff0000));
+        assert!(
+            down.style.bold,
+            "attributes the winner leaves alone come from the other rule"
+        );
+    }
+}
+
+#[test]
+fn at_most_sixty_four_matches_are_applied_on_a_line() {
+    let mut terminal = TerminalModel::new(200, 2, 0);
+    terminal.feed("x ".repeat(90).as_bytes());
+    terminal.set_highlight_rules(vec![word_rule("x", true, false, 10)]);
+    let snapshot = terminal.snapshot();
+    assert_eq!(snapshot.highlights.len(), MAX_MATCHES_PER_LINE);
+    assert_eq!(MAX_MATCHES_PER_LINE, 64);
+}
+
+#[test]
+fn a_tinted_background_blends_with_the_cell_background() {
+    let mut terminal = TerminalModel::new(20, 2, 0);
+    terminal.feed(b"error");
+    terminal.set_highlight_rules(vec![
+        HighlightRule::new(
+            "error",
+            HighlightStyle {
+                background: Some(rgb(0xff0000)),
+                background_tint: Some(0),
+                ..HighlightStyle::default()
+            },
+        )
+        .expect("rule"),
+    ]);
+    let snapshot = terminal.snapshot();
+    assert_eq!(
+        run_containing(&snapshot, "error").style.background,
+        TerminalTheme::default().background
+    );
+    terminal.set_highlight_rules(vec![
+        HighlightRule::new(
+            "error",
+            HighlightStyle {
+                background: Some(rgb(0xff0000)),
+                background_tint: Some(255),
+                ..HighlightStyle::default()
+            },
+        )
+        .expect("rule"),
+    ]);
+    let snapshot = terminal.snapshot();
+    assert_eq!(
+        run_containing(&snapshot, "error").style.background,
+        rgb(0xff0000)
+    );
 }

@@ -19,10 +19,10 @@ use nsn_term::input::{
     self as term_input, MouseButton as ReportButton, MouseModifiers, MousePoint, MouseWheel,
 };
 use nsn_term::{
-    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, Extent, FairMutex, Link,
-    PatternError, RenderRun, Scroll as TerminalScroll, SearchOptions, SearchStatus, SelectionSide,
-    TermMode, TerminalModel, TerminalSize, TerminalSnapshot as ModelSnapshot, TerminalTheme, Token,
-    UnderlineStyle as TerminalUnderlineStyle,
+    CursorShape as TerminalCursorShape, CursorSnapshot, Damage, Extent, FairMutex, HighlightSpan,
+    Link, PatternError, RenderRun, Scroll as TerminalScroll, SearchOptions, SearchStatus,
+    SelectionSide, TermMode, TerminalModel, TerminalSize, TerminalSnapshot as ModelSnapshot,
+    TerminalTheme, Token, UnderlineStyle as TerminalUnderlineStyle,
 };
 
 use crate::terminal_settings::{Bell, RightClick, TerminalSettings, TextWeight};
@@ -207,6 +207,8 @@ pub struct TerminalView {
     /// The view as last painted, for what is under the pointer.
     snapshot: Option<Rc<ModelSnapshot>>,
     hover: Option<Link>,
+    /// The highlighted stretch under the pointer, whose rule the tooltip names.
+    highlight_hover: Option<HighlightSpan>,
     /// The open-link modifier was down at the last pointer move.
     open_modifier: bool,
     /// The identifier under the pointer: underlined, and after the hover delay
@@ -278,6 +280,7 @@ impl TerminalView {
             zoom_scroll: ScrollAccumulator::default(),
             snapshot: None,
             hover: None,
+            highlight_hover: None,
             open_modifier: false,
             token: None,
             token_shown: false,
@@ -396,6 +399,12 @@ impl TerminalView {
     #[must_use]
     pub const fn hovered_link(&self) -> Option<&Link> {
         self.hover.as_ref()
+    }
+
+    /// The highlighted stretch under the pointer, whose rule the tooltip names.
+    #[must_use]
+    pub const fn hovered_highlight(&self) -> Option<&HighlightSpan> {
+        self.highlight_hover.as_ref()
     }
 
     /// Whether the cursor is in the on phase of its blink, or does not blink.
@@ -878,6 +887,11 @@ impl TerminalView {
         }
     }
 
+    /// The highlighted stretch at a visible cell of the last painted view.
+    fn highlight_at(&self, line: usize, column: usize) -> Option<HighlightSpan> {
+        self.snapshot.as_ref()?.highlight_at(line, column).cloned()
+    }
+
     /// The link at a visible cell of the last painted view.
     fn link_at(&self, line: usize, column: usize) -> Option<Link> {
         self.snapshot.as_ref()?.link_at(line, column)
@@ -888,7 +902,8 @@ impl TerminalView {
         if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
             // The device has the mouse, so nothing is a link to open or an
             // identifier to look up.
-            if self.hover.take().is_some() {
+            let had_highlight = self.highlight_hover.take().is_some();
+            if self.hover.take().is_some() || had_highlight {
                 cx.notify();
             }
             self.forget_token(cx);
@@ -927,6 +942,12 @@ impl TerminalView {
             self.grid_point(event.position)
                 .and_then(|(column, line, _)| self.link_at(line, column))
         };
+        let highlight = if self.selection.dragging {
+            None
+        } else {
+            self.grid_point(event.position)
+                .and_then(|(column, line, _)| self.highlight_at(line, column))
+        };
         let modifier = event.modifiers.secondary(cx);
         let token = if link.is_none() && !self.selection.dragging && event.pressed_button.is_none()
         {
@@ -935,8 +956,10 @@ impl TerminalView {
         } else {
             None
         };
-        if link != self.hover || modifier != self.open_modifier {
+        if link != self.hover || modifier != self.open_modifier || highlight != self.highlight_hover
+        {
             self.hover = link;
+            self.highlight_hover = highlight;
             self.open_modifier = modifier;
             cx.notify();
         }
@@ -1157,8 +1180,11 @@ impl Render for TerminalView {
                 this.on_modifiers_changed(event, cx);
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if !hovered && this.hover.take().is_some() {
-                    cx.notify();
+                if !hovered {
+                    let had_highlight = this.highlight_hover.take().is_some();
+                    if this.hover.take().is_some() || had_highlight {
+                        cx.notify();
+                    }
                 }
                 if !hovered {
                     this.forget_token(cx);
@@ -1207,6 +1233,7 @@ impl Render for TerminalView {
                 geometry,
             });
         root.children(self.link_overlay(pad_x, pad_y, cell, theme))
+            .children(self.highlight_overlay(pad_x, pad_y, cell, theme))
             .children(self.bell_overlay(terminal_theme.foreground))
     }
 }
@@ -1252,6 +1279,37 @@ impl TerminalView {
                     .tooltip(move |_window, cx| Tooltip::view(url.clone(), theme, cx))
             })
             .collect()
+    }
+
+    /// The cells of the highlighted stretch under the pointer, carrying a
+    /// tooltip that names the rule. Nothing while a link is under the pointer,
+    /// or while the open-link modifier (Ctrl or ⌘) is held, which closes it.
+    fn highlight_overlay(
+        &self,
+        pad_x: Pixels,
+        pad_y: Pixels,
+        cell: (Pixels, Pixels),
+        theme: Theme,
+    ) -> Vec<impl IntoElement + use<>> {
+        let Some(span) = self
+            .highlight_hover
+            .as_ref()
+            .filter(|_| self.hover.is_none() && self.token.is_none() && !self.open_modifier)
+        else {
+            return Vec::new();
+        };
+        let name = SharedString::from(span.rule_name.clone());
+        vec![
+            div()
+                .id("terminal-highlight")
+                .debug_selector(|| "terminal-highlight".to_owned())
+                .absolute()
+                .left(pad_x + cell.0 * span.start)
+                .top(pad_y + cell.1 * span.line)
+                .w(cell.0 * (span.end + 1 - span.start))
+                .h(cell.1)
+                .tooltip(move |_window, cx| Tooltip::view(name.clone(), theme, cx)),
+        ]
     }
 
     /// The flash of the visual bell: the terminal's own foreground, faint.

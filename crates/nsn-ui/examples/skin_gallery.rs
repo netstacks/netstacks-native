@@ -36,7 +36,12 @@
 //! `sidebar-collapsed` (the Recent section collapsed behind its heading) and
 //! `idle-countdown` (the status line counting down to the vault's idle lock),
 //! `command-warning` (the alert for a reload), `command-warning-indicator` (its
-//! badge while the line is typed) and `guard-hold` (Session Guard's hold).
+//! badge while the line is typed), `guard-hold` (Session Guard's hold),
+//! `settings-highlighting` (the rule list), `highlight-editor` (a rule's form with
+//! its live preview), `highlight-colour` (the colour palette open in it),
+//! `highlight-import` (Import Preset), `terminal-highlight` (the Network and
+//! Cisco presets over the recorded output) and `highlight-tooltip` (the pointer
+//! over a highlighted word).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -171,6 +176,10 @@ enum Scene {
     CommandWarning,
     CommandWarningIndicator,
     GuardHold,
+    /// The Cisco and Network presets over the recorded output.
+    TerminalHighlight,
+    /// The same, with the pointer over a highlighted word.
+    HighlightTooltip,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -179,6 +188,9 @@ enum Scene {
 enum SettingsScene {
     Section(Section),
     Search,
+    HighlightEditor,
+    HighlightColour,
+    HighlightImport,
 }
 
 struct Options {
@@ -258,6 +270,11 @@ fn options() -> Options {
             "command-warning" => scene = Scene::CommandWarning,
             "command-warning-indicator" => scene = Scene::CommandWarningIndicator,
             "guard-hold" => scene = Scene::GuardHold,
+            "terminal-highlight" => scene = Scene::TerminalHighlight,
+            "highlight-tooltip" => scene = Scene::HighlightTooltip,
+            "highlight-editor" => scene = Scene::Settings(SettingsScene::HighlightEditor),
+            "highlight-colour" => scene = Scene::Settings(SettingsScene::HighlightColour),
+            "highlight-import" => scene = Scene::Settings(SettingsScene::HighlightImport),
             "--light" => light = true,
             "--relight" => relight = true,
             "--empty" => empty = true,
@@ -799,6 +816,8 @@ fn act(
             open_pane_menu(shell, window, cx);
         }
         Scene::None
+        | Scene::TerminalHighlight
+        | Scene::HighlightTooltip
         | Scene::Drop
         | Scene::SidebarDrag
         | Scene::SidebarHover
@@ -1195,6 +1214,13 @@ fn main() {
                         shell.set_sessions_source(Rc::new(FakeCatalog { empty }), window, cx);
                         shell.set_snippets_source(Rc::new(FakeSnippets), window, cx);
                         shell.set_enrichment_source(Rc::new(FakeEnrichment), cx);
+                        if matches!(scene, Scene::TerminalHighlight | Scene::HighlightTooltip) {
+                            shell.set_highlights_source(
+                                Rc::new(FakeHighlights::sample()),
+                                window,
+                                cx,
+                            );
+                        }
                         if !empty {
                             for (id, name) in OPEN {
                                 let target = ConnectTarget::Saved {
@@ -1232,6 +1258,25 @@ fn main() {
                     let _ = window.update(cx, |shell, _window, cx| {
                         point_at_identifier(scene, shell, cx);
                     });
+                }
+                if scene == Scene::HighlightTooltip {
+                    // The first move marks the stretch, the second reaches its tooltip.
+                    for _ in 0..2 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(400))
+                            .await;
+                        let any: AnyWindowHandle = window.into();
+                        let _ = any.update(cx, |_root, window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: highlight_point(skin),
+                                    pressed_button: None,
+                                    modifiers: Modifiers::none(),
+                                }),
+                                cx,
+                            );
+                        });
+                    }
                 }
                 if scene == Scene::SidebarHover {
                     cx.background_executor()
@@ -1412,6 +1457,7 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         sessions: Some(Rc::new(FakeCatalog { empty: false })),
         host_keys: Some(Rc::new(FakeTrust)),
         snippets: Some(Rc::new(FakeSnippets)),
+        highlights: Some(Rc::new(FakeHighlights::sample())),
         vault: Some(Rc::new(FakeVault { exists: true })),
         enrichment: Some(Rc::new(FakeEnrichment)),
     };
@@ -1447,7 +1493,30 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
                 let field = view.search_field();
                 field.update(cx, |field, cx| field.set_text("copy", cx));
             }
+            SettingsScene::HighlightEditor | SettingsScene::HighlightColour => {
+                view.select(Section::Highlighting, window, cx);
+                let rule = view.highlight_rules().first().cloned();
+                view.open_highlight(rule, false, window, cx);
+            }
+            SettingsScene::HighlightImport => {
+                view.select(Section::Highlighting, window, cx);
+                view.open_import_presets(window, cx);
+            }
         });
+        if scene == SettingsScene::HighlightColour {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = window.update(cx, |view, window, cx| {
+                if let Some(field) = view
+                    .highlight_dialog()
+                    .and_then(|dialog| dialog.read(cx).foreground_field())
+                {
+                    let popover = field.read(cx).popover();
+                    popover.update(cx, |popover, popover_cx| popover.open(window, popover_cx));
+                }
+            });
+        }
     })
     .detach();
     cx.activate(true);
@@ -1464,5 +1533,69 @@ fn type_reload(enter: bool, shell: &ShellView, cx: &mut gpui::Context<ShellView>
                 b" ".to_vec()
             }));
         });
+    }
+}
+
+/// Highlight rules held in memory: the Network and Cisco presets, a rule for
+/// one saved session and a rule that is off.
+struct FakeHighlights {
+    rules: Vec<nsn_backend::HighlightRule>,
+}
+
+impl FakeHighlights {
+    fn sample() -> Self {
+        let mut drafts = nsn_backend::presets()
+            .iter()
+            .filter(|preset| matches!(preset.id, "network" | "cisco"))
+            .flat_map(|preset| preset.rules.clone())
+            .collect::<Vec<_>>();
+        let mut scoped = nsn_backend::HighlightRuleDraft::new("Core loopback", "192.0.2.11");
+        scoped.foreground = Some("#ffcc00".to_owned());
+        scoped.bold = true;
+        scoped.priority = 5;
+        scoped.session_id = Some("s1".to_owned());
+        let mut off = nsn_backend::HighlightRuleDraft::new("Maintenance", "maintenance");
+        off.enabled = false;
+        off.foreground = Some("#c586c0".to_owned());
+        drafts.push(scoped);
+        drafts.push(off);
+        Self {
+            rules: drafts
+                .into_iter()
+                .enumerate()
+                .map(|(index, draft)| nsn_backend::HighlightRule {
+                    id: format!("h{index}"),
+                    draft,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl nsn_ui::highlights_source::HighlightsSource for FakeHighlights {
+    fn list(&self) -> SourceReply<Vec<nsn_backend::HighlightRule>> {
+        reply(Ok(self.rules.clone()))
+    }
+
+    fn save(&self, _id: Option<&str>, _draft: nsn_backend::HighlightRuleDraft) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn import(&self, drafts: Vec<nsn_backend::HighlightRuleDraft>) -> SourceReply<usize> {
+        reply(Ok(drafts.len()))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+}
+
+/// A point over a highlighted word of the recorded output, for the tooltip
+/// scene: the `Idle` neighbour state of the BGP table.
+fn highlight_point(skin: Skin) -> gpui::Point<gpui::Pixels> {
+    match skin {
+        Skin::MacOs => gpui::point(px(903.), px(395.)),
+        Skin::Windows11 => gpui::point(px(844.), px(428.)),
+        Skin::Gnome => gpui::point(px(905.), px(427.)),
     }
 }

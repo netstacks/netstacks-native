@@ -5,8 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use nsn_backend::{
     Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, Enrichment, FileService,
-    HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SettingsStore, SnippetStore,
-    TerminalService, TopologyService, VaultService, WakeHub,
+    HighlightStore, HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SettingsStore,
+    SnippetStore, TerminalService, TopologyService, VaultService, WakeHub,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -18,6 +18,7 @@ use crate::clips::LocalClips;
 use crate::credentials::LocalCredentials;
 use crate::db::Db;
 use crate::enrich::LocalEnrichment;
+use crate::highlights::LocalHighlights;
 use crate::host_keys::LocalHostKeys;
 use crate::layouts::LocalLayouts;
 use crate::settings::LocalSettings;
@@ -51,6 +52,7 @@ pub struct LocalBackend {
     host_keys: LocalHostKeys,
     layouts: LocalLayouts,
     settings: LocalSettings,
+    highlights: LocalHighlights,
     snippets: LocalSnippets,
     terminals: LocalTerminals,
     events: broadcast::Sender<BackendEvent>,
@@ -79,6 +81,7 @@ impl LocalBackend {
         let layouts = LocalLayouts::new(db.clone());
         let settings = LocalSettings::new(db.clone());
         let snippets = LocalSnippets::new(db.clone());
+        let highlights = LocalHighlights::new(db.clone());
         let catalog = LocalCatalog::new(db.clone());
         let credentials = LocalCredentials::new(db.clone(), vault.clone());
         let host_keys = LocalHostKeys::new(db.clone());
@@ -101,6 +104,7 @@ impl LocalBackend {
             layouts,
             settings,
             snippets,
+            highlights,
             terminals,
             events,
         }
@@ -171,6 +175,10 @@ impl Backend for LocalBackend {
 
     fn enrichment(&self) -> Option<&dyn Enrichment> {
         Some(&self.enrichment)
+    }
+
+    fn highlights(&self) -> Option<&dyn HighlightStore> {
+        Some(&self.highlights)
     }
 
     fn events(&self) -> broadcast::Receiver<BackendEvent> {

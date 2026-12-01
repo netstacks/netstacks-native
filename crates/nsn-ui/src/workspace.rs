@@ -17,6 +17,7 @@ use gpui::{
 
 use crate::clip_source::ClipSource;
 use crate::enrichment_source::EnrichmentSource;
+use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
 use crate::layout::{SavedBounds, SavedLayout};
 use crate::layout_source::LayoutSource;
@@ -46,6 +47,8 @@ pub struct Services {
     pub clips: Option<Rc<dyn ClipSource>>,
     /// The snippets.
     pub snippets: Option<Rc<dyn SnippetsSource>>,
+    /// The highlight rules.
+    pub highlights: Option<Rc<dyn HighlightsSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
     /// The saved sessions.
@@ -311,6 +314,7 @@ impl Workspace {
             host_keys: self.services.host_keys.clone(),
             snippets: self.services.snippets.clone(),
             enrichment: self.services.enrichment.clone(),
+            highlights: self.services.highlights.clone(),
             vault: self.services.vault.clone(),
         };
         let (skin, theme, actions) = (self.skin, self.window_theme(cx), self.actions.clone());
@@ -471,6 +475,9 @@ impl Workspace {
                 }
                 if let Some(enrichment) = &services.enrichment {
                     shell.set_enrichment_source(Rc::clone(enrichment), cx);
+                }
+                if let Some(highlights) = &services.highlights {
+                    shell.set_highlights_source(Rc::clone(highlights), window, cx);
                 }
                 if let Some(vault) = &services.vault {
                     shell.set_vault_source(Rc::clone(vault), window, cx);

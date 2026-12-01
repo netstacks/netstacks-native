@@ -312,6 +312,8 @@ The CLI flavour field arrives with its first consumer, T2 or T3, whichever merge
 
 **Acceptance:** the four gates, and the rows read `M2-done (T3)`.
 
+**Status, 2026-12-01: built.** Where it landed: `docs/01` §3 (**M2-T3 decisions**: `Backend::highlights()`, the renderer), `docs/06` §4.4 and §10 (**M2-T3 highlighting**), `docs/02` §7. Choices the section left open: the Highlight output switch (`highlight.enabled`) is the only registry setting, the rules are rows on the page like Snippets; the colour field exists as `Control::Colour` and `Kind::Colour` (no registry setting uses the kind yet, so the settings window builds its row and a test covers its parsing); Delete is the alert modal of Delete snippet, not `DeleteDialog`, because that one deletes catalogue records through `SessionsSource`; Alacritty's DFAs have no Unicode word boundaries, so `\b` in a rule is an ASCII boundary. Precedence (after M2-T4): the colours of a highlight always apply, but its tooltip is shown only when no link and no enrichable identifier is under the pointer; the identifier's card wins.
+
 ## M2-T4. Hover enrichment and detected tokens
 
 **Rows:**

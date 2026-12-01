@@ -4,6 +4,7 @@
 pub mod badge;
 pub mod bar;
 pub mod button;
+pub mod colour;
 pub mod context_menu;
 pub mod drop;
 pub mod empty_state;
@@ -29,6 +30,7 @@ use gpui::{
 pub use badge::{Badge, badge_row};
 pub use bar::Bar;
 pub use button::{Button, ButtonVariant};
+pub use colour::{ColourEvent, ColourField, Swatch};
 pub use context_menu::{
     ContextMenu, ContextMenuAccessibility, ContextMenuEvent, ContextMenuItem,
     MenuItemAccessibility, MenuPlacement,

@@ -24,6 +24,18 @@ pub struct HighlightRule {
     pub italic: bool,
     /// Whether matching cells are underlined.
     pub underline: bool,
+    /// Whether the pattern is a regex rather than literal text.
+    pub is_regex: bool,
+    /// Whether letters match only in the case written.
+    pub case_sensitive: bool,
+    /// Whether a match must start and end at a word boundary.
+    pub whole_word: bool,
+    /// The group the list shows the rule under.
+    pub category: String,
+    /// Where rules overlap, the lower number wins.
+    pub priority: i64,
+    /// The saved session the rule is limited to; none means every tab.
+    pub session_id: Option<String>,
     /// Whether the rule participates in rendering.
     pub enabled: bool,
     /// Rule evaluation/display position.
@@ -54,6 +66,18 @@ pub struct NewHighlightRule {
     pub italic: bool,
     /// Underline attribute.
     pub underline: bool,
+    /// Regex or literal text.
+    pub is_regex: bool,
+    /// Case-sensitive matching.
+    pub case_sensitive: bool,
+    /// Whole-word matching.
+    pub whole_word: bool,
+    /// The list group.
+    pub category: String,
+    /// Overlap rank; lower wins.
+    pub priority: i64,
+    /// The saved session the rule is limited to, or none.
+    pub session_id: Option<String>,
     /// Enabled state.
     pub enabled: bool,
     /// Evaluation/display position.
@@ -82,6 +106,18 @@ pub struct HighlightRulePatch {
     pub italic: RequiredPatch<bool>,
     /// Replace or retain underline.
     pub underline: RequiredPatch<bool>,
+    /// Replace or retain regex.
+    pub is_regex: RequiredPatch<bool>,
+    /// Replace or retain case sensitivity.
+    pub case_sensitive: RequiredPatch<bool>,
+    /// Replace or retain whole-word matching.
+    pub whole_word: RequiredPatch<bool>,
+    /// Replace or retain the category.
+    pub category: RequiredPatch<String>,
+    /// Replace or retain the priority.
+    pub priority: RequiredPatch<i64>,
+    /// Set, clear, or retain the session the rule is limited to.
+    pub session_id: Patch<String>,
     /// Replace or retain enabled.
     pub enabled: RequiredPatch<bool>,
     /// Replace or retain the position.
@@ -105,8 +141,9 @@ impl<'connection> HighlightRuleRepository<'connection> {
         self.connection.execute(
             "INSERT INTO highlight_rules \
              (id, name, pattern, foreground, background, bold, italic, underline, \
+              is_regex, case_sensitive, whole_word, category, priority, session_id, \
               enabled, position, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 new.id,
                 new.name,
@@ -116,6 +153,12 @@ impl<'connection> HighlightRuleRepository<'connection> {
                 new.bold,
                 new.italic,
                 new.underline,
+                new.is_regex,
+                new.case_sensitive,
+                new.whole_word,
+                new.category,
+                new.priority,
+                new.session_id,
                 new.enabled,
                 new.position,
                 new.created_at,
@@ -131,6 +174,7 @@ impl<'connection> HighlightRuleRepository<'connection> {
     pub fn get(&self, id: &str) -> Result<Option<HighlightRule>> {
         optional(self.connection.query_row(
             "SELECT id, name, pattern, foreground, background, bold, italic, underline, \
+                    is_regex, case_sensitive, whole_word, category, priority, session_id, \
                     enabled, position, created_at, updated_at FROM highlight_rules WHERE id = ?1",
             [id],
             map_rule,
@@ -143,6 +187,7 @@ impl<'connection> HighlightRuleRepository<'connection> {
     pub fn list(&self) -> Result<Vec<HighlightRule>> {
         let mut statement = self.connection.prepare(
             "SELECT id, name, pattern, foreground, background, bold, italic, underline, \
+                    is_regex, case_sensitive, whole_word, category, priority, session_id, \
                     enabled, position, created_at, updated_at \
              FROM highlight_rules ORDER BY position, id",
         )?;
@@ -181,6 +226,43 @@ impl<'connection> HighlightRuleRepository<'connection> {
             "underline = ?",
             patch.underline,
         );
+        push_required(
+            &mut assignments,
+            &mut values,
+            "is_regex = ?",
+            patch.is_regex,
+        );
+        push_required(
+            &mut assignments,
+            &mut values,
+            "case_sensitive = ?",
+            patch.case_sensitive,
+        );
+        push_required(
+            &mut assignments,
+            &mut values,
+            "whole_word = ?",
+            patch.whole_word,
+        );
+        push_required(
+            &mut assignments,
+            &mut values,
+            "category = ?",
+            patch.category,
+        );
+        push_required(
+            &mut assignments,
+            &mut values,
+            "priority = ?",
+            patch.priority,
+        );
+        push_patch(
+            &mut assignments,
+            &mut values,
+            "session_id = ?",
+            "session_id = NULL",
+            patch.session_id,
+        );
         push_required(&mut assignments, &mut values, "enabled = ?", patch.enabled);
         push_required(
             &mut assignments,
@@ -216,10 +298,16 @@ fn map_rule(row: &Row<'_>) -> rusqlite::Result<HighlightRule> {
         bold: row.get(5)?,
         italic: row.get(6)?,
         underline: row.get(7)?,
-        enabled: row.get(8)?,
-        position: row.get(9)?,
-        created_at: row.get(10)?,
-        updated_at: row.get(11)?,
+        is_regex: row.get(8)?,
+        case_sensitive: row.get(9)?,
+        whole_word: row.get(10)?,
+        category: row.get(11)?,
+        priority: row.get(12)?,
+        session_id: row.get(13)?,
+        enabled: row.get(14)?,
+        position: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
     })
 }
 
@@ -228,6 +316,8 @@ mod tests {
     use super::*;
     use crate::repository::test_store;
 
+    // One rule walked through every field reads best as one test.
+    #[allow(clippy::too_many_lines)]
     #[test]
     fn highlight_rule_round_trip_and_set_clear_keep() {
         let store = test_store();
@@ -241,6 +331,12 @@ mod tests {
             bold: true,
             italic: false,
             underline: true,
+            is_regex: true,
+            case_sensitive: false,
+            whole_word: true,
+            category: "Security".into(),
+            priority: 5,
+            session_id: None,
             enabled: true,
             position: 2,
             created_at: 10,
@@ -256,6 +352,12 @@ mod tests {
                 bold: original.bold,
                 italic: original.italic,
                 underline: original.underline,
+                is_regex: original.is_regex,
+                case_sensitive: original.case_sensitive,
+                whole_word: original.whole_word,
+                category: original.category.clone(),
+                priority: original.priority,
+                session_id: original.session_id.clone(),
                 enabled: original.enabled,
                 position: original.position,
                 created_at: original.created_at,
@@ -287,6 +389,12 @@ mod tests {
                     bold: RequiredPatch::Set(false),
                     italic: RequiredPatch::Set(true),
                     underline: RequiredPatch::Set(false),
+                    is_regex: RequiredPatch::Set(false),
+                    case_sensitive: RequiredPatch::Set(true),
+                    whole_word: RequiredPatch::Set(false),
+                    category: RequiredPatch::Set("Status".into()),
+                    priority: RequiredPatch::Set(9),
+                    session_id: Patch::Keep,
                     enabled: RequiredPatch::Set(false),
                     position: RequiredPatch::Set(3),
                 },
@@ -303,6 +411,11 @@ mod tests {
                 bold: false,
                 italic: true,
                 underline: false,
+                is_regex: false,
+                case_sensitive: true,
+                whole_word: false,
+                category: "Status".into(),
+                priority: 9,
                 enabled: false,
                 position: 3,
                 updated_at: 12,
@@ -321,6 +434,12 @@ mod tests {
                     bold: RequiredPatch::Keep,
                     italic: RequiredPatch::Keep,
                     underline: RequiredPatch::Keep,
+                    is_regex: RequiredPatch::Keep,
+                    case_sensitive: RequiredPatch::Keep,
+                    whole_word: RequiredPatch::Keep,
+                    category: RequiredPatch::Keep,
+                    priority: RequiredPatch::Keep,
+                    session_id: Patch::Keep,
                     enabled: RequiredPatch::Keep,
                     position: RequiredPatch::Keep,
                 },

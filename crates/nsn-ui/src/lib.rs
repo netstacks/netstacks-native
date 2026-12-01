@@ -9,6 +9,7 @@ pub mod clip_source;
 mod command_safety;
 pub mod dialogs;
 pub mod enrichment_source;
+pub mod highlights_source;
 pub mod host_key_source;
 pub mod idle;
 pub mod inbox;
@@ -38,6 +39,7 @@ use gpui::App;
 use backend_source::BackendTabSource;
 use clip_source::{BackendClipSource, ClipSource};
 use enrichment_source::{BackendEnrichmentSource, EnrichmentSource};
+use highlights_source::{BackendHighlightsSource, HighlightsSource};
 use host_key_source::{BackendHostKeySource, HostKeySource};
 use layout_source::{BackendLayoutSource, LayoutSource};
 use nsn_backend::AppCore;
@@ -68,6 +70,9 @@ pub fn run(core: &AppCore) {
     // The snippets control exists only when the backend keeps snippets.
     let snippets = BackendSnippetsSource::local(core)
         .map(|snippets| Rc::new(snippets) as Rc<dyn SnippetsSource>);
+    // The Highlighting page exists only when the backend keeps highlight rules.
+    let highlights = BackendHighlightsSource::local(core)
+        .map(|highlights| Rc::new(highlights) as Rc<dyn HighlightsSource>);
     // The vault menus exist only when the backend keeps a vault.
     let vault = BackendVaultSource::local(core).map(|vault| Rc::new(vault) as Rc<dyn VaultSource>);
     // The sidebar and the session menus exist only when there is a catalogue.
@@ -121,6 +126,7 @@ pub fn run(core: &AppCore) {
                     tabs,
                     clips,
                     snippets,
+                    highlights,
                     vault,
                     sessions,
                     host_keys,

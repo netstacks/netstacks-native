@@ -70,6 +70,7 @@ mod arrange;
 mod details;
 mod enrich;
 mod groups;
+mod highlights;
 mod safety;
 mod snippets;
 mod tree;
@@ -567,6 +568,8 @@ pub struct ShellView {
     snippets: Option<Entity<SnippetsView>>,
     /// The lookup card of identifiers in the terminal, when the backend serves enrichment.
     enrich: Option<Entity<EnrichCard>>,
+    /// The highlight rules this window applies.
+    highlights: Option<highlights::HighlightState>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
     prompts: VecDeque<PendingPrompt>,
@@ -712,6 +715,7 @@ impl ShellView {
             clip_history: None,
             snippets: None,
             enrich: None,
+            highlights: None,
             paste_modal,
             paste_review,
             prompts: VecDeque::new(),
@@ -818,8 +822,13 @@ impl ShellView {
             self.repaint_unsaved_tabs(cx);
         }
         self.apply_sidebar_settings(&settings, cx);
+        let highlighting_changed = self.current.flag(setting_keys::HIGHLIGHT_ENABLED)
+            != settings.flag(setting_keys::HIGHLIGHT_ENABLED);
         self.current = settings;
         self.apply_terminal_settings(terminal, cx);
+        if highlighting_changed {
+            self.apply_highlights(cx);
+        }
         cx.notify();
     }
 
@@ -1061,6 +1070,9 @@ impl ShellView {
             .unwrap_or_else(|| self.default_terminal_theme());
         let model = new_model(self.scrollback_for(&target));
         model.lock().set_theme(theme.clone());
+        model
+            .lock()
+            .set_highlight_rules(self.highlights_for(&target));
         let terminal = cx.new(|terminal_cx| {
             let mut terminal = TerminalView::from_shared(model.clone(), self.theme, terminal_cx);
             terminal.set_settings(self.tab_settings(&target), terminal_cx);
@@ -1623,6 +1635,9 @@ impl ShellView {
                 state_changed = false;
                 if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) {
                     model.lock().set_theme(tab.theme.clone());
+                    model
+                        .lock()
+                        .set_highlight_rules(self.highlights_for(&tab.target));
                 }
                 if let Some(terminal) = self.terminal(id) {
                     terminal.update(cx, |terminal, cx| terminal.attach_model(model, cx));
@@ -1755,6 +1770,9 @@ impl ShellView {
         };
         let model = new_model(self.scrollback_for(&tab.target));
         model.lock().set_theme(tab.theme.clone());
+        model
+            .lock()
+            .set_highlight_rules(self.highlights_for(&tab.target));
         tab.terminal
             .update(cx, |terminal, cx| terminal.attach_model(model.clone(), cx));
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -2817,6 +2835,7 @@ impl ShellView {
     /// window): read them again.
     pub fn catalog_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_sessions(window, cx);
+        self.reload_highlights(window, cx);
         if self.snippets.is_some() {
             self.snippets_changed(window, cx);
         }

@@ -60,6 +60,8 @@ pub enum Control {
     Area(Entity<TextArea>),
     /// A one-of-many picker.
     Picker(Entity<Picker>),
+    /// A colour, or none: a swatch and a palette popover.
+    Colour(Entity<super::ColourField>),
     /// Any other widget entity, such as a list view.
     View(AnyView),
     /// A read-only value that wraps.
@@ -1351,6 +1353,7 @@ impl Painter {
             Control::Text(field) => field.into_any_element(),
             Control::Area(area) => area.into_any_element(),
             Control::Picker(picker) => picker.into_any_element(),
+            Control::Colour(colour) => colour.into_any_element(),
             Control::View(view) => view.into_any_element(),
             Control::Value(text) => value_row(text.clone()).child(text).into_any_element(),
             Control::Short(text) => {

@@ -4011,6 +4011,8 @@ dependencies = [
  "async-trait",
  "nsn-core",
  "nsn-term",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

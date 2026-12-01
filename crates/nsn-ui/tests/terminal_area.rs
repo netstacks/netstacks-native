@@ -1411,3 +1411,66 @@ fn the_chords_of_the_terminal_area_follow_the_platforms() {
         }
     }
 }
+
+// ----- highlight tooltips ------------------------------------------------------
+
+#[gpui::test]
+fn a_hovered_highlight_names_its_rule_and_the_open_link_modifier_closes_it(
+    cx: &mut TestAppContext,
+) {
+    let mut model = TerminalModel::new(40, 4, 0);
+    model.feed(b"ERROR on the line\r\nsecond ERROR line");
+    model.set_highlight_rules(vec![
+        nsn_term::HighlightRule::new("ERROR", nsn_term::HighlightStyle::default())
+            .expect("rule")
+            .with_identity("r1", "Errors", 10),
+    ]);
+    let (t, cx) = bare(model, TerminalSettings::default(), cx);
+    let layout = theme().layout;
+    let origin = point(
+        px(f32::from(layout.terminal_pad_x)),
+        px(f32::from(layout.terminal_pad_y)),
+    );
+    cx.simulate_mouse_move(origin + point(px(1.), px(1.)), None, NONE);
+    flush(cx);
+    let overlay = cx
+        .debug_bounds("terminal-highlight")
+        .expect("a highlight overlay");
+    let hovered = t
+        .view
+        .read_with(cx, |view, _| view.hovered_highlight().cloned());
+    let span = hovered.expect("the highlighted stretch");
+    assert_eq!(span.rule_name, "Errors");
+    assert_eq!((span.line, span.start, span.end), (0, 0, 4));
+    #[allow(clippy::cast_precision_loss)]
+    let width = overlay.size.width / 5.;
+    let cells = Cells {
+        origin,
+        width,
+        height: overlay.size.height,
+    };
+
+    // Ctrl (or ⌘ on macOS) closes the tooltip's area.
+    cx.simulate_mouse_move(cells.at(1, 0), None, CTRL);
+    flush(cx);
+    assert!(cx.debug_bounds("terminal-highlight").is_none());
+    cx.simulate_mouse_move(cells.at(1, 0), None, NONE);
+    flush(cx);
+    assert!(cx.debug_bounds("terminal-highlight").is_some());
+
+    // The match on the next line, and off any match.
+    cx.simulate_mouse_move(cells.at(7, 1), None, NONE);
+    flush(cx);
+    let second = t
+        .view
+        .read_with(cx, |view, _| view.hovered_highlight().cloned())
+        .expect("second match");
+    assert_eq!((second.line, second.start), (1, 7));
+    cx.simulate_mouse_move(cells.at(3, 1), None, NONE);
+    flush(cx);
+    assert!(
+        t.view
+            .read_with(cx, |view, _| view.hovered_highlight().is_none())
+    );
+    assert!(cx.debug_bounds("terminal-highlight").is_none());
+}

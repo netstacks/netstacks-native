@@ -18,9 +18,11 @@
 //! profiles, trusted hosts, snippets) and the vault's actions reuse the
 //! application's dialogs.
 
+mod highlighting;
 mod lists;
 mod rows;
 
+pub use highlighting::{EXPORT_NAME, ImportFormat};
 pub use lists::CLEAR_CONFIRMATION;
 
 use std::collections::BTreeMap;
@@ -31,14 +33,16 @@ use gpui::{
     IntoElement, Render, Role, ScrollHandle, SharedString, Subscription, Window, WindowControlArea,
     div, prelude::*, px, size,
 };
-use nsn_backend::Snippet;
+use nsn_backend::{HighlightRule, Snippet};
 use nsn_core::{CredentialProfile, HostKeyRecord};
 
 use super::{Section, SettingsModel};
 use crate::dialogs::{
-    ChangePasswordDialog, DeleteDialog, ProfileDialog, SnippetDialog, UnpinDialog, VaultDialog,
+    ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, ProfileDialog,
+    SnippetDialog, UnpinDialog, VaultDialog,
 };
 use crate::enrichment_source::EnrichmentSource;
+use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
 use crate::sessions_source::SessionsSource;
 use crate::skin::actions::{CloseWindow, OpenSettings, Quit};
@@ -48,7 +52,8 @@ use crate::tokens::{Skin, Theme};
 use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::resolve_font_family;
 use crate::widgets::{
-    Button, ButtonVariant, Form, Modal, Surface, TextField, TextFieldEvent, TextRole, surface, text,
+    Button, ButtonVariant, Form, Modal, Picker, PickerEvent, Surface, TextField, TextFieldEvent,
+    TextRole, surface, text,
 };
 
 /// The width of the macOS settings window; its height follows the page.
@@ -68,6 +73,8 @@ pub struct SettingsServices {
     pub snippets: Option<Rc<dyn SnippetsSource>>,
     /// Hover enrichment, which has a page of its own.
     pub enrichment: Option<Rc<dyn EnrichmentSource>>,
+    /// The highlight rules.
+    pub highlights: Option<Rc<dyn HighlightsSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
 }
@@ -84,6 +91,8 @@ enum Hosted {
     Profile(Entity<ProfileDialog>),
     Delete(Entity<DeleteDialog>),
     Snippet(Entity<SnippetDialog>),
+    Highlight(Entity<HighlightDialog>),
+    HighlightImport(Entity<HighlightImportDialog>),
     Unpin(Entity<UnpinDialog>),
     Alert(Entity<Modal>),
     Password(Entity<ChangePasswordDialog>),
@@ -116,6 +125,15 @@ pub struct SettingsWindow {
     /// The field that narrows the Trusted Hosts list.
     host_filter: Entity<TextField>,
     snippets: Vec<Snippet>,
+    highlights: Vec<HighlightRule>,
+    /// The saved sessions a rule can be limited to, as `(id, name)`.
+    saved_sessions: Vec<(String, String)>,
+    /// The field that narrows the rule list.
+    highlight_filter: Entity<TextField>,
+    /// The category the rule list is narrowed to.
+    highlight_category: Entity<Picker>,
+    /// The enable switch of each rule row.
+    rule_focus: BTreeMap<String, FocusHandle>,
     vault: Option<VaultInfo>,
     list_error: Option<String>,
     /// What the last dialog did, for the status line.
@@ -138,6 +156,8 @@ impl EventEmitter<SettingsWindowEvent> for SettingsWindow {}
 impl SettingsWindow {
     /// The settings window over `model`, showing `section` first. `actions`
     /// are the application's, for the Keyboard section and its conflicts.
+    // The window's fields and their listeners are one build.
+    #[allow(clippy::too_many_lines)]
     pub fn new(
         skin: Skin,
         theme: Theme,
@@ -204,6 +224,40 @@ impl SettingsWindow {
                 TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
             },
         ));
+        let highlight_filter = cx.new(|field_cx| {
+            TextField::new(
+                "settings-highlight-filter",
+                "Search rules",
+                "Name or pattern",
+                theme,
+                field_cx,
+            )
+            .with_search()
+        });
+        subscriptions.push(cx.subscribe_in(
+            &highlight_filter,
+            window,
+            |_this, field, event: &TextFieldEvent, _window, cx| match event {
+                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Cancelled => field.update(cx, TextField::clear),
+                TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
+            },
+        ));
+        let highlight_category = cx.new(|picker_cx| {
+            Picker::new(
+                "settings-highlight-category",
+                "Category",
+                highlighting::category_filter_options(),
+                "",
+                theme,
+                picker_cx,
+            )
+        });
+        subscriptions.push(cx.subscribe_in(
+            &highlight_category,
+            window,
+            |_this, _picker, _event: &PickerEvent, _window, cx| cx.notify(),
+        ));
         let font = resolve_font_family(
             theme.typography.font_ui,
             "sans-serif",
@@ -225,6 +279,11 @@ impl SettingsWindow {
             host_keys: Vec::new(),
             host_filter,
             snippets: Vec::new(),
+            highlights: Vec::new(),
+            saved_sessions: Vec::new(),
+            highlight_filter,
+            highlight_category,
+            rule_focus: BTreeMap::new(),
             vault: None,
             list_error: None,
             note: None,
@@ -275,6 +334,7 @@ impl SettingsWindow {
                 Section::Profiles => self.services.sessions.is_some(),
                 Section::TrustedHosts => self.services.host_keys.is_some(),
                 Section::Snippets => self.services.snippets.is_some(),
+                Section::Highlighting => self.services.highlights.is_some(),
                 Section::Security => self.services.vault.is_some(),
                 Section::Enrichment => self.services.enrichment.is_some(),
                 _ => true,
@@ -329,6 +389,8 @@ impl SettingsWindow {
             Hosted::Profile(dialog) => dialog.read(cx).modal(),
             Hosted::Delete(dialog) => dialog.read(cx).modal(),
             Hosted::Snippet(dialog) => dialog.read(cx).modal(),
+            Hosted::Highlight(dialog) => dialog.read(cx).modal(),
+            Hosted::HighlightImport(dialog) => dialog.read(cx).modal(),
             Hosted::Unpin(dialog) => dialog.read(cx).modal(),
             Hosted::Alert(modal) => modal.clone(),
             Hosted::Password(dialog) => dialog.read(cx).modal(),
@@ -341,6 +403,8 @@ impl SettingsWindow {
             Hosted::Profile(dialog) => dialog.clone().into_any_element(),
             Hosted::Delete(dialog) => dialog.clone().into_any_element(),
             Hosted::Snippet(dialog) => dialog.clone().into_any_element(),
+            Hosted::Highlight(dialog) => dialog.clone().into_any_element(),
+            Hosted::HighlightImport(dialog) => dialog.clone().into_any_element(),
             Hosted::Unpin(dialog) => dialog.clone().into_any_element(),
             Hosted::Alert(modal) => modal.clone().into_any_element(),
             Hosted::Password(dialog) => dialog.clone().into_any_element(),
@@ -372,6 +436,7 @@ impl SettingsWindow {
             Section::Profiles => return self.profiles_form(cx),
             Section::TrustedHosts => return self.host_keys_form(cx),
             Section::Snippets => return self.snippets_form(cx),
+            Section::Highlighting => return self.highlighting_form(cx),
             _ => {}
         }
         form = self.registry_groups(section, form, cx);

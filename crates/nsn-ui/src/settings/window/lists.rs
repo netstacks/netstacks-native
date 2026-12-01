@@ -54,7 +54,15 @@ impl SettingsWindow {
                 let outcome = reply.await;
                 let _ = this.update(cx, |this, cx| {
                     match outcome {
-                        Ok(Ok(data)) => this.profiles = data.profiles,
+                        Ok(Ok(data)) => {
+                            this.saved_sessions = data
+                                .snapshot
+                                .sessions
+                                .iter()
+                                .map(|session| (session.id.clone(), session.name.clone()))
+                                .collect();
+                            this.profiles = data.profiles;
+                        }
                         Ok(Err(failure)) => this.list_error = Some(failure.text),
                         Err(_) => {}
                     }
@@ -93,6 +101,7 @@ impl SettingsWindow {
             })
             .detach();
         }
+        self.reload_highlights(window, cx);
         self.refresh_vault(window, cx);
     }
 
@@ -133,7 +142,7 @@ impl SettingsWindow {
         .detach();
     }
 
-    fn present<D: EventEmitter<DialogEvent>>(
+    pub(super) fn present<D: EventEmitter<DialogEvent>>(
         &mut self,
         dialog: &Entity<D>,
         kind: Hosted,
@@ -169,7 +178,13 @@ impl SettingsWindow {
             self.note = note.clone().map(SharedString::from);
             if matches!(
                 finished.as_ref().map(|hosted| &hosted.kind),
-                Some(Hosted::Profile(_) | Hosted::Delete(_) | Hosted::Snippet(_))
+                Some(
+                    Hosted::Profile(_)
+                        | Hosted::Delete(_)
+                        | Hosted::Snippet(_)
+                        | Hosted::Highlight(_)
+                        | Hosted::HighlightImport(_)
+                )
             ) {
                 cx.emit(SettingsWindowEvent::CatalogChanged);
             }

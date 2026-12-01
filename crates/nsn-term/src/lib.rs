@@ -23,7 +23,10 @@ pub use alacritty_terminal::tty::{ChildEvent, Options as LocalShellOptions, Shel
 pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 pub use flavour::CliFlavour;
 pub use generator::OutputGenerator;
-pub use highlight::{HighlightRule, HighlightStyle, PatternError};
+pub use highlight::{
+    HighlightRule, HighlightSpan, HighlightStyle, MAX_MATCHES_PER_LINE, PatternError, PatternMode,
+    TextMatch, escape_literal, matches_in_text,
+};
 pub use input::{PasteHygiene, paste_line_count, paste_needs_review};
 pub use links::{Extent, Link, is_openable};
 pub use model::{
