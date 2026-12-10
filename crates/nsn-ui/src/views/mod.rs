@@ -6,6 +6,7 @@ pub mod find_bar;
 pub mod snippets;
 pub mod table;
 pub mod terminal;
+pub mod tunnels;
 
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ pub use terminal::{
     TERMINAL_CONTEXT, TerminalAccessibility, TerminalView, TerminalViewEvent, TokenTarget,
     default_terminal_theme,
 };
+pub use tunnels::TunnelsView;
 
 pub(crate) fn resolve_font_family(
     families: &[&str],

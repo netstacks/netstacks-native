@@ -362,6 +362,12 @@ impl Popover {
         cx.notify();
     }
 
+    /// Change the anchor button's variant of a popover that already exists.
+    pub fn set_anchor_variant(&mut self, variant: ButtonVariant, cx: &mut Context<Self>) {
+        self.anchor_variant = variant;
+        cx.notify();
+    }
+
     /// Set the declared body shown above the optional items.
     #[must_use]
     pub fn with_body(mut self, body: impl Fn(&mut Window, &mut App) -> Form + 'static) -> Self {

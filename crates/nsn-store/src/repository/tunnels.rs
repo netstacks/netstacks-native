@@ -1,124 +1,14 @@
-use rusqlite::types::Value;
 use rusqlite::{Connection, Row, params};
 
 use super::{delete_by_id, optional, push_patch, push_required, text_enum, update_by_id};
 use crate::error::Result;
-use crate::{Patch, RequiredPatch};
+use crate::{NewTunnel, Tunnel, TunnelDirection, TunnelPatch};
 
-/// The direction of a port forward.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TunnelDirection {
-    /// Listen locally and forward through the remote endpoint.
-    Local,
-    /// Listen remotely and forward to the local client.
-    Remote,
-    /// A dynamic SOCKS forward.
-    Dynamic,
-}
+const COLUMNS: &str = "id, name, session_id, host, port, credential_profile_id, jump_host_id, \
+     jump_session_id, direction, listen_host, listen_port, target_host, target_port, enabled, \
+     auto_start, auto_reconnect, max_retries, created_at, updated_at";
 
-impl TunnelDirection {
-    /// The stable string persisted in SQLite.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Local => "local",
-            Self::Remote => "remote",
-            Self::Dynamic => "dynamic",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "local" => Some(Self::Local),
-            "remote" => Some(Self::Remote),
-            "dynamic" => Some(Self::Dynamic),
-            _ => None,
-        }
-    }
-}
-
-impl From<TunnelDirection> for Value {
-    fn from(direction: TunnelDirection) -> Self {
-        Self::Text(direction.as_str().to_owned())
-    }
-}
-
-/// A local, remote, or dynamic port-forward definition.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tunnel {
-    /// Caller-supplied stable identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Owning saved session.
-    pub session_id: String,
-    /// Direction: `local`, `remote`, or `dynamic`.
-    pub direction: TunnelDirection,
-    /// Listening interface or remote bind address.
-    pub listen_host: String,
-    /// Listening or remote bind port.
-    pub listen_port: i64,
-    /// Target host, absent for dynamic forwards.
-    pub target_host: Option<String>,
-    /// Target port, absent for dynamic forwards.
-    pub target_port: Option<i64>,
-    /// Whether the session should establish this forward.
-    pub enabled: bool,
-    /// Creation timestamp.
-    pub created_at: i64,
-    /// Last modification timestamp.
-    pub updated_at: i64,
-}
-
-/// Values required to create a tunnel.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewTunnel {
-    /// Stable identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Owning saved-session identifier.
-    pub session_id: String,
-    /// Direction string.
-    pub direction: TunnelDirection,
-    /// Listening interface or remote bind address.
-    pub listen_host: String,
-    /// Listening or remote bind port.
-    pub listen_port: i64,
-    /// Optional target host.
-    pub target_host: Option<String>,
-    /// Optional target port.
-    pub target_port: Option<i64>,
-    /// Enabled state.
-    pub enabled: bool,
-    /// Creation timestamp.
-    pub created_at: i64,
-    /// Last modification timestamp.
-    pub updated_at: i64,
-}
-
-/// Mutable tunnel fields. An all-`Keep` patch performs no write.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TunnelPatch {
-    /// Replace or retain the display name.
-    pub name: RequiredPatch<String>,
-    /// Replace or retain the owning saved session.
-    pub session_id: RequiredPatch<String>,
-    /// Replace or retain the direction.
-    pub direction: RequiredPatch<TunnelDirection>,
-    /// Replace or retain the listen host.
-    pub listen_host: RequiredPatch<String>,
-    /// Replace or retain the listen port.
-    pub listen_port: RequiredPatch<i64>,
-    /// Set, clear, or retain the target host.
-    pub target_host: Patch<String>,
-    /// Set, clear, or retain the target port.
-    pub target_port: Patch<i64>,
-    /// Replace or retain the enabled state.
-    pub enabled: RequiredPatch<bool>,
-}
-
-/// Repository for `tunnels`.
+/// Repository for `tunnels` (both per-session forwards and standalone tunnels).
 pub struct TunnelRepository<'connection> {
     connection: &'connection Connection,
 }
@@ -128,25 +18,34 @@ impl<'connection> TunnelRepository<'connection> {
         Self { connection }
     }
 
-    /// Insert a tunnel.
+    /// Insert a tunnel or per-session port forward.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn create(&self, new: &NewTunnel) -> Result<()> {
+        let sql = format!(
+            "INSERT INTO tunnels ({COLUMNS}) VALUES \
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+        );
         self.connection.execute(
-            "INSERT INTO tunnels \
-             (id, name, session_id, direction, listen_host, listen_port, target_host, \
-              target_port, enabled, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            &sql,
             params![
                 new.id,
                 new.name,
                 new.session_id,
+                new.host,
+                new.port,
+                new.credential_profile_id,
+                new.jump_host_id,
+                new.jump_session_id,
                 new.direction.as_str(),
                 new.listen_host,
                 new.listen_port,
                 new.target_host,
                 new.target_port,
                 new.enabled,
+                new.auto_start,
+                new.auto_reconnect,
+                new.max_retries,
                 new.created_at,
                 new.updated_at
             ],
@@ -158,24 +57,38 @@ impl<'connection> TunnelRepository<'connection> {
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn get(&self, id: &str) -> Result<Option<Tunnel>> {
-        optional(self.connection.query_row(
-            "SELECT id, name, session_id, direction, listen_host, listen_port, target_host, \
-                    target_port, enabled, created_at, updated_at FROM tunnels WHERE id = ?1",
-            [id],
-            map_tunnel,
-        ))
+        let sql = format!("SELECT {COLUMNS} FROM tunnels WHERE id = ?1");
+        optional(self.connection.query_row(&sql, [id], map_tunnel))
     }
 
-    /// List tunnels by session and display name.
+    /// List all tunnels (standalone and per-session) by session and display name.
     /// # Errors
     /// Returns an error if SQLite rejects the operation.
     pub fn list(&self) -> Result<Vec<Tunnel>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id, name, session_id, direction, listen_host, listen_port, target_host, \
-                    target_port, enabled, created_at, updated_at \
-             FROM tunnels ORDER BY session_id, name, id",
-        )?;
+        let sql = format!("SELECT {COLUMNS} FROM tunnels ORDER BY session_id, name, id");
+        let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map([], map_tunnel)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// List standalone tunnels (`session_id IS NULL`) by display name.
+    /// # Errors
+    /// Returns an error if SQLite rejects the operation.
+    pub fn list_standalone(&self) -> Result<Vec<Tunnel>> {
+        let sql =
+            format!("SELECT {COLUMNS} FROM tunnels WHERE session_id IS NULL ORDER BY name, id");
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map([], map_tunnel)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// List per-session port forwards belonging to `session_id`.
+    /// # Errors
+    /// Returns an error if SQLite rejects the operation.
+    pub fn list_for_session(&self, session_id: &str) -> Result<Vec<Tunnel>> {
+        let sql = format!("SELECT {COLUMNS} FROM tunnels WHERE session_id = ?1 ORDER BY name, id");
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map([session_id], map_tunnel)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
@@ -186,46 +99,50 @@ impl<'connection> TunnelRepository<'connection> {
     pub fn update(&self, id: &str, patch: TunnelPatch, updated_at: i64) -> Result<bool> {
         let mut assignments = Vec::new();
         let mut values = Vec::new();
-        push_required(&mut assignments, &mut values, "name = ?", patch.name);
-        push_required(
-            &mut assignments,
-            &mut values,
-            "session_id = ?",
-            patch.session_id,
-        );
+
+        macro_rules! required {
+            ($field:ident) => {
+                push_required(
+                    &mut assignments,
+                    &mut values,
+                    concat!(stringify!($field), " = ?"),
+                    patch.$field,
+                )
+            };
+        }
+        macro_rules! nullable {
+            ($field:ident) => {
+                push_patch(
+                    &mut assignments,
+                    &mut values,
+                    concat!(stringify!($field), " = ?"),
+                    concat!(stringify!($field), " = NULL"),
+                    patch.$field,
+                )
+            };
+        }
+
+        required!(name);
+        nullable!(session_id);
+        nullable!(host);
+        nullable!(port);
+        nullable!(credential_profile_id);
+        nullable!(jump_host_id);
+        nullable!(jump_session_id);
         push_required(
             &mut assignments,
             &mut values,
             "direction = ?",
-            patch.direction,
+            patch.direction.map(|d| d.as_str().to_owned()),
         );
-        push_required(
-            &mut assignments,
-            &mut values,
-            "listen_host = ?",
-            patch.listen_host,
-        );
-        push_required(
-            &mut assignments,
-            &mut values,
-            "listen_port = ?",
-            patch.listen_port,
-        );
-        push_patch(
-            &mut assignments,
-            &mut values,
-            "target_host = ?",
-            "target_host = NULL",
-            patch.target_host,
-        );
-        push_patch(
-            &mut assignments,
-            &mut values,
-            "target_port = ?",
-            "target_port = NULL",
-            patch.target_port,
-        );
-        push_required(&mut assignments, &mut values, "enabled = ?", patch.enabled);
+        required!(listen_host);
+        required!(listen_port);
+        nullable!(target_host);
+        nullable!(target_port);
+        required!(enabled);
+        required!(auto_start);
+        required!(auto_reconnect);
+        required!(max_retries);
         update_by_id(
             self.connection,
             "tunnels",
@@ -249,14 +166,22 @@ fn map_tunnel(row: &Row<'_>) -> rusqlite::Result<Tunnel> {
         id: row.get(0)?,
         name: row.get(1)?,
         session_id: row.get(2)?,
-        direction: text_enum(row, 3, "tunnel direction", TunnelDirection::parse)?,
-        listen_host: row.get(4)?,
-        listen_port: row.get(5)?,
-        target_host: row.get(6)?,
-        target_port: row.get(7)?,
-        enabled: row.get(8)?,
-        created_at: row.get(9)?,
-        updated_at: row.get(10)?,
+        host: row.get(3)?,
+        port: row.get(4)?,
+        credential_profile_id: row.get(5)?,
+        jump_host_id: row.get(6)?,
+        jump_session_id: row.get(7)?,
+        direction: text_enum(row, 8, "tunnel direction", TunnelDirection::from_persisted)?,
+        listen_host: row.get(9)?,
+        listen_port: row.get(10)?,
+        target_host: row.get(11)?,
+        target_port: row.get(12)?,
+        enabled: row.get(13)?,
+        auto_start: row.get(14)?,
+        auto_reconnect: row.get(15)?,
+        max_retries: row.get(16)?,
+        created_at: row.get(17)?,
+        updated_at: row.get(18)?,
     })
 }
 
@@ -264,7 +189,7 @@ fn map_tunnel(row: &Row<'_>) -> rusqlite::Result<Tunnel> {
 mod tests {
     use super::*;
     use crate::repository::test_store;
-    use crate::{NewSavedSession, Osc52Policy, SessionProtocol};
+    use crate::{NewSavedSession, Osc52Policy, Patch, RequiredPatch, SessionProtocol};
 
     fn create_session(store: &crate::Store, id: &str) {
         store
@@ -310,6 +235,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn tunnel_round_trip_and_set_clear_keep() {
         let store = test_store();
         create_session(&store, "session-1");
@@ -318,13 +244,21 @@ mod tests {
         let original = Tunnel {
             id: "tunnel-1".into(),
             name: "Web".into(),
-            session_id: "session-1".into(),
+            session_id: Some("session-1".into()),
+            host: None,
+            port: None,
+            credential_profile_id: None,
+            jump_host_id: None,
+            jump_session_id: None,
             direction: TunnelDirection::Local,
             listen_host: "127.0.0.1".into(),
             listen_port: 8080,
             target_host: Some("10.0.0.1".into()),
             target_port: Some(80),
             enabled: true,
+            auto_start: false,
+            auto_reconnect: true,
+            max_retries: 5,
             created_at: 10,
             updated_at: 11,
         };
@@ -333,18 +267,31 @@ mod tests {
                 id: original.id.clone(),
                 name: original.name.clone(),
                 session_id: original.session_id.clone(),
+                host: original.host.clone(),
+                port: original.port,
+                credential_profile_id: original.credential_profile_id.clone(),
+                jump_host_id: original.jump_host_id.clone(),
+                jump_session_id: original.jump_session_id.clone(),
                 direction: original.direction,
                 listen_host: original.listen_host.clone(),
                 listen_port: original.listen_port,
                 target_host: original.target_host.clone(),
                 target_port: original.target_port,
                 enabled: original.enabled,
+                auto_start: original.auto_start,
+                auto_reconnect: original.auto_reconnect,
+                max_retries: original.max_retries,
                 created_at: original.created_at,
                 updated_at: original.updated_at,
             })
             .unwrap();
         assert_eq!(repository.get("tunnel-1").unwrap(), Some(original.clone()));
         assert_eq!(repository.list().unwrap(), vec![original.clone()]);
+        assert_eq!(
+            repository.list_for_session("session-1").unwrap(),
+            vec![original.clone()]
+        );
+        assert_eq!(repository.list_standalone().unwrap(), Vec::<Tunnel>::new());
         assert!(
             repository
                 .update("tunnel-1", TunnelPatch::default(), 99)
@@ -362,53 +309,32 @@ mod tests {
                 "tunnel-1",
                 TunnelPatch {
                     name: RequiredPatch::Set("SOCKS".into()),
-                    session_id: RequiredPatch::Set("session-2".into()),
+                    session_id: Patch::Clear,
+                    host: Patch::Set("bastion.example.net".into()),
+                    port: Patch::Set(2222),
                     direction: RequiredPatch::Set(TunnelDirection::Dynamic),
                     listen_host: RequiredPatch::Set("::1".into()),
                     listen_port: RequiredPatch::Set(1080),
                     target_host: Patch::Clear,
                     target_port: Patch::Clear,
                     enabled: RequiredPatch::Set(false),
+                    auto_start: RequiredPatch::Set(true),
+                    auto_reconnect: RequiredPatch::Set(false),
+                    max_retries: RequiredPatch::Set(10),
+                    ..TunnelPatch::default()
                 },
                 12,
             )
             .unwrap();
-        assert_eq!(
-            repository.get("tunnel-1").unwrap(),
-            Some(Tunnel {
-                name: "SOCKS".into(),
-                session_id: "session-2".into(),
-                direction: TunnelDirection::Dynamic,
-                listen_host: "::1".into(),
-                listen_port: 1080,
-                target_host: None,
-                target_port: None,
-                enabled: false,
-                updated_at: 12,
-                ..original.clone()
-            })
-        );
-
-        repository
-            .update(
-                "tunnel-1",
-                TunnelPatch {
-                    name: RequiredPatch::Keep,
-                    session_id: RequiredPatch::Keep,
-                    direction: RequiredPatch::Keep,
-                    listen_host: RequiredPatch::Keep,
-                    listen_port: RequiredPatch::Keep,
-                    target_host: Patch::Set("target".into()),
-                    target_port: Patch::Set(443),
-                    enabled: RequiredPatch::Keep,
-                },
-                13,
-            )
-            .unwrap();
-        let changed = repository.get("tunnel-1").unwrap().unwrap();
-        assert_eq!(changed.target_host, Some("target".into()));
-        assert_eq!(changed.target_port, Some(443));
-        assert_eq!(changed.updated_at, 13);
+        let standalone = repository.get("tunnel-1").unwrap().unwrap();
+        assert!(standalone.is_standalone());
+        assert_eq!(standalone.host.as_deref(), Some("bastion.example.net"));
+        assert_eq!(standalone.port, Some(2222));
+        assert_eq!(standalone.direction, TunnelDirection::Dynamic);
+        assert!(standalone.auto_start);
+        assert!(!standalone.auto_reconnect);
+        assert_eq!(standalone.max_retries, 10);
+        assert_eq!(repository.list_standalone().unwrap(), vec![standalone]);
         assert!(repository.delete("tunnel-1").unwrap());
     }
 

@@ -78,6 +78,11 @@ pub trait WindowSpawner {
     /// Show the settings window: bring it to the front when it is open,
     /// else open it.
     fn open_settings(&self, cx: &mut App);
+
+    /// Show the settings window on `section`.
+    fn open_settings_section(&self, _section: crate::settings::Section, cx: &mut App) {
+        self.open_settings(cx);
+    }
 }
 
 impl ShellView {

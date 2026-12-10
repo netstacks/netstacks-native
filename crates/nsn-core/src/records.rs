@@ -685,6 +685,212 @@ pub struct JumpHostPatch {
     pub position: RequiredPatch<i64>,
 }
 
+/// Direction of a port forward or standalone SSH tunnel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TunnelDirection {
+    /// Listen locally and forward through the remote endpoint (`-L`).
+    Local,
+    /// Listen remotely and forward to the local client (`-R`).
+    Remote,
+    /// Dynamic SOCKS5 proxy (`-D`).
+    Dynamic,
+}
+
+impl TunnelDirection {
+    /// The stable string persisted in SQLite.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Remote => "remote",
+            Self::Dynamic => "dynamic",
+        }
+    }
+
+    /// Parse the stable persisted spelling.
+    #[must_use]
+    pub fn from_persisted(value: &str) -> Option<Self> {
+        match value {
+            "local" => Some(Self::Local),
+            "remote" => Some(Self::Remote),
+            "dynamic" => Some(Self::Dynamic),
+            _ => None,
+        }
+    }
+}
+
+/// A per-session port forward (`session_id.is_some()`) or standalone SSH tunnel
+/// (`session_id.is_none()`), per `docs/11` M2-T9.
+#[allow(clippy::struct_excessive_bools)] // Independent persisted switches mirror the schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tunnel {
+    /// Caller-supplied stable identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Owning saved session for per-session forwards, or `None` for standalone tunnels.
+    pub session_id: Option<String>,
+    /// SSH host for standalone tunnels (`None` for per-session forwards).
+    pub host: Option<String>,
+    /// SSH TCP port for standalone tunnels (default 22).
+    pub port: Option<i64>,
+    /// Credential profile for standalone tunnels.
+    pub credential_profile_id: Option<String>,
+    /// Optional jump host for standalone tunnels.
+    pub jump_host_id: Option<String>,
+    /// Optional saved session used as jump hop for standalone tunnels.
+    pub jump_session_id: Option<String>,
+    /// Direction: `local`, `remote`, or `dynamic`.
+    pub direction: TunnelDirection,
+    /// Bind address (must be loopback for local and dynamic forwards).
+    pub listen_host: String,
+    /// Local port (or remote bind port for `Remote`).
+    pub listen_port: i64,
+    /// Target host (`None` for `Dynamic`).
+    pub target_host: Option<String>,
+    /// Target port (`None` for `Dynamic`).
+    pub target_port: Option<i64>,
+    /// Whether this forward is enabled (per-session forwards).
+    pub enabled: bool,
+    /// Whether a standalone tunnel starts automatically at launch.
+    pub auto_start: bool,
+    /// Whether a standalone tunnel reconnects automatically after transport loss.
+    pub auto_reconnect: bool,
+    /// Maximum reconnect attempts (`0` means unlimited, default `5`).
+    pub max_retries: i64,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// Last modification timestamp.
+    pub updated_at: i64,
+}
+
+impl Tunnel {
+    /// Whether this record is a standalone tunnel rather than a per-session forward.
+    #[must_use]
+    pub const fn is_standalone(&self) -> bool {
+        self.session_id.is_none()
+    }
+
+    /// Short specification string such as `L 8080 -> localhost:80`, `R 9000 -> localhost:3000`,
+    /// or `D 1080 (SOCKS5)`.
+    #[must_use]
+    pub fn spec(&self) -> String {
+        match self.direction {
+            TunnelDirection::Local => format!(
+                "L {}:{} -> {}:{}",
+                self.listen_host,
+                self.listen_port,
+                self.target_host.as_deref().unwrap_or("localhost"),
+                self.target_port.unwrap_or(0)
+            ),
+            TunnelDirection::Remote => format!(
+                "R {} -> {}:{}",
+                self.listen_port,
+                self.target_host.as_deref().unwrap_or("localhost"),
+                self.target_port.unwrap_or(0)
+            ),
+            TunnelDirection::Dynamic => {
+                format!("D {}:{} (SOCKS5)", self.listen_host, self.listen_port)
+            }
+        }
+    }
+}
+
+/// Values required to create a tunnel or per-session port forward.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTunnel {
+    /// Stable identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Owning saved session, or `None` for a standalone tunnel.
+    pub session_id: Option<String>,
+    /// SSH host for standalone tunnels.
+    pub host: Option<String>,
+    /// SSH port for standalone tunnels.
+    pub port: Option<i64>,
+    /// Credential profile for standalone tunnels.
+    pub credential_profile_id: Option<String>,
+    /// Optional jump host for standalone tunnels.
+    pub jump_host_id: Option<String>,
+    /// Optional jump session for standalone tunnels.
+    pub jump_session_id: Option<String>,
+    /// Direction.
+    pub direction: TunnelDirection,
+    /// Bind address.
+    pub listen_host: String,
+    /// Listen / local port.
+    pub listen_port: i64,
+    /// Optional target host.
+    pub target_host: Option<String>,
+    /// Optional target port.
+    pub target_port: Option<i64>,
+    /// Enabled flag.
+    pub enabled: bool,
+    /// Auto-start flag for standalone tunnels.
+    pub auto_start: bool,
+    /// Auto-reconnect flag for standalone tunnels.
+    pub auto_reconnect: bool,
+    /// Maximum reconnect retries (`0` = unlimited).
+    pub max_retries: i64,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// Last modification timestamp.
+    pub updated_at: i64,
+}
+
+/// Mutable tunnel fields. An all-`Keep` patch performs no write.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TunnelPatch {
+    /// Replace or retain the display name.
+    pub name: RequiredPatch<String>,
+    /// Set, clear, or retain the owning saved session.
+    pub session_id: Patch<String>,
+    /// Set, clear, or retain the standalone SSH host.
+    pub host: Patch<String>,
+    /// Set, clear, or retain the standalone SSH port.
+    pub port: Patch<i64>,
+    /// Set, clear, or retain the credential profile.
+    pub credential_profile_id: Patch<String>,
+    /// Set, clear, or retain the jump host.
+    pub jump_host_id: Patch<String>,
+    /// Set, clear, or retain the jump session.
+    pub jump_session_id: Patch<String>,
+    /// Replace or retain the direction.
+    pub direction: RequiredPatch<TunnelDirection>,
+    /// Replace or retain the bind address.
+    pub listen_host: RequiredPatch<String>,
+    /// Replace or retain the listen port.
+    pub listen_port: RequiredPatch<i64>,
+    /// Set, clear, or retain the target host.
+    pub target_host: Patch<String>,
+    /// Set, clear, or retain the target port.
+    pub target_port: Patch<i64>,
+    /// Replace or retain the enabled state.
+    pub enabled: RequiredPatch<bool>,
+    /// Replace or retain the auto-start flag.
+    pub auto_start: RequiredPatch<bool>,
+    /// Replace or retain the auto-reconnect flag.
+    pub auto_reconnect: RequiredPatch<bool>,
+    /// Replace or retain the maximum reconnect retries.
+    pub max_retries: RequiredPatch<i64>,
+}
+
+/// Whether `address` is a loopback bind address (`127.0.0.0/8`, `::1`, or `localhost`).
+///
+/// Local and dynamic port forwards must bind only to loopback (`docs/11` M2-T9).
+#[must_use]
+pub fn is_loopback_bind(address: &str) -> bool {
+    let trimmed = address.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    trimmed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// The ranges the session and profile forms accept, which the backend and the
 /// store's column checks enforce again.
 pub mod limits {
@@ -692,6 +898,8 @@ pub mod limits {
 
     /// Maximum number of intermediate jump hops allowed in one chain (`docs/11` M2-T5).
     pub const MAX_JUMP_HOPS: usize = 8;
+    /// Maximum reconnect retries for a standalone tunnel (`0` means unlimited).
+    pub const TUNNEL_MAX_RETRIES: RangeInclusive<i64> = 0..=100;
     /// Scrollback lines of a session or profile.
     pub const SCROLLBACK: RangeInclusive<i64> = 100..=100_000;
     /// Terminal font size in points.

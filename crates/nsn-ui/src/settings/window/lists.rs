@@ -5,13 +5,13 @@
 use std::rc::Rc;
 
 use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Window};
-use nsn_backend::{DeviceKeyAvailability, Snippet};
-use nsn_core::{CredentialKind, CredentialProfile, HostKeyRecord, JumpHost};
+use nsn_backend::{DeviceKeyAvailability, Snippet, TunnelEvent, TunnelSnapshot};
+use nsn_core::{CredentialKind, CredentialProfile, HostKeyRecord, JumpHost, Tunnel};
 
 use super::{Hosted, HostedDialog, SettingsWindow, SettingsWindowEvent};
 use crate::dialogs::{
     ChangePasswordDialog, DeleteDialog, DeleteTarget, DialogEvent, JumpHostDialog, ProfileDialog,
-    SnippetDialog, UnpinDialog, VaultDialog, VaultDialogKind,
+    SnippetDialog, TunnelDialog, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::inbox::event_channel;
 use crate::shell::format_date;
@@ -104,7 +104,32 @@ impl SettingsWindow {
             .detach();
         }
         self.reload_highlights(window, cx);
+        self.reload_tunnels(window, cx);
         self.refresh_vault(window, cx);
+    }
+
+    fn reload_tunnels(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tunnels) = &self.services.tunnels else {
+            return;
+        };
+        let reply = tunnels.list();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = reply.await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Ok(list)) => {
+                        this.tunnels = list
+                            .into_iter()
+                            .filter(|snap| snap.tunnel.is_standalone())
+                            .collect();
+                    }
+                    Ok(Err(failure)) => this.list_error = Some(failure.text),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh_vault(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,8 +148,24 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// Follow the vault as it locks and unlocks, by this window or any other.
+    /// Follow the vault and tunnels as they change.
     pub(super) fn watch_vault(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tunnels) = self.services.tunnels.as_ref() {
+            let (sender, queue) = event_channel::<TunnelEvent>();
+            tunnels.watch(sender);
+            let queue = Rc::new(queue);
+            cx.spawn_in(window, async move |this, cx| {
+                while queue.next().await.is_ok() {
+                    if this
+                        .update_in(cx, |this, window, cx| this.reload_tunnels(window, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            })
+            .detach();
+        }
         let Some(vault) = self.services.vault.as_ref() else {
             return;
         };
@@ -183,6 +224,7 @@ impl SettingsWindow {
                 Some(
                     Hosted::Profile(_)
                         | Hosted::JumpHost(_)
+                        | Hosted::Tunnel(_)
                         | Hosted::Delete(_)
                         | Hosted::Snippet(_)
                         | Hosted::Highlight(_)
@@ -543,6 +585,219 @@ impl SettingsWindow {
                             Button::new("jump-host-new", "New Jump Host…", theme).on_click(
                                 cx.listener(|this, _event, window, cx| {
                                     this.open_jump_host(None, window, cx);
+                                }),
+                            ),
+                        ),
+                ),
+            )
+    }
+
+    // ----- tunnels ---------------------------------------------------
+
+    /// The standalone tunnels listed on the Tunnels page.
+    #[must_use]
+    pub fn tunnels(&self) -> &[TunnelSnapshot] {
+        &self.tunnels
+    }
+
+    /// Open the New or Edit standalone tunnel modal.
+    pub fn open_tunnel_dialog(
+        &mut self,
+        edit: Option<&Tunnel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.services.tunnels.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let catalog = self.catalog.clone();
+        let dialog =
+            cx.new(|dialog_cx| TunnelDialog::new(edit, &catalog, source, theme, window, dialog_cx));
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::Tunnel(dialog.clone()), window, cx);
+    }
+
+    fn delete_tunnel(&mut self, tunnel: &Tunnel, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.services.tunnels.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let id = tunnel.id.clone();
+        let name = tunnel.name.clone();
+        let body_text = format!("Tunnel {name} ({}) is stopped and removed.", tunnel.spec());
+        let modal = cx.new(|modal_cx| {
+            Modal::alert(
+                "settings-delete-tunnel",
+                format!("Delete tunnel {name}?"),
+                "Cancel",
+                "Delete",
+                move |_window, _cx| Form::new().text(body_text.clone()),
+                theme,
+                modal_cx,
+            )
+            .with_danger()
+        });
+        let subscription = cx.subscribe_in(
+            &modal,
+            window,
+            move |this, _modal, event: &ModalEvent, window, cx| {
+                if *event == ModalEvent::Confirmed {
+                    let reply = source.delete(&id);
+                    let deleted_name = name.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        let outcome = reply.await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            match outcome {
+                                Ok(Ok(())) => {
+                                    this.note = Some(SharedString::from(format!(
+                                        "Deleted tunnel {deleted_name}"
+                                    )));
+                                }
+                                Ok(Err(failure)) => this.list_error = Some(failure.text),
+                                Err(_) => {}
+                            }
+                            this.dialog_finished(window, cx);
+                        });
+                    })
+                    .detach();
+                } else {
+                    this.dialog_finished(window, cx);
+                }
+            },
+        );
+        let opener = self.root_focus.clone();
+        modal.update(cx, |modal, modal_cx| {
+            modal.open(&opener, window, modal_cx);
+        });
+        self.dialog = Some(HostedDialog {
+            kind: Hosted::Alert(modal),
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn toggle_tunnel(
+        &mut self,
+        id: &str,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.services.tunnels.clone() else {
+            return;
+        };
+        let reply = if active {
+            source.stop(id)
+        } else {
+            source.start(id)
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = reply.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Ok(Err(failure)) = outcome {
+                    this.list_error = Some(failure.text);
+                }
+                this.reload_tunnels(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn tunnels_form(&mut self, cx: &mut Context<Self>) -> Form {
+        let theme = self.theme;
+        let mut rows = Form::new();
+        if self.tunnels.is_empty() {
+            rows = rows.status(
+                "settings-no-tunnels",
+                Tone::Muted,
+                "No standalone tunnels yet. Create one to forward local, remote, or SOCKS5 ports persistently.",
+            );
+        }
+        for snap in self.tunnels.clone() {
+            let active = snap.status.is_active();
+            let toggle_label = if active { "Stop" } else { "Start" };
+            let detail = match &snap.last_error {
+                Some(err) => format!(
+                    "{} \u{b7} {} via {} \u{b7} {err}",
+                    snap.status.label(),
+                    snap.tunnel.spec(),
+                    snap.via_host
+                ),
+                None => format!(
+                    "{} \u{b7} {} via {}",
+                    snap.status.label(),
+                    snap.tunnel.spec(),
+                    snap.via_host
+                ),
+            };
+            let (id_toggle, edit, delete) = (
+                snap.tunnel.id.clone(),
+                snap.tunnel.clone(),
+                snap.tunnel.clone(),
+            );
+            rows = rows.field(
+                Field::row(snap.tunnel.name.clone())
+                    .help(detail)
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("tunnel-toggle-{}", snap.tunnel.id)),
+                            toggle_label,
+                            theme,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.toggle_tunnel(&id_toggle, active, window, cx);
+                            },
+                        )),
+                    )
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("tunnel-edit-{}", snap.tunnel.id)),
+                            "Edit…",
+                            theme,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.open_tunnel_dialog(Some(&edit), window, cx);
+                            },
+                        )),
+                    )
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("tunnel-delete-{}", snap.tunnel.id)),
+                            "Delete…",
+                            theme,
+                        )
+                        .variant(ButtonVariant::Danger)
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.delete_tunnel(&delete, window, cx);
+                            },
+                        )),
+                    ),
+            );
+        }
+        Form::new()
+            .section(Some("Standalone tunnels"), rows)
+            .section(
+                None::<SharedString>,
+                Form::new().field(
+                    Field::row("New tunnel")
+                        .help("Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) tunnels share SSH connections per host.")
+                        .accessory(
+                            Button::new("tunnel-new", "New Tunnel…", theme).on_click(
+                                cx.listener(|this, _event, window, cx| {
+                                    this.open_tunnel_dialog(None, window, cx);
                                 }),
                             ),
                         ),

@@ -314,6 +314,7 @@ fn typing_works_after_launch_and_after_the_window_is_active_again(cx: &mut TestA
             layouts: None,
             settings: None,
             enrichment: None,
+            tunnels: None,
         },
         |_| WindowOptions::default(),
     );

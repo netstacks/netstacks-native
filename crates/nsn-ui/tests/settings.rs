@@ -19,11 +19,11 @@ use gpui::{
 };
 use nsn_backend::{
     DeviceKeyAvailability, EnrichRequest, HighlightRule, HighlightRuleDraft, Snippet, SnippetDraft,
-    SourceAnswer, VaultFailure, VaultFailureKind, VaultState,
+    SourceAnswer, TunnelEvent, TunnelSnapshot, VaultFailure, VaultFailureKind, VaultState,
 };
 use nsn_core::{
     Acted, CredentialKind, CredentialProfile, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
-    HostKeySource as TrustSource, Secret,
+    HostKeySource as TrustSource, Secret, Tunnel,
 };
 use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::highlights_source::HighlightsSource;
@@ -42,6 +42,7 @@ use nsn_ui::shell::{TabCommand, TabEventSender, TabRequest, TabSource};
 use nsn_ui::skin::{ActionSet, ChromeAction, UserShortcuts, install_chrome};
 use nsn_ui::snippets_source::SnippetsSource;
 use nsn_ui::tokens::{RowLayout, Skin, Theme, tokens};
+use nsn_ui::tunnels_source::TunnelsSource;
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
 use nsn_ui::widgets::{TextArea, TextAreaEvent};
 use nsn_ui::workspace::{Services, Workspace};
@@ -409,6 +410,52 @@ impl HighlightsSource for FakeHighlights {
     }
 }
 
+/// Tunnels: none configured.
+#[derive(Default)]
+struct FakeTunnels;
+
+impl TunnelsSource for FakeTunnels {
+    fn list(&self) -> SourceReply<Vec<TunnelSnapshot>> {
+        answered(Ok(Vec::new()))
+    }
+
+    fn list_for_session(&self, _session_id: &str) -> SourceReply<Vec<Tunnel>> {
+        answered(Ok(Vec::new()))
+    }
+
+    fn save(&self, tunnel: Tunnel) -> SourceReply<Tunnel> {
+        answered(Ok(tunnel))
+    }
+
+    fn replace_session_forwards(
+        &self,
+        _session_id: &str,
+        forwards: Vec<Tunnel>,
+    ) -> SourceReply<Vec<Tunnel>> {
+        answered(Ok(forwards))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn start(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn stop(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn reconnect(&self, _id: &str) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+
+    fn start_auto_tunnels(&self) {}
+
+    fn watch(&self, _events: EventSender<TunnelEvent>) {}
+}
+
 /// Tabs that open with nothing behind them.
 #[derive(Default)]
 struct FakeTabs {
@@ -472,6 +519,7 @@ fn harness<'a>(
         highlights: Some(Rc::new(FakeHighlights)),
         vault: Some(vault.clone()),
         enrichment: Some(Rc::new(FakeEnrichment)),
+        tunnels: Some(Rc::new(FakeTunnels)),
     };
     let window_model = model.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -754,6 +802,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             layouts: None,
             settings: Some(settings.clone()),
             enrichment: None,
+            tunnels: None,
         },
         |_| WindowOptions::default(),
     );
@@ -935,6 +984,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             layouts: None,
             settings: Some(settings),
             enrichment: None,
+            tunnels: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1140,6 +1190,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             layouts: None,
             settings: Some(source),
             enrichment: None,
+            tunnels: None,
         },
         |_| WindowOptions::default(),
     );

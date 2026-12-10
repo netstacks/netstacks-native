@@ -169,6 +169,15 @@ pub struct SessionConnection {
     pub jump_chain: Vec<String>,
 }
 
+/// One active per-session port forward riding on a live SSH tab (`docs/11` M2-T9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveForward {
+    /// Display name or specification.
+    pub name: String,
+    /// Short specification (e.g. `L 127.0.0.1:8080 -> localhost:80`).
+    pub spec: String,
+}
+
 /// Facts about one live session that the UI reads when it shows its details.
 ///
 /// The session task writes them and the UI reads them; none is secret. Byte
@@ -179,6 +188,7 @@ pub struct SessionStats {
     received: AtomicU64,
     sent: AtomicU64,
     connection: Mutex<Option<SessionConnection>>,
+    forwards: Mutex<Vec<ActiveForward>>,
 }
 
 impl SessionStats {
@@ -218,6 +228,20 @@ impl SessionStats {
     #[must_use]
     pub fn connection(&self) -> Option<SessionConnection> {
         self.connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Record the active per-session port forwards riding on this session.
+    pub fn set_forwards(&self, forwards: Vec<ActiveForward>) {
+        *self.forwards.lock().unwrap_or_else(PoisonError::into_inner) = forwards;
+    }
+
+    /// Active per-session port forwards riding on this session.
+    #[must_use]
+    pub fn forwards(&self) -> Vec<ActiveForward> {
+        self.forwards
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

@@ -693,6 +693,8 @@ The old app supported one hop only.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T9)`.
 
+**Status, 2026-12-10: built.** Schema v7 rebuilds `tunnels` with nullable `session_id` and standalone SSH/reconnect columns. `nsn-ssh` implements local (`-L`), remote (`-R` via `tcpip-forward` + `forwarded-tcpip` + cancel), and dynamic (`-D` RFC 1928 SOCKS5 CONNECT-only, no-auth, IPv4/IPv6/domain) forwards with loopback-only bind enforcement and `SshConnection::probe`. `LocalBackend::tunnels()` serves standalone tunnels (shared connection pool per `(host, port, profile, resolved jump)`, 30 s health probe with 10 s timeout, 1..60 s capped backoff, host-key prompt modal naming the tunnel, auto-start waiting on vault unlock) plus per-session forwards riding on each session's own SSH connection. UI adds Session Forwards page, `TunnelDialog`, Settings > Tunnels, status line `fwd` dots, Tunnels popover (shown only when tunnels exist), canary tunnel-profile marker, and all six gallery scenes.
+
 ## M2-T10. SFTP
 
 **Rows:**

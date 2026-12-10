@@ -27,6 +27,7 @@ pub mod snippets_source;
 pub mod terminal_settings;
 mod titles;
 pub mod tokens;
+pub mod tunnels_source;
 pub mod vault_source;
 pub mod views;
 pub mod widgets;
@@ -48,6 +49,7 @@ use settings_source::{BackendSettingsSource, SettingsSource};
 use skin::{ActionSet, install_chrome, window_options};
 use snippets_source::{BackendSnippetsSource, SnippetsSource};
 use tokens::{Skin, Theme, tokens};
+use tunnels_source::{BackendTunnelsSource, TunnelsSource};
 use vault_source::{BackendVaultSource, VaultSource};
 use widgets::Assets;
 use workspace::{Services, Workspace};
@@ -90,6 +92,9 @@ pub fn run(core: &AppCore) {
     // The terminal settings have their defaults when the backend keeps none.
     let settings = BackendSettingsSource::local(core)
         .map(|settings| Rc::new(settings) as Rc<dyn SettingsSource>);
+    // Standalone tunnels and per-session port forwards exist when the backend serves them.
+    let tunnels =
+        BackendTunnelsSource::local(core).map(|tunnels| Rc::new(tunnels) as Rc<dyn TunnelsSource>);
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -133,6 +138,7 @@ pub fn run(core: &AppCore) {
                     layouts,
                     enrichment,
                     settings,
+                    tunnels,
                 },
                 window_options,
             );

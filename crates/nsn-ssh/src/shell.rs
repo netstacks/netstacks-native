@@ -11,6 +11,7 @@ use russh::{Channel, ChannelMsg, ChannelWriteHalf, Disconnect};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::error::SshError;
+use crate::forward::ForwardHandle;
 use crate::handler::Handler;
 
 /// Buffered output chunks before the channel window applies back-pressure.
@@ -44,8 +45,9 @@ pub struct ShellSession {
 
 impl ShellSession {
     pub(crate) fn start(
-        handle: Handle<Handler>,
-        jump_handles: Vec<Handle<Handler>>,
+        handle: Arc<Handle<Handler>>,
+        jump_handles: Vec<Arc<Handle<Handler>>>,
+        forwards: Vec<ForwardHandle>,
         channel: Channel<Msg>,
         target: String,
     ) -> Self {
@@ -62,7 +64,15 @@ impl ShellSession {
             Arc::clone(&user_closed),
         ));
         tokio::spawn(async move {
-            read_loop(handle, jump_handles, read_half, event_tx, user_closed).await;
+            read_loop(
+                handle,
+                jump_handles,
+                forwards,
+                read_half,
+                event_tx,
+                user_closed,
+            )
+            .await;
             // The writer stops once the reader is gone.
             drop(reader_done_tx);
         });
@@ -148,16 +158,17 @@ async fn write_loop(
 }
 
 async fn read_loop(
-    mut handle: Handle<Handler>,
-    jump_handles: Vec<Handle<Handler>>,
+    handle: Arc<Handle<Handler>>,
+    jump_handles: Vec<Arc<Handle<Handler>>>,
+    forwards: Vec<ForwardHandle>,
     mut read: russh::ChannelReadHalf,
     events: mpsc::Sender<ShellEvent>,
     user_closed: Arc<Notify>,
 ) {
-    let reason = loop {
+    let mut reason = loop {
         let message = tokio::select! {
             message = read.wait() => message,
-            () = user_closed.notified() => break SessionCloseReason::UserClosed,
+            () = user_closed.notified() => break Some(SessionCloseReason::UserClosed),
         };
         match message {
             Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
@@ -166,17 +177,37 @@ async fn read_loop(
                     .await
                     .is_err()
                 {
-                    break SessionCloseReason::UserClosed;
+                    break Some(SessionCloseReason::UserClosed);
                 }
             }
-            Some(ChannelMsg::Close) => break SessionCloseReason::RemoteClosed,
+            Some(ChannelMsg::Close) => break Some(SessionCloseReason::RemoteClosed),
             Some(_) => {}
-            None => break transport_reason(&mut handle).await,
+            None => break None,
         }
     };
-    let _ = events.send(ShellEvent::Closed(reason)).await;
-    // Disconnect politely from innermost to outermost; a dead transport ignores this.
-    let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+    // Stop every per-session forward before tearing down the SSH handle so its
+    // Arc clones are released and remote forwards cancel cleanly.
+    for forward in forwards {
+        forward.stop().await;
+    }
+    let final_reason = match reason.take() {
+        Some(reason) => {
+            let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+            reason
+        }
+        None => match Arc::try_unwrap(handle) {
+            Ok(mut owned) => {
+                let reason = transport_reason(&mut owned).await;
+                let _ = owned.disconnect(Disconnect::ByApplication, "", "en").await;
+                reason
+            }
+            Err(shared) => {
+                let _ = shared.disconnect(Disconnect::ByApplication, "", "en").await;
+                SessionCloseReason::ConnectionLost
+            }
+        },
+    };
+    let _ = events.send(ShellEvent::Closed(final_reason)).await;
     for jump in jump_handles.into_iter().rev() {
         let _ = jump.disconnect(Disconnect::ByApplication, "", "en").await;
     }

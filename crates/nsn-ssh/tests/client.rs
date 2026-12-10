@@ -9,11 +9,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nsn_backend::{HOST_KEY_PROMPT_TIMEOUT, HostKeyAnswer, SecretPromptKind, SessionCloseReason};
 use nsn_core::{ConnectError, HostKeyEndpoint, Secret, TermSize, UserFacing};
 use nsn_ssh::{
-    AgentLocation, AuthMethod, ConnectConfig, Hop, Keepalive, PtyRequest, ShellEvent, ShellSession,
-    SshError, connect, connect_chain,
+    AgentLocation, AuthMethod, ConnectConfig, ForwardCounters, Hop, Keepalive, PtyRequest,
+    ShellEvent, ShellSession, SshError, connect, connect_chain,
 };
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::ssh_key::certificate::{Builder as CertBuilder, CertType};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 
 use fixture::{
@@ -785,6 +787,8 @@ fn every_error_has_a_distinct_dotted_code_and_a_connect_error_mapping() {
         SshError::CertificateInvalid { target: target() },
         SshError::CertificateExpired { target: target() },
         SshError::CertificateRejected { target: target() },
+        SshError::ForwardBindRefused { address: target() },
+        SshError::ForwardRefused { target: target() },
     ];
     let mut codes: Vec<_> = errors.iter().map(UserFacing::code).collect();
     assert!(
@@ -1102,4 +1106,319 @@ async fn agent_forwarding_request_reaches_server_only_when_enabled() {
     );
     assert!(matches!(server.next_event().await, ServerEvent::Pty { .. }));
     on_shell.close().await;
+}
+
+async fn start_echo_server(bind: &str) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind(bind).await.expect("bind echo");
+    let addr = listener.local_addr().expect("echo addr");
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = socket.read(&mut buf).await {
+                    if n == 0 || socket.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (addr, task)
+}
+
+#[tokio::test]
+async fn local_forward_echo_round_trip_and_non_loopback_bind_refused() {
+    let (echo_addr, echo_task) = start_echo_server("127.0.0.1:0").await;
+    let mut spec = Spec::new();
+    spec.password = Some("pw".to_owned());
+    spec.allow_direct_tcpip = true;
+    let server = TestServer::start(spec).await;
+
+    let conn = connect(
+        config(server.addr, vec![AuthMethod::Password]),
+        ScriptedHostKeys::new(HostKeyBehaviour::Known),
+        ScriptedSecrets::new().password("pw").into_arc(),
+    )
+    .await
+    .expect("ssh connect");
+
+    // Non-loopback bind addresses must be refused.
+    for bad in ["0.0.0.0", "::", "192.0.2.1"] {
+        let err = conn
+            .start_local_forward(
+                bad,
+                0,
+                echo_addr.ip().to_string(),
+                echo_addr.port(),
+                ForwardCounters::default(),
+            )
+            .await
+            .err()
+            .expect("non-loopback refused");
+        assert_eq!(err.code(), "ssh.forward.bind_refused", "{bad}");
+    }
+
+    let counters = ForwardCounters::default();
+    let fwd = conn
+        .start_local_forward(
+            "127.0.0.1",
+            0,
+            echo_addr.ip().to_string(),
+            echo_addr.port(),
+            counters.clone(),
+        )
+        .await
+        .expect("local forward starts");
+    let local_addr = fwd.local_addr().expect("bound addr");
+
+    let mut client = TcpStream::connect(local_addr).await.expect("connect");
+    client.write_all(b"ping-local").await.expect("write");
+    let mut reply = [0_u8; 10];
+    client.read_exact(&mut reply).await.expect("read");
+    assert_eq!(&reply, b"ping-local");
+    assert!(counters.tx() >= 10 && counters.rx() >= 10);
+
+    fwd.stop().await;
+    conn.disconnect().await;
+    echo_task.abort();
+}
+
+#[tokio::test]
+async fn remote_forward_echo_round_trip_and_cancel_on_stop() {
+    let (echo_addr, echo_task) = start_echo_server("127.0.0.1:0").await;
+    let mut spec = Spec::new();
+    spec.password = Some("pw".to_owned());
+    spec.allow_remote_forward = true;
+    let server = TestServer::start(spec).await;
+
+    let conn = connect(
+        config(server.addr, vec![AuthMethod::Password]),
+        ScriptedHostKeys::new(HostKeyBehaviour::Known),
+        ScriptedSecrets::new().password("pw").into_arc(),
+    )
+    .await
+    .expect("ssh connect");
+
+    let counters = ForwardCounters::default();
+    let fwd = conn
+        .start_remote_forward(
+            "127.0.0.1",
+            0,
+            echo_addr.ip().to_string(),
+            echo_addr.port(),
+            counters.clone(),
+        )
+        .await
+        .expect("remote forward starts");
+    let remote_port = u16::try_from(fwd.remote_port().expect("remote port")).expect("u16");
+
+    let mut client = TcpStream::connect(("127.0.0.1", remote_port))
+        .await
+        .expect("connect remote");
+    client.write_all(b"ping-remote").await.expect("write");
+    let mut reply = [0_u8; 11];
+    client.read_exact(&mut reply).await.expect("read");
+    assert_eq!(&reply, b"ping-remote");
+    assert!(counters.tx() >= 11 && counters.rx() >= 11);
+
+    fwd.stop().await;
+    conn.disconnect().await;
+    echo_task.abort();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn socks5_dynamic_forward_connects_ipv4_ipv6_and_domain_and_refuses_other_methods_and_cmds() {
+    let (v4_echo, v4_task) = start_echo_server("127.0.0.1:0").await;
+    let v6_pair = TcpListener::bind("[::1]:0").await.ok().map(|listener| {
+        let addr = listener.local_addr().expect("v6 addr");
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 4096];
+                    while let Ok(n) = socket.read(&mut buf).await {
+                        if n == 0 || socket.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (addr, task)
+    });
+
+    let mut spec = Spec::new();
+    spec.password = Some("pw".to_owned());
+    spec.allow_direct_tcpip = true;
+    let server = TestServer::start(spec).await;
+
+    let conn = connect(
+        config(server.addr, vec![AuthMethod::Password]),
+        ScriptedHostKeys::new(HostKeyBehaviour::Known),
+        ScriptedSecrets::new().password("pw").into_arc(),
+    )
+    .await
+    .expect("ssh connect");
+
+    // Non-loopback refused for dynamic forward too.
+    assert_eq!(
+        conn.start_dynamic_forward("0.0.0.0", 0, ForwardCounters::default())
+            .await
+            .err()
+            .expect("non-loopback refused")
+            .code(),
+        "ssh.forward.bind_refused"
+    );
+
+    let fwd = conn
+        .start_dynamic_forward("127.0.0.1", 0, ForwardCounters::default())
+        .await
+        .expect("dynamic forward");
+    let proxy = fwd.local_addr().expect("proxy addr");
+
+    // 1. Auth method other than no-auth -> 0xFF.
+    {
+        let mut s = TcpStream::connect(proxy).await.expect("connect");
+        s.write_all(&[0x05, 0x01, 0x02]).await.expect("greeting");
+        let mut resp = [0_u8; 2];
+        s.read_exact(&mut resp).await.expect("auth resp");
+        assert_eq!(resp, [0x05, 0xFF]);
+    }
+
+    // 2. BIND (0x02) and UDP ASSOCIATE (0x03) -> command not supported (0x07).
+    for cmd in [0x02_u8, 0x03] {
+        let mut s = TcpStream::connect(proxy).await.expect("connect");
+        s.write_all(&[0x05, 0x01, 0x00]).await.expect("greeting");
+        let mut auth = [0_u8; 2];
+        s.read_exact(&mut auth).await.expect("auth");
+        assert_eq!(auth, [0x05, 0x00]);
+        s.write_all(&[0x05, cmd, 0x00, 0x01, 127, 0, 0, 1, 0, 80])
+            .await
+            .expect("req");
+        let mut rep = [0_u8; 10];
+        s.read_exact(&mut rep).await.expect("rep");
+        assert_eq!(rep[1], 0x07, "cmd {cmd} must be refused");
+    }
+
+    // 3. IPv4 CONNECT.
+    {
+        let mut s = TcpStream::connect(proxy).await.expect("connect");
+        s.write_all(&[0x05, 0x01, 0x00]).await.expect("greeting");
+        let mut auth = [0_u8; 2];
+        s.read_exact(&mut auth).await.expect("auth");
+        assert_eq!(auth, [0x05, 0x00]);
+        let port = v4_echo.port().to_be_bytes();
+        s.write_all(&[0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, port[0], port[1]])
+            .await
+            .expect("req");
+        let mut rep = [0_u8; 10];
+        s.read_exact(&mut rep).await.expect("rep");
+        assert_eq!(rep[1], 0x00);
+        s.write_all(b"v4-ok").await.expect("write");
+        let mut out = [0_u8; 5];
+        s.read_exact(&mut out).await.expect("read");
+        assert_eq!(&out, b"v4-ok");
+    }
+
+    // 4. Domain CONNECT ("localhost").
+    {
+        let mut s = TcpStream::connect(proxy).await.expect("connect");
+        s.write_all(&[0x05, 0x01, 0x00]).await.expect("greeting");
+        let mut auth = [0_u8; 2];
+        s.read_exact(&mut auth).await.expect("auth");
+        let domain = b"localhost";
+        let port = v4_echo.port().to_be_bytes();
+        let mut req = vec![0x05, 0x01, 0x00, 0x03, u8::try_from(domain.len()).unwrap()];
+        req.extend_from_slice(domain);
+        req.extend_from_slice(&port);
+        s.write_all(&req).await.expect("req");
+        let mut rep = [0_u8; 10];
+        s.read_exact(&mut rep).await.expect("rep");
+        assert_eq!(rep[1], 0x00);
+        s.write_all(b"dom-ok").await.expect("write");
+        let mut out = [0_u8; 6];
+        s.read_exact(&mut out).await.expect("read");
+        assert_eq!(&out, b"dom-ok");
+    }
+
+    // 5. IPv6 CONNECT (when IPv6 loopback is available on host).
+    if let Some((v6_addr, v6_task)) = v6_pair {
+        let mut s = TcpStream::connect(proxy).await.expect("connect");
+        s.write_all(&[0x05, 0x01, 0x00]).await.expect("greeting");
+        let mut auth = [0_u8; 2];
+        s.read_exact(&mut auth).await.expect("auth");
+        let mut req = vec![0x05, 0x01, 0x00, 0x04];
+        req.extend_from_slice(&std::net::Ipv6Addr::LOCALHOST.octets());
+        req.extend_from_slice(&v6_addr.port().to_be_bytes());
+        s.write_all(&req).await.expect("req");
+        let mut rep = [0_u8; 10];
+        s.read_exact(&mut rep).await.expect("rep");
+        assert_eq!(rep[1], 0x00);
+        s.write_all(b"v6-ok").await.expect("write");
+        let mut out = [0_u8; 5];
+        s.read_exact(&mut out).await.expect("read");
+        assert_eq!(&out, b"v6-ok");
+        v6_task.abort();
+    }
+
+    fwd.stop().await;
+    conn.disconnect().await;
+    v4_task.abort();
+}
+
+#[tokio::test]
+async fn per_session_forward_rides_on_shell_connection_and_stops_on_close() {
+    let (echo_addr, echo_task) = start_echo_server("127.0.0.1:0").await;
+    let mut spec = Spec::new();
+    spec.password = Some("pw".to_owned());
+    spec.allow_direct_tcpip = true;
+    let server = TestServer::start(spec).await;
+
+    let conn = connect(
+        config(server.addr, vec![AuthMethod::Password]),
+        ScriptedHostKeys::new(HostKeyBehaviour::Known),
+        ScriptedSecrets::new().password("pw").into_arc(),
+    )
+    .await
+    .expect("ssh connect");
+
+    let fwd = conn
+        .start_local_forward(
+            "127.0.0.1",
+            0,
+            echo_addr.ip().to_string(),
+            echo_addr.port(),
+            ForwardCounters::default(),
+        )
+        .await
+        .expect("start forward");
+    let local_addr = fwd.local_addr().expect("bound addr");
+    let mut shell = conn
+        .open_shell_with_forwards(pty(), vec![fwd])
+        .await
+        .expect("open shell");
+
+    // Forward works while the shell is open.
+    let mut client = TcpStream::connect(local_addr).await.expect("connect");
+    client.write_all(b"sess-fwd").await.expect("write");
+    let mut reply = [0_u8; 8];
+    client.read_exact(&mut reply).await.expect("read");
+    assert_eq!(&reply, b"sess-fwd");
+    drop(client);
+
+    // Closing the shell stops the forward listener too.
+    shell.close().await;
+    while let Some(ev) = shell.recv().await {
+        if matches!(ev, ShellEvent::Closed(_)) {
+            break;
+        }
+    }
+    let stopped = timeout(Duration::from_secs(3), async {
+        while TcpStream::connect(local_addr).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(stopped.is_ok(), "per-session forward stopped on disconnect");
+    echo_task.abort();
 }

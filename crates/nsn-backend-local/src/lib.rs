@@ -25,6 +25,7 @@ mod settings;
 mod snippets;
 mod ssh;
 mod terminals;
+mod tunnels;
 mod vault_service;
 
 pub use backend::{LocalBackend, capabilities_for};

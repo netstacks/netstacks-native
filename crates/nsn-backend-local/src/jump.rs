@@ -81,10 +81,15 @@ pub(crate) fn jump_host_users(
             users.push(format!("profile {}", profile.name));
         }
     }
+    for tunnel in store.tunnels().list_standalone()? {
+        if tunnel.jump_host_id.as_deref() == Some(jump_host_id) {
+            users.push(format!("tunnel {}", tunnel.name));
+        }
+    }
     Ok(users)
 }
 
-/// Find the names of all sessions and credential profiles that use `session_id` as a jump session.
+/// Find the names of all sessions, credential profiles, and tunnels that use `session_id` as a jump session.
 pub(crate) fn session_jump_users(
     store: &Store,
     session_id: &str,
@@ -98,6 +103,11 @@ pub(crate) fn session_jump_users(
     for profile in store.credential_profiles().list()? {
         if profile.jump_session_id.as_deref() == Some(session_id) {
             users.push(format!("profile {}", profile.name));
+        }
+    }
+    for tunnel in store.tunnels().list_standalone()? {
+        if tunnel.jump_session_id.as_deref() == Some(session_id) {
+            users.push(format!("tunnel {}", tunnel.name));
         }
     }
     Ok(users)

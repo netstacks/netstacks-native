@@ -32,9 +32,10 @@ pub use host_keys::{HostKeyPatch, HostKeyRepository, NewHostKey};
 pub use jump_hosts::JumpHostRepository;
 pub use nsn_core::{
     CredentialKind, CredentialProfile, Folder, FolderPatch, HostKeyRecord as HostKey,
-    HostKeySource, JumpHost, JumpHostPatch, NewFolder, NewJumpHost, NewSavedSession, Osc52Policy,
-    Placement, ProfileSettings, Recording, SavedSession, SavedSessionPatch, SerialFlowControl,
-    SerialParity, SessionProtocol, TreeNode,
+    HostKeySource, JumpHost, JumpHostPatch, NewFolder, NewJumpHost, NewSavedSession, NewTunnel,
+    Osc52Policy, Placement, ProfileSettings, Recording, SavedSession, SavedSessionPatch,
+    SerialFlowControl, SerialParity, SessionProtocol, TreeNode, Tunnel, TunnelDirection,
+    TunnelPatch,
 };
 pub use recordings::{NewRecording, RecordingPatch, RecordingRepository};
 pub use saved_sessions::SavedSessionRepository;
@@ -43,7 +44,7 @@ pub use snippets::{NewSnippet, Snippet, SnippetPatch, SnippetRepository};
 pub use terminal_themes::{
     NewTerminalTheme, TerminalTheme, TerminalThemePatch, TerminalThemeRepository,
 };
-pub use tunnels::{NewTunnel, Tunnel, TunnelDirection, TunnelPatch, TunnelRepository};
+pub use tunnels::TunnelRepository;
 pub use vault::{
     NewVaultMeta, NewVaultRecord, VaultMeta, VaultMetaPatch, VaultMetaRepository, VaultRecord,
     VaultRecordPatch, VaultRecordRepository,

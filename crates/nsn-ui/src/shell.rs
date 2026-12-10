@@ -52,14 +52,15 @@ use crate::skin::{
 use crate::terminal_settings::TerminalSettings;
 use crate::titles;
 use crate::tokens::{Skin, Theme};
+use crate::tunnels_source::TunnelsSource;
 use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::{
     ClipHistoryView, EnrichCard, FindBar, FindBarEvent, SnippetsView, TerminalView,
-    TerminalViewEvent, TokenTarget, default_terminal_theme, resolve_font_family,
+    TerminalViewEvent, TokenTarget, TunnelsView, default_terminal_theme, resolve_font_family,
 };
 use crate::widgets::icon::icon_size;
 use crate::widgets::{
-    Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, ContextMenuItem,
+    Badge, Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, ContextMenuItem,
     EmptyState, Form, Icon, IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent,
     ModalSize, Popover, PopoverItem, PopoverKind, ResizeDrag, ResizeGhost, Surface, TextRole, Tone,
     badge_row, resize_handle, surface, text, title_block, wrapped_text,
@@ -76,7 +77,7 @@ mod snippets;
 mod tree;
 
 pub use arrange::PaneHeaderAccessibility;
-pub(crate) use details::format_date;
+pub(crate) use details::{format_date, format_uptime};
 pub use groups::{MovedTab, WindowSeed, WindowSpawner};
 
 /// Events emitted by the application shell.
@@ -570,6 +571,8 @@ pub struct ShellView {
     enrich: Option<Entity<EnrichCard>>,
     /// The highlight rules this window applies.
     highlights: Option<highlights::HighlightState>,
+    /// Standalone tunnels and active per-session forwards, when the backend serves them.
+    tunnels: Option<(Rc<dyn TunnelsSource>, Entity<TunnelsView>)>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
     prompts: VecDeque<PendingPrompt>,
@@ -716,6 +719,7 @@ impl ShellView {
             snippets: None,
             enrich: None,
             highlights: None,
+            tunnels: None,
             paste_modal,
             paste_review,
             prompts: VecDeque::new(),
@@ -791,6 +795,75 @@ impl ShellView {
         self.clip_history = Some(cx.new(|history_cx| {
             ClipHistoryView::new(theme, variant, labelled, source, shell, history_cx)
         }));
+        cx.notify();
+    }
+
+    /// Give the window the tunnel service behind the status line's **Tunnels**
+    /// popover and per-session port forwards (`docs/11` M2-T9).
+    pub fn set_tunnels_source(
+        &mut self,
+        source: Rc<dyn TunnelsSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = self.theme;
+        let shell = self.weak_self.clone();
+        let view_source = Rc::clone(&source);
+        let view = cx.new(|view_cx| TunnelsView::new(theme, view_source, shell, window, view_cx));
+        view.update(cx, |v, vcx| v.reload(window, vcx));
+        let (sender, queue) = event_channel::<nsn_backend::TunnelEvent>();
+        source.watch(sender);
+        let queue = Rc::new(queue);
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = queue.next().await {
+                let alive = this
+                    .update_in(cx, |shell, window, cx| match event {
+                        nsn_backend::TunnelEvent::Updated => {
+                            if let Some((_, view)) = &shell.tunnels {
+                                view.update(cx, |v, vcx| v.reload(window, vcx));
+                            }
+                            cx.notify();
+                        }
+                        nsn_backend::TunnelEvent::Prompt(prompt) => {
+                            shell.prompts.push_back(PendingPrompt {
+                                tab: 0,
+                                generation: 0,
+                                prompt: PromptKind::Session(prompt),
+                            });
+                            shell.pump_prompts(window, cx);
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    return;
+                }
+            }
+        })
+        .detach();
+        self.tunnels = Some((source, view));
+        cx.notify();
+    }
+
+    /// The Tunnels popover view, when the backend serves tunnels.
+    #[must_use]
+    pub fn tunnels_view(&self) -> Option<Entity<TunnelsView>> {
+        self.tunnels.as_ref().map(|(_, view)| view.clone())
+    }
+
+    /// Open Settings directly on the Tunnels section.
+    pub(crate) fn open_tunnels_settings(&self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(spawner) = &self.spawner {
+            spawner.open_settings_section(crate::settings::Section::Tunnels, cx);
+        }
+    }
+
+    /// Show a short non-secret note in the status line.
+    pub(crate) fn set_status_note(
+        &mut self,
+        note: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.note = Some(note.into());
         cx.notify();
     }
 
@@ -884,6 +957,9 @@ impl ShellView {
         }
         if let Some(card) = &self.enrich {
             card.update(cx, |card, cx| card.set_theme(theme, cx));
+        }
+        if let Some((_, tunnels)) = &self.tunnels {
+            tunnels.update(cx, |tunnels, cx| tunnels.set_theme(theme, cx));
         }
         self.paste_modal
             .update(cx, |modal, cx| modal.set_theme(theme, cx));
@@ -2272,7 +2348,7 @@ impl ShellView {
             return;
         }
         while let Some(pending) = self.prompts.pop_front() {
-            if self.tab_is_current(pending.tab, pending.generation) {
+            if pending.tab == 0 || self.tab_is_current(pending.tab, pending.generation) {
                 self.show_prompt(pending, window, cx);
                 return;
             }
@@ -3071,11 +3147,16 @@ impl ShellView {
         };
         let settings = self.current.clone();
         let (source, theme) = (Rc::clone(&sessions.source), self.theme);
+        let tunnels = self.tunnels.as_ref().map(|(s, _)| Rc::clone(s));
         let opener = self.dialog_opener(window, cx);
         let dialog = cx.new(|dialog_cx| {
-            SessionDialog::new(
+            let mut dialog = SessionDialog::new(
                 editing, folder, &data, &settings, source, theme, window, dialog_cx,
-            )
+            );
+            if let Some(tunnels) = tunnels {
+                dialog.set_tunnels_source(tunnels, window, dialog_cx);
+            }
+            dialog
         });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {
@@ -3825,6 +3906,8 @@ impl ShellView {
     fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let status = self.status_text(cx);
         let palette = self.status_palette_button(cx);
+        let fwd_dots = self.status_forward_dots(cx);
+        let tunnels_button = self.status_tunnels_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -3845,6 +3928,8 @@ impl ShellView {
                     .min_w_0()
                     .child(text(TextRole::Caption, self.theme, status)),
             )
+            .children(fwd_dots)
+            .children(tunnels_button)
             .children(size.map(|size| {
                 text(
                     TextRole::Caption,
@@ -3854,6 +3939,42 @@ impl ShellView {
             }))
             .children(palette)
             .into_any_element()
+    }
+
+    /// Active per-session forward dots (`fwd`) shown in the status line with tooltips.
+    fn status_forward_dots(&self, cx: &App) -> Vec<AnyElement> {
+        let Some(pane_id) = self.active_pane_id(cx) else {
+            return Vec::new();
+        };
+        let Some(pane) = self.tabs.iter().find(|tab| tab.id == pane_id) else {
+            return Vec::new();
+        };
+        let forwards = pane.stats.as_ref().map_or_default(|stats| stats.forwards());
+        forwards
+            .into_iter()
+            .enumerate()
+            .map(|(index, fwd)| {
+                let tooltip = format!("Port forward {}: {}", fwd.name, fwd.spec);
+                Badge::new(
+                    SharedString::from(format!("status-fwd-{index}")),
+                    IconName::Ok,
+                    tooltip,
+                    Tone::Success,
+                    self.theme,
+                )
+                .label("fwd")
+                .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The status line's **Tunnels** popover button, shown only while at least
+    /// one tunnel exists (`docs/11` M2-T9).
+    fn status_tunnels_button(&self, cx: &App) -> Option<AnyElement> {
+        let (_, view) = self.tunnels.as_ref()?;
+        view.read(cx)
+            .button_summary()
+            .map(|_| view.clone().into_any_element())
     }
 
     /// The status line's button for the command palette, when the window has one.
@@ -3885,6 +4006,8 @@ impl ShellView {
     fn status_capsule(&self, cx: &mut Context<Self>) -> AnyElement {
         let status = self.status_text(cx);
         let palette = self.status_palette_button(cx);
+        let fwd_dots = self.status_forward_dots(cx);
+        let tunnels_button = self.status_tunnels_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -3900,6 +4023,8 @@ impl ShellView {
             .max_w_full()
             .min_w_0()
             .px(px(f32::from(self.theme.spacing.space_3)))
+            .children(fwd_dots)
+            .children(tunnels_button)
             .children(size.map(|size| {
                 text(
                     TextRole::Caption,

@@ -31,6 +31,7 @@ use crate::shell::{ShellEvent, ShellView, TabSource, WindowSeed, WindowSpawner};
 use crate::skin::{ActionSet, UserShortcuts, rebind_chrome};
 use crate::snippets_source::SnippetsSource;
 use crate::tokens::{Skin, Theme, tokens};
+use crate::tunnels_source::TunnelsSource;
 use crate::vault_source::VaultSource;
 
 /// A new window's size when nothing saved says otherwise, in logical pixels.
@@ -61,6 +62,8 @@ pub struct Services {
     pub enrichment: Option<Rc<dyn EnrichmentSource>>,
     /// The application settings.
     pub settings: Option<Rc<dyn SettingsSource>>,
+    /// Standalone SSH tunnels and per-session port forwards.
+    pub tunnels: Option<Rc<dyn TunnelsSource>>,
 }
 
 /// The windows of the application and the layout they are saved as.
@@ -114,6 +117,9 @@ impl Workspace {
     /// disconnected, or one window with a local shell when there is nothing
     /// to restore or the user turned restoring off.
     pub fn start(self: &Rc<Self>, cx: &mut App) {
+        if let Some(tunnels) = &self.services.tunnels {
+            tunnels.start_auto_tunnels();
+        }
         let model = self.settings_model(cx);
         self.watch_idle(cx);
         if model.read(cx).is_loaded() {
@@ -274,15 +280,23 @@ impl Workspace {
 
     /// Show the settings window: bring it forward when it is open, else open it.
     pub fn show_settings(self: &Rc<Self>, cx: &mut App) {
+        self.show_settings_section(Section::General, cx);
+    }
+
+    /// Show the settings window on `section`.
+    pub fn show_settings_section(self: &Rc<Self>, section: Section, cx: &mut App) {
         let open = self.settings_window.borrow().as_ref().copied();
         if let Some(handle) = open
             && handle
-                .update(cx, |_view, window, _cx| window.activate_window())
+                .update(cx, |view, window, cx| {
+                    view.select(section, window, cx);
+                    window.activate_window();
+                })
                 .is_ok()
         {
             return;
         }
-        self.open_settings_window(None, Section::General, cx);
+        self.open_settings_window(None, section, cx);
     }
 
     fn open_settings_window(
@@ -316,6 +330,7 @@ impl Workspace {
             enrichment: self.services.enrichment.clone(),
             highlights: self.services.highlights.clone(),
             vault: self.services.vault.clone(),
+            tunnels: self.services.tunnels.clone(),
         };
         let (skin, theme, actions) = (self.skin, self.window_theme(cx), self.actions.clone());
         let opened = cx.open_window(options, move |window, cx| {
@@ -488,6 +503,9 @@ impl Workspace {
                 if let Some(host_keys) = &services.host_keys {
                     shell.set_host_key_source(Rc::clone(host_keys));
                 }
+                if let Some(tunnels) = &services.tunnels {
+                    shell.set_tunnels_source(Rc::clone(tunnels), window, cx);
+                }
                 shell.set_settings(settings.clone(), cx);
                 shell.set_window_spawner(Rc::clone(&workspace) as Rc<dyn WindowSpawner>);
                 if let Some(seed) = build_seed.borrow_mut().take() {
@@ -581,6 +599,12 @@ impl WindowSpawner for Workspace {
     fn open_settings(&self, cx: &mut App) {
         if let Some(workspace) = self.this.upgrade() {
             workspace.show_settings(cx);
+        }
+    }
+
+    fn open_settings_section(&self, section: Section, cx: &mut App) {
+        if let Some(workspace) = self.this.upgrade() {
+            workspace.show_settings_section(section, cx);
         }
     }
 }

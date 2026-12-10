@@ -17,6 +17,7 @@ pub mod settings;
 pub mod snippets;
 pub mod terminal;
 pub mod topology;
+pub mod tunnels;
 pub mod vault;
 pub mod wake;
 
@@ -39,6 +40,7 @@ pub use settings::*;
 pub use snippets::*;
 pub use terminal::*;
 pub use topology::*;
+pub use tunnels::*;
 pub use vault::*;
 pub use wake::*;
 
@@ -141,6 +143,12 @@ pub trait Backend: Send + Sync {
     ///
     /// Defaults to absent so a backend that has none says nothing.
     fn highlights(&self) -> Option<&dyn HighlightStore> {
+        None
+    }
+
+    /// Standalone tunnels and per-session port forwards, absent when the backend
+    /// does not serve them (`docs/11` M2-T9).
+    fn tunnels(&self) -> Option<&dyn TunnelService> {
         None
     }
 

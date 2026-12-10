@@ -110,6 +110,18 @@ pub enum SshError {
         /// Endpoint label.
         target: String,
     },
+    /// A local or dynamic port forward refused a non-loopback or unavailable bind address.
+    #[error("cannot bind port forward on {address}")]
+    ForwardBindRefused {
+        /// Bind address or `address:port`.
+        address: String,
+    },
+    /// The remote server refused a port-forwarding request (`tcpip-forward`).
+    #[error("port forward for {target} was refused")]
+    ForwardRefused {
+        /// Forward target label.
+        target: String,
+    },
 }
 
 impl UserFacing for SshError {
@@ -185,6 +197,12 @@ impl UserFacing for SshError {
             Self::CertificateRejected { target } => format!(
                 "{target} rejected the OpenSSH certificate. Review the credential profile and server CA trust."
             ),
+            Self::ForwardBindRefused { address } => format!(
+                "Could not bind the port forward on {address}. Local and dynamic forwards must bind to a loopback address (127.0.0.1 or ::1) and an unused port."
+            ),
+            Self::ForwardRefused { target } => format!(
+                "The remote SSH server refused to set up port forwarding for {target}. Check AllowTcpForwarding on the server."
+            ),
         }
     }
 
@@ -224,6 +242,8 @@ impl UserFacing for SshError {
             Self::CertificateInvalid { .. } => "ssh.auth.certificate_invalid",
             Self::CertificateExpired { .. } => "ssh.auth.certificate_expired",
             Self::CertificateRejected { .. } => "ssh.auth.certificate_rejected",
+            Self::ForwardBindRefused { .. } => "ssh.forward.bind_refused",
+            Self::ForwardRefused { .. } => "ssh.forward.refused",
         }
     }
 }
@@ -241,7 +261,9 @@ impl From<SshError> for ConnectError {
             SshError::CertificateInvalid { target } => Self::CertificateInvalid { target },
             SshError::CertificateExpired { target } => Self::CertificateExpired { target },
             SshError::CertificateRejected { target } => Self::CertificateRejected { target },
-            SshError::ConnectRefused { target }
+            SshError::ForwardBindRefused { address } => Self::InvalidTarget { target: address },
+            SshError::ForwardRefused { target }
+            | SshError::ConnectRefused { target }
             | SshError::Unreachable { target }
             | SshError::Timeout { target }
             | SshError::NoCommonAlgorithm { target, .. }

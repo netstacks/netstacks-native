@@ -5,18 +5,21 @@
 //! prompt, so concurrent sessions cannot answer each other's prompts.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use nsn_backend::{
-    HOST_KEY_PROMPT_TIMEOUT, HopLabel, HostKeyDecision, HostKeyStore, SecretPrompt,
+    ActiveForward, HOST_KEY_PROMPT_TIMEOUT, HopLabel, HostKeyDecision, HostKeyStore, SecretPrompt,
     SecretPromptKind, SessionCloseReason, SessionConnection, SessionEvent, SessionPrompt,
     TermInput,
 };
-use nsn_core::{BackendError, ConnectError, HostKeyEndpoint, PresentedHostKey, Secret, TermSize};
+use nsn_core::{
+    BackendError, ConnectError, HostKeyEndpoint, PresentedHostKey, Secret, TermSize, Tunnel,
+};
 use nsn_log::{info, warn};
 use nsn_ssh::{
-    ConnectConfig, Hop, HostKeyHook, PtyRequest, SecretSource, ShellEvent, ShellSession, SshError,
-    connect_chain,
+    ConnectConfig, ForwardCounters, Hop, HostKeyHook, PtyRequest, SecretSource, ShellEvent,
+    ShellSession, SshError, connect_chain,
 };
 use nsn_term::command_line::ECHO_TICK;
 use nsn_term::guard::GuardMode;
@@ -27,6 +30,7 @@ use crate::guard::{Guarded, Outcome};
 use crate::host_keys::LocalHostKeys;
 use crate::local_shell::signal_byte;
 use crate::session::{SessionTask, window_size};
+use crate::tunnels::{ActiveSessionTunnel, LocalTunnels, start_forward_on};
 
 /// `TERM` requested for SSH sessions.
 const TERM: &str = "xterm-256color";
@@ -120,11 +124,16 @@ pub(crate) struct SshPlan {
     /// Intermediate jump hop display names in connection order, for Session details.
     pub(crate) jump_chain: Vec<String>,
     pub(crate) host_keys: LocalHostKeys,
+    /// Enabled per-session port forwards to start on this session's own SSH connection.
+    pub(crate) forwards: Vec<Tunnel>,
+    /// Tunnel registry for publishing active session forwards to the Tunnels popover.
+    pub(crate) tunnels: LocalTunnels,
     /// Session Guard for this session, when it is on and the flavour is one it knows.
     pub(crate) guard: Option<GuardMode>,
 }
 
 /// Connect, open a shell, and run it until it closes or the tab goes away.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let Some(final_hop) = plan.hops.last() else {
         task.complete(Err(ConnectError::InvalidTarget {
@@ -133,11 +142,15 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
         return;
     };
     let target = final_hop.config.endpoint.to_string();
+    let target_host = final_hop.config.endpoint.host().to_owned();
     let user = final_hop.config.username.clone();
     let guard = plan
         .guard
         .map(|mode| (final_hop.config.endpoint.host().to_owned(), mode));
     let jump_chain = plan.jump_chain;
+    let forwards_spec = plan.forwards;
+    let tunnels = plan.tunnels;
+    let session_key = task.id.as_str().to_owned();
     let stats = Arc::clone(&task.stats);
     let hops: Vec<Hop> = plan
         .hops
@@ -171,8 +184,42 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
                     jump_chain: jump_chain.clone(),
                 });
             }
+            let mut forward_handles = Vec::new();
+            let mut active_stats = Vec::new();
+            let mut active_tunnels = Vec::new();
+            for fwd in &forwards_spec {
+                let Ok(listen_port) = u16::try_from(fwd.listen_port) else {
+                    continue;
+                };
+                let counters = ForwardCounters::default();
+                match start_forward_on(&connection, fwd, listen_port, counters.clone()).await {
+                    Ok(handle) => {
+                        forward_handles.push(handle);
+                        active_stats.push(ActiveForward {
+                            name: fwd.name.clone(),
+                            spec: fwd.spec(),
+                        });
+                        active_tunnels.push(ActiveSessionTunnel {
+                            tunnel: fwd.clone(),
+                            via_host: target_host.clone(),
+                            connected_at: Instant::now(),
+                            counters,
+                        });
+                    }
+                    Err(error) => {
+                        warn!(
+                            code = nsn_core::UserFacing::code(&error),
+                            "a per-session port forward could not start"
+                        );
+                    }
+                }
+            }
             let size = *latest.lock().unwrap_or_else(PoisonError::into_inner);
-            let shell = connection.open_shell(pty(size)).await?;
+            let shell = connection
+                .open_shell_with_forwards(pty(size), forward_handles)
+                .await?;
+            stats.set_forwards(active_stats);
+            tunnels.register_session_forwards(session_key.clone(), active_tunnels);
             Ok::<_, SshError>((shell, size))
         };
         tokio::pin!(connecting);
@@ -192,6 +239,7 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let (mut shell, requested) = match opened {
         Ok(opened) => opened,
         Err(error) => {
+            tunnels.unregister_session_forwards(&session_key);
             info!(session = %task.id, code = error_code(&error), "SSH session did not open");
             task.complete(Err(error));
             return;
@@ -207,6 +255,8 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     task.complete(Ok(()));
     task.publish(SessionEvent::Connected);
     let reason = pump(&mut task, &mut shell, size, guard).await;
+    tunnels.unregister_session_forwards(&session_key);
+    stats.set_forwards(Vec::new());
     task.publish(SessionEvent::Closed(reason));
 }
 

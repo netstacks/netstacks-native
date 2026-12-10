@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use nsn_backend::{
     Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, Enrichment, FileService,
     HighlightStore, HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SettingsStore,
-    SnippetStore, TerminalService, TopologyService, VaultService, WakeHub,
+    SnippetStore, TerminalService, TopologyService, TunnelService, VaultService, WakeHub,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -24,6 +24,7 @@ use crate::layouts::LocalLayouts;
 use crate::settings::LocalSettings;
 use crate::snippets::LocalSnippets;
 use crate::terminals::LocalTerminals;
+use crate::tunnels::LocalTunnels;
 use crate::vault_service::LocalVault;
 
 /// Queued backend events per subscriber.
@@ -31,11 +32,12 @@ const EVENT_BUFFER: usize = 32;
 
 /// The capabilities the local backend serves.
 ///
-/// A local shell and host-key pinning always work. Credential reveal needs the
-/// vault to be unlocked. Everything else is absent until its milestone.
+/// A local shell, host-key pinning, and tunnels always work. Credential reveal
+/// needs the vault to be unlocked. Everything else is absent until its milestone.
 #[must_use]
 pub fn capabilities_for(vault_unlocked: bool) -> Capabilities {
-    let mut capabilities = Capabilities::LOCAL_SHELL | Capabilities::HOST_KEY_PIN;
+    let mut capabilities =
+        Capabilities::LOCAL_SHELL | Capabilities::HOST_KEY_PIN | Capabilities::TUNNELS;
     if vault_unlocked {
         capabilities |= Capabilities::CREDENTIAL_REVEAL;
     }
@@ -55,6 +57,7 @@ pub struct LocalBackend {
     highlights: LocalHighlights,
     snippets: LocalSnippets,
     terminals: LocalTerminals,
+    tunnels: LocalTunnels,
     events: broadcast::Sender<BackendEvent>,
 }
 
@@ -85,15 +88,22 @@ impl LocalBackend {
         let catalog = LocalCatalog::new(db.clone());
         let credentials = LocalCredentials::new(db.clone(), vault.clone());
         let host_keys = LocalHostKeys::new(db.clone());
+        let (events, _) = broadcast::channel(EVENT_BUFFER);
+        let tunnels = LocalTunnels::new(
+            db.clone(),
+            credentials.clone(),
+            host_keys.clone(),
+            events.subscribe(),
+        );
         let terminals = LocalTerminals::new(
             db,
             catalog.clone(),
             credentials.clone(),
             host_keys.clone(),
+            tunnels.clone(),
             wake,
             shell,
         );
-        let (events, _) = broadcast::channel(EVENT_BUFFER);
         Self {
             vault: LocalVault::new(vault, events.clone()),
             catalog,
@@ -106,6 +116,7 @@ impl LocalBackend {
             snippets,
             highlights,
             terminals,
+            tunnels,
             events,
         }
     }
@@ -179,6 +190,10 @@ impl Backend for LocalBackend {
 
     fn highlights(&self) -> Option<&dyn HighlightStore> {
         Some(&self.highlights)
+    }
+
+    fn tunnels(&self) -> Option<&dyn TunnelService> {
+        Some(&self.tunnels)
     }
 
     fn events(&self) -> broadcast::Receiver<BackendEvent> {

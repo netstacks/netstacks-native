@@ -25,6 +25,7 @@ mod secret;
 mod session;
 mod snippet;
 mod terminal_page;
+mod tunnel;
 mod unpin;
 mod vault;
 
@@ -43,6 +44,7 @@ pub use save_session::SaveSessionDialog;
 pub use secret::SecretDialog;
 pub use session::SessionDialog;
 pub use snippet::SnippetDialog;
+pub use tunnel::TunnelDialog;
 pub use unpin::UnpinDialog;
 pub use vault::{VaultDialog, VaultDialogKind};
 

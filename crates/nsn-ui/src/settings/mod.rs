@@ -53,6 +53,8 @@ pub enum Section {
     Profiles,
     /// The dedicated SSH jump hosts.
     JumpHosts,
+    /// The standalone SSH tunnels.
+    Tunnels,
     /// The trusted host keys.
     TrustedHosts,
     /// The snippets.
@@ -67,7 +69,7 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order the window lists them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::General,
         Self::Terminal,
         Self::Appearance,
@@ -75,6 +77,7 @@ impl Section {
         Self::Clipboard,
         Self::Profiles,
         Self::JumpHosts,
+        Self::Tunnels,
         Self::TrustedHosts,
         Self::Snippets,
         Self::Highlighting,
@@ -93,6 +96,7 @@ impl Section {
             Self::Clipboard => "Clipboard",
             Self::Profiles => "Credential Profiles",
             Self::JumpHosts => "Jump Hosts",
+            Self::Tunnels => "Tunnels",
             Self::TrustedHosts => "Trusted Hosts",
             Self::Snippets => "Snippets",
             Self::Highlighting => "Highlighting",
@@ -112,6 +116,7 @@ impl Section {
             Self::Clipboard => "clipboard",
             Self::Profiles => "profiles",
             Self::JumpHosts => "jump-hosts",
+            Self::Tunnels => "tunnels",
             Self::TrustedHosts => "trusted-hosts",
             Self::Snippets => "snippets",
             Self::Highlighting => "highlighting",
@@ -131,6 +136,7 @@ impl Section {
             Self::Clipboard => IconName::Paste,
             Self::Profiles => IconName::Key,
             Self::JumpHosts => IconName::Connect,
+            Self::Tunnels => IconName::Split,
             Self::TrustedHosts => IconName::Shield,
             Self::Snippets => IconName::Snippets,
             Self::Highlighting => IconName::Regex,
@@ -157,6 +163,7 @@ impl Section {
                 "user",
             ],
             Self::JumpHosts => &["jump", "bastion", "proxy", "hop", "ssh"],
+            Self::Tunnels => &["tunnel", "forward", "socks", "socks5", "port", "ssh"],
             Self::TrustedHosts => &["host key", "fingerprint", "known hosts", "ssh", "unpin"],
             Self::Snippets => &["command", "text", "insert"],
             Self::Highlighting => &[

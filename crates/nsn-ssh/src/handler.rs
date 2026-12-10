@@ -12,6 +12,7 @@ use russh::{Channel, ChannelOpenFailure, Names};
 
 use crate::agent;
 use crate::config::AgentLocation;
+use crate::forward::{RemoteForwardRegistry, bridge_remote_target};
 use crate::hooks::HostKeyHook;
 
 /// Why the handler stopped the connection.
@@ -50,6 +51,7 @@ pub(crate) struct Handler {
     hook: Arc<dyn HostKeyHook>,
     negotiated: SharedNegotiated,
     agent_forwarding: Option<AgentLocation>,
+    remote_forwards: RemoteForwardRegistry,
 }
 
 impl Handler {
@@ -58,12 +60,14 @@ impl Handler {
         hook: Arc<dyn HostKeyHook>,
         negotiated: SharedNegotiated,
         agent_forwarding: Option<AgentLocation>,
+        remote_forwards: RemoteForwardRegistry,
     ) -> Self {
         Self {
             endpoint,
             hook,
             negotiated,
             agent_forwarding,
+            remote_forwards,
         }
     }
 }
@@ -145,6 +149,28 @@ impl client::Handler for Handler {
             let mut local = agent_client.into_inner();
             let _ = tokio::io::copy_bidirectional(&mut remote, &mut local).await;
         });
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(target) = self.remote_forwards.find(connected_address, connected_port) else {
+            debug!(endpoint = %self.endpoint, "refused unsolicited forwarded-tcpip channel");
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(bridge_remote_target(channel, target));
         Ok(())
     }
 }

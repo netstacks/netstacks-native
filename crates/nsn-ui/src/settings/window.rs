@@ -33,13 +33,13 @@ use gpui::{
     IntoElement, Render, Role, ScrollHandle, SharedString, Subscription, Window, WindowControlArea,
     div, prelude::*, px, size,
 };
-use nsn_backend::{HighlightRule, Snippet};
+use nsn_backend::{HighlightRule, Snippet, TunnelSnapshot};
 use nsn_core::{CredentialProfile, HostKeyRecord, JumpHost};
 
 use super::{Section, SettingsModel};
 use crate::dialogs::{
     ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, JumpHostDialog,
-    ProfileDialog, SnippetDialog, UnpinDialog, VaultDialog,
+    ProfileDialog, SnippetDialog, TunnelDialog, UnpinDialog, VaultDialog,
 };
 use crate::enrichment_source::EnrichmentSource;
 use crate::highlights_source::HighlightsSource;
@@ -49,6 +49,7 @@ use crate::skin::actions::{CloseWindow, OpenSettings, Quit};
 use crate::skin::{ActionSet, ChromeAction};
 use crate::snippets_source::SnippetsSource;
 use crate::tokens::{Skin, Theme};
+use crate::tunnels_source::TunnelsSource;
 use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::resolve_font_family;
 use crate::widgets::{
@@ -57,7 +58,7 @@ use crate::widgets::{
 };
 
 /// The width of the macOS settings window; its height follows the page.
-const MACOS_WIDTH: f32 = 1120.;
+const MACOS_WIDTH: f32 = 1200.;
 /// The widest a page's column grows on macOS and GNOME, as their settings do.
 const PAGE_COLUMN: f32 = 640.;
 
@@ -77,6 +78,8 @@ pub struct SettingsServices {
     pub highlights: Option<Rc<dyn HighlightsSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
+    /// Standalone SSH tunnels.
+    pub tunnels: Option<Rc<dyn TunnelsSource>>,
 }
 
 /// Events the settings window sends its owner.
@@ -90,6 +93,7 @@ pub enum SettingsWindowEvent {
 enum Hosted {
     Profile(Entity<ProfileDialog>),
     JumpHost(Entity<JumpHostDialog>),
+    Tunnel(Entity<TunnelDialog>),
     Delete(Entity<DeleteDialog>),
     Snippet(Entity<SnippetDialog>),
     Highlight(Entity<HighlightDialog>),
@@ -123,6 +127,7 @@ pub struct SettingsWindow {
     theme_error: Option<String>,
     profiles: Vec<CredentialProfile>,
     jump_hosts: Vec<JumpHost>,
+    tunnels: Vec<TunnelSnapshot>,
     catalog: CatalogData,
     host_keys: Vec<HostKeyRecord>,
     /// The field that narrows the Trusted Hosts list.
@@ -280,6 +285,7 @@ impl SettingsWindow {
             theme_error: None,
             profiles: Vec::new(),
             jump_hosts: Vec::new(),
+            tunnels: Vec::new(),
             catalog: CatalogData::default(),
             host_keys: Vec::new(),
             host_filter,
@@ -337,6 +343,7 @@ impl SettingsWindow {
             .into_iter()
             .filter(|section| match section {
                 Section::Profiles | Section::JumpHosts => self.services.sessions.is_some(),
+                Section::Tunnels => self.services.tunnels.is_some(),
                 Section::TrustedHosts => self.services.host_keys.is_some(),
                 Section::Snippets => self.services.snippets.is_some(),
                 Section::Highlighting => self.services.highlights.is_some(),
@@ -393,6 +400,7 @@ impl SettingsWindow {
         self.dialog.as_ref().map(|hosted| match &hosted.kind {
             Hosted::Profile(dialog) => dialog.read(cx).modal(),
             Hosted::JumpHost(dialog) => dialog.read(cx).modal(),
+            Hosted::Tunnel(dialog) => dialog.read(cx).modal(),
             Hosted::Delete(dialog) => dialog.read(cx).modal(),
             Hosted::Snippet(dialog) => dialog.read(cx).modal(),
             Hosted::Highlight(dialog) => dialog.read(cx).modal(),
@@ -408,6 +416,7 @@ impl SettingsWindow {
         self.dialog.as_ref().map(|hosted| match &hosted.kind {
             Hosted::Profile(dialog) => dialog.clone().into_any_element(),
             Hosted::JumpHost(dialog) => dialog.clone().into_any_element(),
+            Hosted::Tunnel(dialog) => dialog.clone().into_any_element(),
             Hosted::Delete(dialog) => dialog.clone().into_any_element(),
             Hosted::Snippet(dialog) => dialog.clone().into_any_element(),
             Hosted::Highlight(dialog) => dialog.clone().into_any_element(),
@@ -442,6 +451,7 @@ impl SettingsWindow {
             Section::Keyboard => form = form.help(self.keyboard_hint()),
             Section::Profiles => return self.profiles_form(cx),
             Section::JumpHosts => return self.jump_hosts_form(cx),
+            Section::Tunnels => return self.tunnels_form(cx),
             Section::TrustedHosts => return self.host_keys_form(cx),
             Section::Snippets => return self.snippets_form(cx),
             Section::Highlighting => return self.highlighting_form(cx),

@@ -69,6 +69,8 @@ struct Markers {
     device: String,
     /// Password used for an intermediate SSH jump hop (`docs/11` M2-T5).
     jump_password: String,
+    /// Password used for a standalone SSH tunnel profile (`docs/11` M2-T9).
+    tunnel_password: String,
 }
 
 impl Markers {
@@ -80,10 +82,11 @@ impl Markers {
             master: marker("MASTER"),
             device: marker("DEVICE"),
             jump_password: marker("JUMPPW"),
+            tunnel_password: marker("TUNNELPW"),
         }
     }
 
-    fn all(&self) -> [(&'static str, &str); 6] {
+    fn all(&self) -> [(&'static str, &str); 7] {
         [
             ("ssh password", &self.password),
             ("wrong ssh password", &self.wrong_password),
@@ -91,6 +94,7 @@ impl Markers {
             ("vault master password", &self.master),
             ("device output", &self.device),
             ("jump hop password", &self.jump_password),
+            ("tunnel profile password", &self.tunnel_password),
         ]
     }
 }
@@ -450,6 +454,7 @@ struct Rig {
     backend: LocalBackend,
     server: Server,
     _jump_server: Server,
+    tunnel_server: Server,
     log: Option<nsn_log::LogGuard>,
     /// Held so the directory outlives the run.
     _directory: TempDir,
@@ -477,6 +482,12 @@ impl Rig {
             .to_vec();
         let jump_server = Server::start(Accepts {
             password: markers.jump_password.clone(),
+            key: key.public_key().clone(),
+            greeting: Vec::new(),
+        })
+        .await;
+        let tunnel_server = Server::start(Accepts {
+            password: markers.tunnel_password.clone(),
             key: key.public_key().clone(),
             greeting: Vec::new(),
         })
@@ -524,6 +535,14 @@ impl Rig {
             .await
             .expect("store the jump password");
         vault
+            .put(
+                RecordKind::CredentialProfile,
+                "rec-tunnel-password",
+                &Secret::new(markers.tunnel_password.clone().into_bytes()),
+            )
+            .await
+            .expect("store the tunnel password");
+        vault
             .put(RecordKind::SshKey, "rec-key", &Secret::new(encrypted_pem))
             .await
             .expect("store the key");
@@ -537,6 +556,11 @@ impl Rig {
                 "jump-password",
                 CredentialKind::Password,
                 Some("rec-jump-password"),
+            ),
+            (
+                "tunnel-password",
+                CredentialKind::Password,
+                Some("rec-tunnel-password"),
             ),
             ("typed-password", CredentialKind::Password, None),
             ("vault-key", CredentialKind::Key, Some("rec-key")),
@@ -628,6 +652,7 @@ impl Rig {
             backend,
             server,
             _jump_server: jump_server,
+            tunnel_server,
             log: Some(log),
             _directory: directory,
         }
@@ -648,6 +673,7 @@ impl Rig {
     }
 
     /// Log in three ways and copy the device's secret line from each session.
+    #[allow(clippy::too_many_lines)]
     async fn run_sessions(&self) {
         let markers = &self.markers;
         let mut sessions = Vec::new();
@@ -703,6 +729,65 @@ impl Rig {
             }
             handle.completion = tokio::sync::oneshot::channel().1;
             sessions.push(("via-jump", handle));
+        }
+
+        // Also open a standalone tunnel using the tunnel-password marker profile.
+        {
+            let tunnels = self.backend.tunnels().expect("tunnels service");
+            let local_port = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("free port")
+                .local_addr()
+                .expect("addr")
+                .port();
+            tunnels
+                .save(nsn_core::Tunnel {
+                    id: "canary-tunnel".into(),
+                    name: "Canary Tunnel".into(),
+                    session_id: None,
+                    host: Some(self.tunnel_server.addr.ip().to_string()),
+                    port: Some(i64::from(self.tunnel_server.addr.port())),
+                    credential_profile_id: Some("tunnel-password".into()),
+                    jump_host_id: None,
+                    jump_session_id: None,
+                    direction: nsn_core::TunnelDirection::Dynamic,
+                    listen_host: "127.0.0.1".into(),
+                    listen_port: i64::from(local_port),
+                    target_host: None,
+                    target_port: None,
+                    enabled: true,
+                    auto_start: false,
+                    auto_reconnect: false,
+                    max_retries: 0,
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .await
+                .expect("save canary tunnel");
+            let mut events = tunnels.events();
+            tunnels.start("canary-tunnel").await.expect("start tunnel");
+            timeout(WAIT, async {
+                loop {
+                    if let Ok(nsn_backend::TunnelEvent::Prompt(SessionPrompt::HostKey(prompt))) =
+                        events.recv().await
+                    {
+                        let _ = prompt.respond.send(HostKeyAnswer::Trust).await;
+                        break;
+                    }
+                }
+                loop {
+                    if tunnels.list().await.expect("list").iter().any(|s| {
+                        s.tunnel.id == "canary-tunnel"
+                            && s.status == nsn_backend::TunnelStatus::Connected
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("canary tunnel connects");
+            tunnels.stop("canary-tunnel").await.expect("stop tunnel");
         }
 
         let clips = self
@@ -829,7 +914,7 @@ impl Rig {
     fn scan_rows(&self, found: &mut Vec<String>) {
         let store = self.store.lock().expect("store");
         let records = store.vault_records().list().expect("vault records");
-        assert_eq!(records.len(), 3);
+        assert_eq!(records.len(), 4);
         for record in &records {
             found.extend(leaks(
                 &self.markers,

@@ -2022,10 +2022,11 @@ fn the_session_form_has_general_connection_and_terminal_pages_and_the_platform_c
     let (h, cx) = harness(seeded(), cx);
     let dialog = open_session_form(&h, cx);
     let pages = dialog.read_with(cx, |d, _| d.pages());
-    assert_eq!((pages.len(), pages.current()), (3, 0));
+    assert_eq!((pages.len(), pages.current()), (4, 0));
     assert_eq!(pages.label(0), Some("General"));
     assert_eq!(pages.label(1), Some("Connection"));
     assert_eq!(pages.label(2), Some("Terminal"));
+    assert_eq!(pages.label(3), Some("Forwards"));
     // GNOME's tab views: Ctrl+Page Down and Ctrl+Page Up, wrapping.
     press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 1);
@@ -2036,12 +2037,14 @@ fn the_session_form_has_general_connection_and_terminal_pages_and_the_platform_c
     let handle = scrollback.read_with(cx, gpui::Focusable::focus_handle);
     assert!(focused_is(&handle, cx));
     press("ctrl-pagedown", cx);
+    assert_eq!(pages.current(), 3);
+    press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 0, "the last page wraps to the first");
     press("ctrl-pageup", cx);
-    assert_eq!(pages.current(), 2);
+    assert_eq!(pages.current(), 3);
     // Ctrl+Tab is not GNOME's chord, so it only moves focus.
     press("ctrl-tab", cx);
-    assert_eq!(pages.current(), 2);
+    assert_eq!(pages.current(), 3);
 }
 
 #[gpui::test]

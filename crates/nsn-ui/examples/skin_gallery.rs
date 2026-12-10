@@ -135,6 +135,7 @@ enum Scene {
     SessionFormConnection,
     SessionFormTerminal,
     SessionFormInherit,
+    SessionFormForwards,
     FolderForm,
     ProfileForm,
     ProfileFormConnection,
@@ -145,6 +146,9 @@ enum Scene {
     Details,
     SessionDetailsChain,
     BadgeVia,
+    TunnelsPopover,
+    TunnelMenu,
+    StatusFwdDots,
     HostKeyPopover,
     Menu,
     VaultCreate,
@@ -193,6 +197,7 @@ enum SettingsScene {
     Section(Section),
     Search,
     JumpHostForm,
+    TunnelForm,
     HighlightEditor,
     HighlightColour,
     HighlightImport,
@@ -231,7 +236,12 @@ fn options() -> Options {
             "profile-form-terminal" => scene = Scene::ProfileFormTerminal,
             "session-form-terminal" => scene = Scene::SessionFormTerminal,
             "session-form-inherit" => scene = Scene::SessionFormInherit,
+            "session-form-forwards" => scene = Scene::SessionFormForwards,
             "jump-host-form" => scene = Scene::Settings(SettingsScene::JumpHostForm),
+            "tunnel-form" => scene = Scene::Settings(SettingsScene::TunnelForm),
+            "tunnels-popover" => scene = Scene::TunnelsPopover,
+            "tunnel-menu" => scene = Scene::TunnelMenu,
+            "status-fwd-dots" => scene = Scene::StatusFwdDots,
             "session-details-chain" => scene = Scene::SessionDetailsChain,
             "badge-via" => scene = Scene::BadgeVia,
             "quick-connect" => scene = Scene::QuickConnect,
@@ -790,6 +800,20 @@ fn act(
             shell.perform(ChromeAction::EditSelection, window, cx);
             fill_session_form(scene == Scene::SessionFormInherit, shell, cx);
         }
+        Scene::SessionFormForwards => {
+            select(shell, "session:s1", cx);
+            shell.perform(ChromeAction::EditSelection, window, cx);
+            if let Some(dialog) = shell.session_dialog() {
+                dialog.update(cx, |dialog, _| {
+                    let _ = dialog.pages().select(3);
+                });
+            }
+        }
+        Scene::TunnelsPopover | Scene::TunnelMenu => {
+            if let Some(view) = shell.tunnels_view() {
+                view.update(cx, |view, cx| view.toggle(window, cx));
+            }
+        }
         Scene::ProfileForm | Scene::ProfileFormConnection | Scene::ProfileFormTerminal => {
             shell.perform(ChromeAction::NewProfile, window, cx);
             let page = match scene {
@@ -885,6 +909,7 @@ fn act(
         }
         Scene::None
         | Scene::BadgeVia
+        | Scene::StatusFwdDots
         | Scene::TerminalHighlight
         | Scene::HighlightTooltip
         | Scene::Drop
@@ -1494,6 +1519,7 @@ fn trusted_keys() -> Vec<HostKeyRecord> {
 }
 
 /// Open the settings window alone, on `scene`.
+#[allow(clippy::too_many_lines)]
 fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut App) {
     let actions = ActionSet::local_shell(skin, false)
         .with_windows()
@@ -1530,6 +1556,7 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         highlights: Some(Rc::new(FakeHighlights::sample())),
         vault: Some(Rc::new(FakeVault { exists: true })),
         enrichment: Some(Rc::new(FakeEnrichment)),
+        tunnels: Some(Rc::new(FakeTunnels)),
     };
     let mut options = window_options(skin);
     let (width, height) = match skin {
@@ -1567,6 +1594,11 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
                 view.select(Section::JumpHosts, window, cx);
                 let hop = view.jump_hosts().first().cloned();
                 view.open_jump_host_dialog(hop.as_ref(), window, cx);
+            }
+            SettingsScene::TunnelForm => {
+                view.select(Section::Tunnels, window, cx);
+                let tunnel = view.tunnels().first().map(|s| s.tunnel.clone());
+                view.open_tunnel_dialog(tunnel.as_ref(), window, cx);
             }
             SettingsScene::HighlightEditor | SettingsScene::HighlightColour => {
                 view.select(Section::Highlighting, window, cx);
@@ -1613,6 +1645,111 @@ fn type_reload(enter: bool, shell: &ShellView, cx: &mut gpui::Context<ShellView>
 
 /// Highlight rules held in memory: the Network and Cisco presets, a rule for
 /// one saved session and a rule that is off.
+struct FakeTunnels;
+
+impl nsn_ui::tunnels_source::TunnelsSource for FakeTunnels {
+    fn list(&self) -> SourceReply<Vec<nsn_backend::TunnelSnapshot>> {
+        reply(Ok(vec![
+            nsn_backend::TunnelSnapshot {
+                tunnel: nsn_core::Tunnel {
+                    id: "t1".to_owned(),
+                    name: "Postgres prod".to_owned(),
+                    session_id: None,
+                    host: Some("bastion-east.example.net".to_owned()),
+                    port: Some(22),
+                    credential_profile_id: Some("p1".to_owned()),
+                    jump_host_id: None,
+                    jump_session_id: None,
+                    direction: nsn_core::TunnelDirection::Local,
+                    listen_host: "127.0.0.1".to_owned(),
+                    listen_port: 5432,
+                    target_host: Some("10.10.0.5".to_owned()),
+                    target_port: Some(5432),
+                    enabled: true,
+                    auto_start: true,
+                    auto_reconnect: true,
+                    max_retries: 5,
+                    created_at: 0,
+                    updated_at: 0,
+                },
+                status: nsn_backend::TunnelStatus::Connected,
+                uptime_secs: Some(10_800),
+                bytes_tx: 4096,
+                bytes_rx: 8192,
+                last_error: None,
+                retry_count: 0,
+                via_host: "bastion-east.example.net".to_owned(),
+            },
+            nsn_backend::TunnelSnapshot {
+                tunnel: nsn_core::Tunnel {
+                    id: "t2".to_owned(),
+                    name: "Lab SOCKS5".to_owned(),
+                    session_id: None,
+                    host: Some("lab-gw.example.net".to_owned()),
+                    port: Some(22),
+                    credential_profile_id: Some("p1".to_owned()),
+                    jump_host_id: None,
+                    jump_session_id: None,
+                    direction: nsn_core::TunnelDirection::Dynamic,
+                    listen_host: "127.0.0.1".to_owned(),
+                    listen_port: 1080,
+                    target_host: None,
+                    target_port: None,
+                    enabled: true,
+                    auto_start: false,
+                    auto_reconnect: true,
+                    max_retries: 5,
+                    created_at: 0,
+                    updated_at: 0,
+                },
+                status: nsn_backend::TunnelStatus::Reconnecting,
+                uptime_secs: None,
+                bytes_tx: 0,
+                bytes_rx: 0,
+                last_error: Some("Connection lost".to_owned()),
+                retry_count: 2,
+                via_host: "lab-gw.example.net".to_owned(),
+            },
+        ]))
+    }
+
+    fn list_for_session(&self, _session_id: &str) -> SourceReply<Vec<nsn_core::Tunnel>> {
+        reply(Ok(Vec::new()))
+    }
+
+    fn save(&self, tunnel: nsn_core::Tunnel) -> SourceReply<nsn_core::Tunnel> {
+        reply(Ok(tunnel))
+    }
+
+    fn replace_session_forwards(
+        &self,
+        _session_id: &str,
+        forwards: Vec<nsn_core::Tunnel>,
+    ) -> SourceReply<Vec<nsn_core::Tunnel>> {
+        reply(Ok(forwards))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn start(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn stop(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn reconnect(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn start_auto_tunnels(&self) {}
+
+    fn watch(&self, _events: EventSender<nsn_backend::TunnelEvent>) {}
+}
+
 struct FakeHighlights {
     rules: Vec<nsn_backend::HighlightRule>,
 }

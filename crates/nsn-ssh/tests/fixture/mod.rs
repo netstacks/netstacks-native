@@ -1,7 +1,7 @@
 //! In-process SSH server, proxy, scripted callbacks and log capture for the tests.
 
 use std::borrow::Cow;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -50,6 +50,7 @@ pub struct Spec {
     pub preferred: Preferred,
     pub refuse_shell: bool,
     pub allow_direct_tcpip: bool,
+    pub allow_remote_forward: bool,
 }
 
 impl Spec {
@@ -62,6 +63,7 @@ impl Spec {
             preferred: Preferred::DEFAULT,
             refuse_shell: false,
             allow_direct_tcpip: false,
+            allow_remote_forward: false,
         }
     }
 
@@ -137,6 +139,7 @@ impl TestServer {
                         events: events_tx.clone(),
                         attempts: Arc::clone(&attempts),
                         shell_channels: HashSet::new(),
+                        remote_listeners: HashMap::new(),
                     };
                     let config = Arc::clone(&config);
                     let active = Arc::clone(&active_connections);
@@ -182,6 +185,7 @@ struct ServerHandler {
     events: mpsc::UnboundedSender<ServerEvent>,
     attempts: Arc<AtomicUsize>,
     shell_channels: HashSet<ChannelId>,
+    remote_listeners: HashMap<(String, u32), JoinHandle<()>>,
 }
 
 impl ServerHandler {
@@ -348,6 +352,66 @@ impl server::Handler for ServerHandler {
         let _ = self.events.send(ServerEvent::AgentForwardRequested);
         session.channel_success(channel)?;
         Ok(true)
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        if !self.spec.allow_remote_forward {
+            return Ok(false);
+        }
+        let bind_ip = if address.is_empty() || address == "localhost" {
+            "127.0.0.1"
+        } else {
+            address
+        };
+        let requested_port = u16::try_from(*port).unwrap_or(0);
+        let Ok(listener) = TcpListener::bind((bind_ip, requested_port)).await else {
+            return Ok(false);
+        };
+        let bound_port = u32::from(listener.local_addr().expect("local addr").port());
+        *port = bound_port;
+        let handle = session.handle();
+        let addr_owned = address.to_owned();
+        let task = tokio::spawn(async move {
+            while let Ok((mut tcp, peer)) = listener.accept().await {
+                let handle = handle.clone();
+                let addr_owned = addr_owned.clone();
+                tokio::spawn(async move {
+                    if let Ok(channel) = handle
+                        .channel_open_forwarded_tcpip(
+                            addr_owned,
+                            bound_port,
+                            peer.ip().to_string(),
+                            u32::from(peer.port()),
+                        )
+                        .await
+                    {
+                        let mut stream = channel.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+                    }
+                });
+            }
+        });
+        self.remote_listeners
+            .insert((address.to_owned(), bound_port), task);
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        address: &str,
+        port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        if let Some(task) = self.remote_listeners.remove(&(address.to_owned(), port)) {
+            task.abort();
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     async fn window_change_request(

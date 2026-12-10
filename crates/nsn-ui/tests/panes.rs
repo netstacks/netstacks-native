@@ -656,6 +656,7 @@ fn workspace(
             layouts: Some(layouts.clone()),
             settings: None,
             enrichment: None,
+            tunnels: None,
         },
         |_| WindowOptions::default(),
     )

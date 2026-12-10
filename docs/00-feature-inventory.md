@@ -629,17 +629,17 @@ Bottom bar `StatusBar.tsx` (left, empty centre, right). Whole bar: right-click s
 | Connection count | Standalone: dot plus N connected or No connections; button does nothing | Change (status line state) | M1-done | `components/StatusBar.tsx:648` |
 | MCP N/M button and popover | Lists MCP servers with transport, tools, Connect, MCP Settings | Drop (MCP client is v2) | Dropped | `components/StatusBar.tsx:658` |
 | Active session (name as profile) | Shows active tab session | Keep (status line) | M1-done | `components/StatusBar.tsx:702` |
-| Session tunnel dots (fwd) | Dots per session forward with status tooltip | Keep | M2 | `components/StatusBar.tsx:710` |
+| Session tunnel dots (fwd) | Dots per session forward with status tooltip | Keep | M2-done (T9) | `components/StatusBar.tsx:710` |
 | SFTP button (count) | Terminal focused and SFTP allowed; toggles file browser | Keep | M2 | `components/StatusBar.tsx:726` |
 | Troubleshoot button (Cmd/Ctrl+Shift+K) | Starts troubleshooting session (recording of commands and AI) | Change (recordings, session logs) | M2 | `components/StatusBar.tsx:741` |
 | Troubleshooting indicator and popover | Active session: Recording Session, duration, commands, AI messages, terminals; Attach Topology; End and Generate Report | Drop (report generation and AI session capture) | Dropped | `components/TroubleshootingIndicator.tsx:98` |
 | Quick Look: Notes, Templates, Outputs (Cmd/Ctrl+Shift+E, L, U) | Three icon buttons for docs categories | Drop (documents dropped) | Dropped | `components/StatusBar.tsx:772` |
-| Tunnels button (count or failed badge) | Standalone; opens tunnel popover | Keep | M2 | `components/StatusBar.tsx:801` |
-| Tunnel popover: search | Filters tunnels | Keep | M2 | `components/TunnelPopover.tsx:156` |
-| Tunnel popover: Tunnels / Session Tunnels lists | Rows with dot, spec via host, uptime, retry count | Keep | M2 | `components/TunnelPopover.tsx:127` |
-| Tunnel popover: row switch | Start or stop persistent tunnel | Keep | M2 | `components/TunnelPopover.tsx:144` |
-| Tunnel popover: row right-click Pause / Reconnect / Copy local address / Edit | Pause when connected; Reconnect when failed or disconnected; Edit opens tunnel settings | Keep | M2 | `components/TunnelPopover.tsx:115` |
-| Tunnel popover: Manage Tunnels... | Opens tunnel settings | Keep | M2 | `components/TunnelPopover.tsx:196` |
+| Tunnels button (count or failed badge) | Standalone; opens tunnel popover | Keep | M2-done (T9) | `components/StatusBar.tsx:801` |
+| Tunnel popover: search | Filters tunnels | Keep | M2-done (T9) | `components/TunnelPopover.tsx:156` |
+| Tunnel popover: Tunnels / Session Tunnels lists | Rows with dot, spec via host, uptime, retry count | Keep | M2-done (T9) | `components/TunnelPopover.tsx:127` |
+| Tunnel popover: row switch | Start or stop persistent tunnel | Keep | M2-done (T9) | `components/TunnelPopover.tsx:144` |
+| Tunnel popover: row right-click Pause / Reconnect / Copy local address / Edit | Pause when connected; Reconnect when failed or disconnected; Edit opens tunnel settings | Keep | M2-done (T9) | `components/TunnelPopover.tsx:115` |
+| Tunnel popover: Manage Tunnels... | Opens tunnel settings | Keep | M2-done (T9) | `components/TunnelPopover.tsx:196` |
 | Snippets button and menu | Search, pick to insert, Manage | Keep | M1.5-done | `components/StatusBar.tsx:825` |
 | Prompts button and menu | Search, pick, Manage Prompts... | Change (assistant quick prompts) | M3 | `components/StatusBar.tsx:849` |
 | Calls button and menu | Search, pick, Manage Quick Calls... | Drop | Dropped | `components/StatusBar.tsx:873` |
@@ -872,8 +872,8 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | General: Folder (select) | "No folder" or any folder. | Keep | M1-done | `components/SessionSettingsDialog.tsx:698` |
 | SSH: Credential Profile (select, required) | Profile supplies auth; hint shows user@:port and auth type; "New profile" link opens the profile editor and auto-selects the result. | Keep | M1-done | `components/SessionSettingsDialog.tsx:721` |
 | SSH: Jump (select) | Inherit from profile, None (direct), a saved session, or a Jump Host record; SSH standalone only. | Keep | M2-done (T5) | `components/SessionSettingsDialog.tsx:771` |
-| SSH: Port Forwarding list | Rows with enable switch, type, spec, delete button. | Keep | M2 | `components/SessionSettingsDialog.tsx:850` |
-| SSH: Add forward (type select, local port, remote host, remote port, + button) | Types Local -L, Remote -R, Dynamic -D (SOCKS). | Keep | M2 | `components/SessionSettingsDialog.tsx:882` |
+| SSH: Port Forwarding list | Rows with enable switch, type, spec, delete button. | Keep | M2-done (T9) | `components/SessionSettingsDialog.tsx:850` |
+| SSH: Add forward (type select, local port, remote host, remote port, + button) | Types Local -L, Remote -R, Dynamic -D (SOCKS). | Keep | M2-done (T9) | `components/SessionSettingsDialog.tsx:882` |
 | SSH: Legacy SSH Algorithms (switch) | Enables old ciphers/KEX for old devices. | Keep | M2-done (T5) | `components/SessionSettingsDialog.tsx:949` |
 | SSH: SFTP Starting Directory (text) | Optional, e.g. /var/log or disk0:/; else CLI-flavour default (flash:/, bootflash:/, /var/). | Keep | M2 | `components/SessionSettingsDialog.tsx:961` |
 | Console: Protocol (select) | SSH or Telnet to the terminal server. | Keep | M2 | `components/SessionSettingsDialog.tsx:989` |
@@ -1326,7 +1326,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Mapped Keys | Keyboard (mapped keys sub-list) | Keep | Keyboard / M2 | `components/SettingsMappedKeys.tsx:221` |
 | Profiles | Profiles | Keep | Profiles / M1.5-done (T7: list, edit, duplicate, delete through the profile dialog) | `components/ProfilesTab.tsx:116` |
 | Jump Hosts | Jump hosts | Keep | Jump hosts / M2-done (T5) | `components/JumpHostsTab.tsx:232` |
-| Tunnels | Tunnels | Change | Tunnels / M2 | `components/SettingsTunnels.tsx:286` |
+| Tunnels | Tunnels | Change | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:286` |
 | Highlighting | Highlighting | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:701` |
 | Enrichment | Enrichment | Change | Enrichment / M2 | `components/SettingsEnrichment.tsx:173` |
 | Documents | none | Drop | Dropped | `components/SettingsDocuments.tsx:66` |
@@ -1490,17 +1490,17 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| + New tunnel (button) | Opens Create Tunnel form | Change (remote forwards now work) | Tunnels / M2 | `components/SettingsTunnels.tsx:294` |
-| Name (text), SSH Host (text), Port (number) | Tunnel host | Change | Tunnels / M2 | `components/SettingsTunnels.tsx:309-342` |
-| Credential Profile (select) | Auth for the tunnel | Keep | Tunnels / M2 | `components/SettingsTunnels.tsx:355` |
-| Jump (optional) (select: inherit from profile, Sessions, Jump Hosts) | Hop for the tunnel | Keep | Tunnels / M2 | `components/SettingsTunnels.tsx:365` |
-| Forward Type (select: Local -L, Remote -R disabled, Dynamic -D SOCKS5) | Forward kind | Change (remote supported) | Tunnels / M2 | `components/SettingsTunnels.tsx:401` |
-| Local Port (number), Remote Host (text, default localhost), Remote Port (number); remote fields hidden for dynamic | Forward endpoints | Keep | Tunnels / M2 | `components/SettingsTunnels.tsx:418-442` |
-| Bind address (default 127.0.0.1, non-loopback rejected) | Listen address | Keep | Tunnels / M2 | `components/SettingsTunnels.tsx:85,194` |
-| Auto-start (checkbox), Auto-reconnect (checkbox), Max retries (number 0-100) | Start on launch; retry on drop | Keep | Tunnels / M2 | `components/SettingsTunnels.tsx:456-480` |
-| Create Tunnel or Save Changes, Cancel | Persists | Keep | Tunnels / M2 | `components/SettingsTunnels.tsx:484` |
-| List row: status dot, name; Start or Stop, Edit, Delete (confirm) | Runtime control of each tunnel | Keep | Tunnels / M2 | `components/SettingsTunnels.tsx:505-524` |
-| Retry (button on load error) | Reloads list | Keep | Tunnels / M2 | `components/SettingsTunnels.tsx:496` |
+| + New tunnel (button) | Opens Create Tunnel form | Change (remote forwards now work) | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:294` |
+| Name (text), SSH Host (text), Port (number) | Tunnel host | Change | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:309-342` |
+| Credential Profile (select) | Auth for the tunnel | Keep | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:355` |
+| Jump (optional) (select: inherit from profile, Sessions, Jump Hosts) | Hop for the tunnel | Keep | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:365` |
+| Forward Type (select: Local -L, Remote -R, Dynamic -D SOCKS5) | Forward kind | Change (remote supported) | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:401` |
+| Local Port (number), Remote Host (text, default localhost), Remote Port (number); remote fields hidden for dynamic | Forward endpoints | Keep | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:418-442` |
+| Bind address (default 127.0.0.1, non-loopback rejected) | Listen address | Keep | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:85,194` |
+| Auto-start (checkbox), Auto-reconnect (checkbox), Max retries (number 0-100) | Start on launch; retry on drop | Keep | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:456-480` |
+| Create Tunnel or Save Changes, Cancel | Persists | Keep | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:484` |
+| List row: status dot, name; Start or Stop, Edit, Delete (confirm) | Runtime control of each tunnel | Keep | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:505-524` |
+| Retry (button on load error) | Reloads list | Keep | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:496` |
 
 #### 16.15.11 Highlighting tab
 

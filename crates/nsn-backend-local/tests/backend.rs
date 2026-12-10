@@ -759,14 +759,18 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
     let h = harness();
     assert_eq!(
         capabilities_for(false),
-        Capabilities::LOCAL_SHELL | Capabilities::HOST_KEY_PIN
+        Capabilities::LOCAL_SHELL | Capabilities::HOST_KEY_PIN | Capabilities::TUNNELS
     );
     assert_eq!(
         capabilities_for(true),
-        Capabilities::LOCAL_SHELL | Capabilities::HOST_KEY_PIN | Capabilities::CREDENTIAL_REVEAL
+        Capabilities::LOCAL_SHELL
+            | Capabilities::HOST_KEY_PIN
+            | Capabilities::TUNNELS
+            | Capabilities::CREDENTIAL_REVEAL
     );
     assert_eq!(h.backend.identity(), BackendIdentity::Local);
     assert_eq!(h.backend.capabilities(), capabilities_for(false));
+    assert!(h.backend.tunnels().is_some());
     assert!(h.backend.files().is_none());
     assert!(h.backend.topology().is_none());
     assert!(h.backend.assistant().is_none());
@@ -2114,4 +2118,313 @@ async fn multi_hop_jump_chain_connects_through_local_backend_with_hop_labels_and
         .expect("connected through 2 hops");
     let conn = handle.stats.connection().expect("negotiated");
     assert_eq!(conn.jump_chain, vec!["Bastion 1", "Bastion 2"]);
+}
+
+async fn free_port() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    listener.local_addr().expect("addr").port()
+}
+
+async fn echo_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind echo");
+    let addr = listener.local_addr().expect("addr");
+    let task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (addr, task)
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn standalone_tunnels_prompt_host_key_share_connection_and_refuse_non_loopback() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = harness();
+    let tunnels = h.backend.tunnels().expect("tunnels service");
+    let server = TestServer::start().await;
+    let (echo_addr, echo_task) = echo_server().await;
+
+    h.vault()
+        .create(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("create vault");
+    h.backend
+        .credentials()
+        .save_profile(nsn_backend::CredentialDraft {
+            id: "tp".into(),
+            name: "Tunnel prof".into(),
+            kind: CredentialKind::Password,
+            username: Some(USER.into()),
+            auto_commands: None,
+            jump_host_id: None,
+            jump_session_id: None,
+            certificate_public_key: None,
+            settings: nsn_core::ProfileSettings::default(),
+            secret: nsn_backend::SecretChange::Password(Secret::new(PASSWORD.to_owned())),
+        })
+        .await
+        .expect("profile");
+
+    // Non-loopback bind is refused on save.
+    let bad_port = i64::from(free_port().await);
+    let bad = nsn_core::Tunnel {
+        id: "bad".into(),
+        name: "Bad".into(),
+        session_id: None,
+        host: Some(server.addr.ip().to_string()),
+        port: Some(i64::from(server.addr.port())),
+        credential_profile_id: Some("tp".into()),
+        jump_host_id: None,
+        jump_session_id: None,
+        direction: nsn_core::TunnelDirection::Local,
+        listen_host: "0.0.0.0".into(),
+        listen_port: bad_port,
+        target_host: Some(echo_addr.ip().to_string()),
+        target_port: Some(i64::from(echo_addr.port())),
+        enabled: true,
+        auto_start: false,
+        auto_reconnect: false,
+        max_retries: 5,
+        created_at: 1,
+        updated_at: 1,
+    };
+    assert!(matches!(
+        tunnels.save(bad).await,
+        Err(BackendError::InvalidInput { .. })
+    ));
+
+    let port1 = free_port().await;
+    let port2 = free_port().await;
+    for (id, port) in [("t1", port1), ("t2", port2)] {
+        tunnels
+            .save(nsn_core::Tunnel {
+                id: id.into(),
+                name: format!("Tunnel {id}"),
+                session_id: None,
+                host: Some(server.addr.ip().to_string()),
+                port: Some(i64::from(server.addr.port())),
+                credential_profile_id: Some("tp".into()),
+                jump_host_id: None,
+                jump_session_id: None,
+                direction: nsn_core::TunnelDirection::Local,
+                listen_host: "127.0.0.1".into(),
+                listen_port: i64::from(port),
+                target_host: Some(echo_addr.ip().to_string()),
+                target_port: Some(i64::from(echo_addr.port())),
+                enabled: true,
+                auto_start: false,
+                auto_reconnect: false,
+                max_retries: 5,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .await
+            .expect("save tunnel");
+    }
+
+    let mut events = tunnels.events();
+    tunnels.start("t1").await.expect("start t1");
+
+    // Answer the tunnel's host-key prompt.
+    let prompt_seen = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Ok(nsn_backend::TunnelEvent::Prompt(SessionPrompt::HostKey(prompt))) =
+                events.recv().await
+            {
+                assert!(
+                    prompt
+                        .hop
+                        .as_ref()
+                        .is_some_and(|h| h.name.contains("Tunnel t1"))
+                );
+                let _ = prompt.respond.send(HostKeyAnswer::Trust).await;
+                return true;
+            }
+        }
+    })
+    .await
+    .expect("host-key prompt");
+    assert!(prompt_seen);
+
+    // Wait for t1 to reach Connected.
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let list = tunnels.list().await.expect("list");
+            if list
+                .iter()
+                .any(|s| s.tunnel.id == "t1" && s.status == nsn_backend::TunnelStatus::Connected)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("t1 connected");
+
+    // Start t2: reuses the pooled connection with no new host-key prompt.
+    tunnels.start("t2").await.expect("start t2");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let list = tunnels.list().await.expect("list");
+            if list
+                .iter()
+                .any(|s| s.tunnel.id == "t2" && s.status == nsn_backend::TunnelStatus::Connected)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("t2 connected");
+
+    // Both tunnels forward echo traffic.
+    for port in [port1, port2] {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        s.write_all(b"tunnel-ok").await.expect("write");
+        let mut out = [0_u8; 9];
+        s.read_exact(&mut out).await.expect("read");
+        assert_eq!(&out, b"tunnel-ok");
+    }
+
+    tunnels.stop("t1").await.expect("stop t1");
+    tunnels.stop("t2").await.expect("stop t2");
+    echo_task.abort();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn per_session_forward_starts_with_session_and_stops_on_disconnect() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = harness();
+    let tunnels = h.backend.tunnels().expect("tunnels service");
+    let server = TestServer::start().await;
+    let (echo_addr, echo_task) = echo_server().await;
+
+    h.vault()
+        .create(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("create vault");
+    h.backend
+        .credentials()
+        .save_profile(nsn_backend::CredentialDraft {
+            id: "sp".into(),
+            name: "Session prof".into(),
+            kind: CredentialKind::Password,
+            username: Some(USER.into()),
+            auto_commands: None,
+            jump_host_id: None,
+            jump_session_id: None,
+            certificate_public_key: None,
+            settings: nsn_core::ProfileSettings::default(),
+            secret: nsn_backend::SecretChange::Password(Secret::new(PASSWORD.to_owned())),
+        })
+        .await
+        .expect("profile");
+
+    let saved = saved_session(
+        "with-fwd",
+        SessionProtocol::Ssh,
+        Some(&server.addr),
+        Some("sp"),
+    );
+    h.backend
+        .sessions()
+        .create_session(saved)
+        .await
+        .expect("create session");
+    let local_port = free_port().await;
+    tunnels
+        .replace_session_forwards(
+            "with-fwd",
+            vec![nsn_core::Tunnel {
+                id: "sf1".into(),
+                name: "Echo".into(),
+                session_id: Some("with-fwd".into()),
+                host: None,
+                port: None,
+                credential_profile_id: None,
+                jump_host_id: None,
+                jump_session_id: None,
+                direction: nsn_core::TunnelDirection::Local,
+                listen_host: "127.0.0.1".into(),
+                listen_port: i64::from(local_port),
+                target_host: Some(echo_addr.ip().to_string()),
+                target_port: Some(i64::from(echo_addr.port())),
+                enabled: true,
+                auto_start: false,
+                auto_reconnect: false,
+                max_retries: 0,
+                created_at: 1,
+                updated_at: 1,
+            }],
+        )
+        .await
+        .expect("save forward");
+
+    let mut handle = h
+        .backend
+        .terminals()
+        .open(
+            ConnectTarget::Saved {
+                backend: BackendIdentity::Local,
+                id: "with-fwd".into(),
+            },
+            SIZE,
+        )
+        .await
+        .expect("open");
+    next_host_key_prompt(&mut handle)
+        .await
+        .respond
+        .send(HostKeyAnswer::Trust)
+        .await
+        .expect("trust");
+    completion(&mut handle).await.expect("connected");
+
+    // Forward is active on the session's own connection and listed in stats + tunnels.
+    assert_eq!(handle.stats.forwards().len(), 1);
+    let list = tunnels.list().await.expect("list");
+    assert!(list.iter().any(|s| s.tunnel.id == "sf1"));
+
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local_port))
+        .await
+        .expect("connect");
+    client.write_all(b"sess-echo").await.expect("write");
+    let mut out = [0_u8; 9];
+    client.read_exact(&mut out).await.expect("read");
+    assert_eq!(&out, b"sess-echo");
+    drop(client);
+
+    // Closing the session stops the forward and removes it from the list.
+    drop(handle);
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if tunnels.list().await.expect("list").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("session forward unregistered");
+    echo_task.abort();
 }

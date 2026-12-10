@@ -7,13 +7,16 @@
 //! credential profile the session names, then from Settings, and says so.
 //! Jump hosts, console and SFTP fields arrive with the tasks that serve them.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
-    Subscription, Window,
+    SharedString, Subscription, Window,
 };
-use nsn_core::{CredentialProfile, JumpHost, Osc52Policy, SavedSession, limits};
+use nsn_core::{
+    CredentialProfile, JumpHost, Osc52Policy, SavedSession, Tunnel, TunnelDirection, limits,
+};
 use nsn_term::CliFlavour;
 
 use super::form::{
@@ -27,19 +30,38 @@ use crate::session_settings::{Application, Labels, labels, parse_auto_commands};
 use crate::sessions_source::{CatalogData, SessionDraft, SessionsSource};
 use crate::settings::Settings;
 use crate::tokens::Theme;
+use crate::tunnels_source::TunnelsSource;
 use crate::widgets::{
-    Field, Form, Modal, ModalEvent, ModalSize, Pages, Picker, PickerEvent, TextField,
-    TextFieldEvent,
+    Button, ButtonVariant, Field, Form, Modal, ModalEvent, ModalSize, Pages, Picker, PickerEvent,
+    PickerOption, TextField, TextFieldEvent, Tone,
 };
 
 /// The choice for a session that names no profile.
 const DEFAULT_AUTH: &str = "Default: agent, then ask for a password";
 /// The pages of the form, in order.
-const PAGES: [&str; 3] = ["General", "Connection", "Terminal"];
+const PAGES: [&str; 4] = ["General", "Connection", "Terminal", "Forwards"];
 const NAME: &str = "Name";
 const HOST: &str = "Host";
 const PORT: &str = "Port";
 const KEEPALIVE: &str = "Keepalive seconds";
+
+fn fresh_forward_id() -> String {
+    let mut bytes = [0_u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    bytes.iter().fold(String::with_capacity(32), |mut out, b| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+fn direction_from_str(value: &str) -> TunnelDirection {
+    match value {
+        "remote" => TunnelDirection::Remote,
+        "dynamic" => TunnelDirection::Dynamic,
+        _ => TunnelDirection::Local,
+    }
+}
 
 /// The modal that creates a saved session or edits one.
 ///
@@ -62,6 +84,8 @@ pub struct SessionDialog {
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
+    forwards: Rc<RefCell<Vec<Tunnel>>>,
+    tunnels: Option<Rc<dyn TunnelsSource>>,
     pages: Pages,
     profiles: Vec<CredentialProfile>,
     jump_hosts: Vec<JumpHost>,
@@ -87,6 +111,10 @@ struct Fields {
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
+    fwd_direction: Entity<Picker>,
+    fwd_local_port: Entity<TextField>,
+    fwd_remote_host: Entity<TextField>,
+    fwd_remote_port: Entity<TextField>,
 }
 
 /// The CLI flavour picker, on the flavour `edit` declares.
@@ -244,11 +272,34 @@ impl Fields {
                 cx,
             )
             .with_hook(hook),
+            fwd_direction: cx.new(|picker_cx| {
+                Picker::new(
+                    "session-fwd-dir",
+                    "Type",
+                    vec![
+                        PickerOption::new("local", "Local (-L)"),
+                        PickerOption::new("remote", "Remote (-R)"),
+                        PickerOption::new("dynamic", "Dynamic (-D SOCKS5)"),
+                    ],
+                    "local",
+                    theme,
+                    picker_cx,
+                )
+            }),
+            fwd_local_port: field("session-fwd-local-port", "Local port", "8080", theme, cx),
+            fwd_remote_host: field(
+                "session-fwd-remote-host",
+                "Remote host",
+                "localhost",
+                theme,
+                cx,
+            ),
+            fwd_remote_port: field("session-fwd-remote-port", "Remote port", "80", theme, cx),
         }
     }
 
     /// The controls of each page, in Tab order.
-    fn focus(&self, agent_available: bool, cx: &gpui::App) -> [Vec<FocusHandle>; 3] {
+    fn focus(&self, agent_available: bool, cx: &gpui::App) -> [Vec<FocusHandle>; 4] {
         let mut connection = vec![
             self.auth.read(cx).focus_handle(cx),
             self.jump.read(cx).focus_handle(cx),
@@ -270,6 +321,12 @@ impl Fields {
             ],
             connection,
             terminal,
+            vec![
+                self.fwd_direction.read(cx).focus_handle(cx),
+                self.fwd_local_port.read(cx).focus_handle(cx),
+                self.fwd_remote_host.read(cx).focus_handle(cx),
+                self.fwd_remote_port.read(cx).focus_handle(cx),
+            ],
         ]
     }
 }
@@ -324,6 +381,7 @@ impl SessionDialog {
         for (index, handles) in fields.focus(agent_available, cx).into_iter().enumerate() {
             pages.set_focus(index, handles);
         }
+        let forwards: Rc<RefCell<Vec<Tunnel>>> = Rc::new(RefCell::new(Vec::new()));
         let body = Body {
             form: Rc::clone(&form),
             pages: pages.clone(),
@@ -340,6 +398,12 @@ impl SessionDialog {
             terminal: Rc::clone(&fields.terminal),
             flavour: fields.flavour.clone(),
             osc52: fields.osc52.clone(),
+            forwards: Rc::clone(&forwards),
+            fwd_direction: fields.fwd_direction.clone(),
+            fwd_local_port: fields.fwd_local_port.clone(),
+            fwd_remote_host: fields.fwd_remote_host.clone(),
+            fwd_remote_port: fields.fwd_remote_port.clone(),
+            hook: hook.clone(),
             profiles: catalog.profiles.clone(),
             theme,
         };
@@ -381,6 +445,8 @@ impl SessionDialog {
             terminal: fields.terminal,
             flavour: fields.flavour,
             osc52: fields.osc52,
+            forwards,
+            tunnels: None,
             pages,
             profiles: catalog.profiles.clone(),
             jump_hosts: catalog.snapshot.jump_hosts.clone(),
@@ -391,6 +457,35 @@ impl SessionDialog {
             outcome: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Attach a [`TunnelsSource`] so existing per-session forwards load and
+    /// changes persist when the session saves.
+    pub fn set_tunnels_source(
+        &mut self,
+        tunnels: Rc<dyn TunnelsSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.id.as_deref() {
+            let reply = tunnels.list_for_session(id);
+            cx.spawn_in(window, async move |this, cx| {
+                if let Ok(Ok(list)) = reply.await {
+                    let _ = this.update(cx, |dialog, cx| {
+                        *dialog.forwards.borrow_mut() = list;
+                        dialog.redraw(cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        self.tunnels = Some(tunnels);
+    }
+
+    /// The per-session port forwards currently configured in the form.
+    #[must_use]
+    pub fn forwards(&self) -> Vec<Tunnel> {
+        self.forwards.borrow().clone()
     }
 
     fn subscribe(
@@ -420,6 +515,11 @@ impl SessionDialog {
             &fields.jump,
             window,
             |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &fields.fwd_direction,
+            window,
+            |this, _picker, _event: &PickerEvent, _window, cx| this.redraw(cx),
         ));
         subscriptions.push(cx.subscribe_in(
             &fields.flavour,
@@ -719,7 +819,33 @@ impl SessionDialog {
         };
         let note = format!("Saved session {}", draft.name);
         let reply = self.source.save_session(self.id.as_deref(), draft);
-        await_save(self, reply, note, window, cx);
+        let tunnels = self.tunnels.clone();
+        let forwards = self.forwards.borrow().clone();
+        if let Some(tunnels) = tunnels {
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            cx.spawn(async move |_this, _cx| {
+                let outcome = match reply.await {
+                    Ok(Ok(saved_id)) => {
+                        match tunnels.replace_session_forwards(&saved_id, forwards).await {
+                            Ok(Ok(_)) => Ok(saved_id),
+                            Ok(Err(err)) => Err(err),
+                            Err(_) => Err(crate::sessions_source::SourceFailure::other(
+                                "The tunnel service did not answer.",
+                            )),
+                        }
+                    }
+                    Ok(Err(err)) => Err(err),
+                    Err(_) => Err(crate::sessions_source::SourceFailure::other(
+                        "The catalogue did not answer.",
+                    )),
+                };
+                let _ = done_tx.send(outcome);
+            })
+            .detach();
+            await_save(self, done_rx, note, window, cx);
+        } else {
+            await_save(self, reply, note, window, cx);
+        }
     }
 
     /// The values typed, or the page and row to flag and why they were refused.
@@ -865,6 +991,12 @@ struct Body {
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
+    forwards: Rc<RefCell<Vec<Tunnel>>>,
+    fwd_direction: Entity<Picker>,
+    fwd_local_port: Entity<TextField>,
+    fwd_remote_host: Entity<TextField>,
+    fwd_remote_port: Entity<TextField>,
+    hook: DirtyHook,
     profiles: Vec<CredentialProfile>,
     theme: Theme,
 }
@@ -908,14 +1040,146 @@ impl Body {
                 }
                 page
             }
-            _ => self
+            2 => self
                 .terminal
                 .render(body, &form, self.theme)
                 .field(Field::new("CLI flavour", self.flavour.clone()).help(
                     "Which vendor's command line this device speaks. The command warning and Session Guard use it.",
                 ))
                 .checkbox(self.osc52.checkbox()),
+            _ => self.render_forwards(body, cx),
         }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_forwards(&self, mut body: Form, cx: &gpui::App) -> Form {
+        let list = self.forwards.borrow().clone();
+        if list.is_empty() {
+            body = body.status(
+                "session-no-forwards",
+                Tone::Muted,
+                "No port forwards configured for this session. Forwards ride on this session's SSH connection.",
+            );
+        } else {
+            for (index, fwd) in list.iter().enumerate() {
+                let forwards_toggle = Rc::clone(&self.forwards);
+                let forwards_remove = Rc::clone(&self.forwards);
+                let hook_toggle = self.hook.clone();
+                let hook_remove = self.hook.clone();
+                let toggle_label = if fwd.enabled { "Disable" } else { "Enable" };
+                let status = if fwd.enabled { "Enabled" } else { "Disabled" };
+                body = body.field(
+                    Field::row(fwd.spec())
+                        .help(status)
+                        .accessory(
+                            Button::new(
+                                SharedString::from(format!("session-fwd-toggle-{index}")),
+                                toggle_label,
+                                self.theme,
+                            )
+                            .on_click(move |_event, window, cx| {
+                                if let Some(entry) = forwards_toggle.borrow_mut().get_mut(index) {
+                                    entry.enabled = !entry.enabled;
+                                }
+                                hook_toggle.mark(window, cx);
+                            }),
+                        )
+                        .accessory(
+                            Button::new(
+                                SharedString::from(format!("session-fwd-remove-{index}")),
+                                "Remove",
+                                self.theme,
+                            )
+                            .variant(ButtonVariant::Danger)
+                            .on_click(move |_event, window, cx| {
+                                let mut list = forwards_remove.borrow_mut();
+                                if index < list.len() {
+                                    list.remove(index);
+                                }
+                                drop(list);
+                                hook_remove.mark(window, cx);
+                            }),
+                        ),
+                );
+            }
+        }
+        let dir = direction_from_str(self.fwd_direction.read(cx).selected());
+        let mut add = Form::new()
+            .field(Field::new("Type", self.fwd_direction.clone()))
+            .field(Field::new("Local port", self.fwd_local_port.clone()));
+        if dir != TunnelDirection::Dynamic {
+            add = add
+                .field(Field::new("Remote host", self.fwd_remote_host.clone()))
+                .field(Field::new("Remote port", self.fwd_remote_port.clone()));
+        }
+        let forwards_add = Rc::clone(&self.forwards);
+        let form_add = Rc::clone(&self.form);
+        let hook_add = self.hook.clone();
+        let dir_entity = self.fwd_direction.clone();
+        let local_port_field = self.fwd_local_port.clone();
+        let remote_host_field = self.fwd_remote_host.clone();
+        let remote_port_field = self.fwd_remote_port.clone();
+        add = add.field(Field::row("Add forward").accessory(
+            Button::new("session-fwd-add", "Add forward", self.theme).on_click(
+                move |_event, window, cx| {
+                    let direction = direction_from_str(dir_entity.read(cx).selected());
+                    let Ok(Some(local_port)) = parse_port(local_port_field.read(cx).text()) else {
+                        form_add
+                            .borrow_mut()
+                            .refuse("Enter a local port from 1 to 65535.");
+                        window.refresh();
+                        return;
+                    };
+                    let (target_host, target_port) = if direction == TunnelDirection::Dynamic {
+                        (None, None)
+                    } else {
+                        let host_raw = remote_host_field.read(cx).text().trim().to_owned();
+                        let host = if host_raw.is_empty() {
+                            "localhost".to_owned()
+                        } else {
+                            host_raw
+                        };
+                        let Ok(Some(remote_port)) = parse_port(remote_port_field.read(cx).text())
+                        else {
+                            form_add
+                                .borrow_mut()
+                                .refuse("Enter a remote port from 1 to 65535.");
+                            window.refresh();
+                            return;
+                        };
+                        (Some(host), Some(i64::from(remote_port)))
+                    };
+                    let mut entry = Tunnel {
+                        id: fresh_forward_id(),
+                        name: String::new(),
+                        session_id: None,
+                        host: None,
+                        port: None,
+                        credential_profile_id: None,
+                        jump_host_id: None,
+                        jump_session_id: None,
+                        direction,
+                        listen_host: "127.0.0.1".to_owned(),
+                        listen_port: i64::from(local_port),
+                        target_host,
+                        target_port,
+                        enabled: true,
+                        auto_start: false,
+                        auto_reconnect: false,
+                        max_retries: 0,
+                        created_at: 0,
+                        updated_at: 0,
+                    };
+                    entry.name = entry.spec();
+                    forwards_add.borrow_mut().push(entry);
+                    local_port_field.update(cx, TextField::clear);
+                    remote_port_field.update(cx, TextField::clear);
+                    form_add.borrow_mut().clear_error();
+                    hook_add.mark(window, cx);
+                },
+            ),
+        ));
+        body.section(Some("Add port forward"), add)
     }
 }
 

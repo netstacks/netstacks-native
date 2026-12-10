@@ -26,6 +26,7 @@ use crate::jump::{JumpRef, resolve_chain};
 use crate::local_shell;
 use crate::session::{DEFAULT_SCROLLBACK, SessionTask};
 use crate::ssh::{self, PreparedHop, SshPlan};
+use crate::tunnels::LocalTunnels;
 
 /// Unanswered keepalives tolerated before an SSH session is closed.
 const KEEPALIVE_MISSES: usize = 3;
@@ -45,15 +46,15 @@ const DEFAULT_CONNECT_TIMEOUT_SECONDS: i64 = 30;
 
 /// The application settings a session's own and its profile's values fall back to.
 #[derive(Clone, Copy)]
-struct Defaults {
-    scrollback: i64,
-    keepalive_seconds: i64,
-    connect_timeout_seconds: i64,
+pub(crate) struct Defaults {
+    pub(crate) scrollback: i64,
+    pub(crate) keepalive_seconds: i64,
+    pub(crate) connect_timeout_seconds: i64,
 }
 
 impl Defaults {
     /// Read the settings table; an absent or unreadable value is the default.
-    fn read(store: &nsn_store::Store) -> Result<Self, nsn_store::StoreError> {
+    pub(crate) fn read(store: &nsn_store::Store) -> Result<Self, nsn_store::StoreError> {
         let read = |key: &str, range: std::ops::RangeInclusive<i64>, default: i64| {
             Ok::<_, nsn_store::StoreError>(
                 store
@@ -117,25 +118,25 @@ struct SshTarget {
 
 /// What a session names for itself; each `None` falls to its credential profile,
 /// then to the application setting.
-struct Own {
-    port: Option<i64>,
-    keepalive_seconds: Option<i64>,
-    connect_timeout_seconds: Option<i64>,
-    scrollback_lines: Option<i64>,
+pub(crate) struct Own {
+    pub(crate) port: Option<i64>,
+    pub(crate) keepalive_seconds: Option<i64>,
+    pub(crate) connect_timeout_seconds: Option<i64>,
+    pub(crate) scrollback_lines: Option<i64>,
 }
 
 /// The values a session connects with.
 #[derive(Debug, PartialEq, Eq)]
-struct Values {
-    port: i64,
-    keepalive_seconds: i64,
-    connect_timeout_seconds: i64,
-    scrollback_lines: i64,
+pub(crate) struct Values {
+    pub(crate) port: i64,
+    pub(crate) keepalive_seconds: i64,
+    pub(crate) connect_timeout_seconds: i64,
+    pub(crate) scrollback_lines: i64,
 }
 
 impl Own {
     /// The session's value, else its credential profile's, else the application's.
-    fn resolve(&self, profile: Option<&ProfileSettings>, defaults: Defaults) -> Values {
+    pub(crate) fn resolve(&self, profile: Option<&ProfileSettings>, defaults: Defaults) -> Values {
         Values {
             port: self
                 .port
@@ -163,6 +164,7 @@ pub(crate) struct LocalTerminals {
     catalog: LocalCatalog,
     credentials: LocalCredentials,
     host_keys: LocalHostKeys,
+    tunnels: LocalTunnels,
     wake: Arc<WakeHub>,
     local_shell: Option<Shell>,
     next_id: AtomicU64,
@@ -174,6 +176,7 @@ impl LocalTerminals {
         catalog: LocalCatalog,
         credentials: LocalCredentials,
         host_keys: LocalHostKeys,
+        tunnels: LocalTunnels,
         wake: Arc<WakeHub>,
         local_shell: Option<Shell>,
     ) -> Self {
@@ -182,6 +185,7 @@ impl LocalTerminals {
             catalog,
             credentials,
             host_keys,
+            tunnels,
             wake,
             local_shell,
             next_id: AtomicU64::new(1),
@@ -237,12 +241,13 @@ impl LocalTerminals {
         let db = self.db.clone();
         let credentials = self.credentials.clone();
         let host_keys = self.host_keys.clone();
+        let tunnels = self.tunnels.clone();
         // Resolving the jump chain and credentials happens inside the session task:
         // it may wait on the vault, and a locked vault or missing hop is reported
         // through `completion`.
         let session = async move {
             let mut task = task;
-            match prepare(&db, &credentials, host_keys, target, &label).await {
+            match prepare(&db, &credentials, host_keys, tunnels, target, &label).await {
                 Ok(plan) => ssh::run(task, plan, size).await,
                 Err(error) => task.complete(Err(error)),
             }
@@ -470,7 +475,7 @@ fn os_user() -> Option<String> {
 
 /// Build one prepared SSH hop with its resolved profile and credentials.
 #[allow(clippy::too_many_arguments)]
-async fn prepare_hop(
+pub(crate) async fn prepare_hop(
     credentials: &LocalCredentials,
     host: String,
     port: u16,
@@ -533,16 +538,32 @@ async fn prepare_hop(
 }
 
 /// Resolve the jump chain and credentials for every hop, and build the connection plan.
+#[allow(clippy::too_many_lines)]
 async fn prepare(
     db: &Db,
     credentials: &LocalCredentials,
     host_keys: LocalHostKeys,
+    tunnels: LocalTunnels,
     target: SshTarget,
     label: &str,
 ) -> Result<SshPlan, ConnectError> {
     let jump_start = target.jump_start;
     let origin_session_id = target.origin_session_id;
     let label_owned = label.to_owned();
+    let forwards = match origin_session_id.clone() {
+        Some(sid) => db
+            .run("loading session port forwards", move |store| {
+                Ok(store
+                    .tunnels()
+                    .list_for_session(&sid)?
+                    .into_iter()
+                    .filter(|fwd| fwd.enabled)
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
     let intermediate = db
         .run("resolving jump chain", move |store| {
             Ok(resolve_chain(
@@ -637,6 +658,8 @@ async fn prepare(
         hops,
         jump_chain,
         host_keys,
+        forwards,
+        tunnels,
         guard: target.guard,
     })
 }

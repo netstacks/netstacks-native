@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 struct Migration {
     version: u32,
@@ -341,6 +341,46 @@ ALTER TABLE saved_sessions ADD COLUMN jump_session_id TEXT REFERENCES saved_sess
 ALTER TABLE saved_sessions ADD COLUMN jump_direct INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE credential_profiles ADD COLUMN jump_session_id TEXT REFERENCES saved_sessions(id) ON DELETE SET NULL;
 ALTER TABLE credential_profiles ADD COLUMN certificate_public_key TEXT;
+",
+    },
+    Migration {
+        version: 7,
+        // Standalone tunnels (M2-T9): rebuild `tunnels` so `session_id` becomes nullable
+        // and standalone SSH/reconnect columns are stored in the same table.
+        rebuilds_tables: true,
+        sql: r"
+CREATE TABLE tunnels_rebuilt (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    session_id TEXT REFERENCES saved_sessions(id) ON DELETE CASCADE,
+    host TEXT,
+    port INTEGER CHECK (port IS NULL OR port BETWEEN 1 AND 65535),
+    credential_profile_id TEXT REFERENCES credential_profiles(id) ON DELETE SET NULL,
+    jump_host_id TEXT REFERENCES jump_hosts(id) ON DELETE SET NULL,
+    jump_session_id TEXT REFERENCES saved_sessions(id) ON DELETE SET NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('local', 'remote', 'dynamic')),
+    listen_host TEXT NOT NULL,
+    listen_port INTEGER NOT NULL,
+    target_host TEXT,
+    target_port INTEGER,
+    enabled INTEGER NOT NULL,
+    auto_start INTEGER NOT NULL DEFAULT 0,
+    auto_reconnect INTEGER NOT NULL DEFAULT 1,
+    max_retries INTEGER NOT NULL DEFAULT 5 CHECK (max_retries BETWEEN 0 AND 100),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+INSERT INTO tunnels_rebuilt
+    (id, name, session_id, direction, listen_host, listen_port, target_host, target_port,
+     enabled, created_at, updated_at)
+SELECT id, name, session_id, direction, listen_host, listen_port, target_host, target_port,
+     enabled, created_at, updated_at
+FROM tunnels;
+
+DROP TABLE tunnels;
+ALTER TABLE tunnels_rebuilt RENAME TO tunnels;
+CREATE INDEX tunnels_session ON tunnels(session_id);
 ",
     },
 ];

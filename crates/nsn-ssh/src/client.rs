@@ -2,6 +2,7 @@
 
 use std::io::ErrorKind;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use nsn_backend::HOST_KEY_PROMPT_TIMEOUT;
 use nsn_log::{debug, warn};
@@ -14,6 +15,9 @@ use tokio::time::timeout;
 use crate::auth::Chain;
 use crate::config::{ConnectConfig, PtyRequest, preferred};
 use crate::error::SshError;
+use crate::forward::{
+    ForwardCounters, ForwardHandle, RemoteForwardRegistry, start_dynamic, start_local, start_remote,
+};
 use crate::handler::{Handler, HandlerError, SharedNegotiated};
 use crate::hooks::{HostKeyHook, SecretSource};
 use crate::shell::ShellSession;
@@ -30,12 +34,13 @@ pub struct Hop {
 
 /// An authenticated SSH connection that has no channel yet.
 pub struct SshConnection {
-    handle: Handle<Handler>,
+    handle: Arc<Handle<Handler>>,
     /// Intermediate jump connections kept alive for the lifetime of this connection.
-    jump_handles: Vec<Handle<Handler>>,
+    jump_handles: Vec<Arc<Handle<Handler>>>,
     target: String,
     negotiated: SharedNegotiated,
     agent_forwarding: bool,
+    remote_forwards: RemoteForwardRegistry,
 }
 
 /// The algorithms a connection negotiated, named as the protocol names them.
@@ -143,12 +148,12 @@ pub async fn connect_chain(hops: Vec<Hop>) -> Result<SshConnection, SshError> {
     Ok(current)
 }
 
-async fn disconnect_all(active: Handle<Handler>, mut earlier: Vec<Handle<Handler>>) {
+async fn disconnect_all(active: Arc<Handle<Handler>>, mut earlier: Vec<Arc<Handle<Handler>>>) {
     earlier.push(active);
     disconnect_handles(earlier).await;
 }
 
-async fn disconnect_handles(handles: Vec<Handle<Handler>>) {
+async fn disconnect_handles(handles: Vec<Arc<Handle<Handler>>>) {
     for handle in handles.into_iter().rev() {
         let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
     }
@@ -210,11 +215,13 @@ where
     });
     let negotiated = SharedNegotiated::default();
     let forward_enabled = agent_forwarding.is_some();
+    let remote_forwards = RemoteForwardRegistry::default();
     let handler = Handler::new(
         endpoint.clone(),
         host_keys,
         Arc::clone(&negotiated),
         agent_forwarding,
+        remote_forwards.clone(),
     );
     let mut handle = timeout(
         connect_timeout + HOST_KEY_PROMPT_TIMEOUT,
@@ -235,11 +242,12 @@ where
     .run(auth)
     .await?;
     Ok(SshConnection {
-        handle,
+        handle: Arc::new(handle),
         jump_handles: Vec::new(),
         target,
         negotiated,
         agent_forwarding: forward_enabled,
+        remote_forwards,
     })
 }
 
@@ -274,6 +282,87 @@ impl SshConnection {
             })
     }
 
+    /// Whether the underlying SSH transport has already closed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
+    /// Run a health probe over the SSH connection within `limit`.
+    pub async fn probe(&self, limit: Duration) -> bool {
+        if self.handle.is_closed() {
+            return false;
+        }
+        timeout(limit, self.handle.send_ping())
+            .await
+            .is_ok_and(|result| result.is_ok())
+    }
+
+    /// Start a local (`-L`) port forward riding on this SSH connection.
+    ///
+    /// # Errors
+    /// Returns [`SshError::ForwardBindRefused`] if `bind_address` is not loopback or cannot be bound.
+    pub async fn start_local_forward(
+        &self,
+        bind_address: &str,
+        local_port: u16,
+        remote_host: String,
+        remote_port: u16,
+        counters: ForwardCounters,
+    ) -> Result<ForwardHandle, SshError> {
+        start_local(
+            Arc::clone(&self.handle),
+            bind_address,
+            local_port,
+            remote_host,
+            remote_port,
+            counters,
+        )
+        .await
+    }
+
+    /// Start a remote (`-R`) port forward riding on this SSH connection.
+    ///
+    /// # Errors
+    /// Returns [`SshError::ForwardRefused`] if the SSH server declines `tcpip-forward`.
+    pub async fn start_remote_forward(
+        &self,
+        bind_address: &str,
+        remote_port: u16,
+        local_host: String,
+        local_port: u16,
+        counters: ForwardCounters,
+    ) -> Result<ForwardHandle, SshError> {
+        start_remote(
+            Arc::clone(&self.handle),
+            self.remote_forwards.clone(),
+            bind_address,
+            remote_port,
+            local_host,
+            local_port,
+            counters,
+        )
+        .await
+    }
+
+    /// Start a dynamic (`-D`) SOCKS5 proxy riding on this SSH connection.
+    ///
+    /// # Errors
+    /// Returns [`SshError::ForwardBindRefused`] if `bind_address` is not loopback or cannot be bound.
+    pub async fn start_dynamic_forward(
+        &self,
+        bind_address: &str,
+        local_port: u16,
+        counters: ForwardCounters,
+    ) -> Result<ForwardHandle, SshError> {
+        start_dynamic(Arc::clone(&self.handle), bind_address, local_port, counters).await
+    }
+
+    /// Politely disconnect this connection and any intermediate jump hops.
+    pub async fn disconnect(self) {
+        disconnect_all(self.handle, self.jump_handles).await;
+    }
+
     /// Open a session channel, request a PTY and a shell, and start streaming.
     ///
     /// The returned [`ShellSession`] owns the connection.
@@ -283,6 +372,21 @@ impl SshConnection {
     /// Returns [`SshError::ChannelRefused`] when the channel, PTY or shell
     /// request is refused or the connection drops meanwhile.
     pub async fn open_shell(self, pty: PtyRequest) -> Result<ShellSession, SshError> {
+        self.open_shell_with_forwards(pty, Vec::new()).await
+    }
+
+    /// Like [`SshConnection::open_shell`], attaching per-session port forwards
+    /// that live on this SSH connection and stop when the shell closes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SshError::ChannelRefused`] when the channel, PTY or shell
+    /// request is refused or the connection drops meanwhile.
+    pub async fn open_shell_with_forwards(
+        self,
+        pty: PtyRequest,
+        forwards: Vec<ForwardHandle>,
+    ) -> Result<ShellSession, SshError> {
         let Self {
             handle,
             jump_handles,
@@ -318,7 +422,13 @@ impl SshConnection {
         await_reply(&mut channel).await.ok_or_else(refused)?;
         channel.request_shell(true).await.map_err(|_| refused())?;
         await_reply(&mut channel).await.ok_or_else(refused)?;
-        Ok(ShellSession::start(handle, jump_handles, channel, target))
+        Ok(ShellSession::start(
+            handle,
+            jump_handles,
+            forwards,
+            channel,
+            target,
+        ))
     }
 }
 
