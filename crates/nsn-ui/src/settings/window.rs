@@ -34,17 +34,17 @@ use gpui::{
     div, prelude::*, px, size,
 };
 use nsn_backend::{HighlightRule, Snippet};
-use nsn_core::{CredentialProfile, HostKeyRecord};
+use nsn_core::{CredentialProfile, HostKeyRecord, JumpHost};
 
 use super::{Section, SettingsModel};
 use crate::dialogs::{
-    ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, ProfileDialog,
-    SnippetDialog, UnpinDialog, VaultDialog,
+    ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, JumpHostDialog,
+    ProfileDialog, SnippetDialog, UnpinDialog, VaultDialog,
 };
 use crate::enrichment_source::EnrichmentSource;
 use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
-use crate::sessions_source::SessionsSource;
+use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::skin::actions::{CloseWindow, OpenSettings, Quit};
 use crate::skin::{ActionSet, ChromeAction};
 use crate::snippets_source::SnippetsSource;
@@ -57,7 +57,7 @@ use crate::widgets::{
 };
 
 /// The width of the macOS settings window; its height follows the page.
-const MACOS_WIDTH: f32 = 1040.;
+const MACOS_WIDTH: f32 = 1120.;
 /// The widest a page's column grows on macOS and GNOME, as their settings do.
 const PAGE_COLUMN: f32 = 640.;
 
@@ -89,6 +89,7 @@ pub enum SettingsWindowEvent {
 /// The modal the settings window is showing.
 enum Hosted {
     Profile(Entity<ProfileDialog>),
+    JumpHost(Entity<JumpHostDialog>),
     Delete(Entity<DeleteDialog>),
     Snippet(Entity<SnippetDialog>),
     Highlight(Entity<HighlightDialog>),
@@ -121,6 +122,8 @@ pub struct SettingsWindow {
     /// The custom theme's JSON as it was last refused.
     theme_error: Option<String>,
     profiles: Vec<CredentialProfile>,
+    jump_hosts: Vec<JumpHost>,
+    catalog: CatalogData,
     host_keys: Vec<HostKeyRecord>,
     /// The field that narrows the Trusted Hosts list.
     host_filter: Entity<TextField>,
@@ -276,6 +279,8 @@ impl SettingsWindow {
             chord_note: None,
             theme_error: None,
             profiles: Vec::new(),
+            jump_hosts: Vec::new(),
+            catalog: CatalogData::default(),
             host_keys: Vec::new(),
             host_filter,
             snippets: Vec::new(),
@@ -331,7 +336,7 @@ impl SettingsWindow {
         Section::ALL
             .into_iter()
             .filter(|section| match section {
-                Section::Profiles => self.services.sessions.is_some(),
+                Section::Profiles | Section::JumpHosts => self.services.sessions.is_some(),
                 Section::TrustedHosts => self.services.host_keys.is_some(),
                 Section::Snippets => self.services.snippets.is_some(),
                 Section::Highlighting => self.services.highlights.is_some(),
@@ -387,6 +392,7 @@ impl SettingsWindow {
     fn open_modal(&self, cx: &App) -> Option<Entity<Modal>> {
         self.dialog.as_ref().map(|hosted| match &hosted.kind {
             Hosted::Profile(dialog) => dialog.read(cx).modal(),
+            Hosted::JumpHost(dialog) => dialog.read(cx).modal(),
             Hosted::Delete(dialog) => dialog.read(cx).modal(),
             Hosted::Snippet(dialog) => dialog.read(cx).modal(),
             Hosted::Highlight(dialog) => dialog.read(cx).modal(),
@@ -401,6 +407,7 @@ impl SettingsWindow {
     fn dialog_element(&self) -> Option<AnyElement> {
         self.dialog.as_ref().map(|hosted| match &hosted.kind {
             Hosted::Profile(dialog) => dialog.clone().into_any_element(),
+            Hosted::JumpHost(dialog) => dialog.clone().into_any_element(),
             Hosted::Delete(dialog) => dialog.clone().into_any_element(),
             Hosted::Snippet(dialog) => dialog.clone().into_any_element(),
             Hosted::Highlight(dialog) => dialog.clone().into_any_element(),
@@ -434,6 +441,7 @@ impl SettingsWindow {
         match section {
             Section::Keyboard => form = form.help(self.keyboard_hint()),
             Section::Profiles => return self.profiles_form(cx),
+            Section::JumpHosts => return self.jump_hosts_form(cx),
             Section::TrustedHosts => return self.host_keys_form(cx),
             Section::Snippets => return self.snippets_form(cx),
             Section::Highlighting => return self.highlighting_form(cx),

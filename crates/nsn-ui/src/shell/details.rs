@@ -118,6 +118,9 @@ impl ShellView {
                     Some(user) => format!("{user}@{host}{port}"),
                     None => format!("{host}{port}"),
                 });
+                if let Some(first) = self.jump_chain_of(pane).first() {
+                    parts.push(format!("via {first}"));
+                }
             }
             Endpoint::Unknown => parts.push(protocol_name(&pane.target).to_owned()),
         }
@@ -160,6 +163,98 @@ impl ShellView {
     fn active_pane<'a>(&'a self, cx: &App) -> Option<&'a LocalTab> {
         let id = self.active_pane_id(cx)?;
         self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    /// Intermediate jump hop names for `pane`, in connection order: from the
+    /// live connection stats once connected, else inferred from the catalogue.
+    pub(super) fn jump_chain_of(&self, pane: &LocalTab) -> Vec<String> {
+        enum Ref<'a> {
+            Host(&'a str),
+            Session(&'a str),
+        }
+        if let Some(chain) = pane
+            .stats
+            .as_ref()
+            .and_then(|stats| stats.connection())
+            .map(|connection| connection.jump_chain)
+            .filter(|chain| !chain.is_empty())
+        {
+            return chain;
+        }
+        let Some(sessions_ui) = &self.sessions else {
+            return Vec::new();
+        };
+        let catalog = &sessions_ui.data;
+        let first = match &pane.target {
+            ConnectTarget::Saved { id, .. } => {
+                let Some(session) = catalog.snapshot.sessions.iter().find(|s| s.id == *id) else {
+                    return Vec::new();
+                };
+                if session.jump_direct {
+                    None
+                } else if let Some(jh) = session.jump_host_id.as_deref() {
+                    Some(Ref::Host(jh))
+                } else if let Some(js) = session.jump_session_id.as_deref() {
+                    Some(Ref::Session(js))
+                } else {
+                    session
+                        .credential_profile_id
+                        .as_deref()
+                        .and_then(|pid| catalog.profiles.iter().find(|p| p.id == pid))
+                        .and_then(|p| {
+                            p.jump_host_id
+                                .as_deref()
+                                .map(Ref::Host)
+                                .or_else(|| p.jump_session_id.as_deref().map(Ref::Session))
+                        })
+                }
+            }
+            ConnectTarget::Ssh {
+                credential: Some(cref),
+                ..
+            } => catalog
+                .profiles
+                .iter()
+                .find(|p| p.id == cref.as_str())
+                .and_then(|p| {
+                    p.jump_host_id
+                        .as_deref()
+                        .map(Ref::Host)
+                        .or_else(|| p.jump_session_id.as_deref().map(Ref::Session))
+                }),
+            _ => None,
+        };
+        let mut names = Vec::new();
+        let mut cursor = first;
+        for _ in 0..nsn_core::limits::MAX_JUMP_HOPS {
+            let Some(node) = cursor else {
+                break;
+            };
+            match node {
+                Ref::Host(id) => {
+                    let Some(hop) = catalog.snapshot.jump_hosts.iter().find(|h| h.id == id) else {
+                        break;
+                    };
+                    names.push(hop.name.clone());
+                    cursor = hop.parent_jump_host_id.as_deref().map(Ref::Host);
+                }
+                Ref::Session(id) => {
+                    let Some(sess) = catalog.snapshot.sessions.iter().find(|s| s.id == id) else {
+                        break;
+                    };
+                    names.push(sess.name.clone());
+                    cursor = if sess.jump_direct {
+                        None
+                    } else if let Some(jh) = sess.jump_host_id.as_deref() {
+                        Some(Ref::Host(jh))
+                    } else {
+                        sess.jump_session_id.as_deref().map(Ref::Session)
+                    };
+                }
+            }
+        }
+        names.reverse();
+        names
     }
 
     /// The host the active pane connects to, when it is an SSH one: what a
@@ -230,6 +325,10 @@ impl ShellView {
                 );
                 rows.push(InfoRow::new("Cipher", cipher));
                 rows.push(InfoRow::new("Key exchange", kex));
+                let jump_chain = self.jump_chain_of(pane);
+                if !jump_chain.is_empty() {
+                    rows.push(InfoRow::new("Jump chain", jump_chain.join(" -> ")));
+                }
             }
             Endpoint::Unknown => {
                 rows.push(InfoRow::new("Host", pane.title.clone()));

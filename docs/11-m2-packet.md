@@ -461,6 +461,8 @@ The old app supported one hop only.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T5)`.
 
+**Status, 2026-12-10: built.** Schema v6 adds `saved_sessions.{jump_session_id, jump_direct}` and `credential_profiles.{jump_session_id, certificate_public_key}`. `nsn-ssh` supports multi-hop `connect_chain` (up to 8 hops, per-hop host-key prompts with `HopLabel`, per-hop credentials and keepalive, cleanup of earlier hops on failure/cancel, `ssh.jump.forward_refused`), OpenSSH user certificate auth (`ssh.auth.certificate_{invalid,expired,rejected}`), and opt-in agent forwarding (`auth-agent@openssh.com` rejected when disabled). `LocalBackend` validates cycles, depth and in-use deletes (`BackendError::InUse`). UI adds Session Connection page (Jump picker + agent-gated Forward SSH agent), Profile Default Jump + Certificate kind, Settings > Jump Hosts + `JumpHostDialog`, `via <first hop>` terminal badge, Session details jump chain row, and all six gallery scenes.
+
 ## M2-T6. Telnet and console
 
 **Rows:**

@@ -93,6 +93,7 @@ impl TabSource for PromptSource {
                     endpoint,
                     presented: new,
                     kind,
+                    hop: None,
                     respond,
                 }))
             }

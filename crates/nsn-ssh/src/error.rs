@@ -84,12 +84,41 @@ pub enum SshError {
         /// Endpoint label.
         target: String,
     },
+    /// A jump hop refused to open a `direct-tcpip` channel to the next hop.
+    #[error("{hop} refused to forward to {target}")]
+    JumpForwardRefused {
+        /// Endpoint label of the hop that refused forwarding.
+        hop: String,
+        /// Endpoint label of the next hop.
+        target: String,
+    },
+    /// The OpenSSH user certificate could not be parsed or does not match its private key.
+    #[error("the OpenSSH certificate for {target} is invalid")]
+    CertificateInvalid {
+        /// Endpoint label.
+        target: String,
+    },
+    /// The OpenSSH user certificate is expired or not yet valid.
+    #[error("the OpenSSH certificate for {target} has expired")]
+    CertificateExpired {
+        /// Endpoint label.
+        target: String,
+    },
+    /// The server rejected the OpenSSH user certificate.
+    #[error("{target} rejected the OpenSSH certificate")]
+    CertificateRejected {
+        /// Endpoint label.
+        target: String,
+    },
 }
 
 impl UserFacing for SshError {
     fn title(&self) -> &'static str {
         match self {
-            Self::AuthRejected { .. } => "Authentication failed",
+            Self::AuthRejected { .. }
+            | Self::CertificateInvalid { .. }
+            | Self::CertificateExpired { .. }
+            | Self::CertificateRejected { .. } => "Authentication failed",
             Self::HostKeyRejected { .. }
             | Self::HostKeyUnanswered { .. }
             | Self::HostKeyUnavailable { .. } => "Host key not trusted",
@@ -144,6 +173,18 @@ impl UserFacing for SshError {
             Self::SessionClosed { target } => {
                 format!("The session to {target} is closed, so input was not sent.")
             }
+            Self::JumpForwardRefused { hop, target } => format!(
+                "{hop} refused to forward to {target}. Check AllowTcpForwarding yes on {hop}."
+            ),
+            Self::CertificateInvalid { target } => format!(
+                "The OpenSSH certificate for {target} could not be read or does not match its private key. Review the credential profile."
+            ),
+            Self::CertificateExpired { target } => format!(
+                "The OpenSSH certificate for {target} is not valid at this time. Replace it in the credential profile."
+            ),
+            Self::CertificateRejected { target } => format!(
+                "{target} rejected the OpenSSH certificate. Review the credential profile and server CA trust."
+            ),
         }
     }
 
@@ -156,7 +197,10 @@ impl UserFacing for SshError {
             Self::HostKeyRejected { .. } | Self::HostKeyUnanswered { .. } => {
                 Some(NextAction::TrustHostKey)
             }
-            Self::AuthRejected { .. } => Some(NextAction::OpenSettings(Page::Profiles)),
+            Self::AuthRejected { .. }
+            | Self::CertificateInvalid { .. }
+            | Self::CertificateExpired { .. }
+            | Self::CertificateRejected { .. } => Some(NextAction::OpenSettings(Page::Profiles)),
             Self::SessionClosed { .. } => None,
             _ => Some(NextAction::Retry),
         }
@@ -176,6 +220,10 @@ impl UserFacing for SshError {
             Self::AuthCancelled { .. } => "ssh.auth.cancelled",
             Self::ChannelRefused { .. } => "ssh.channel.refused",
             Self::SessionClosed { .. } => "ssh.session.closed",
+            Self::JumpForwardRefused { .. } => "ssh.jump.forward_refused",
+            Self::CertificateInvalid { .. } => "ssh.auth.certificate_invalid",
+            Self::CertificateExpired { .. } => "ssh.auth.certificate_expired",
+            Self::CertificateRejected { .. } => "ssh.auth.certificate_rejected",
         }
     }
 }
@@ -187,6 +235,12 @@ impl From<SshError> for ConnectError {
             SshError::HostKeyUnanswered { target } => Self::HostKeyUnanswered { target },
             SshError::AuthRejected { target } => Self::AuthenticationRejected { target },
             SshError::AuthCancelled { target } => Self::Cancelled { target },
+            SshError::JumpForwardRefused { hop, target } => {
+                Self::JumpForwardRefused { hop, target }
+            }
+            SshError::CertificateInvalid { target } => Self::CertificateInvalid { target },
+            SshError::CertificateExpired { target } => Self::CertificateExpired { target },
+            SshError::CertificateRejected { target } => Self::CertificateRejected { target },
             SshError::ConnectRefused { target }
             | SshError::Unreachable { target }
             | SshError::Timeout { target }

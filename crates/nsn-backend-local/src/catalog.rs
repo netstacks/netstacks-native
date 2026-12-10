@@ -3,13 +3,17 @@
 use async_trait::async_trait;
 use nsn_backend::{RecentConnection, SessionCatalog, SessionCatalogSnapshot};
 use nsn_core::{
-    BackendError, CredentialProfile, Folder, FolderPatch, NewFolder, NewSavedSession, Patch,
-    Placement, SavedSession, SavedSessionPatch, out_of_range_field,
+    BackendError, CredentialProfile, Folder, FolderPatch, JumpHost, JumpHostPatch, NewFolder,
+    NewJumpHost, NewSavedSession, Patch, Placement, RequiredPatch, SavedSession, SavedSessionPatch,
+    limits, out_of_range_field,
 };
 use nsn_store::{NewSetting, NewTerminalTheme, SettingPatch, Store, StoreError};
 use nsn_term::TerminalTheme;
 
 use crate::db::{Db, correlation_id, now};
+use crate::jump::{
+    jump_host_users, session_jump_users, validate_jump_host_save, validate_session_jump_save,
+};
 
 /// The settings key that holds recently opened connections, newest first.
 const RECENTS_KEY: &str = "sessions.recents";
@@ -282,6 +286,7 @@ impl SessionCatalog for LocalCatalog {
                 let sessions = store.saved_sessions().list()?;
                 let profiles = store.credential_profiles().list()?;
                 let folders = store.folders().list()?;
+                let jump_hosts = store.jump_hosts().list()?;
                 // A deleted session must not linger in the recents.
                 let recents = read_recents(store)?
                     .into_iter()
@@ -291,6 +296,7 @@ impl SessionCatalog for LocalCatalog {
                     sessions,
                     folders,
                     recents,
+                    jump_hosts,
                 })
             })
             .await
@@ -306,6 +312,22 @@ impl SessionCatalog for LocalCatalog {
         }
         let id = new.id.clone();
         let theme = known_theme(new.terminal_theme_id.as_deref())?;
+        let check_id = id.clone();
+        let check_jump_host = new.jump_host_id.clone();
+        let check_jump_session = new.jump_session_id.clone();
+        let check_direct = new.jump_direct;
+        self.db
+            .run("validating a saved session", move |store| {
+                validate_session_jump_save(
+                    store,
+                    &check_id,
+                    check_jump_host.as_deref(),
+                    check_jump_session.as_deref(),
+                    check_direct,
+                )
+                .map_or_else(|e| Ok(Err(e)), |()| Ok(Ok(())))
+            })
+            .await??;
         self.db
             .run("creating a saved session", move |store| {
                 ensure_theme(store, theme.as_ref())?;
@@ -340,6 +362,43 @@ impl SessionCatalog for LocalCatalog {
             Patch::Set(theme) => known_theme(Some(theme))?,
             Patch::Clear | Patch::Keep => None,
         };
+        let jump_changed = patch.jump_host_id != Patch::Keep
+            || patch.jump_session_id != Patch::Keep
+            || patch.jump_direct != RequiredPatch::Keep;
+        if jump_changed {
+            let check_id = id.clone();
+            let jump_host_patch = patch.jump_host_id.clone();
+            let jump_session_patch = patch.jump_session_id.clone();
+            let direct_patch = patch.jump_direct.clone();
+            self.db
+                .run("validating a saved session", move |store| {
+                    let Some(existing) = store.saved_sessions().get(&check_id)? else {
+                        return Ok(Ok(()));
+                    };
+                    let next_jump_host = match jump_host_patch {
+                        Patch::Set(value) => Some(value),
+                        Patch::Clear => None,
+                        Patch::Keep => existing.jump_host_id,
+                    };
+                    let next_jump_session = match jump_session_patch {
+                        Patch::Set(value) => Some(value),
+                        Patch::Clear => None,
+                        Patch::Keep => existing.jump_session_id,
+                    };
+                    let next_direct = match direct_patch {
+                        RequiredPatch::Set(value) => value,
+                        RequiredPatch::Keep => existing.jump_direct,
+                    };
+                    Ok(validate_session_jump_save(
+                        store,
+                        &check_id,
+                        next_jump_host.as_deref(),
+                        next_jump_session.as_deref(),
+                        next_direct,
+                    ))
+                })
+                .await??;
+        }
         self.db
             .run("updating a saved session", move |store| {
                 ensure_theme(store, theme.as_ref())?;
@@ -355,6 +414,26 @@ impl SessionCatalog for LocalCatalog {
 
     async fn delete_session(&self, id: &str) -> Result<bool, BackendError> {
         let id = id.to_owned();
+        let in_use = self
+            .db
+            .run("checking jump references", {
+                let id = id.clone();
+                move |store| {
+                    let name = store
+                        .saved_sessions()
+                        .get(&id)?
+                        .map_or_else(|| id.clone(), |session| session.name);
+                    let users = session_jump_users(store, &id)?;
+                    Ok((name, users))
+                }
+            })
+            .await?;
+        if !in_use.1.is_empty() {
+            return Err(BackendError::InUse {
+                resource: format!("Session {}", in_use.0),
+                users: in_use.1,
+            });
+        }
         self.db
             .run("deleting a saved session", move |store| {
                 store.saved_sessions().delete(&id)
@@ -428,6 +507,121 @@ impl SessionCatalog for LocalCatalog {
                 }
                 write_recents(store, &recents)?;
                 Ok(true)
+            })
+            .await
+    }
+
+    async fn create_jump_host(&self, mut new: NewJumpHost) -> Result<JumpHost, BackendError> {
+        new.name = new.name.trim().to_owned();
+        new.host = new.host.trim().to_owned();
+        if new.name.is_empty() {
+            return Err(BackendError::InvalidInput {
+                field: "name".to_owned(),
+            });
+        }
+        if new.host.is_empty() {
+            return Err(BackendError::InvalidInput {
+                field: "host".to_owned(),
+            });
+        }
+        if !limits::PORT.contains(&new.port) {
+            return Err(BackendError::InvalidInput {
+                field: "port".to_owned(),
+            });
+        }
+        let id = new.id.clone();
+        let parent = new.parent_jump_host_id.clone();
+        self.db
+            .run("validating a jump host", {
+                let id = id.clone();
+                move |store| Ok(validate_jump_host_save(store, &id, parent.as_deref()))
+            })
+            .await??;
+        self.db
+            .run("creating a jump host", move |store| {
+                store.jump_hosts().create(&new)?;
+                store.jump_hosts().get(&id)
+            })
+            .await?
+            .ok_or_else(|| vanished("creating a jump host"))
+    }
+
+    async fn update_jump_host(
+        &self,
+        id: &str,
+        mut patch: JumpHostPatch,
+        updated_at: i64,
+    ) -> Result<JumpHost, BackendError> {
+        if let RequiredPatch::Set(name) = &mut patch.name {
+            *name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(BackendError::InvalidInput {
+                    field: "name".to_owned(),
+                });
+            }
+        }
+        if let RequiredPatch::Set(host) = &mut patch.host {
+            *host = host.trim().to_owned();
+            if host.is_empty() {
+                return Err(BackendError::InvalidInput {
+                    field: "host".to_owned(),
+                });
+            }
+        }
+        if let RequiredPatch::Set(port) = patch.port
+            && !limits::PORT.contains(&port)
+        {
+            return Err(BackendError::InvalidInput {
+                field: "port".to_owned(),
+            });
+        }
+        let id = id.to_owned();
+        if let Patch::Set(parent) = &patch.parent_jump_host_id {
+            let check_id = id.clone();
+            let parent = parent.clone();
+            self.db
+                .run("validating a jump host", move |store| {
+                    Ok(validate_jump_host_save(store, &check_id, Some(&parent)))
+                })
+                .await??;
+        }
+        self.db
+            .run("updating a jump host", move |store| {
+                if store.jump_hosts().update(&id, patch, updated_at)? {
+                    store.jump_hosts().get(&id)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?
+            .ok_or_else(|| not_found("jump host"))
+    }
+
+    async fn delete_jump_host(&self, id: &str) -> Result<bool, BackendError> {
+        let id = id.to_owned();
+        let in_use = self
+            .db
+            .run("checking jump host references", {
+                let id = id.clone();
+                move |store| {
+                    let name = store
+                        .jump_hosts()
+                        .get(&id)?
+                        .map_or_else(|| id.clone(), |hop| hop.name);
+                    let users = jump_host_users(store, &id)?;
+                    Ok((name, users))
+                }
+            })
+            .await?;
+        if !in_use.1.is_empty() {
+            return Err(BackendError::InUse {
+                resource: format!("Jump host {}", in_use.0),
+                users: in_use.1,
+            });
+        }
+        self.db
+            .run("deleting a jump host", move |store| {
+                store.jump_hosts().delete(&id)
             })
             .await
     }

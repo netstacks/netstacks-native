@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::ops::RangeInclusive;
 
 use gpui::{App, AppContext, Context, ElementId, Entity, FocusHandle, SharedString, WeakEntity};
-use nsn_core::{CredentialKind, CredentialProfile, Folder};
+use nsn_core::{
+    CredentialKind, CredentialProfile, Folder, JumpHost, SavedSession, SessionProtocol,
+};
 use nsn_term::{CliFlavour, TerminalTheme};
 
 use super::DialogEvent;
@@ -328,26 +330,244 @@ pub(crate) fn parse_user(user: &str) -> Option<String> {
     (!user.is_empty()).then(|| user.to_owned())
 }
 
-/// Authentication choices: the default, then each profile that can connect.
-///
-/// A certificate profile is not offered: `nsn-ssh` has no certificate method yet.
+/// Authentication choices: the default, then every profile.
 pub(crate) fn auth_options(
     profiles: &[CredentialProfile],
     default_label: &str,
 ) -> Vec<PickerOption> {
     let mut options = vec![PickerOption::new("", default_label)];
-    options.extend(
-        profiles
+    options.extend(profiles.iter().map(|profile| {
+        PickerOption::new(
+            profile.id.clone(),
+            format!("{} ({})", profile.name, kind_label(profile.kind)),
+        )
+    }));
+    options
+}
+
+/// Format a jump host as `user@host:port` (or `host:port` if its profile names no user).
+pub(crate) fn jump_host_endpoint(hop: &JumpHost, profiles: &[CredentialProfile]) -> String {
+    let user = hop
+        .credential_profile_id
+        .as_deref()
+        .and_then(|id| profiles.iter().find(|profile| profile.id == id))
+        .and_then(|profile| profile.username.as_deref())
+        .filter(|user| !user.is_empty());
+    match user {
+        Some(user) => format!("{user}@{}:{}", hop.host, hop.port),
+        None => format!("{}:{}", hop.host, hop.port),
+    }
+}
+
+/// Human-readable name of what a profile's default jump resolves to.
+pub(crate) fn profile_jump_label(
+    profile: Option<&CredentialProfile>,
+    jump_hosts: &[JumpHost],
+    sessions: &[SavedSession],
+) -> String {
+    let Some(profile) = profile else {
+        return "direct".to_owned();
+    };
+    if let Some(id) = profile.jump_host_id.as_deref() {
+        return jump_hosts
             .iter()
-            .filter(|profile| profile.kind != CredentialKind::Certificate)
-            .map(|profile| {
-                PickerOption::new(
-                    profile.id.clone(),
-                    format!("{} ({})", profile.name, kind_label(profile.kind)),
-                )
-            }),
+            .find(|hop| hop.id == id)
+            .map_or_else(|| "missing jump host".to_owned(), |hop| hop.name.clone());
+    }
+    if let Some(id) = profile.jump_session_id.as_deref() {
+        return sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map_or_else(
+                || "missing session".to_owned(),
+                |session| format!("session: {}", session.name),
+            );
+    }
+    "direct".to_owned()
+}
+
+/// Picker options for a session's Jump selector:
+/// - `""` -> Inherit from profile (`<resolved>`)
+/// - `"direct"` -> None (direct)
+/// - `"session:<id>"` -> saved SSH sessions (excluding `exclude_session_id`)
+/// - `"host:<id>"` -> jump hosts formatted as `name (user@host:port)`
+pub(crate) fn session_jump_options(
+    profile: Option<&CredentialProfile>,
+    jump_hosts: &[JumpHost],
+    sessions: &[SavedSession],
+    profiles: &[CredentialProfile],
+    exclude_session_id: Option<&str>,
+) -> Vec<PickerOption> {
+    let resolved = profile_jump_label(profile, jump_hosts, sessions);
+    let mut options = vec![
+        PickerOption::new("", format!("Inherit from profile ({resolved})")),
+        PickerOption::new("direct", "None (direct)"),
+    ];
+    append_jump_choices(
+        &mut options,
+        jump_hosts,
+        sessions,
+        profiles,
+        exclude_session_id,
     );
     options
+}
+
+/// Picker options for a credential profile's Default jump selector:
+/// - `""` -> None (direct)
+/// - `"session:<id>"` -> saved SSH sessions
+/// - `"host:<id>"` -> jump hosts formatted as `name (user@host:port)`
+pub(crate) fn profile_jump_options(
+    jump_hosts: &[JumpHost],
+    sessions: &[SavedSession],
+    profiles: &[CredentialProfile],
+) -> Vec<PickerOption> {
+    let mut options = vec![PickerOption::new("", "None (direct)")];
+    append_jump_choices(&mut options, jump_hosts, sessions, profiles, None);
+    options
+}
+
+fn append_jump_choices(
+    options: &mut Vec<PickerOption>,
+    jump_hosts: &[JumpHost],
+    sessions: &[SavedSession],
+    profiles: &[CredentialProfile],
+    exclude_session_id: Option<&str>,
+) {
+    for session in sessions {
+        if session.protocol != SessionProtocol::Ssh {
+            continue;
+        }
+        if exclude_session_id.is_some_and(|id| id == session.id) {
+            continue;
+        }
+        let host = session.host.as_deref().unwrap_or("");
+        if host.is_empty() {
+            continue;
+        }
+        options.push(PickerOption::new(
+            format!("session:{}", session.id),
+            format!("Session: {} ({host})", session.name),
+        ));
+    }
+    for hop in jump_hosts {
+        let endpoint = jump_host_endpoint(hop, profiles);
+        options.push(PickerOption::new(
+            format!("host:{}", hop.id),
+            format!("{} ({endpoint})", hop.name),
+        ));
+    }
+}
+
+/// Encode a saved session's jump fields into the picker's value string.
+pub(crate) fn encode_session_jump(
+    jump_host_id: Option<&str>,
+    jump_session_id: Option<&str>,
+    jump_direct: bool,
+) -> String {
+    if jump_direct {
+        "direct".to_owned()
+    } else if let Some(id) = jump_host_id {
+        format!("host:{id}")
+    } else if let Some(id) = jump_session_id {
+        format!("session:{id}")
+    } else {
+        String::new()
+    }
+}
+
+/// Decode a session jump picker value into `(jump_host_id, jump_session_id, jump_direct)`.
+pub(crate) fn decode_session_jump(value: &str) -> (Option<String>, Option<String>, bool) {
+    if value == "direct" {
+        (None, None, true)
+    } else if let Some(id) = value.strip_prefix("host:") {
+        (Some(id.to_owned()), None, false)
+    } else if let Some(id) = value.strip_prefix("session:") {
+        (None, Some(id.to_owned()), false)
+    } else {
+        (None, None, false)
+    }
+}
+
+/// Encode a profile's jump fields into the picker's value string.
+pub(crate) fn encode_profile_jump(
+    jump_host_id: Option<&str>,
+    jump_session_id: Option<&str>,
+) -> String {
+    if let Some(id) = jump_host_id {
+        format!("host:{id}")
+    } else if let Some(id) = jump_session_id {
+        format!("session:{id}")
+    } else {
+        String::new()
+    }
+}
+
+/// Decode a profile jump picker value into `(jump_host_id, jump_session_id)`.
+pub(crate) fn decode_profile_jump(value: &str) -> (Option<String>, Option<String>) {
+    if let Some(id) = value.strip_prefix("host:") {
+        (Some(id.to_owned()), None)
+    } else if let Some(id) = value.strip_prefix("session:") {
+        (None, Some(id.to_owned()))
+    } else {
+        (None, None)
+    }
+}
+
+/// Through-jump-host options for the Jump Host dialog, excluding `exclude` and any
+/// jump host whose chain already passes through `exclude`.
+pub(crate) fn through_jump_options(
+    jump_hosts: &[JumpHost],
+    profiles: &[CredentialProfile],
+    exclude: Option<&str>,
+) -> Vec<PickerOption> {
+    let mut options = vec![PickerOption::new("", "None (direct)")];
+    for hop in jump_hosts {
+        if let Some(excluded) = exclude
+            && jump_chains_through(jump_hosts, hop, excluded)
+        {
+            continue;
+        }
+        let endpoint = jump_host_endpoint(hop, profiles);
+        options.push(PickerOption::new(
+            hop.id.clone(),
+            format!("{} ({endpoint})", hop.name),
+        ));
+    }
+    options
+}
+
+fn jump_chains_through(jump_hosts: &[JumpHost], candidate: &JumpHost, target_id: &str) -> bool {
+    let mut current = Some(candidate);
+    for _ in 0..=jump_hosts.len() {
+        let Some(hop) = current else {
+            return false;
+        };
+        if hop.id == target_id {
+            return true;
+        }
+        current = hop
+            .parent_jump_host_id
+            .as_deref()
+            .and_then(|id| jump_hosts.iter().find(|other| other.id == id));
+    }
+    false
+}
+
+/// Whether a local SSH agent appears reachable on this machine (used to gate
+/// the "Forward SSH agent" switch per `docs/11` M2-T5).
+#[cfg(unix)]
+pub(crate) fn ssh_agent_reachable() -> bool {
+    std::env::var_os("SSH_AUTH_SOCK")
+        .filter(|value| !value.is_empty())
+        .is_some_and(|path| std::path::Path::new(&path).exists())
+}
+
+/// Whether a local SSH agent appears reachable on Windows.
+#[cfg(windows)]
+pub(crate) fn ssh_agent_reachable() -> bool {
+    std::env::var_os("SSH_AUTH_SOCK").is_some_and(|value| !value.is_empty())
+        || std::path::Path::new(r"\\.\pipe\openssh-ssh-agent").exists()
 }
 
 /// How a profile kind reads in a list.
@@ -567,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_options_start_with_the_default_and_skip_certificates() {
+    fn auth_options_start_with_the_default_and_include_certificates() {
         let profile = |id: &str, kind| CredentialProfile {
             id: id.into(),
             name: id.into(),
@@ -578,6 +798,8 @@ mod tests {
             snmp_community_record_id: None,
             auto_commands: None,
             jump_host_id: None,
+            jump_session_id: None,
+            certificate_public_key: None,
             settings: nsn_core::ProfileSettings::default(),
             created_at: 0,
             updated_at: 0,
@@ -591,8 +813,9 @@ mod tests {
             "Ask",
         );
         let values = options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>();
-        assert_eq!(values, ["", "k", "a"]);
+        assert_eq!(values, ["", "k", "c", "a"]);
         assert_eq!(options[1].label, "k (key from the vault)");
+        assert_eq!(options[2].label, "c (certificate)");
     }
 
     #[test]

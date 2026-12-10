@@ -118,6 +118,8 @@ impl Harness {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                jump_session_id: None,
+                certificate_public_key: None,
                 settings: nsn_core::ProfileSettings::default(),
                 created_at: 1,
                 updated_at: 1,
@@ -595,6 +597,8 @@ fn saved_session(
         credential_profile_id: credential.map(str::to_owned),
         credential_override_id: None,
         jump_host_id: None,
+        jump_session_id: None,
+        jump_direct: false,
         cli_flavour: None,
         terminal_theme_id: None,
         font_family: None,
@@ -1091,6 +1095,9 @@ fn draft(
         name: format!("Profile {id}"),
         kind,
         auto_commands: None,
+        jump_host_id: None,
+        jump_session_id: None,
+        certificate_public_key: None,
         settings: nsn_core::ProfileSettings::default(),
         username: Some("admin".to_owned()),
         secret,
@@ -1889,4 +1896,222 @@ async fn a_session_with_no_port_connects_on_its_profiles_default_port() {
         h.backend.sessions().create_session(bad).await,
         Err(BackendError::InvalidInput { .. })
     ));
+}
+
+#[tokio::test]
+async fn jump_host_cycles_depth_and_in_use_delete_are_refused() {
+    let h = harness();
+    let catalog = h.backend.sessions();
+
+    // Build an 8-hop chain: hop-1 <- hop-2 <- ... <- hop-8.
+    for i in 1..=8 {
+        catalog
+            .create_jump_host(nsn_core::NewJumpHost {
+                id: format!("hop-{i}"),
+                name: format!("Hop {i}"),
+                host: format!("10.0.0.{i}"),
+                port: 22,
+                credential_profile_id: None,
+                parent_jump_host_id: (i > 1).then(|| format!("hop-{}", i - 1)),
+                position: i,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .await
+            .expect("create hop");
+    }
+
+    // 9th hop exceeds MAX_JUMP_HOPS (8).
+    assert!(matches!(
+        catalog
+            .create_jump_host(nsn_core::NewJumpHost {
+                id: "hop-9".into(),
+                name: "Hop 9".into(),
+                host: "10.0.0.9".into(),
+                port: 22,
+                credential_profile_id: None,
+                parent_jump_host_id: Some("hop-8".into()),
+                position: 9,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .await,
+        Err(BackendError::InvalidInput { .. })
+    ));
+
+    // Cycle: hop-1 -> hop-2 is refused.
+    assert!(matches!(
+        catalog
+            .update_jump_host(
+                "hop-1",
+                nsn_core::JumpHostPatch {
+                    parent_jump_host_id: Patch::Set("hop-2".into()),
+                    ..nsn_core::JumpHostPatch::default()
+                },
+                2
+            )
+            .await,
+        Err(BackendError::InvalidInput { .. })
+    ));
+
+    // Delete a jump host that another jump host uses -> InUse listing the user.
+    let err = catalog.delete_jump_host("hop-1").await.expect_err("in use");
+    assert!(
+        matches!(&err, BackendError::InUse { users, .. } if users.iter().any(|u| u.contains("Hop 2")))
+    );
+
+    // A saved session referencing hop-8 blocks deleting hop-8.
+    let mut sess = saved_session("edge", SessionProtocol::Ssh, None, None);
+    sess.host = Some("10.1.1.1".into());
+    sess.jump_host_id = Some("hop-8".into());
+    catalog.create_session(sess).await.expect("create session");
+    let err = catalog
+        .delete_jump_host("hop-8")
+        .await
+        .expect_err("used by session");
+    assert!(
+        matches!(&err, BackendError::InUse { users, .. } if users.iter().any(|u| u.contains("Session edge")))
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn multi_hop_jump_chain_connects_through_local_backend_with_hop_labels_and_locked_vault_check()
+ {
+    let h = harness();
+    let hop1 = TestServer::start_with_options("hop1-pw".to_owned(), true).await;
+    let hop2 = TestServer::start_with_options("hop2-pw".to_owned(), true).await;
+    let target = TestServer::start_with_options("target-pw".to_owned(), false).await;
+
+    // Create vault and store distinct passwords for each hop.
+    h.vault()
+        .create(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("create vault");
+    for (id, pw) in [
+        ("p-hop1", "hop1-pw"),
+        ("p-hop2", "hop2-pw"),
+        ("p-target", "target-pw"),
+    ] {
+        h.backend
+            .credentials()
+            .save_profile(nsn_backend::CredentialDraft {
+                id: id.into(),
+                name: id.into(),
+                kind: CredentialKind::Password,
+                username: Some(USER.into()),
+                auto_commands: None,
+                jump_host_id: None,
+                jump_session_id: None,
+                certificate_public_key: None,
+                settings: nsn_core::ProfileSettings::default(),
+                secret: nsn_backend::SecretChange::Password(Secret::new(pw.to_owned())),
+            })
+            .await
+            .expect("save profile");
+    }
+
+    h.backend
+        .sessions()
+        .create_jump_host(nsn_core::NewJumpHost {
+            id: "j1".into(),
+            name: "Bastion 1".into(),
+            host: hop1.addr.ip().to_string(),
+            port: i64::from(hop1.addr.port()),
+            credential_profile_id: Some("p-hop1".into()),
+            parent_jump_host_id: None,
+            position: 0,
+            created_at: 1,
+            updated_at: 1,
+        })
+        .await
+        .expect("j1");
+    h.backend
+        .sessions()
+        .create_jump_host(nsn_core::NewJumpHost {
+            id: "j2".into(),
+            name: "Bastion 2".into(),
+            host: hop2.addr.ip().to_string(),
+            port: i64::from(hop2.addr.port()),
+            credential_profile_id: Some("p-hop2".into()),
+            parent_jump_host_id: Some("j1".into()),
+            position: 1,
+            created_at: 1,
+            updated_at: 1,
+        })
+        .await
+        .expect("j2");
+
+    let mut target_sess = saved_session(
+        "deep-router",
+        SessionProtocol::Ssh,
+        Some(&target.addr),
+        Some("p-target"),
+    );
+    target_sess.jump_host_id = Some("j2".into());
+    h.backend
+        .sessions()
+        .create_session(target_sess)
+        .await
+        .expect("target session");
+
+    // Lock vault -> opening must fail with VaultLocked.
+    h.vault().lock().await;
+    let mut locked_handle = h
+        .backend
+        .terminals()
+        .open(
+            ConnectTarget::Saved {
+                backend: BackendIdentity::Local,
+                id: "deep-router".into(),
+            },
+            SIZE,
+        )
+        .await
+        .expect("open returns handle");
+    let locked_err = completion(&mut locked_handle)
+        .await
+        .expect_err("vault locked");
+    assert_eq!(locked_err.code(), "vault.locked");
+
+    // Unlock vault -> all 3 hops prompt in order with hop labels (1 of 3, 2 of 3, 3 of 3).
+    h.vault()
+        .unlock(&Secret::new(MASTER.to_owned()))
+        .await
+        .expect("unlock");
+    let mut handle = h
+        .backend
+        .terminals()
+        .open(
+            ConnectTarget::Saved {
+                backend: BackendIdentity::Local,
+                id: "deep-router".into(),
+            },
+            SIZE,
+        )
+        .await
+        .expect("open");
+
+    let mut seen_hops = Vec::new();
+    for expected_index in 1..=3 {
+        let prompt = next_host_key_prompt(&mut handle).await;
+        let hop = prompt.hop.expect("multi-hop prompt carries HopLabel");
+        assert_eq!(hop.index, expected_index);
+        assert_eq!(hop.total, 3);
+        seen_hops.push(hop.name);
+        prompt
+            .respond
+            .send(HostKeyAnswer::Trust)
+            .await
+            .expect("trust");
+    }
+    assert_eq!(
+        seen_hops,
+        vec!["Bastion 1", "Bastion 2", "Session deep-router"]
+    );
+    completion(&mut handle)
+        .await
+        .expect("connected through 2 hops");
+    let conn = handle.stats.connection().expect("negotiated");
+    assert_eq!(conn.jump_chain, vec!["Bastion 1", "Bastion 2"]);
 }

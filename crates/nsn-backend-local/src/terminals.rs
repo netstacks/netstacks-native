@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use nsn_backend::{SessionCloseReason, SessionEvent, TerminalHandle, TerminalService, WakeHub};
+use nsn_backend::{
+    HopLabel, SessionCloseReason, SessionEvent, TerminalHandle, TerminalService, WakeHub,
+};
 use nsn_core::{
     BackendError, BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialProfile,
     CredentialRef, HostKeyEndpoint, Osc52Policy as CorePolicy, ProfileSettings, SessionId,
@@ -20,9 +22,10 @@ use crate::catalog::LocalCatalog;
 use crate::credentials::LocalCredentials;
 use crate::db::{Db, correlation_id};
 use crate::host_keys::LocalHostKeys;
+use crate::jump::{JumpRef, resolve_chain};
 use crate::local_shell;
 use crate::session::{DEFAULT_SCROLLBACK, SessionTask};
-use crate::ssh::{self, SshPlan};
+use crate::ssh::{self, PreparedHop, SshPlan};
 
 /// Unanswered keepalives tolerated before an SSH session is closed.
 const KEEPALIVE_MISSES: usize = 3;
@@ -81,8 +84,16 @@ impl Defaults {
     }
 }
 
+/// How a session overrides its credential profile's default jump.
+enum JumpOverride {
+    Inherit,
+    Direct,
+    To(JumpRef),
+}
+
 /// An SSH target with every default applied.
 struct SshTarget {
+    name: String,
     host: String,
     port: u16,
     user: Option<String>,
@@ -92,6 +103,14 @@ struct SshTarget {
     connect_timeout: Duration,
     scrollback: usize,
     osc52: CorePolicy,
+    /// Opt-in SSH agent forwarding for the target session.
+    agent_forwarding: bool,
+    /// Effective first jump hop (closest to the target), resolved from session or profile.
+    jump_start: Option<JumpRef>,
+    /// Saved session id, if this open came from a saved session (for cycle detection).
+    origin_session_id: Option<String>,
+    /// Application defaults used for intermediate jump hops as well.
+    defaults: Defaults,
     /// Session Guard for this session, when it is on and the CLI flavour is one it knows.
     guard: Option<GuardMode>,
 }
@@ -215,13 +234,15 @@ impl LocalTerminals {
         task.set_osc52(term_policy(target.osc52));
         let events = task.events.clone();
         let span = nsn_log::span!(session = %task.id, endpoint = %label, "ssh_session");
+        let db = self.db.clone();
         let credentials = self.credentials.clone();
         let host_keys = self.host_keys.clone();
-        // Resolving the credential happens inside the session task: it may wait
-        // on the vault, and a locked vault is reported through `completion`.
+        // Resolving the jump chain and credentials happens inside the session task:
+        // it may wait on the vault, and a locked vault or missing hop is reported
+        // through `completion`.
         let session = async move {
             let mut task = task;
-            match prepare(&credentials, host_keys, target, &label).await {
+            match prepare(&db, &credentials, host_keys, target, &label).await {
                 Ok(plan) => ssh::run(task, plan, size).await,
                 Err(error) => task.complete(Err(error)),
             }
@@ -276,13 +297,18 @@ impl LocalTerminals {
 
     /// Apply the resolution order: the session's value, then its credential
     /// profile's, then the application setting.
+    #[allow(clippy::too_many_arguments)]
     async fn ssh_target(
         &self,
+        name: String,
         endpoint: (String, Option<String>),
         user: Option<String>,
         legacy_algorithms: bool,
+        agent_forwarding: bool,
         own: Own,
         osc52: CorePolicy,
+        jump_override: JumpOverride,
+        origin_session_id: Option<String>,
         guard: Option<GuardMode>,
     ) -> Result<SshTarget, ConnectError> {
         let (host, credential) = endpoint;
@@ -301,8 +327,21 @@ impl LocalTerminals {
                 .map_err(|error| internal(&error))?,
             None => None,
         };
+        let profile_jump = profile.as_ref().and_then(|profile| {
+            profile
+                .jump_host_id
+                .clone()
+                .map(JumpRef::JumpHost)
+                .or_else(|| profile.jump_session_id.clone().map(JumpRef::Session))
+        });
+        let jump_start = match jump_override {
+            JumpOverride::Inherit => profile_jump,
+            JumpOverride::Direct => None,
+            JumpOverride::To(hop) => Some(hop),
+        };
         let values = own.resolve(profile.as_ref().map(|profile| &profile.settings), defaults);
         Ok(SshTarget {
+            name,
             host,
             port: u16::try_from(values.port).map_err(|_| ConnectError::InvalidTarget {
                 target: "the port".to_owned(),
@@ -324,6 +363,10 @@ impl LocalTerminals {
                 .filter(|lines| *lines > 0)
                 .unwrap_or(DEFAULT_SCROLLBACK),
             osc52,
+            agent_forwarding,
+            jump_start,
+            origin_session_id,
+            defaults,
             guard,
         })
     }
@@ -350,23 +393,38 @@ impl LocalTerminals {
         }
         match saved.protocol {
             SessionProtocol::Local => Ok(Resolved::LocalShell(saved.osc52_policy)),
-            SessionProtocol::Ssh => Ok(Resolved::Ssh(
-                self.ssh_target(
-                    (saved.host.unwrap_or_default(), saved.credential_profile_id),
-                    None,
-                    saved.legacy_algorithms,
-                    Own {
-                        port: saved.port,
-                        keepalive_seconds: saved.keepalive_seconds,
-                        connect_timeout_seconds: None,
-                        scrollback_lines: saved.scrollback_lines,
-                    },
-                    saved.osc52_policy,
-                    self.guard_mode(CliFlavour::from_id(saved.cli_flavour.as_deref()))
-                        .await,
-                )
-                .await?,
-            )),
+            SessionProtocol::Ssh => {
+                let jump_override = if saved.jump_direct {
+                    JumpOverride::Direct
+                } else if let Some(jh) = saved.jump_host_id {
+                    JumpOverride::To(JumpRef::JumpHost(jh))
+                } else if let Some(js) = saved.jump_session_id {
+                    JumpOverride::To(JumpRef::Session(js))
+                } else {
+                    JumpOverride::Inherit
+                };
+                Ok(Resolved::Ssh(Box::new(
+                    self.ssh_target(
+                        saved.name,
+                        (saved.host.unwrap_or_default(), saved.credential_profile_id),
+                        None,
+                        saved.legacy_algorithms,
+                        saved.agent_forwarding,
+                        Own {
+                            port: saved.port,
+                            keepalive_seconds: saved.keepalive_seconds,
+                            connect_timeout_seconds: None,
+                            scrollback_lines: saved.scrollback_lines,
+                        },
+                        saved.osc52_policy,
+                        jump_override,
+                        Some(saved.id),
+                        self.guard_mode(CliFlavour::from_id(saved.cli_flavour.as_deref()))
+                            .await,
+                    )
+                    .await?,
+                )))
+            }
             SessionProtocol::Telnet | SessionProtocol::Serial | SessionProtocol::Console => {
                 Err(unsupported(saved.protocol))
             }
@@ -376,7 +434,7 @@ impl LocalTerminals {
 
 enum Resolved {
     LocalShell(CorePolicy),
-    Ssh(SshTarget),
+    Ssh(Box<SshTarget>),
 }
 
 /// The terminal model's spelling of a saved OSC 52 policy.
@@ -410,20 +468,28 @@ fn os_user() -> Option<String> {
         .filter(|user| !user.is_empty())
 }
 
-/// Resolve the credential and build the connection configuration.
-async fn prepare(
+/// Build one prepared SSH hop with its resolved profile and credentials.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_hop(
     credentials: &LocalCredentials,
-    host_keys: LocalHostKeys,
-    target: SshTarget,
-    label: &str,
-) -> Result<SshPlan, ConnectError> {
-    let endpoint = HostKeyEndpoint::new(target.host, target.port);
-    let profile = match &target.credential {
+    host: String,
+    port: u16,
+    explicit_user: Option<String>,
+    credential: Option<&str>,
+    legacy_algorithms: bool,
+    keepalive: Option<Duration>,
+    connect_timeout: Duration,
+    agent_forwarding: bool,
+    hop_label: Option<HopLabel>,
+) -> Result<PreparedHop, ConnectError> {
+    let endpoint = HostKeyEndpoint::new(host, port);
+    let label = endpoint.to_string();
+    let profile = match credential {
         Some(reference) => Some(
             credentials
-                .profile(reference.as_str())
+                .profile(reference)
                 .await
-                .map_err(|error| credential_error(&error, label))?
+                .map_err(|error| credential_error(&error, &label))?
                 .ok_or_else(|| ConnectError::InvalidTarget {
                     target: "credential profile".to_owned(),
                 })?,
@@ -433,7 +499,7 @@ async fn prepare(
     let username = profile
         .as_ref()
         .and_then(|profile| profile.username.clone())
-        .or(target.user)
+        .or(explicit_user)
         .filter(|user| !user.is_empty())
         .or_else(os_user)
         .ok_or_else(|| ConnectError::InvalidTarget {
@@ -448,20 +514,129 @@ async fn prepare(
             ],
             None,
         ),
-        Some(profile) => authentication(credentials, profile, label).await?,
+        Some(profile) => authentication(credentials, profile, &label).await?,
     };
     let mut config = ConnectConfig::new(endpoint, username, auth);
-    config.legacy_algorithms = target.legacy_algorithms;
-    config.connect_timeout = target.connect_timeout;
+    config.legacy_algorithms = legacy_algorithms;
+    config.connect_timeout = connect_timeout;
     // A zero interval turns keepalive off.
     config.keepalive = Keepalive {
-        interval: target.keepalive.unwrap_or(Duration::ZERO),
+        interval: keepalive.unwrap_or(Duration::ZERO),
         max_misses: KEEPALIVE_MISSES,
     };
-    Ok(SshPlan {
+    config.agent_forwarding = agent_forwarding.then_some(AgentLocation::Default);
+    Ok(PreparedHop {
         config,
-        host_keys,
         stored_password,
+        hop_label,
+    })
+}
+
+/// Resolve the jump chain and credentials for every hop, and build the connection plan.
+async fn prepare(
+    db: &Db,
+    credentials: &LocalCredentials,
+    host_keys: LocalHostKeys,
+    target: SshTarget,
+    label: &str,
+) -> Result<SshPlan, ConnectError> {
+    let jump_start = target.jump_start;
+    let origin_session_id = target.origin_session_id;
+    let label_owned = label.to_owned();
+    let intermediate = db
+        .run("resolving jump chain", move |store| {
+            Ok(resolve_chain(
+                store,
+                jump_start,
+                &label_owned,
+                origin_session_id.as_deref(),
+            ))
+        })
+        .await
+        .map_err(|error| internal(&error))??;
+
+    let total_hops = intermediate.len() + 1;
+    let mut jump_chain = Vec::with_capacity(intermediate.len());
+    let mut hops = Vec::with_capacity(total_hops);
+
+    for (idx, hop) in intermediate.into_iter().enumerate() {
+        let hop_profile = match &hop.credential_profile_id {
+            Some(id) => credentials
+                .profile(id)
+                .await
+                .map_err(|error| credential_error(&error, &hop.name))?,
+            None => None,
+        };
+        let hop_values = Own {
+            port: hop.port,
+            keepalive_seconds: hop.keepalive_seconds,
+            connect_timeout_seconds: None,
+            scrollback_lines: None,
+        }
+        .resolve(
+            hop_profile.as_ref().map(|profile| &profile.settings),
+            target.defaults,
+        );
+        let hop_port = u16::try_from(hop_values.port).map_err(|_| ConnectError::InvalidTarget {
+            target: format!("jump hop {} port", hop.name),
+        })?;
+        let hop_keepalive = u64::try_from(hop_values.keepalive_seconds)
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .map(Duration::from_secs);
+        let hop_timeout = Duration::from_secs(
+            u64::try_from(hop_values.connect_timeout_seconds)
+                .unwrap_or(1)
+                .max(1),
+        );
+        let hop_label = Some(HopLabel {
+            name: hop.name.clone(),
+            index: idx + 1,
+            total: total_hops,
+        });
+        jump_chain.push(hop.name);
+        hops.push(
+            prepare_hop(
+                credentials,
+                hop.host,
+                hop_port,
+                None,
+                hop.credential_profile_id.as_deref(),
+                hop.legacy_algorithms,
+                hop_keepalive,
+                hop_timeout,
+                false,
+                hop_label,
+            )
+            .await?,
+        );
+    }
+
+    let target_hop_label = (total_hops > 1).then(|| HopLabel {
+        name: target.name.clone(),
+        index: total_hops,
+        total: total_hops,
+    });
+    hops.push(
+        prepare_hop(
+            credentials,
+            target.host,
+            target.port,
+            target.user,
+            target.credential.as_ref().map(CredentialRef::as_str),
+            target.legacy_algorithms,
+            target.keepalive,
+            target.connect_timeout,
+            target.agent_forwarding,
+            target_hop_label,
+        )
+        .await?,
+    );
+
+    Ok(SshPlan {
+        hops,
+        jump_chain,
+        host_keys,
         guard: target.guard,
     })
 }
@@ -496,9 +671,20 @@ async fn authentication(
             Ok((vec![AuthMethod::PrivateKey { key }], None))
         }
         CredentialKind::Agent => Ok((vec![AuthMethod::Agent(AgentLocation::Default)], None)),
-        CredentialKind::Certificate => Err(ConnectError::InvalidTarget {
-            target: "certificate credentials are not available yet".to_owned(),
-        }),
+        CredentialKind::Certificate => {
+            let key = credentials
+                .secret_bytes(profile)
+                .await
+                .map_err(|error| credential_error(&error, label))?;
+            let certificate = profile
+                .certificate_public_key
+                .clone()
+                .filter(|cert| !cert.trim().is_empty())
+                .ok_or_else(|| ConnectError::CertificateInvalid {
+                    target: label.to_owned(),
+                })?;
+            Ok((vec![AuthMethod::Certificate { key, certificate }], None))
+        }
     }
 }
 
@@ -538,8 +724,10 @@ impl TerminalService for LocalTerminals {
                 let credential_id = credential.map(|credential| credential.as_str().to_owned());
                 let target = self
                     .ssh_target(
+                        host.clone(),
                         (host.clone(), credential_id.clone()),
                         user.clone(),
+                        false,
                         false,
                         Own {
                             port: Some(i64::from(port)),
@@ -548,6 +736,8 @@ impl TerminalService for LocalTerminals {
                             scrollback_lines: None,
                         },
                         CorePolicy::Disabled,
+                        JumpOverride::Inherit,
+                        None,
                         // A direct connection has no declared flavour.
                         None,
                     )
@@ -568,7 +758,7 @@ impl TerminalService for LocalTerminals {
             }
             ConnectTarget::Saved { id, .. } => match self.resolve_saved(&id).await? {
                 Resolved::LocalShell(osc52) => self.open_local_shell(size, osc52),
-                Resolved::Ssh(ssh) => self.open_ssh(ssh, size),
+                Resolved::Ssh(ssh) => self.open_ssh(*ssh, size),
             },
             ConnectTarget::Telnet { .. } => Err(unsupported(SessionProtocol::Telnet)),
             ConnectTarget::Serial { .. } => Err(unsupported(SessionProtocol::Serial)),

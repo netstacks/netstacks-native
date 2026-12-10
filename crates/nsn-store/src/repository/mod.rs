@@ -29,11 +29,12 @@ pub use highlight_rules::{
     HighlightRule, HighlightRulePatch, HighlightRuleRepository, NewHighlightRule,
 };
 pub use host_keys::{HostKeyPatch, HostKeyRepository, NewHostKey};
-pub use jump_hosts::{JumpHost, JumpHostPatch, JumpHostRepository, NewJumpHost};
+pub use jump_hosts::JumpHostRepository;
 pub use nsn_core::{
     CredentialKind, CredentialProfile, Folder, FolderPatch, HostKeyRecord as HostKey,
-    HostKeySource, NewFolder, NewSavedSession, Osc52Policy, Placement, ProfileSettings, Recording,
-    SavedSession, SavedSessionPatch, SerialFlowControl, SerialParity, SessionProtocol, TreeNode,
+    HostKeySource, JumpHost, JumpHostPatch, NewFolder, NewJumpHost, NewSavedSession, Osc52Policy,
+    Placement, ProfileSettings, Recording, SavedSession, SavedSessionPatch, SerialFlowControl,
+    SerialParity, SessionProtocol, TreeNode,
 };
 pub use recordings::{NewRecording, RecordingPatch, RecordingRepository};
 pub use saved_sessions::SavedSessionRepository;

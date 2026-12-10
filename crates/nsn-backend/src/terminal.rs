@@ -63,6 +63,7 @@ pub struct SecretPrompt {
 }
 
 /// Any prompt that temporarily holds the connection state machine.
+#[allow(clippy::large_enum_variant)] // Prompts are rare interactive events; boxing adds noise at every match.
 #[derive(Clone)]
 pub enum SessionPrompt {
     /// Unknown or changed SSH host key.
@@ -163,6 +164,9 @@ pub struct SessionConnection {
     pub cipher: String,
     /// The negotiated key-exchange algorithm, as the protocol names it.
     pub kex: String,
+    /// Intermediate jump hops traversed to reach the target, in connection order.
+    /// Empty for a direct connection.
+    pub jump_chain: Vec<String>,
 }
 
 /// Facts about one live session that the UI reads when it shows its details.

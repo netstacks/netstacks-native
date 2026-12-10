@@ -43,7 +43,12 @@ pub struct ShellSession {
 }
 
 impl ShellSession {
-    pub(crate) fn start(handle: Handle<Handler>, channel: Channel<Msg>, target: String) -> Self {
+    pub(crate) fn start(
+        handle: Handle<Handler>,
+        jump_handles: Vec<Handle<Handler>>,
+        channel: Channel<Msg>,
+        target: String,
+    ) -> Self {
         let (read_half, write_half) = channel.split();
         let (command_tx, command_rx) = mpsc::channel(COMMAND_BUFFER);
         let (event_tx, event_rx) = mpsc::channel(OUTPUT_BUFFER);
@@ -57,7 +62,7 @@ impl ShellSession {
             Arc::clone(&user_closed),
         ));
         tokio::spawn(async move {
-            read_loop(handle, read_half, event_tx, user_closed).await;
+            read_loop(handle, jump_handles, read_half, event_tx, user_closed).await;
             // The writer stops once the reader is gone.
             drop(reader_done_tx);
         });
@@ -144,6 +149,7 @@ async fn write_loop(
 
 async fn read_loop(
     mut handle: Handle<Handler>,
+    jump_handles: Vec<Handle<Handler>>,
     mut read: russh::ChannelReadHalf,
     events: mpsc::Sender<ShellEvent>,
     user_closed: Arc<Notify>,
@@ -169,8 +175,11 @@ async fn read_loop(
         }
     };
     let _ = events.send(ShellEvent::Closed(reason)).await;
-    // Disconnect politely; a dead transport ignores this.
+    // Disconnect politely from innermost to outermost; a dead transport ignores this.
     let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+    for jump in jump_handles.into_iter().rev() {
+        let _ = jump.disconnect(Disconnect::ByApplication, "", "en").await;
+    }
 }
 
 /// Classify the end of the transport once the channel stream has stopped.

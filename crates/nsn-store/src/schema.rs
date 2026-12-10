@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 struct Migration {
     version: u32,
@@ -331,6 +331,16 @@ ALTER TABLE highlight_rules ADD COLUMN category TEXT NOT NULL DEFAULT 'Custom';
 ALTER TABLE highlight_rules ADD COLUMN priority INTEGER NOT NULL DEFAULT 100;
 ALTER TABLE highlight_rules ADD COLUMN session_id TEXT REFERENCES saved_sessions(id) ON DELETE CASCADE;
 CREATE INDEX highlight_rules_session ON highlight_rules(session_id);
+",
+    },
+    Migration {
+        version: 6,
+        rebuilds_tables: false,
+        sql: r"
+ALTER TABLE saved_sessions ADD COLUMN jump_session_id TEXT REFERENCES saved_sessions(id) ON DELETE SET NULL;
+ALTER TABLE saved_sessions ADD COLUMN jump_direct INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE credential_profiles ADD COLUMN jump_session_id TEXT REFERENCES saved_sessions(id) ON DELETE SET NULL;
+ALTER TABLE credential_profiles ADD COLUMN certificate_public_key TEXT;
 ",
     },
 ];

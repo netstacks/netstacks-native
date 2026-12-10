@@ -492,10 +492,13 @@ impl ShellView {
             return;
         };
         let settings = self.current.clone();
+        let catalog = sessions.data.clone();
         let (source, theme) = (std::rc::Rc::clone(&sessions.source), self.theme);
         let opener = self.dialog_opener(window, cx);
         let dialog = cx.new(|dialog_cx| {
-            ProfileDialog::duplicate(&profile, &settings, source, theme, window, dialog_cx)
+            ProfileDialog::duplicate(
+                &profile, &catalog, &settings, source, theme, window, dialog_cx,
+            )
         });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {

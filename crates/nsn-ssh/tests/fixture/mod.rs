@@ -1,7 +1,7 @@
 //! In-process SSH server, proxy, scripted callbacks and log capture for the tests.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -11,9 +11,11 @@ use async_trait::async_trait;
 use nsn_backend::{HostKeyAnswer, HostKeyDecision, SecretPromptKind};
 use nsn_core::{BackendError, HostKeyEndpoint, PresentedHostKey, Secret};
 use nsn_ssh::{HostKeyHook, SecretSource};
-use russh::keys::{Algorithm, PrivateKey, PublicKey};
+use russh::keys::{Algorithm, Certificate, PrivateKey, PublicKey};
 use russh::server::{self, Auth, Msg, Session, VerifiedPublicKey};
-use russh::{Channel, ChannelId, MethodKind, MethodSet, Preferred, Pty, cipher, kex, mac};
+use russh::{
+    Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Preferred, Pty, cipher, kex, mac,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -34,6 +36,7 @@ pub enum ServerEvent {
         columns: u32,
         rows: u32,
     },
+    AgentForwardRequested,
     Data(Vec<u8>),
 }
 
@@ -41,10 +44,12 @@ pub enum ServerEvent {
 pub struct Spec {
     pub password: Option<String>,
     pub authorized: Vec<PublicKey>,
+    pub trusted_user_ca: Option<PublicKey>,
     /// `(prompt, expected answer)`.
     pub interactive: Option<(String, String)>,
     pub preferred: Preferred,
     pub refuse_shell: bool,
+    pub allow_direct_tcpip: bool,
 }
 
 impl Spec {
@@ -52,9 +57,11 @@ impl Spec {
         Self {
             password: None,
             authorized: Vec::new(),
+            trusted_user_ca: None,
             interactive: None,
             preferred: Preferred::DEFAULT,
             refuse_shell: false,
+            allow_direct_tcpip: false,
         }
     }
 
@@ -74,7 +81,7 @@ impl Spec {
         if self.password.is_some() {
             kinds.push(MethodKind::Password);
         }
-        if !self.authorized.is_empty() {
+        if !self.authorized.is_empty() || self.trusted_user_ca.is_some() {
             kinds.push(MethodKind::PublicKey);
         }
         if self.interactive.is_some() {
@@ -90,6 +97,8 @@ pub struct TestServer {
     pub events: mpsc::UnboundedReceiver<ServerEvent>,
     /// Authentication requests of every kind that reached the server.
     pub attempts: Arc<AtomicUsize>,
+    /// Currently open SSH sessions on this server.
+    pub active_connections: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -117,20 +126,26 @@ impl TestServer {
         let addr = listener.local_addr().expect("addr");
         let (events_tx, events) = mpsc::unbounded_channel();
         let attempts = Arc::new(AtomicUsize::new(0));
+        let active_connections = Arc::new(AtomicUsize::new(0));
         let task = tokio::spawn({
             let attempts = Arc::clone(&attempts);
+            let active_connections = Arc::clone(&active_connections);
             async move {
                 while let Ok((socket, _)) = listener.accept().await {
                     let handler = ServerHandler {
                         spec: Arc::clone(&spec),
                         events: events_tx.clone(),
                         attempts: Arc::clone(&attempts),
+                        shell_channels: HashSet::new(),
                     };
                     let config = Arc::clone(&config);
+                    let active = Arc::clone(&active_connections);
                     tokio::spawn(async move {
+                        active.fetch_add(1, Ordering::SeqCst);
                         if let Ok(running) = server::run_stream(config, socket, handler).await {
                             let _ = running.await;
                         }
+                        active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
             }
@@ -140,8 +155,13 @@ impl TestServer {
             host_key,
             events,
             attempts,
+            active_connections,
             task,
         }
+    }
+
+    pub fn active_connections(&self) -> usize {
+        self.active_connections.load(Ordering::SeqCst)
     }
 
     pub fn attempts(&self) -> usize {
@@ -161,6 +181,7 @@ struct ServerHandler {
     spec: Arc<Spec>,
     events: mpsc::UnboundedSender<ServerEvent>,
     attempts: Arc<AtomicUsize>,
+    shell_channels: HashSet<ChannelId>,
 }
 
 impl ServerHandler {
@@ -229,10 +250,11 @@ impl server::Handler for ServerHandler {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.shell_channels.insert(channel.id());
         reply.accept().await;
         Ok(())
     }
@@ -268,6 +290,66 @@ impl server::Handler for ServerHandler {
         }
     }
 
+    async fn auth_openssh_certificate(
+        &mut self,
+        user: &str,
+        certificate: &Certificate,
+    ) -> Result<Auth, Self::Error> {
+        self.attempt();
+        let Some(ca) = &self.spec.trusted_user_ca else {
+            return Ok(Auth::reject());
+        };
+        let ca_matches = certificate.signature_key() == ca.key_data();
+        let principal_matches = certificate.valid_principals().iter().any(|p| p == user);
+        Ok(if user == USER && ca_matches && principal_matches {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if !self.spec.allow_direct_tcpip {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        }
+        let Ok(port) = u16::try_from(port_to_connect) else {
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+        let Ok(mut upstream) = TcpStream::connect((host_to_connect, port)).await else {
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+        });
+        Ok(())
+    }
+
+    async fn agent_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let _ = self.events.send(ServerEvent::AgentForwardRequested);
+        session.channel_success(channel)?;
+        Ok(true)
+    }
+
     async fn window_change_request(
         &mut self,
         _channel: ChannelId,
@@ -284,13 +366,16 @@ impl server::Handler for ServerHandler {
         Ok(())
     }
 
-    /// Echo everything; the line `exit` closes the channel.
+    /// Echo everything on session channels; the line `exit` closes the channel.
     async fn data(
         &mut self,
         channel: ChannelId,
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if !self.shell_channels.contains(&channel) {
+            return Ok(());
+        }
         let _ = self.events.send(ServerEvent::Data(data.to_vec()));
         if data == b"exit\n" {
             return session.close(channel);

@@ -48,6 +48,12 @@ pub struct CredentialDraft {
     pub username: Option<String>,
     /// The JSON array of commands sent after connecting, or none.
     pub auto_commands: Option<String>,
+    /// Optional default jump host id. Mutually exclusive with `jump_session_id`.
+    pub jump_host_id: Option<String>,
+    /// Optional default jump session id. Mutually exclusive with `jump_host_id`.
+    pub jump_session_id: Option<String>,
+    /// OpenSSH user certificate public text, required when `kind` is `Certificate`.
+    pub certificate_public_key: Option<String>,
     /// The connection and terminal fields the profile's sessions inherit.
     pub settings: ProfileSettings,
     /// What happens to the stored secret.

@@ -198,6 +198,8 @@ fn saved_session(id: &str, name: &str) -> SavedSession {
         credential_profile_id: None,
         credential_override_id: None,
         jump_host_id: None,
+        jump_session_id: None,
+        jump_direct: false,
         cli_flavour: None,
         terminal_theme_id: None,
         font_family: None,

@@ -1,5 +1,6 @@
 //! Trusted host keys and the handshake decision channel.
 
+use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,6 +11,27 @@ use crate::terminal::SessionEvent;
 
 /// Maximum time an SSH handshake waits for a host-key answer.
 pub const HOST_KEY_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Position of a host-key prompt inside a multi-hop jump chain (`docs/11` M2-T5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HopLabel {
+    /// Display name or endpoint of the hop being verified.
+    pub name: String,
+    /// 1-based position in the chain.
+    pub index: usize,
+    /// Total number of hops in the chain, including the final target.
+    pub total: usize,
+}
+
+impl fmt::Display for HopLabel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} (hop {} of {})",
+            self.name, self.index, self.total
+        )
+    }
+}
 
 /// User answer to an unknown or changed host key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +63,8 @@ pub struct HostKeyPrompt {
     pub presented: PresentedHostKey,
     /// Unknown or changed classification.
     pub kind: HostKeyPromptKind,
+    /// Which hop in a multi-hop jump chain this prompt belongs to, or `None` for direct connects.
+    pub hop: Option<Box<HopLabel>>,
     /// Runtime-ward answer channel. Sending fails if the handshake timed out or closed.
     pub respond: mpsc::Sender<HostKeyAnswer>,
 }
@@ -79,4 +103,15 @@ pub trait HostKeyStore: Send + Sync {
         presented: PresentedHostKey,
         events: broadcast::Sender<SessionEvent>,
     ) -> Result<HostKeyDecision, BackendError>;
+
+    /// Like [`HostKeyStore::decide`], tagging any published prompt with its jump-chain hop.
+    async fn decide_for_hop(
+        &self,
+        endpoint: HostKeyEndpoint,
+        presented: PresentedHostKey,
+        events: broadcast::Sender<SessionEvent>,
+        _hop: Option<HopLabel>,
+    ) -> Result<HostKeyDecision, BackendError> {
+        self.decide(endpoint, presented, events).await
+    }
 }

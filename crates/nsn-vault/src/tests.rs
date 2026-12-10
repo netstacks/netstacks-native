@@ -826,6 +826,8 @@ async fn deleting_a_record_clears_profile_references() {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                jump_session_id: None,
+                certificate_public_key: None,
                 settings: nsn_store::ProfileSettings::default(),
                 created_at: 0,
                 updated_at: 0,

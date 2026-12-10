@@ -12,6 +12,7 @@ use zeroize::Zeroize;
 
 use crate::catalog::{ensure_theme, known_theme};
 use crate::db::{Db, now, vault_error};
+use crate::jump::validate_profile_jump_save;
 
 /// The largest private-key file that is imported.
 const MAX_KEY_FILE: usize = 256 * 1024;
@@ -44,16 +45,17 @@ impl LocalCredentials {
     /// The vault bytes a profile points at, opened inside the runtime.
     ///
     /// Password profiles reference a `credential-profile` record holding the
-    /// password's UTF-8 bytes; key profiles reference an `ssh-key` record holding
-    /// the key file's bytes. Agent and certificate profiles hold no vault secret.
+    /// password's UTF-8 bytes; key and certificate profiles reference an
+    /// `ssh-key` record holding the private key file's bytes. Agent profiles
+    /// hold no vault secret.
     pub(crate) async fn secret_bytes(
         &self,
         profile: &CredentialProfile,
     ) -> Result<Secret<Vec<u8>>, BackendError> {
         let kind = match profile.kind {
             CredentialKind::Password => RecordKind::CredentialProfile,
-            CredentialKind::Key => RecordKind::SshKey,
-            CredentialKind::Agent | CredentialKind::Certificate => {
+            CredentialKind::Key | CredentialKind::Certificate => RecordKind::SshKey,
+            CredentialKind::Agent => {
                 return Err(BackendError::InvalidInput {
                     field: "credential kind".to_owned(),
                 });
@@ -107,8 +109,8 @@ enum Plan {
 const fn record_kind(kind: CredentialKind) -> Option<RecordKind> {
     match kind {
         CredentialKind::Password => Some(RecordKind::CredentialProfile),
-        CredentialKind::Key => Some(RecordKind::SshKey),
-        CredentialKind::Agent | CredentialKind::Certificate => None,
+        CredentialKind::Key | CredentialKind::Certificate => Some(RecordKind::SshKey),
+        CredentialKind::Agent => None,
     }
 }
 
@@ -140,15 +142,21 @@ impl LocalCredentials {
                 _ => Err(invalid("kind")),
             };
         };
-        // A secret that was stored for another kind cannot be kept.
-        let keeps = existing
-            .is_some_and(|profile| profile.kind == kind && profile.vault_record_id.is_some());
+        // A secret that was stored for another kind cannot be kept, except between
+        // Key and Certificate which both hold an `ssh-key` record.
+        let keeps = existing.is_some_and(|profile| {
+            profile.vault_record_id.is_some()
+                && (profile.kind == kind
+                    || (record_kind(profile.kind) == Some(RecordKind::SshKey)
+                        && record == RecordKind::SshKey))
+        });
         match (kind, draft) {
             (_, SecretChange::Keep) if keeps => Ok(Plan::Keep),
             (CredentialKind::Password, SecretChange::Keep | SecretChange::Clear) => Ok(Plan::Clear),
-            (CredentialKind::Key, SecretChange::Keep | SecretChange::Clear) => {
-                Err(invalid("key file"))
-            }
+            (
+                CredentialKind::Key | CredentialKind::Certificate,
+                SecretChange::Keep | SecretChange::Clear,
+            ) => Err(invalid("key file")),
             (CredentialKind::Password, SecretChange::Password(password)) => {
                 if password.expose_secret().is_empty() {
                     return Err(invalid("password"));
@@ -158,7 +166,7 @@ impl LocalCredentials {
                     Secret::new(password.expose_secret().clone().into_bytes()),
                 ))
             }
-            (CredentialKind::Key, SecretChange::KeyFile(path)) => {
+            (CredentialKind::Key | CredentialKind::Certificate, SecretChange::KeyFile(path)) => {
                 Ok(Plan::Write(record, read_key_file(path).await?))
             }
             _ => Err(invalid("secret")),
@@ -229,6 +237,7 @@ impl CredentialSource for LocalCredentials {
         self.secret_text(&profile).await
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn save_profile(
         &self,
         draft: CredentialDraft,
@@ -249,6 +258,34 @@ impl CredentialSource for LocalCredentials {
         let auto_commands = draft
             .auto_commands
             .filter(|commands| !commands.trim().is_empty());
+        let jump_host_id = draft.jump_host_id.filter(|id| !id.trim().is_empty());
+        let jump_session_id = draft.jump_session_id.filter(|id| !id.trim().is_empty());
+        let certificate_public_key = if draft.kind == CredentialKind::Certificate {
+            let text = draft
+                .certificate_public_key
+                .map(|cert| cert.trim().to_owned())
+                .filter(|cert| !cert.is_empty())
+                .ok_or_else(|| invalid("certificate"))?;
+            if !nsn_ssh::validate_user_certificate(&text) {
+                return Err(invalid("certificate"));
+            }
+            Some(text)
+        } else {
+            None
+        };
+        let check_id = draft.id.clone();
+        let check_jump_host = jump_host_id.clone();
+        let check_jump_session = jump_session_id.clone();
+        self.db
+            .run("validating a credential profile", move |store| {
+                Ok(validate_profile_jump_save(
+                    store,
+                    &check_id,
+                    check_jump_host.as_deref(),
+                    check_jump_session.as_deref(),
+                ))
+            })
+            .await??;
         let existing = self.profile(&draft.id).await?;
         let plan = Self::plan(draft.secret, draft.kind, existing.as_ref()).await?;
         if matches!(plan, Plan::Write(..)) {
@@ -284,6 +321,10 @@ impl CredentialSource for LocalCredentials {
                             username: username.map_or(Patch::Clear, Patch::Set),
                             vault_record_id: stored.map_or(Patch::Clear, Patch::Set),
                             auto_commands: auto_commands.map_or(Patch::Clear, Patch::Set),
+                            jump_host_id: jump_host_id.map_or(Patch::Clear, Patch::Set),
+                            jump_session_id: jump_session_id.map_or(Patch::Clear, Patch::Set),
+                            certificate_public_key: certificate_public_key
+                                .map_or(Patch::Clear, Patch::Set),
                             settings: RequiredPatch::Set(settings),
                             ..CredentialProfilePatch::default()
                         },
@@ -299,7 +340,9 @@ impl CredentialSource for LocalCredentials {
                         snmp_version: None,
                         snmp_community_record_id: None,
                         auto_commands,
-                        jump_host_id: None,
+                        jump_host_id,
+                        jump_session_id,
+                        certificate_public_key,
                         settings,
                         created_at: now(),
                         updated_at: now(),

@@ -16,11 +16,16 @@ use gpui::{
 use nsn_backend::SecretChange;
 use nsn_core::{CredentialKind, CredentialProfile, ProfileSettings, Secret, limits};
 
-use super::form::{DirtyHook, FormState, Saving, SharedForm, await_save, field, parse_inherited};
+use super::form::{
+    DirtyHook, FormState, Saving, SharedForm, await_save, decode_profile_jump, encode_profile_jump,
+    field, parse_inherited, profile_jump_options,
+};
 use super::terminal_page::{SCROLLBACK, TerminalFields, TerminalValues};
 use super::{DialogEvent, PreviewTarget, TerminalPreview, VaultDialogKind};
 use crate::session_settings::{Application, Labels, labels, parse_auto_commands};
-use crate::sessions_source::{FailureKind, ProfileDraft, SessionsSource, SourceFailure};
+use crate::sessions_source::{
+    CatalogData, FailureKind, ProfileDraft, SessionsSource, SourceFailure,
+};
 use crate::settings::Settings;
 use crate::tokens::Theme;
 use crate::widgets::{
@@ -32,6 +37,8 @@ use crate::widgets::{
 const NAME: &str = "Name";
 /// The label of the key file field, which a refusal names.
 const KEY_FILE: &str = "Private key file";
+/// The label of the certificate field, which a refusal names.
+const CERTIFICATE: &str = "Certificate";
 /// The labels of the connection page's rows, which a refusal names.
 const DEFAULT_PORT: &str = "Default port";
 const KEEPALIVE: &str = "Keepalive seconds";
@@ -48,6 +55,8 @@ pub struct ProfileDialog {
     username: Entity<TextField>,
     password: Entity<TextField>,
     key_file: Entity<TextField>,
+    certificate: Entity<TextField>,
+    jump: Entity<Picker>,
     port: Entity<TextField>,
     keepalive: Entity<TextField>,
     timeout: Entity<TextField>,
@@ -64,6 +73,7 @@ fn kind_of(value: &str) -> CredentialKind {
     match value {
         "key" => CredentialKind::Key,
         "agent" => CredentialKind::Agent,
+        "certificate" => CredentialKind::Certificate,
         _ => CredentialKind::Password,
     }
 }
@@ -86,7 +96,9 @@ struct Fields {
     username: Entity<TextField>,
     password: Entity<TextField>,
     key_file: Entity<TextField>,
+    certificate: Entity<TextField>,
     kind: Entity<Picker>,
+    jump: Entity<Picker>,
     port: Entity<TextField>,
     keepalive: Entity<TextField>,
     timeout: Entity<TextField>,
@@ -95,8 +107,10 @@ struct Fields {
 
 impl Fields {
     /// Fields for a new profile, or filled from `edit`.
+    #[allow(clippy::too_many_lines)]
     fn new(
         edit: Option<&CredentialProfile>,
+        catalog: &CatalogData,
         application: &Application,
         hook: &DirtyHook,
         theme: Theme,
@@ -135,10 +149,18 @@ impl Fields {
             theme,
             cx,
         );
+        let certificate = field(
+            "profile-certificate",
+            CERTIFICATE,
+            "ssh-ed25519-cert-v01@openssh.com AAAA...",
+            theme,
+            cx,
+        );
         let start = edit.map_or("password", |profile| match profile.kind {
             CredentialKind::Key => "key",
             CredentialKind::Agent => "agent",
-            CredentialKind::Password | CredentialKind::Certificate => "password",
+            CredentialKind::Certificate => "certificate",
+            CredentialKind::Password => "password",
         });
         let kind = cx.new(|picker_cx| {
             Picker::new(
@@ -148,8 +170,29 @@ impl Fields {
                     PickerOption::new("password", "Password"),
                     PickerOption::new("key", "Private key file, imported into the vault"),
                     PickerOption::new("agent", "SSH agent"),
+                    PickerOption::new("certificate", "OpenSSH user certificate"),
                 ],
                 start,
+                theme,
+                picker_cx,
+            )
+        });
+        let initial_jump = edit.map_or_else(String::new, |profile| {
+            encode_profile_jump(
+                profile.jump_host_id.as_deref(),
+                profile.jump_session_id.as_deref(),
+            )
+        });
+        let jump = cx.new(|picker_cx| {
+            Picker::new(
+                "profile-jump",
+                "Default jump",
+                profile_jump_options(
+                    &catalog.snapshot.jump_hosts,
+                    &catalog.snapshot.sessions,
+                    &catalog.profiles,
+                ),
+                &initial_jump,
                 theme,
                 picker_cx,
             )
@@ -161,13 +204,20 @@ impl Fields {
             username.update(cx, |field, field_cx| {
                 field.set_text(profile.username.as_deref().unwrap_or(""), field_cx);
             });
+            if let Some(cert) = &profile.certificate_public_key {
+                certificate.update(cx, |field, field_cx| {
+                    field.set_text(cert, field_cx);
+                });
+            }
         }
         Self {
             name,
             username,
             password,
             key_file,
+            certificate,
             kind,
+            jump,
             port,
             keepalive,
             timeout,
@@ -180,6 +230,7 @@ impl Fields {
         [
             self.general_focus(cx),
             vec![
+                self.jump.read(cx).focus_handle(cx),
                 self.port.read(cx).focus_handle(cx),
                 self.keepalive.read(cx).focus_handle(cx),
                 self.timeout.read(cx).focus_handle(cx),
@@ -191,7 +242,13 @@ impl Fields {
     /// The general page's tab order: the fields the chosen kind shows.
     fn general_focus(&self, cx: &gpui::App) -> Vec<FocusHandle> {
         general_focus(
-            [&self.name, &self.username, &self.password, &self.key_file],
+            [
+                &self.name,
+                &self.username,
+                &self.password,
+                &self.key_file,
+                &self.certificate,
+            ],
             &self.kind,
             cx,
         )
@@ -200,24 +257,25 @@ impl Fields {
 
 /// The general page's tab order for the kind chosen in `kind`.
 fn general_focus(
-    [name, username, password, key_file]: [&Entity<TextField>; 4],
+    [name, username, password, key_file, certificate]: [&Entity<TextField>; 5],
     kind: &Entity<Picker>,
     cx: &gpui::App,
 ) -> Vec<FocusHandle> {
-    let secret = match kind.read(cx).selected() {
-        "password" => Some(password.read(cx).focus_handle(cx)),
-        "key" => Some(key_file.read(cx).focus_handle(cx)),
-        _ => None,
-    };
-    [
-        Some(name.read(cx).focus_handle(cx)),
-        Some(kind.read(cx).focus_handle(cx)),
-        Some(username.read(cx).focus_handle(cx)),
-        secret,
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    let mut handles = vec![
+        name.read(cx).focus_handle(cx),
+        kind.read(cx).focus_handle(cx),
+        username.read(cx).focus_handle(cx),
+    ];
+    match kind.read(cx).selected() {
+        "password" => handles.push(password.read(cx).focus_handle(cx)),
+        "key" => handles.push(key_file.read(cx).focus_handle(cx)),
+        "certificate" => {
+            handles.push(key_file.read(cx).focus_handle(cx));
+            handles.push(certificate.read(cx).focus_handle(cx));
+        }
+        _ => {}
+    }
+    handles
 }
 
 /// The Connection page's fields and the Terminal page's, filled from `settings`.
@@ -288,8 +346,10 @@ fn connection_and_terminal(
 
 impl ProfileDialog {
     /// Build the dialog. `edit` is the profile to change, or none for a new one.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         edit: Option<&CredentialProfile>,
+        catalog: &CatalogData,
         settings: &Settings,
         source: Rc<dyn SessionsSource>,
         theme: Theme,
@@ -305,6 +365,7 @@ impl ProfileDialog {
             edit,
             edit.cloned(),
             title,
+            catalog,
             settings,
             source,
             theme,
@@ -316,8 +377,10 @@ impl ProfileDialog {
     /// A new profile filled in from `original`, named as its copy. The
     /// password or key stays in the original's vault record: the copy asks
     /// for its own.
+    #[allow(clippy::too_many_arguments)]
     pub fn duplicate(
         original: &CredentialProfile,
+        catalog: &CatalogData,
         settings: &Settings,
         source: Rc<dyn SessionsSource>,
         theme: Theme,
@@ -331,6 +394,7 @@ impl ProfileDialog {
             Some(&copy),
             None,
             "Duplicate credential profile",
+            catalog,
             settings,
             source,
             theme,
@@ -344,6 +408,7 @@ impl ProfileDialog {
         edit: Option<&CredentialProfile>,
         existing: Option<CredentialProfile>,
         title: &'static str,
+        catalog: &CatalogData,
         settings: &Settings,
         source: Rc<dyn SessionsSource>,
         theme: Theme,
@@ -355,6 +420,7 @@ impl ProfileDialog {
         let hook = DirtyHook::default();
         let fields = Fields::new(
             edit,
+            catalog,
             &Application::from_settings(settings),
             &hook,
             theme,
@@ -368,6 +434,7 @@ impl ProfileDialog {
             form: Rc::clone(&form),
             pages: pages.clone(),
             theme,
+            jump: fields.jump.clone(),
             port: fields.port.clone(),
             keepalive: fields.keepalive.clone(),
             timeout: fields.timeout.clone(),
@@ -377,6 +444,7 @@ impl ProfileDialog {
             username: fields.username.clone(),
             password: fields.password.clone(),
             key_file: fields.key_file.clone(),
+            certificate: fields.certificate.clone(),
             holds_secret,
         };
         let modal = cx.new(|modal_cx| {
@@ -404,6 +472,8 @@ impl ProfileDialog {
             username: fields.username,
             password: fields.password,
             key_file: fields.key_file,
+            certificate: fields.certificate,
+            jump: fields.jump,
             port: fields.port,
             keepalive: fields.keepalive,
             timeout: fields.timeout,
@@ -435,6 +505,13 @@ impl ProfileDialog {
                 window,
                 |this, _picker, _event: &PickerEvent, _window, cx| {
                     this.kind_changed(cx);
+                },
+            ),
+            cx.subscribe_in(
+                &fields.jump,
+                window,
+                |this, _picker, _event: &PickerEvent, _window, cx| {
+                    this.edited(cx);
                 },
             ),
         ];
@@ -473,6 +550,7 @@ impl ProfileDialog {
             &fields.username,
             &fields.password,
             &fields.key_file,
+            &fields.certificate,
             &fields.port,
             &fields.keepalive,
             &fields.timeout,
@@ -524,6 +602,18 @@ impl ProfileDialog {
     #[must_use]
     pub fn key_file_field(&self) -> Entity<TextField> {
         self.key_file.clone()
+    }
+
+    /// The OpenSSH certificate field.
+    #[must_use]
+    pub fn certificate_field(&self) -> Entity<TextField> {
+        self.certificate.clone()
+    }
+
+    /// The Default jump picker.
+    #[must_use]
+    pub fn jump_picker(&self) -> Entity<Picker> {
+        self.jump.clone()
     }
 
     /// The authentication kind picker.
@@ -646,10 +736,14 @@ impl ProfileDialog {
             return;
         }
         let kind = self.current_kind(cx);
-        let keeps = self
-            .existing
-            .as_ref()
-            .is_some_and(|profile| profile.kind == kind && profile.vault_record_id.is_some());
+        let keeps = self.existing.as_ref().is_some_and(|profile| {
+            profile.vault_record_id.is_some()
+                && (profile.kind == kind
+                    || (matches!(
+                        profile.kind,
+                        CredentialKind::Key | CredentialKind::Certificate
+                    ) && matches!(kind, CredentialKind::Key | CredentialKind::Certificate)))
+        });
         let secret = match kind {
             CredentialKind::Password => {
                 let typed = self.password.read(cx).text();
@@ -661,7 +755,7 @@ impl ProfileDialog {
                     SecretChange::Clear
                 }
             }
-            CredentialKind::Key => {
+            CredentialKind::Key | CredentialKind::Certificate => {
                 let path = self.key_file.read(cx).text().trim().to_owned();
                 if !path.is_empty() {
                     SecretChange::KeyFile(expand_home(&path))
@@ -680,7 +774,25 @@ impl ProfileDialog {
                     return;
                 }
             }
-            CredentialKind::Agent | CredentialKind::Certificate => SecretChange::Keep,
+            CredentialKind::Agent => SecretChange::Keep,
+        };
+        let certificate_public_key = if kind == CredentialKind::Certificate {
+            let text = self.certificate.read(cx).text().trim().to_owned();
+            if text.is_empty() {
+                let field = self.certificate.clone();
+                self.refuse(
+                    0,
+                    "Paste the OpenSSH user certificate.",
+                    CERTIFICATE,
+                    &field,
+                    window,
+                    cx,
+                );
+                return;
+            }
+            Some(text)
+        } else {
+            None
         };
         let settings = match self.read_settings(cx) {
             Ok(settings) => settings,
@@ -689,6 +801,7 @@ impl ProfileDialog {
                 return;
             }
         };
+        let (jump_host_id, jump_session_id) = decode_profile_jump(self.jump.read(cx).selected());
         let username = self.username.read(cx).text().trim().to_owned();
         let draft = ProfileDraft {
             id: self.existing.as_ref().map(|profile| profile.id.clone()),
@@ -697,6 +810,9 @@ impl ProfileDialog {
             username: (!username.is_empty()).then_some(username),
             secret,
             auto_commands: settings.1,
+            jump_host_id,
+            jump_session_id,
+            certificate_public_key,
             settings: settings.0,
         };
         let reply = self.source.save_profile(draft);
@@ -797,6 +913,7 @@ impl ProfileDialog {
             for text in [
                 self.name.clone(),
                 self.key_file.clone(),
+                self.certificate.clone(),
                 self.port.clone(),
                 self.keepalive.clone(),
                 self.timeout.clone(),
@@ -814,7 +931,13 @@ impl ProfileDialog {
         self.password.update(cx, TextField::clear);
         self.key_file.update(cx, TextField::clear);
         let order = general_focus(
-            [&self.name, &self.username, &self.password, &self.key_file],
+            [
+                &self.name,
+                &self.username,
+                &self.password,
+                &self.key_file,
+                &self.certificate,
+            ],
             &self.kind,
             cx,
         );
@@ -877,6 +1000,7 @@ struct Body {
     form: SharedForm,
     pages: Pages,
     theme: Theme,
+    jump: Entity<Picker>,
     port: Entity<TextField>,
     keepalive: Entity<TextField>,
     timeout: Entity<TextField>,
@@ -886,6 +1010,7 @@ struct Body {
     username: Entity<TextField>,
     password: Entity<TextField>,
     key_file: Entity<TextField>,
+    certificate: Entity<TextField>,
     holds_secret: bool,
 }
 
@@ -897,7 +1022,10 @@ impl Body {
                 .help(help)
                 .error(form.field_error(label))
         };
-        body.field(row(
+        body.field(Field::new("Default jump", self.jump.clone()).help(
+            "Sessions using this profile connect through this bastion unless they override it.",
+        ))
+        .field(row(
             DEFAULT_PORT,
             &self.port,
             "Used by a session that names this profile and sets no port. Empty is 22.",
@@ -941,6 +1069,17 @@ impl Body {
                     )
                     .error(form.field_error(KEY_FILE)),
             ),
+            "certificate" => body
+                .field(
+                    Field::new(KEY_FILE, self.key_file.clone())
+                        .help("The private key matching the certificate is imported into the vault.")
+                        .error(form.field_error(KEY_FILE)),
+                )
+                .field(
+                    Field::new(CERTIFICATE, self.certificate.clone())
+                        .help("OpenSSH public user certificate text (for example id_ed25519-cert.pub).")
+                        .error(form.field_error(CERTIFICATE)),
+                ),
             _ => body.help("The SSH agent holds the key. Nothing is stored."),
         }
     }

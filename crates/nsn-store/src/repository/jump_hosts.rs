@@ -2,70 +2,7 @@ use rusqlite::{Connection, Row, params};
 
 use super::{delete_by_id, optional, push_patch, push_required, update_by_id};
 use crate::error::Result;
-use crate::{Patch, RequiredPatch};
-
-/// One SSH hop in a jump chain. `parent_jump_host_id` links to the next outer hop.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JumpHost {
-    /// Caller-supplied stable identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// DNS name or IP literal.
-    pub host: String,
-    /// SSH TCP port.
-    pub port: i64,
-    /// Optional non-secret credential metadata reference.
-    pub credential_profile_id: Option<String>,
-    /// Optional next hop, allowing chains of any depth.
-    pub parent_jump_host_id: Option<String>,
-    /// Display position.
-    pub position: i64,
-    /// Creation timestamp.
-    pub created_at: i64,
-    /// Last modification timestamp.
-    pub updated_at: i64,
-}
-
-/// Values required to create a jump host.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewJumpHost {
-    /// Stable identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// DNS name or IP literal.
-    pub host: String,
-    /// SSH TCP port.
-    pub port: i64,
-    /// Optional credential metadata reference.
-    pub credential_profile_id: Option<String>,
-    /// Optional next-hop identifier.
-    pub parent_jump_host_id: Option<String>,
-    /// Display position.
-    pub position: i64,
-    /// Creation timestamp.
-    pub created_at: i64,
-    /// Last modification timestamp.
-    pub updated_at: i64,
-}
-
-/// Mutable jump-host fields. An all-`Keep` patch performs no write.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct JumpHostPatch {
-    /// Replace or retain the display name.
-    pub name: RequiredPatch<String>,
-    /// Replace or retain the host.
-    pub host: RequiredPatch<String>,
-    /// Replace or retain the port.
-    pub port: RequiredPatch<i64>,
-    /// Set, clear, or retain the credential reference.
-    pub credential_profile_id: Patch<String>,
-    /// Set, clear, or retain the next hop.
-    pub parent_jump_host_id: Patch<String>,
-    /// Replace or retain the display position.
-    pub position: RequiredPatch<i64>,
-}
+use crate::{JumpHost, JumpHostPatch, NewJumpHost};
 
 /// Repository for `jump_hosts`.
 pub struct JumpHostRepository<'connection> {
@@ -190,9 +127,8 @@ fn map_jump_host(row: &Row<'_>) -> rusqlite::Result<JumpHost> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ProfileSettings;
     use crate::repository::test_store;
-    use crate::{NewCredentialProfile, NewVaultRecord};
+    use crate::{NewCredentialProfile, NewVaultRecord, Patch, ProfileSettings, RequiredPatch};
 
     #[test]
     #[allow(clippy::too_many_lines)]
@@ -219,6 +155,8 @@ mod tests {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                jump_session_id: None,
+                certificate_public_key: None,
                 settings: ProfileSettings::default(),
                 created_at: 1,
                 updated_at: 1,

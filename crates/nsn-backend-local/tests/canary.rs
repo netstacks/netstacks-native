@@ -7,6 +7,7 @@
 //!
 //! This is a plain tokio test over real sockets: no GPUI, no paused clock.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,8 +29,8 @@ use nsn_vault::{KdfParams, Keychain, KeychainError, RecordKind, SharedStore, Vau
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, Msg, Session, VerifiedPublicKey};
-use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
-use tokio::net::TcpListener;
+use russh::{Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Pty};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -66,6 +67,8 @@ struct Markers {
     master: String,
     /// A secret the device prints inside a credential form.
     device: String,
+    /// Password used for an intermediate SSH jump hop (`docs/11` M2-T5).
+    jump_password: String,
 }
 
 impl Markers {
@@ -76,16 +79,18 @@ impl Markers {
             passphrase: marker("PASSPHRASE"),
             master: marker("MASTER"),
             device: marker("DEVICE"),
+            jump_password: marker("JUMPPW"),
         }
     }
 
-    fn all(&self) -> [(&'static str, &str); 5] {
+    fn all(&self) -> [(&'static str, &str); 6] {
         [
             ("ssh password", &self.password),
             ("wrong ssh password", &self.wrong_password),
             ("key passphrase", &self.passphrase),
             ("vault master password", &self.master),
             ("device output", &self.device),
+            ("jump hop password", &self.jump_password),
         ]
     }
 }
@@ -162,7 +167,10 @@ impl Server {
         let addr = listener.local_addr().expect("addr");
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                let handler = Handler(accepts.clone());
+                let handler = Handler {
+                    accepts: accepts.clone(),
+                    shell_channels: HashSet::new(),
+                };
                 let config = Arc::clone(&config);
                 tokio::spawn(async move {
                     if let Ok(running) = server::run_stream(config, socket, handler).await {
@@ -175,7 +183,10 @@ impl Server {
     }
 }
 
-struct Handler(Accepts);
+struct Handler {
+    accepts: Accepts,
+    shell_channels: HashSet<ChannelId>,
+}
 
 // The `russh` trait fixes these signatures as `async`; the handler never awaits.
 #[allow(clippy::unused_async_trait_impl)]
@@ -183,7 +194,7 @@ impl server::Handler for Handler {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        Ok(if user == USER && password == self.0.password {
+        Ok(if user == USER && password == self.accepts.password {
             Auth::Accept
         } else {
             Auth::reject()
@@ -195,7 +206,7 @@ impl server::Handler for Handler {
         user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        Ok(if user == USER && *key.public_key == self.0.key {
+        Ok(if user == USER && *key.public_key == self.accepts.key {
             Auth::Accept
         } else {
             Auth::reject()
@@ -204,11 +215,38 @@ impl server::Handler for Handler {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.shell_channels.insert(channel.id());
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Ok(port) = u16::try_from(port_to_connect) else {
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+        let Ok(mut upstream) = TcpStream::connect((host_to_connect, port)).await else {
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+        });
         Ok(())
     }
 
@@ -232,7 +270,7 @@ impl server::Handler for Handler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
-        session.data(channel, self.0.greeting.clone())
+        session.data(channel, self.accepts.greeting.clone())
     }
 
     async fn data(
@@ -241,6 +279,9 @@ impl server::Handler for Handler {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if !self.shell_channels.contains(&channel) {
+            return Ok(());
+        }
         if data == b"exit\n" {
             return session.close(channel);
         }
@@ -408,12 +449,14 @@ struct Rig {
     vault: Vault,
     backend: LocalBackend,
     server: Server,
+    _jump_server: Server,
     log: Option<nsn_log::LogGuard>,
     /// Held so the directory outlives the run.
     _directory: TempDir,
 }
 
 impl Rig {
+    #[allow(clippy::too_many_lines)]
     async fn new() -> Self {
         let markers = Markers::new();
         let directory = TempDir::new();
@@ -432,6 +475,12 @@ impl Rig {
             .expect("encode the key")
             .as_bytes()
             .to_vec();
+        let jump_server = Server::start(Accepts {
+            password: markers.jump_password.clone(),
+            key: key.public_key().clone(),
+            greeting: Vec::new(),
+        })
+        .await;
         let server = Server::start(Accepts {
             password: markers.password.clone(),
             key: key.public_key().clone(),
@@ -467,6 +516,14 @@ impl Rig {
             .await
             .expect("store the password");
         vault
+            .put(
+                RecordKind::CredentialProfile,
+                "rec-jump-password",
+                &Secret::new(markers.jump_password.clone().into_bytes()),
+            )
+            .await
+            .expect("store the jump password");
+        vault
             .put(RecordKind::SshKey, "rec-key", &Secret::new(encrypted_pem))
             .await
             .expect("store the key");
@@ -475,6 +532,11 @@ impl Rig {
                 "stored-password",
                 CredentialKind::Password,
                 Some("rec-password"),
+            ),
+            (
+                "jump-password",
+                CredentialKind::Password,
+                Some("rec-jump-password"),
             ),
             ("typed-password", CredentialKind::Password, None),
             ("vault-key", CredentialKind::Key, Some("rec-key")),
@@ -493,6 +555,8 @@ impl Rig {
                     snmp_community_record_id: None,
                     auto_commands: None,
                     jump_host_id: None,
+                    jump_session_id: None,
+                    certificate_public_key: None,
                     settings: nsn_core::ProfileSettings::default(),
                     created_at: 1,
                     updated_at: 1,
@@ -500,6 +564,62 @@ impl Rig {
                 .expect("credential profile");
         }
         let backend = LocalBackend::new(store.clone(), vault.clone(), Arc::new(WakeHub::new()));
+        backend
+            .sessions()
+            .create_jump_host(nsn_core::NewJumpHost {
+                id: "canary-jump".into(),
+                name: "Canary Bastion".into(),
+                host: jump_server.addr.ip().to_string(),
+                port: i64::from(jump_server.addr.port()),
+                credential_profile_id: Some("jump-password".into()),
+                parent_jump_host_id: None,
+                position: 0,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .await
+            .expect("create jump host");
+        backend
+            .sessions()
+            .create_session(nsn_core::NewSavedSession {
+                id: "via-jump".into(),
+                name: "Via Canary Bastion".into(),
+                folder_id: None,
+                position: 0,
+                protocol: nsn_core::SessionProtocol::Ssh,
+                host: Some(server.addr.ip().to_string()),
+                port: Some(i64::from(server.addr.port())),
+                credential_profile_id: Some("stored-password".into()),
+                credential_override_id: None,
+                jump_host_id: Some("canary-jump".into()),
+                jump_session_id: None,
+                jump_direct: false,
+                cli_flavour: None,
+                terminal_theme_id: None,
+                font_family: None,
+                font_size: None,
+                scrollback_lines: Some(1000),
+                local_echo: false,
+                auto_reconnect: false,
+                console_host: None,
+                console_port: None,
+                console_wake_delay_ms: None,
+                serial_device: None,
+                serial_baud_rate: None,
+                serial_parity: None,
+                serial_flow_control: None,
+                legacy_algorithms: false,
+                keepalive_seconds: None,
+                auto_commands: None,
+                osc52_policy: nsn_core::Osc52Policy::Disabled,
+                log_to_file: false,
+                record: false,
+                agent_forwarding: false,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .await
+            .expect("create jumped session");
         Self {
             markers,
             data,
@@ -507,6 +627,7 @@ impl Rig {
             vault,
             backend,
             server,
+            _jump_server: jump_server,
             log: Some(log),
             _directory: directory,
         }
@@ -550,6 +671,38 @@ impl Rig {
                     panic!("{credential}: {} {}", error.code(), error.detail())
                 });
             sessions.push((credential, handle));
+        }
+
+        // Also open the saved session that connects through the canary jump host.
+        {
+            let mut handle = self
+                .backend
+                .terminals()
+                .open(
+                    ConnectTarget::Saved {
+                        backend: BackendIdentity::Local,
+                        id: "via-jump".into(),
+                    },
+                    SIZE,
+                )
+                .await
+                .expect("open jumped session");
+            let mut completion = handle.completion;
+            loop {
+                tokio::select! {
+                    outcome = &mut completion => {
+                        outcome.expect("completion").expect("jumped session connected");
+                        break;
+                    }
+                    event = handle.events.recv() => {
+                        if let Ok(SessionEvent::Prompt(SessionPrompt::HostKey(prompt))) = event {
+                            let _ = prompt.respond.send(HostKeyAnswer::Trust).await;
+                        }
+                    }
+                }
+            }
+            handle.completion = tokio::sync::oneshot::channel().1;
+            sessions.push(("via-jump", handle));
         }
 
         let clips = self
@@ -676,7 +829,7 @@ impl Rig {
     fn scan_rows(&self, found: &mut Vec<String>) {
         let store = self.store.lock().expect("store");
         let records = store.vault_records().list().expect("vault records");
-        assert_eq!(records.len(), 2);
+        assert_eq!(records.len(), 3);
         for record in &records {
             found.extend(leaks(
                 &self.markers,

@@ -26,6 +26,10 @@ pub struct NewCredentialProfile {
     pub auto_commands: Option<String>,
     /// Optional jump-host metadata reference.
     pub jump_host_id: Option<String>,
+    /// Optional saved session used as the default jump hop.
+    pub jump_session_id: Option<String>,
+    /// Optional OpenSSH user certificate public text.
+    pub certificate_public_key: Option<String>,
     /// Connection and terminal fields the profile's sessions inherit.
     pub settings: ProfileSettings,
     /// Creation timestamp.
@@ -53,6 +57,10 @@ pub struct CredentialProfilePatch {
     pub auto_commands: Patch<String>,
     /// Set, clear, or retain the jump-host reference.
     pub jump_host_id: Patch<String>,
+    /// Set, clear, or retain the jump-session reference.
+    pub jump_session_id: Patch<String>,
+    /// Set, clear, or retain the OpenSSH user certificate public text.
+    pub certificate_public_key: Patch<String>,
     /// Replace or retain the connection and terminal fields, all together.
     pub settings: RequiredPatch<ProfileSettings>,
 }
@@ -65,7 +73,8 @@ pub struct CredentialProfileRepository<'connection> {
 const COLUMNS: &str = "id, name, kind, username, vault_record_id, snmp_version, \
      snmp_community_record_id, auto_commands, jump_host_id, created_at, updated_at, \
      default_port, keepalive_seconds, connect_timeout_seconds, terminal_theme_id, \
-     font_family, font_size, scrollback_lines, local_echo";
+     font_family, font_size, scrollback_lines, local_echo, jump_session_id, \
+     certificate_public_key";
 
 impl<'connection> CredentialProfileRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
@@ -81,8 +90,9 @@ impl<'connection> CredentialProfileRepository<'connection> {
              (id, name, kind, username, vault_record_id, snmp_version, \
               snmp_community_record_id, auto_commands, jump_host_id, created_at, updated_at, \
               default_port, keepalive_seconds, connect_timeout_seconds, terminal_theme_id, \
-              font_family, font_size, scrollback_lines, local_echo) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+              font_family, font_size, scrollback_lines, local_echo, jump_session_id, \
+              certificate_public_key) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 new.id,
                 new.name,
@@ -102,7 +112,9 @@ impl<'connection> CredentialProfileRepository<'connection> {
                 new.settings.font_family,
                 new.settings.font_size,
                 new.settings.scrollback_lines,
-                new.settings.local_echo
+                new.settings.local_echo,
+                new.jump_session_id,
+                new.certificate_public_key
             ],
         )?;
         Ok(())
@@ -169,6 +181,8 @@ impl<'connection> CredentialProfileRepository<'connection> {
         nullable!(snmp_community_record_id);
         nullable!(auto_commands);
         nullable!(jump_host_id);
+        nullable!(jump_session_id);
+        nullable!(certificate_public_key);
         if let RequiredPatch::Set(settings) = patch.settings {
             for (fragment, value) in [
                 ("default_port = ?", Value::from(settings.default_port)),
@@ -237,6 +251,8 @@ fn map_profile(row: &Row<'_>) -> rusqlite::Result<CredentialProfile> {
             scrollback_lines: row.get(17)?,
             local_echo: row.get(18)?,
         },
+        jump_session_id: row.get(19)?,
+        certificate_public_key: row.get(20)?,
     })
 }
 
@@ -286,6 +302,8 @@ mod tests {
             snmp_community_record_id: Some("snmp-secret".into()),
             auto_commands: Some(r#"["enable","terminal length 0"]"#.into()),
             jump_host_id: Some("jump".into()),
+            jump_session_id: None,
+            certificate_public_key: Some("ssh-ed25519-cert-v01@openssh.com AAA...".into()),
             settings: ProfileSettings {
                 default_port: Some(2222),
                 keepalive_seconds: Some(0),
@@ -310,6 +328,8 @@ mod tests {
                 snmp_community_record_id: original.snmp_community_record_id.clone(),
                 auto_commands: original.auto_commands.clone(),
                 jump_host_id: original.jump_host_id.clone(),
+                jump_session_id: original.jump_session_id.clone(),
+                certificate_public_key: original.certificate_public_key.clone(),
                 settings: original.settings.clone(),
                 created_at: original.created_at,
                 updated_at: original.updated_at,
@@ -347,6 +367,8 @@ mod tests {
                     snmp_community_record_id: Patch::Clear,
                     auto_commands: Patch::Clear,
                     jump_host_id: Patch::Clear,
+                    jump_session_id: Patch::Clear,
+                    certificate_public_key: Patch::Clear,
                     settings: RequiredPatch::Set(ProfileSettings::default()),
                 },
                 12,
@@ -363,6 +385,8 @@ mod tests {
                 snmp_community_record_id: None,
                 auto_commands: None,
                 jump_host_id: None,
+                jump_session_id: None,
+                certificate_public_key: None,
                 settings: ProfileSettings::default(),
                 updated_at: 12,
                 ..original.clone()
@@ -381,6 +405,10 @@ mod tests {
                     snmp_community_record_id: Patch::Set("snmp-secret".into()),
                     auto_commands: Patch::Set(r#"["show version"]"#.into()),
                     jump_host_id: Patch::Set("jump".into()),
+                    jump_session_id: Patch::Keep,
+                    certificate_public_key: Patch::Set(
+                        "ssh-ed25519-cert-v01@openssh.com AAA...".into(),
+                    ),
                     settings: RequiredPatch::Set(original.settings.clone()),
                 },
                 13,
@@ -397,6 +425,8 @@ mod tests {
                 snmp_community_record_id: Some("snmp-secret".into()),
                 auto_commands: Some(r#"["show version"]"#.into()),
                 jump_host_id: Some("jump".into()),
+                jump_session_id: None,
+                certificate_public_key: Some("ssh-ed25519-cert-v01@openssh.com AAA...".into()),
                 updated_at: 13,
                 ..original
             })

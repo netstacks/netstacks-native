@@ -871,10 +871,10 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | General: Host (text), Port (number) | Host placeholder "192.168.1.1 or hostname". | Keep | M1-done | `components/SessionSettingsDialog.tsx:675` |
 | General: Folder (select) | "No folder" or any folder. | Keep | M1-done | `components/SessionSettingsDialog.tsx:698` |
 | SSH: Credential Profile (select, required) | Profile supplies auth; hint shows user@:port and auth type; "New profile" link opens the profile editor and auto-selects the result. | Keep | M1-done | `components/SessionSettingsDialog.tsx:721` |
-| SSH: Jump (select) | Inherit from profile, a saved session, or a Jump Host record; SSH standalone only. | Keep | M2 | `components/SessionSettingsDialog.tsx:771` |
+| SSH: Jump (select) | Inherit from profile, None (direct), a saved session, or a Jump Host record; SSH standalone only. | Keep | M2-done (T5) | `components/SessionSettingsDialog.tsx:771` |
 | SSH: Port Forwarding list | Rows with enable switch, type, spec, delete button. | Keep | M2 | `components/SessionSettingsDialog.tsx:850` |
 | SSH: Add forward (type select, local port, remote host, remote port, + button) | Types Local -L, Remote -R, Dynamic -D (SOCKS). | Keep | M2 | `components/SessionSettingsDialog.tsx:882` |
-| SSH: Legacy SSH Algorithms (switch) | Enables old ciphers/KEX for old devices. | Keep | M2 | `components/SessionSettingsDialog.tsx:949` |
+| SSH: Legacy SSH Algorithms (switch) | Enables old ciphers/KEX for old devices. | Keep | M2-done (T5) | `components/SessionSettingsDialog.tsx:949` |
 | SSH: SFTP Starting Directory (text) | Optional, e.g. /var/log or disk0:/; else CLI-flavour default (flash:/, bootflash:/, /var/). | Keep | M2 | `components/SessionSettingsDialog.tsx:961` |
 | Console: Protocol (select) | SSH or Telnet to the terminal server. | Keep | M2 | `components/SessionSettingsDialog.tsx:989` |
 | Console: Terminal Server (text), Port (number) | Host and port mapped to the serial line (placeholders 3001 SSH, 2001 Telnet). | Keep | M2 | `components/SessionSettingsDialog.tsx:1004` |
@@ -910,7 +910,7 @@ Tabs: Auth, Connection, Terminal, SNMP. Dialog does not close on outside click; 
 | Connection: Default Port (number 1-65535) | Used by sessions with this profile. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:554` |
 | Connection: Keepalive Interval (number 0-600 s) | SSH keepalive. | Keep | M2-done (T1: 0 to 86400 s, 0 for none, empty uses the Settings value) | `components/ProfileEditorDialog.tsx:568` |
 | Connection: Connection Timeout (number 1-300 s) | Connect timeout. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:582` |
-| Connection: Default Jump (select) | None, a session or a Jump Host record. | Keep | M2 | `components/ProfileEditorDialog.tsx:597` |
+| Connection: Default Jump (select) | None, a session or a Jump Host record. | Keep | M2-done (T5) | `components/ProfileEditorDialog.tsx:597` |
 | Terminal: Auto-Reconnect, Reconnect Delay, Scrollback, Local Echo, CLI Flavor | Same controls and ranges as the session dialog. | Keep | M2 (T1 built Scrollback and Local Echo; Auto-Reconnect, Reconnect Delay and CLI Flavor arrive with T12 and T2/T3) | `components/ProfileEditorDialog.tsx:639` |
 | Terminal: Terminal Theme, Font Family, Font Size | Same as the session dialog. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:709` |
 | Terminal: Auto Commands on Connect | Same list editor. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:773` |
@@ -1325,7 +1325,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Keyboard | Keyboard | Keep | Keyboard / M1.5-done (T7: rebinding per skin; mapped keys M2) | `components/KeyboardSettings.tsx:130` |
 | Mapped Keys | Keyboard (mapped keys sub-list) | Keep | Keyboard / M2 | `components/SettingsMappedKeys.tsx:221` |
 | Profiles | Profiles | Keep | Profiles / M1.5-done (T7: list, edit, duplicate, delete through the profile dialog) | `components/ProfilesTab.tsx:116` |
-| Jump Hosts | Jump hosts | Keep | Jump hosts / M2 | `components/JumpHostsTab.tsx:232` |
+| Jump Hosts | Jump hosts | Keep | Jump hosts / M2-done (T5) | `components/JumpHostsTab.tsx:232` |
 | Tunnels | Tunnels | Change | Tunnels / M2 | `components/SettingsTunnels.tsx:286` |
 | Highlighting | Highlighting | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:701` |
 | Enrichment | Enrichment | Change | Enrichment / M2 | `components/SettingsEnrichment.tsx:173` |
@@ -1465,7 +1465,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Editor: Default Port (number, 22) | SSH port | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:554` |
 | Editor: Keepalive Interval (seconds, default 30, 0 disables) | Keepalive packets | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:568` |
 | Editor: Connection Timeout (seconds, default 30) | Connect timeout | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:582` |
-| Editor: Default Jump (select: none, Sessions, Jump Hosts) | Default jump hop or session-as-jump | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:598-616` |
+| Editor: Default Jump (select: none, Sessions, Jump Hosts) | Default jump hop or session-as-jump | Keep | Profiles / M2-done (T5) | `components/ProfileEditorDialog.tsx:598-616` |
 | Editor: Auto-Reconnect (toggle, default on), Reconnect Delay (seconds, default 5) | Reconnect on drop | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:646-660` |
 | Editor: Scrollback Lines (number, default 10000) | Terminal history length | Keep | Profiles / M2-done (T1; moved from M1.5, a page of the paged profile editor) | `components/ProfileEditorDialog.tsx:666` |
 | Editor: Local Echo (toggle, default off) | Echo typed characters locally | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:685` |
@@ -1481,10 +1481,10 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Add jump host (button) | Opens inline New Jump Host form | Keep | Jump hosts / M2 | `components/JumpHostsTab.tsx:163,232` |
-| Form: Name (text), Profile (select), Host (text), Port (number 1-65535, default 22) | Bastion definition | Keep (chains of any depth, per-hop host key prompt) | Jump hosts / M2 | `components/JumpHostsTab.tsx:166-215` |
-| Form: Create or Save, Cancel | Persists | Keep | Jump hosts / M2 | `components/JumpHostsTab.tsx:218` |
-| List row: name; Edit, Delete (confirm modal) | Manage jump hosts; selected on profile or session | Keep | Jump hosts / M2 | `components/JumpHostsTab.tsx:258-278` |
+| Add jump host (button) | Opens New Jump Host modal | Keep | Jump hosts / M2-done (T5) | `components/JumpHostsTab.tsx:163,232` |
+| Form: Name (text), Profile (select), Host (text), Port (number 1-65535, default 22), Through (optional jump host) | Bastion definition | Keep (chains up to 8 hops, per-hop host key prompt) | Jump hosts / M2-done (T5) | `components/JumpHostsTab.tsx:166-215` |
+| Form: Create or Save, Cancel | Persists | Keep | Jump hosts / M2-done (T5) | `components/JumpHostsTab.tsx:218` |
+| List row: name; Edit, Delete (confirm modal) | Manage jump hosts; selected on profile or session; delete refused when in use | Keep | Jump hosts / M2-done (T5) | `components/JumpHostsTab.tsx:258-278` |
 
 #### 16.15.10 Tunnels tab
 

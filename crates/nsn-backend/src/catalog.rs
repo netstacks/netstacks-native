@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 use nsn_core::{
-    BackendError, Folder, FolderPatch, NewFolder, NewSavedSession, Placement, SavedSession,
-    SavedSessionPatch,
+    BackendError, Folder, FolderPatch, JumpHost, JumpHostPatch, NewFolder, NewJumpHost,
+    NewSavedSession, Placement, SavedSession, SavedSessionPatch,
 };
 
 /// One point-in-time view of the saved-session sidebar.
@@ -15,6 +15,8 @@ pub struct SessionCatalogSnapshot {
     pub folders: Vec<Folder>,
     /// Recently opened connections, most recent first.
     pub recents: Vec<RecentConnection>,
+    /// Dedicated SSH jump hosts in display order.
+    pub jump_hosts: Vec<JumpHost>,
 }
 
 /// A connection that was opened lately, saved or typed into Quick connect.
@@ -82,4 +84,30 @@ pub trait SessionCatalog: Send + Sync {
 
     /// Forget one recent connection by its key, returning whether it was there.
     async fn remove_recent(&self, key: &str) -> Result<bool, BackendError>;
+
+    /// Create a jump host and return its persisted row.
+    async fn create_jump_host(&self, _new: NewJumpHost) -> Result<JumpHost, BackendError> {
+        Err(BackendError::Unavailable {
+            service: "jump hosts".to_owned(),
+        })
+    }
+
+    /// Apply a typed jump-host patch and return the updated row.
+    async fn update_jump_host(
+        &self,
+        _id: &str,
+        _patch: JumpHostPatch,
+        _updated_at: i64,
+    ) -> Result<JumpHost, BackendError> {
+        Err(BackendError::Unavailable {
+            service: "jump hosts".to_owned(),
+        })
+    }
+
+    /// Delete a jump host, refusing if any session, profile or jump host still uses it.
+    async fn delete_jump_host(&self, _id: &str) -> Result<bool, BackendError> {
+        Err(BackendError::Unavailable {
+            service: "jump hosts".to_owned(),
+        })
+    }
 }

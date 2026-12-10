@@ -51,6 +51,8 @@ pub enum Section {
     Clipboard,
     /// The credential profiles.
     Profiles,
+    /// The dedicated SSH jump hosts.
+    JumpHosts,
     /// The trusted host keys.
     TrustedHosts,
     /// The snippets.
@@ -65,13 +67,14 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order the window lists them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::General,
         Self::Terminal,
         Self::Appearance,
         Self::Keyboard,
         Self::Clipboard,
         Self::Profiles,
+        Self::JumpHosts,
         Self::TrustedHosts,
         Self::Snippets,
         Self::Highlighting,
@@ -89,6 +92,7 @@ impl Section {
             Self::Keyboard => "Keyboard",
             Self::Clipboard => "Clipboard",
             Self::Profiles => "Credential Profiles",
+            Self::JumpHosts => "Jump Hosts",
             Self::TrustedHosts => "Trusted Hosts",
             Self::Snippets => "Snippets",
             Self::Highlighting => "Highlighting",
@@ -107,6 +111,7 @@ impl Section {
             Self::Keyboard => "keyboard",
             Self::Clipboard => "clipboard",
             Self::Profiles => "profiles",
+            Self::JumpHosts => "jump-hosts",
             Self::TrustedHosts => "trusted-hosts",
             Self::Snippets => "snippets",
             Self::Highlighting => "highlighting",
@@ -125,6 +130,7 @@ impl Section {
             Self::Keyboard => IconName::Keyboard,
             Self::Clipboard => IconName::Paste,
             Self::Profiles => IconName::Key,
+            Self::JumpHosts => IconName::Connect,
             Self::TrustedHosts => IconName::Shield,
             Self::Snippets => IconName::Snippets,
             Self::Highlighting => IconName::Regex,
@@ -142,7 +148,15 @@ impl Section {
             Self::Appearance => &["theme", "colour", "color", "dark", "light"],
             Self::Keyboard => &["shortcut", "chord", "keybinding", "keys"],
             Self::Clipboard => &["copy", "paste", "history", "clips"],
-            Self::Profiles => &["credential", "password", "key", "login", "user"],
+            Self::Profiles => &[
+                "credential",
+                "password",
+                "key",
+                "certificate",
+                "login",
+                "user",
+            ],
+            Self::JumpHosts => &["jump", "bastion", "proxy", "hop", "ssh"],
             Self::TrustedHosts => &["host key", "fingerprint", "known hosts", "ssh", "unpin"],
             Self::Snippets => &["command", "text", "insert"],
             Self::Highlighting => &[

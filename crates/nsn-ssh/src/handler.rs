@@ -5,10 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use nsn_backend::{HOST_KEY_PROMPT_TIMEOUT, HostKeyAnswer, HostKeyDecision};
 use nsn_core::{HostKeyEndpoint, HostKeyFingerprint, PresentedHostKey};
-use russh::Names;
-use russh::client::{self, Session};
+use nsn_log::{debug, warn};
+use russh::client::{self, ChannelOpenHandle, Msg, Session};
 use russh::keys::{HashAlg, PublicKeyOrCertificate};
+use russh::{Channel, ChannelOpenFailure, Names};
 
+use crate::agent;
+use crate::config::AgentLocation;
 use crate::hooks::HostKeyHook;
 
 /// Why the handler stopped the connection.
@@ -40,11 +43,13 @@ pub(crate) struct Negotiated {
 
 pub(crate) type SharedNegotiated = Arc<Mutex<Option<Negotiated>>>;
 
-/// Verifies the server key through the caller's hook.
+/// Verifies the server key through the caller's hook and optionally forwards
+/// `auth-agent@openssh.com` channels to a configured local SSH agent.
 pub(crate) struct Handler {
     endpoint: HostKeyEndpoint,
     hook: Arc<dyn HostKeyHook>,
     negotiated: SharedNegotiated,
+    agent_forwarding: Option<AgentLocation>,
 }
 
 impl Handler {
@@ -52,11 +57,13 @@ impl Handler {
         endpoint: HostKeyEndpoint,
         hook: Arc<dyn HostKeyHook>,
         negotiated: SharedNegotiated,
+        agent_forwarding: Option<AgentLocation>,
     ) -> Self {
         Self {
             endpoint,
             hook,
             negotiated,
+            agent_forwarding,
         }
     }
 }
@@ -112,5 +119,32 @@ impl client::Handler for Handler {
                 }
             }
         }
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(location) = self.agent_forwarding.clone() else {
+            debug!(endpoint = %self.endpoint, "refused unsolicited agent forwarding channel");
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+        let Ok(agent_client) = agent::connect(&location).await else {
+            warn!(endpoint = %self.endpoint, "agent forwarding channel could not reach local SSH agent");
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut remote = channel.into_stream();
+            let mut local = agent_client.into_inner();
+            let _ = tokio::io::copy_bidirectional(&mut remote, &mut local).await;
+        });
+        Ok(())
     }
 }

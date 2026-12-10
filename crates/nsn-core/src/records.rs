@@ -170,6 +170,10 @@ pub struct SavedSession {
     pub credential_override_id: Option<String>,
     /// Optional first SSH jump host.
     pub jump_host_id: Option<String>,
+    /// Optional saved session used as the first SSH jump hop.
+    pub jump_session_id: Option<String>,
+    /// Whether this session connects directly, bypassing its credential profile's default jump.
+    pub jump_direct: bool,
     /// Optional device CLI flavour used by terminal features.
     pub cli_flavour: Option<String>,
     /// Optional terminal colour theme.
@@ -245,6 +249,10 @@ pub struct NewSavedSession {
     pub credential_override_id: Option<String>,
     /// Optional first jump host.
     pub jump_host_id: Option<String>,
+    /// Optional saved session used as the first jump hop.
+    pub jump_session_id: Option<String>,
+    /// Whether this session connects directly, bypassing its credential profile's default jump.
+    pub jump_direct: bool,
     /// Optional CLI flavour.
     pub cli_flavour: Option<String>,
     /// Optional terminal theme reference.
@@ -314,6 +322,10 @@ pub struct SavedSessionPatch {
     pub credential_override_id: Patch<String>,
     /// Set, clear, or retain the first jump host.
     pub jump_host_id: Patch<String>,
+    /// Set, clear, or retain the saved session used as the first jump hop.
+    pub jump_session_id: Patch<String>,
+    /// Replace or retain the direct-connection override.
+    pub jump_direct: RequiredPatch<bool>,
     /// Set, clear, or retain the CLI flavour.
     pub cli_flavour: Patch<String>,
     /// Set, clear, or retain the terminal theme reference.
@@ -509,6 +521,10 @@ pub struct CredentialProfile {
     pub auto_commands: Option<String>,
     /// Optional jump-host metadata reference.
     pub jump_host_id: Option<String>,
+    /// Optional saved session used as the profile's default jump hop.
+    pub jump_session_id: Option<String>,
+    /// Optional OpenSSH user certificate public text for `Certificate` profiles.
+    pub certificate_public_key: Option<String>,
     /// Connection and terminal fields the profile's sessions inherit.
     pub settings: ProfileSettings,
     /// Creation timestamp.
@@ -606,11 +622,76 @@ pub struct Recording {
     pub size_bytes: i64,
 }
 
+/// One SSH hop in a jump chain. `parent_jump_host_id` links to the next outer hop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpHost {
+    /// Caller-supplied stable identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// DNS name or IP literal.
+    pub host: String,
+    /// SSH TCP port.
+    pub port: i64,
+    /// Optional non-secret credential metadata reference.
+    pub credential_profile_id: Option<String>,
+    /// Optional next outer hop, allowing chains up to [`limits::MAX_JUMP_HOPS`].
+    pub parent_jump_host_id: Option<String>,
+    /// Display position.
+    pub position: i64,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// Last modification timestamp.
+    pub updated_at: i64,
+}
+
+/// Values required to create a jump host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewJumpHost {
+    /// Stable identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// DNS name or IP literal.
+    pub host: String,
+    /// SSH TCP port.
+    pub port: i64,
+    /// Optional credential metadata reference.
+    pub credential_profile_id: Option<String>,
+    /// Optional next outer hop identifier.
+    pub parent_jump_host_id: Option<String>,
+    /// Display position.
+    pub position: i64,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// Last modification timestamp.
+    pub updated_at: i64,
+}
+
+/// Mutable jump-host fields. An all-`Keep` patch performs no write.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JumpHostPatch {
+    /// Replace or retain the display name.
+    pub name: RequiredPatch<String>,
+    /// Replace or retain the host.
+    pub host: RequiredPatch<String>,
+    /// Replace or retain the port.
+    pub port: RequiredPatch<i64>,
+    /// Set, clear, or retain the credential reference.
+    pub credential_profile_id: Patch<String>,
+    /// Set, clear, or retain the next outer hop.
+    pub parent_jump_host_id: Patch<String>,
+    /// Replace or retain the display position.
+    pub position: RequiredPatch<i64>,
+}
+
 /// The ranges the session and profile forms accept, which the backend and the
 /// store's column checks enforce again.
 pub mod limits {
     use std::ops::RangeInclusive;
 
+    /// Maximum number of intermediate jump hops allowed in one chain (`docs/11` M2-T5).
+    pub const MAX_JUMP_HOPS: usize = 8;
     /// Scrollback lines of a session or profile.
     pub const SCROLLBACK: RangeInclusive<i64> = 100..=100_000;
     /// Terminal font size in points.

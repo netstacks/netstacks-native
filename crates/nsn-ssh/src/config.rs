@@ -33,6 +33,13 @@ pub enum AuthMethod {
         /// Key file contents.
         key: Secret<Vec<u8>>,
     },
+    /// A private key paired with an OpenSSH user certificate (`docs/11` M2-T5).
+    Certificate {
+        /// Private key file contents.
+        key: Secret<Vec<u8>>,
+        /// OpenSSH public user certificate text (`ssh-ed25519-cert-v01@openssh.com ...`).
+        certificate: String,
+    },
     /// Keyboard-interactive; each prompt is answered through the secret source.
     KeyboardInteractive,
     /// Sign with keys held by an SSH agent.
@@ -73,6 +80,8 @@ pub struct ConnectConfig {
     pub legacy_algorithms: bool,
     /// Keepalive policy.
     pub keepalive: Keepalive,
+    /// Opt-in SSH agent forwarding (`auth-agent@openssh.com`). `None` refuses all agent channels.
+    pub agent_forwarding: Option<AgentLocation>,
 }
 
 impl ConnectConfig {
@@ -91,6 +100,7 @@ impl ConnectConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             legacy_algorithms: false,
             keepalive: Keepalive::default(),
+            agent_forwarding: None,
         }
     }
 }

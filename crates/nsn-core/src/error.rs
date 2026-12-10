@@ -290,6 +290,52 @@ pub enum ConnectError {
         /// UI-safe target scope.
         target: String,
     },
+    /// A jump hop refused `direct-tcpip` forwarding to the next hop.
+    #[error("{hop} refused to forward to {target}")]
+    JumpForwardRefused {
+        /// Hop that refused the forward.
+        hop: String,
+        /// Next endpoint in the chain.
+        target: String,
+    },
+    /// A jump host or jump session referenced by the session or profile no longer exists.
+    #[error("{hop} no longer exists")]
+    JumpMissing {
+        /// UI-safe description of the missing hop.
+        hop: String,
+    },
+    /// The jump chain loops back onto itself.
+    #[error("the jump chain for {target} contains a cycle")]
+    JumpCycle {
+        /// UI-safe target scope.
+        target: String,
+    },
+    /// The jump chain exceeds the maximum number of hops.
+    #[error("the jump chain for {target} exceeds {max} hops")]
+    JumpDepthExceeded {
+        /// UI-safe target scope.
+        target: String,
+        /// Maximum supported hops.
+        max: usize,
+    },
+    /// The configured OpenSSH user certificate could not be parsed or does not match its key.
+    #[error("the OpenSSH certificate for {target} is invalid")]
+    CertificateInvalid {
+        /// UI-safe target scope.
+        target: String,
+    },
+    /// The configured OpenSSH user certificate is expired or not yet valid.
+    #[error("the OpenSSH certificate for {target} has expired")]
+    CertificateExpired {
+        /// UI-safe target scope.
+        target: String,
+    },
+    /// The server rejected the OpenSSH user certificate.
+    #[error("{target} rejected the OpenSSH certificate")]
+    CertificateRejected {
+        /// UI-safe target scope.
+        target: String,
+    },
     /// A controller-side connection failure.
     #[error(transparent)]
     Controller(#[from] ControllerError),
@@ -322,7 +368,10 @@ impl ConnectError {
 impl UserFacing for ConnectError {
     fn title(&self) -> &'static str {
         match self {
-            Self::AuthenticationRejected { .. } => "Authentication failed",
+            Self::AuthenticationRejected { .. }
+            | Self::CertificateInvalid { .. }
+            | Self::CertificateExpired { .. }
+            | Self::CertificateRejected { .. } => "Authentication failed",
             Self::Controller(error) => error.title(),
             _ => "Could not connect",
         }
@@ -355,6 +404,27 @@ impl UserFacing for ConnectError {
             Self::VaultLocked { target } => format!(
                 "The credential for {target} is stored in the vault, which is locked. Unlock the vault and connect again; nothing was sent to the device."
             ),
+            Self::JumpForwardRefused { hop, target } => format!(
+                "{hop} refused to forward to {target}. Check AllowTcpForwarding yes on {hop}."
+            ),
+            Self::JumpMissing { hop } => {
+                format!("{hop} no longer exists. Edit the session or profile.")
+            }
+            Self::JumpCycle { target } => format!(
+                "The jump chain for {target} loops back on itself. Edit the jump host or session."
+            ),
+            Self::JumpDepthExceeded { target, max } => format!(
+                "The jump chain for {target} exceeds the maximum of {max} hops. Shorten the chain before connecting."
+            ),
+            Self::CertificateInvalid { target } => format!(
+                "The OpenSSH certificate for {target} is invalid or does not match its private key. Review the credential profile."
+            ),
+            Self::CertificateExpired { target } => format!(
+                "The OpenSSH certificate for {target} is not valid at this time. Replace it in the credential profile."
+            ),
+            Self::CertificateRejected { target } => format!(
+                "{target} rejected the OpenSSH certificate. Review the credential profile and server CA trust."
+            ),
             Self::Controller(error) => error.detail(),
             Self::Internal {
                 target,
@@ -374,13 +444,20 @@ impl UserFacing for ConnectError {
 
     fn next(&self) -> Option<NextAction> {
         match self {
-            Self::Unreachable { .. } | Self::Cancelled { .. } | Self::Internal { .. } => {
-                Some(NextAction::Retry)
-            }
+            Self::Unreachable { .. }
+            | Self::Cancelled { .. }
+            | Self::JumpForwardRefused { .. }
+            | Self::Internal { .. } => Some(NextAction::Retry),
             Self::HostKeyUnanswered { .. } | Self::HostKeyDeclined { .. } => {
                 Some(NextAction::TrustHostKey)
             }
-            Self::AuthenticationRejected { .. } => Some(NextAction::OpenSettings(Page::Profiles)),
+            Self::AuthenticationRejected { .. }
+            | Self::CertificateInvalid { .. }
+            | Self::CertificateExpired { .. }
+            | Self::CertificateRejected { .. } => Some(NextAction::OpenSettings(Page::Profiles)),
+            Self::JumpMissing { .. } | Self::JumpCycle { .. } | Self::JumpDepthExceeded { .. } => {
+                Some(NextAction::OpenSettings(Page::JumpHosts))
+            }
             Self::VaultLocked { .. } => Some(NextAction::UnlockVault),
             Self::Controller(error) => error.next(),
             Self::InvalidTarget { .. } => None,
@@ -396,6 +473,13 @@ impl UserFacing for ConnectError {
             Self::AuthenticationRejected { .. } => "ssh.auth.rejected",
             Self::Cancelled { .. } => "session.cancelled",
             Self::VaultLocked { .. } => "vault.locked",
+            Self::JumpForwardRefused { .. } => "ssh.jump.forward_refused",
+            Self::JumpMissing { .. } => "ssh.jump.missing",
+            Self::JumpCycle { .. } => "ssh.jump.cycle",
+            Self::JumpDepthExceeded { .. } => "ssh.jump.depth_exceeded",
+            Self::CertificateInvalid { .. } => "ssh.auth.certificate_invalid",
+            Self::CertificateExpired { .. } => "ssh.auth.certificate_expired",
+            Self::CertificateRejected { .. } => "ssh.auth.certificate_rejected",
             Self::Controller(error) => error.code(),
             Self::Internal { .. } => "session.internal",
         }
@@ -433,6 +517,14 @@ pub enum BackendError {
         /// Actual operation outcome known by the backend; controls whether retry is safe.
         acted: Acted,
     },
+    /// A resource cannot be deleted while other records still reference it.
+    #[error("{resource} is still in use")]
+    InUse {
+        /// UI-safe resource name.
+        resource: String,
+        /// Names of the records using this resource.
+        users: Vec<String>,
+    },
     /// A stored secret is needed and the local vault is locked.
     #[error("the vault is locked")]
     VaultLocked,
@@ -449,6 +541,7 @@ impl UserFacing for BackendError {
             Self::Unavailable { .. } => "Service unavailable",
             Self::OperationFailed { .. } => "Operation failed",
             Self::VaultLocked => "Vault locked",
+            Self::InUse { .. } => "Still in use",
             Self::Controller(error) => error.title(),
         }
     }
@@ -487,6 +580,10 @@ impl UserFacing for BackendError {
             Self::VaultLocked => {
                 "The vault is locked. Unlock it with the master password and try again; nothing was changed.".to_owned()
             }
+            Self::InUse { resource, users } => format!(
+                "{resource} cannot be deleted because it is used by: {}. Remove those references first.",
+                users.join(", ")
+            ),
             Self::Controller(error) => error.detail(),
         }
     }
@@ -507,7 +604,7 @@ impl UserFacing for BackendError {
                 acted: Acted::Nothing,
                 ..
             } => Some(NextAction::Retry),
-            Self::OperationFailed { .. } | Self::InvalidInput { .. } => None,
+            Self::OperationFailed { .. } | Self::InvalidInput { .. } | Self::InUse { .. } => None,
             Self::VaultLocked => Some(NextAction::UnlockVault),
             Self::Controller(error) => error.next(),
         }
@@ -519,6 +616,7 @@ impl UserFacing for BackendError {
             Self::InvalidInput { .. } => "backend.invalid_input",
             Self::Unavailable { .. } => "backend.unavailable",
             Self::OperationFailed { .. } => "backend.operation_failed",
+            Self::InUse { .. } => "backend.in_use",
             Self::VaultLocked => "vault.locked",
             Self::Controller(error) => error.code(),
         }

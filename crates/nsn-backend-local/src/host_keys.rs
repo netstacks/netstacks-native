@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 use nsn_backend::{
-    HostKeyAnswer, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, HostKeyStore, SessionEvent,
-    SessionPrompt,
+    HopLabel, HostKeyAnswer, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, HostKeyStore,
+    SessionEvent, SessionPrompt,
 };
 use nsn_core::{
     Acted, BackendError, HostKeyEndpoint, HostKeyRecord, HostKeySource, PresentedHostKey,
@@ -203,6 +203,16 @@ impl HostKeyStore for LocalHostKeys {
         presented: PresentedHostKey,
         events: broadcast::Sender<SessionEvent>,
     ) -> Result<HostKeyDecision, BackendError> {
+        self.decide_for_hop(endpoint, presented, events, None).await
+    }
+
+    async fn decide_for_hop(
+        &self,
+        endpoint: HostKeyEndpoint,
+        presented: PresentedHostKey,
+        events: broadcast::Sender<SessionEvent>,
+        hop: Option<HopLabel>,
+    ) -> Result<HostKeyDecision, BackendError> {
         let kind = match self.classify(&endpoint, &presented).await? {
             Classified::Known => return Ok(HostKeyDecision::Known),
             Classified::Unknown => HostKeyPromptKind::Unknown,
@@ -214,9 +224,10 @@ impl HostKeyStore for LocalHostKeys {
             endpoint: endpoint.clone(),
             presented: presented.clone(),
             kind,
+            hop: hop.map(Box::new),
             respond,
         };
-        // Nobody to show the prompt to means nobody to trust the key.
+        // Nobody to send to means nobody to trust the key.
         events
             .send(SessionEvent::Prompt(SessionPrompt::HostKey(prompt)))
             .map_err(|_| BackendError::Unavailable {

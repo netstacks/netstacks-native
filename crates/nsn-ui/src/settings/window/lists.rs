@@ -6,12 +6,12 @@ use std::rc::Rc;
 
 use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Window};
 use nsn_backend::{DeviceKeyAvailability, Snippet};
-use nsn_core::{CredentialKind, CredentialProfile, HostKeyRecord};
+use nsn_core::{CredentialKind, CredentialProfile, HostKeyRecord, JumpHost};
 
 use super::{Hosted, HostedDialog, SettingsWindow, SettingsWindowEvent};
 use crate::dialogs::{
-    ChangePasswordDialog, DeleteDialog, DeleteTarget, DialogEvent, ProfileDialog, SnippetDialog,
-    UnpinDialog, VaultDialog, VaultDialogKind,
+    ChangePasswordDialog, DeleteDialog, DeleteTarget, DialogEvent, JumpHostDialog, ProfileDialog,
+    SnippetDialog, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::inbox::event_channel;
 use crate::shell::format_date;
@@ -61,7 +61,9 @@ impl SettingsWindow {
                                 .iter()
                                 .map(|session| (session.id.clone(), session.name.clone()))
                                 .collect();
-                            this.profiles = data.profiles;
+                            this.jump_hosts.clone_from(&data.snapshot.jump_hosts);
+                            this.profiles.clone_from(&data.profiles);
+                            this.catalog = data;
                         }
                         Ok(Err(failure)) => this.list_error = Some(failure.text),
                         Err(_) => {}
@@ -180,6 +182,7 @@ impl SettingsWindow {
                 finished.as_ref().map(|hosted| &hosted.kind),
                 Some(
                     Hosted::Profile(_)
+                        | Hosted::JumpHost(_)
                         | Hosted::Delete(_)
                         | Hosted::Snippet(_)
                         | Hosted::Highlight(_)
@@ -281,11 +284,14 @@ impl SettingsWindow {
         }
         let theme = self.theme;
         let settings = self.model.read(cx).settings().clone();
+        let catalog = self.catalog.clone();
         let dialog = cx.new(|dialog_cx| match (edit, duplicate) {
-            (Some(original), true) => {
-                ProfileDialog::duplicate(original, &settings, source, theme, window, dialog_cx)
+            (Some(original), true) => ProfileDialog::duplicate(
+                original, &catalog, &settings, source, theme, window, dialog_cx,
+            ),
+            (edit, _) => {
+                ProfileDialog::new(edit, &catalog, &settings, source, theme, window, dialog_cx)
             }
-            (edit, _) => ProfileDialog::new(edit, &settings, source, theme, window, dialog_cx),
         });
         let opener = self.root_focus.clone();
         dialog.update(cx, |dialog, dialog_cx| {
@@ -390,6 +396,156 @@ impl SettingsWindow {
                                 this.open_profile(None, false, window, cx);
                             }),
                         )),
+                ),
+            )
+    }
+
+    // ----- jump hosts ------------------------------------------------
+
+    /// The jump hosts listed on the Jump Hosts page.
+    #[must_use]
+    pub fn jump_hosts(&self) -> &[JumpHost] {
+        &self.jump_hosts
+    }
+
+    /// Open the New or Edit jump host modal.
+    pub fn open_jump_host_dialog(
+        &mut self,
+        edit: Option<&JumpHost>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_jump_host(edit, window, cx);
+    }
+
+    fn open_jump_host(
+        &mut self,
+        edit: Option<&JumpHost>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.services.sessions.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let jump_hosts = self.jump_hosts.clone();
+        let profiles = self.profiles.clone();
+        let dialog = cx.new(|dialog_cx| {
+            JumpHostDialog::new(
+                edit,
+                &jump_hosts,
+                &profiles,
+                source,
+                theme,
+                window,
+                dialog_cx,
+            )
+        });
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::JumpHost(dialog.clone()), window, cx);
+    }
+
+    fn delete_jump_host(&mut self, hop: &JumpHost, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.services.sessions.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let target = DeleteTarget::JumpHost {
+            id: hop.id.clone(),
+            name: hop.name.clone(),
+        };
+        let dialog =
+            cx.new(|dialog_cx| DeleteDialog::new(vec![target], source, theme, window, dialog_cx));
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::Delete(dialog.clone()), window, cx);
+    }
+
+    pub(super) fn jump_hosts_form(&mut self, cx: &mut Context<Self>) -> Form {
+        let theme = self.theme;
+        let mut rows = Form::new();
+        if self.jump_hosts.is_empty() {
+            rows = rows.status(
+                "settings-no-jump-hosts",
+                Tone::Muted,
+                "No jump hosts yet. A jump host is a bastion server used to reach internal devices.",
+            );
+        }
+        for hop in self.jump_hosts.clone() {
+            let user = hop
+                .credential_profile_id
+                .as_deref()
+                .and_then(|id| self.profiles.iter().find(|p| p.id == id))
+                .and_then(|p| p.username.as_deref())
+                .filter(|u| !u.is_empty());
+            let endpoint = match user {
+                Some(user) => format!("{user}@{}:{}", hop.host, hop.port),
+                None => format!("{}:{}", hop.host, hop.port),
+            };
+            let detail = match hop
+                .parent_jump_host_id
+                .as_deref()
+                .and_then(|id| self.jump_hosts.iter().find(|parent| parent.id == id))
+            {
+                Some(parent) => format!("{endpoint} \u{b7} via {}", parent.name),
+                None => endpoint,
+            };
+            let (edit, delete) = (hop.clone(), hop.clone());
+            rows = rows.field(
+                Field::row(hop.name.clone())
+                    .help(detail)
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("jump-host-edit-{}", hop.id)),
+                            "Edit…",
+                            theme,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.open_jump_host(Some(&edit), window, cx);
+                            },
+                        )),
+                    )
+                    .accessory(
+                        Button::new(
+                            SharedString::from(format!("jump-host-delete-{}", hop.id)),
+                            "Delete…",
+                            theme,
+                        )
+                        .variant(ButtonVariant::Danger)
+                        .on_click(cx.listener(
+                            move |this, _event, window, cx| {
+                                this.delete_jump_host(&delete, window, cx);
+                            },
+                        )),
+                    ),
+            );
+        }
+        Form::new()
+            .section(Some("Jump hosts"), rows)
+            .section(
+                None::<SharedString>,
+                Form::new().field(
+                    Field::row("New jump host")
+                        .help("Bastions can be chained up to 8 hops and selected on any session or profile.")
+                        .accessory(
+                            Button::new("jump-host-new", "New Jump Host…", theme).on_click(
+                                cx.listener(|this, _event, window, cx| {
+                                    this.open_jump_host(None, window, cx);
+                                }),
+                            ),
+                        ),
                 ),
             )
     }

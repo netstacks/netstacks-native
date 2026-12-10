@@ -8,14 +8,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use nsn_backend::{
-    HOST_KEY_PROMPT_TIMEOUT, HostKeyDecision, HostKeyStore, SecretPrompt, SecretPromptKind,
-    SessionCloseReason, SessionConnection, SessionEvent, SessionPrompt, TermInput,
+    HOST_KEY_PROMPT_TIMEOUT, HopLabel, HostKeyDecision, HostKeyStore, SecretPrompt,
+    SecretPromptKind, SessionCloseReason, SessionConnection, SessionEvent, SessionPrompt,
+    TermInput,
 };
 use nsn_core::{BackendError, ConnectError, HostKeyEndpoint, PresentedHostKey, Secret, TermSize};
 use nsn_log::{info, warn};
 use nsn_ssh::{
-    ConnectConfig, HostKeyHook, PtyRequest, SecretSource, ShellEvent, ShellSession, SshError,
-    connect,
+    ConnectConfig, Hop, HostKeyHook, PtyRequest, SecretSource, ShellEvent, ShellSession, SshError,
+    connect_chain,
 };
 use nsn_term::command_line::ECHO_TICK;
 use nsn_term::guard::GuardMode;
@@ -34,6 +35,7 @@ const TERM: &str = "xterm-256color";
 pub(crate) struct SessionHostKeys {
     pub(crate) store: LocalHostKeys,
     pub(crate) events: broadcast::Sender<SessionEvent>,
+    pub(crate) hop: Option<HopLabel>,
 }
 
 #[async_trait]
@@ -44,7 +46,7 @@ impl HostKeyHook for SessionHostKeys {
         presented: PresentedHostKey,
     ) -> Result<HostKeyDecision, BackendError> {
         self.store
-            .decide(endpoint, presented, self.events.clone())
+            .decide_for_hop(endpoint, presented, self.events.clone(), self.hop.clone())
             .await
     }
 }
@@ -104,31 +106,55 @@ impl SecretSource for SessionSecrets {
     }
 }
 
-/// What the task needs to connect, with every secret already resolved.
-pub(crate) struct SshPlan {
+/// One prepared hop in an [`SshPlan`], with its own resolved credential and hop label.
+pub(crate) struct PreparedHop {
     pub(crate) config: ConnectConfig,
-    pub(crate) host_keys: LocalHostKeys,
     pub(crate) stored_password: Option<Secret<String>>,
+    pub(crate) hop_label: Option<HopLabel>,
+}
+
+/// What the task needs to connect, with every hop's secret already resolved.
+pub(crate) struct SshPlan {
+    /// Ordered from outermost jump hop to final target hop (at least one element).
+    pub(crate) hops: Vec<PreparedHop>,
+    /// Intermediate jump hop display names in connection order, for Session details.
+    pub(crate) jump_chain: Vec<String>,
+    pub(crate) host_keys: LocalHostKeys,
     /// Session Guard for this session, when it is on and the flavour is one it knows.
     pub(crate) guard: Option<GuardMode>,
 }
 
 /// Connect, open a shell, and run it until it closes or the tab goes away.
 pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
-    let target = plan.config.endpoint.to_string();
-    let user = plan.config.username.clone();
+    let Some(final_hop) = plan.hops.last() else {
+        task.complete(Err(ConnectError::InvalidTarget {
+            target: "empty jump chain".to_owned(),
+        }));
+        return;
+    };
+    let target = final_hop.config.endpoint.to_string();
+    let user = final_hop.config.username.clone();
     let guard = plan
         .guard
-        .map(|mode| (plan.config.endpoint.host().to_owned(), mode));
+        .map(|mode| (final_hop.config.endpoint.host().to_owned(), mode));
+    let jump_chain = plan.jump_chain;
     let stats = Arc::clone(&task.stats);
-    let hook = Arc::new(SessionHostKeys {
-        store: plan.host_keys,
-        events: task.events.clone(),
-    });
-    let secrets = Arc::new(SessionSecrets::new(
-        plan.stored_password,
-        task.events.clone(),
-    ));
+    let hops: Vec<Hop> = plan
+        .hops
+        .into_iter()
+        .map(|prepared| Hop {
+            config: prepared.config,
+            host_keys: Arc::new(SessionHostKeys {
+                store: plan.host_keys.clone(),
+                events: task.events.clone(),
+                hop: prepared.hop_label,
+            }),
+            secrets: Arc::new(SessionSecrets::new(
+                prepared.stored_password,
+                task.events.clone(),
+            )),
+        })
+        .collect();
 
     // Input typed while connecting is not replayed: the user has not seen the
     // device, and a password prompt must not receive stale keystrokes. The
@@ -136,12 +162,13 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let latest = Mutex::new(size);
     let opened = {
         let connecting = async {
-            let connection = connect(plan.config, hook, secrets).await?;
+            let connection = connect_chain(hops).await?;
             if let Some(algorithms) = connection.algorithms() {
                 stats.set_connection(SessionConnection {
                     user: user.clone(),
                     cipher: algorithms.cipher,
                     kex: algorithms.kex,
+                    jump_chain: jump_chain.clone(),
                 });
             }
             let size = *latest.lock().unwrap_or_else(PoisonError::into_inner);

@@ -13,12 +13,13 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
     Subscription, Window,
 };
-use nsn_core::{CredentialProfile, Osc52Policy, SavedSession, limits};
+use nsn_core::{CredentialProfile, JumpHost, Osc52Policy, SavedSession, limits};
 use nsn_term::CliFlavour;
 
 use super::form::{
-    CheckRow, DirtyHook, FormState, Saving, SharedForm, auth_options, await_save, field,
-    flavour_options, folder_options, parse_host, parse_inherited, parse_port,
+    CheckRow, DirtyHook, FormState, Saving, SharedForm, auth_options, await_save,
+    decode_session_jump, encode_session_jump, field, flavour_options, folder_options, parse_host,
+    parse_inherited, parse_port, profile_jump_label, session_jump_options, ssh_agent_reachable,
 };
 use super::terminal_page::{TerminalFields, TerminalValues};
 use super::{DialogEvent, PreviewTarget, TerminalPreview};
@@ -34,7 +35,7 @@ use crate::widgets::{
 /// The choice for a session that names no profile.
 const DEFAULT_AUTH: &str = "Default: agent, then ask for a password";
 /// The pages of the form, in order.
-const PAGES: [&str; 2] = ["General", "Terminal"];
+const PAGES: [&str; 3] = ["General", "Connection", "Terminal"];
 const NAME: &str = "Name";
 const HOST: &str = "Host";
 const PORT: &str = "Port";
@@ -53,13 +54,18 @@ pub struct SessionDialog {
     host: Entity<TextField>,
     port: Entity<TextField>,
     auth: Entity<Picker>,
+    jump: Entity<Picker>,
     legacy: CheckRow,
+    agent_forwarding: CheckRow,
+    agent_available: bool,
     keepalive: Entity<TextField>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
     pages: Pages,
     profiles: Vec<CredentialProfile>,
+    jump_hosts: Vec<JumpHost>,
+    sessions: Vec<SavedSession>,
     application: Application,
     form: SharedForm,
     source: Rc<dyn SessionsSource>,
@@ -74,7 +80,9 @@ struct Fields {
     host: Entity<TextField>,
     port: Entity<TextField>,
     auth: Entity<Picker>,
+    jump: Entity<Picker>,
     legacy: CheckRow,
+    agent_forwarding: CheckRow,
     keepalive: Entity<TextField>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
@@ -103,6 +111,7 @@ fn flavour_picker(
 
 impl Fields {
     /// Fields for a new session starting in `folder`, or filled from `edit`.
+    #[allow(clippy::too_many_lines)]
     fn new(
         edit: Option<&SavedSession>,
         folder: Option<&str>,
@@ -151,6 +160,29 @@ impl Fields {
                 picker_cx,
             )
         });
+        let initial_jump = edit.map_or_else(String::new, |session| {
+            encode_session_jump(
+                session.jump_host_id.as_deref(),
+                session.jump_session_id.as_deref(),
+                session.jump_direct,
+            )
+        });
+        let jump = cx.new(|picker_cx| {
+            Picker::new(
+                "session-jump",
+                "Jump",
+                session_jump_options(
+                    named,
+                    &catalog.snapshot.jump_hosts,
+                    &catalog.snapshot.sessions,
+                    &catalog.profiles,
+                    edit.map(|session| session.id.as_str()),
+                ),
+                &initial_jump,
+                theme,
+                picker_cx,
+            )
+        });
         let values = edit.map_or_else(TerminalValues::default, |session| TerminalValues {
             scrollback_lines: session.scrollback_lines,
             theme_id: session.terminal_theme_id.clone(),
@@ -187,10 +219,18 @@ impl Fields {
             host,
             port,
             auth,
+            jump,
             legacy: CheckRow::new(
                 "session-legacy",
                 "Enable legacy SSH algorithms",
                 edit.is_some_and(|session| session.legacy_algorithms),
+                cx,
+            )
+            .with_hook(hook),
+            agent_forwarding: CheckRow::new(
+                "session-agent-forwarding",
+                "Forward SSH agent",
+                edit.is_some_and(|session| session.agent_forwarding),
                 cx,
             )
             .with_hook(hook),
@@ -208,7 +248,16 @@ impl Fields {
     }
 
     /// The controls of each page, in Tab order.
-    fn focus(&self, cx: &gpui::App) -> [Vec<FocusHandle>; 2] {
+    fn focus(&self, agent_available: bool, cx: &gpui::App) -> [Vec<FocusHandle>; 3] {
+        let mut connection = vec![
+            self.auth.read(cx).focus_handle(cx),
+            self.jump.read(cx).focus_handle(cx),
+            self.keepalive.read(cx).focus_handle(cx),
+            self.legacy.focus(),
+        ];
+        if agent_available {
+            connection.push(self.agent_forwarding.focus());
+        }
         let mut terminal = self.terminal.controls(cx);
         terminal.push(self.flavour.read(cx).focus_handle(cx));
         terminal.push(self.osc52.focus());
@@ -218,10 +267,8 @@ impl Fields {
                 self.folder.read(cx).focus_handle(cx),
                 self.host.read(cx).focus_handle(cx),
                 self.port.read(cx).focus_handle(cx),
-                self.auth.read(cx).focus_handle(cx),
-                self.keepalive.read(cx).focus_handle(cx),
-                self.legacy.focus(),
             ],
+            connection,
             terminal,
         ]
     }
@@ -242,12 +289,39 @@ impl SessionDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_agent_available(
+            edit,
+            folder,
+            catalog,
+            settings,
+            source,
+            ssh_agent_reachable(),
+            theme,
+            window,
+            cx,
+        )
+    }
+
+    /// Build the dialog with an explicit `agent_available` flag (used by tests
+    /// and the gallery to show or hide the Forward SSH agent switch deterministically).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_agent_available(
+        edit: Option<&SavedSession>,
+        folder: Option<&str>,
+        catalog: &CatalogData,
+        settings: &Settings,
+        source: Rc<dyn SessionsSource>,
+        agent_available: bool,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let form: SharedForm = Rc::new(std::cell::RefCell::new(FormState::default()));
         let hook = DirtyHook::default();
         let application = Application::from_settings(settings);
         let fields = Fields::new(edit, folder, catalog, &application, &hook, theme, cx);
         let pages = Pages::new("session", &PAGES, theme.layout.page_keys());
-        for (index, handles) in fields.focus(cx).into_iter().enumerate() {
+        for (index, handles) in fields.focus(agent_available, cx).into_iter().enumerate() {
             pages.set_focus(index, handles);
         }
         let body = Body {
@@ -258,7 +332,10 @@ impl SessionDialog {
             host: fields.host.clone(),
             port: fields.port.clone(),
             auth: fields.auth.clone(),
+            jump: fields.jump.clone(),
             legacy: fields.legacy.clone(),
+            agent_forwarding: fields.agent_forwarding.clone(),
+            agent_available,
             keepalive: fields.keepalive.clone(),
             terminal: Rc::clone(&fields.terminal),
             flavour: fields.flavour.clone(),
@@ -296,13 +373,18 @@ impl SessionDialog {
             host: fields.host,
             port: fields.port,
             auth: fields.auth,
+            jump: fields.jump,
             legacy: fields.legacy,
+            agent_forwarding: fields.agent_forwarding,
+            agent_available,
             keepalive: fields.keepalive,
             terminal: fields.terminal,
             flavour: fields.flavour,
             osc52: fields.osc52,
             pages,
             profiles: catalog.profiles.clone(),
+            jump_hosts: catalog.snapshot.jump_hosts.clone(),
+            sessions: catalog.snapshot.sessions.clone(),
             application,
             form,
             source,
@@ -334,6 +416,11 @@ impl SessionDialog {
                 },
             ),
         ];
+        subscriptions.push(cx.subscribe_in(
+            &fields.jump,
+            window,
+            |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
+        ));
         subscriptions.push(cx.subscribe_in(
             &fields.flavour,
             window,
@@ -450,6 +537,30 @@ impl SessionDialog {
         self.auth.clone()
     }
 
+    /// The jump picker.
+    #[must_use]
+    pub fn jump_picker(&self) -> Entity<Picker> {
+        self.jump.clone()
+    }
+
+    /// Whether the **Forward SSH agent** switch is shown (agent reachable).
+    #[must_use]
+    pub fn agent_forwarding_visible(&self) -> bool {
+        self.agent_available
+    }
+
+    /// Whether **Forward SSH agent** is ticked.
+    #[must_use]
+    pub fn agent_forwarding(&self) -> bool {
+        self.agent_forwarding.is_on()
+    }
+
+    /// Tick or untick **Forward SSH agent**, as a click would.
+    pub fn toggle_agent_forwarding(&mut self, cx: &mut Context<Self>) {
+        self.agent_forwarding.toggle();
+        self.edited(cx);
+    }
+
     /// The terminal theme picker.
     #[must_use]
     pub fn theme_picker(&self) -> Entity<Picker> {
@@ -561,6 +672,16 @@ impl SessionDialog {
     /// Say what the empty fields fall back to under the profile now chosen.
     fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let inherited = self.inherited(cx);
+        let chosen = self.auth.read(cx).selected();
+        let profile = self.profiles.iter().find(|profile| profile.id == chosen);
+        let jump_resolved = profile_jump_label(profile, &self.jump_hosts, &self.sessions);
+        self.jump.update(cx, |picker, picker_cx| {
+            picker.set_default_label(
+                format!("Inherit from profile ({jump_resolved})"),
+                window,
+                picker_cx,
+            );
+        });
         self.port.update(cx, |field, field_cx| {
             field.set_placeholder(inherited.port.clone(), field_cx);
         });
@@ -616,22 +737,28 @@ impl SessionDialog {
             &limits::KEEPALIVE_SECONDS,
             "The keepalive",
         )
-        .map_err(|text| (0, KEEPALIVE, text))?;
+        .map_err(|text| (1, KEEPALIVE, text))?;
         let terminal = self
             .terminal
             .read(cx)
-            .map_err(|(label, text)| (1, label, text))?;
+            .map_err(|(label, text)| (2, label, text))?;
         let optional = |picker: &Entity<Picker>| {
             let value = picker.read(cx).selected();
             (!value.is_empty()).then(|| value.to_owned())
         };
+        let (jump_host_id, jump_session_id, jump_direct) =
+            decode_session_jump(self.jump.read(cx).selected());
         Ok(SessionDraft {
             name,
             folder_id: optional(&self.folder),
             host,
             port,
             credential_profile_id: optional(&self.auth),
+            jump_host_id,
+            jump_session_id,
+            jump_direct,
             legacy_algorithms: self.legacy.is_on(),
+            agent_forwarding: self.agent_forwarding.is_on(),
             keepalive_seconds,
             terminal_theme_id: terminal.theme_id,
             cli_flavour: optional(&self.flavour),
@@ -730,7 +857,10 @@ struct Body {
     host: Entity<TextField>,
     port: Entity<TextField>,
     auth: Entity<Picker>,
+    jump: Entity<Picker>,
     legacy: CheckRow,
+    agent_forwarding: CheckRow,
+    agent_available: bool,
     keepalive: Entity<TextField>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
@@ -744,8 +874,16 @@ impl Body {
         let form = self.form.borrow();
         // The body scrolls in a short window, so a refusal goes first, where it is seen.
         let body = Form::new().error(form.form_error()).pages(&self.pages);
+        let text = |label: &'static str, entity: &Entity<TextField>| {
+            Field::new(label, entity.clone()).error(form.field_error(label))
+        };
         match self.pages.current() {
-            0 => {
+            0 => body
+                .field(text(NAME, &self.name))
+                .field(Field::new("Folder", self.folder.clone()))
+                .field(text(HOST, &self.host))
+                .field(text(PORT, &self.port)),
+            1 => {
                 let selected = self.auth.read(cx).selected().to_owned();
                 let user_note = match self.profiles.iter().find(|profile| profile.id == selected) {
                     Some(profile) => match &profile.username {
@@ -754,16 +892,21 @@ impl Body {
                     },
                     None => "Signs in with your login name.".to_owned(),
                 };
-                let text = |label: &'static str, entity: &Entity<TextField>| {
-                    Field::new(label, entity.clone()).error(form.field_error(label))
-                };
-                body.field(text(NAME, &self.name))
-                    .field(Field::new("Folder", self.folder.clone()))
-                    .field(text(HOST, &self.host))
-                    .field(text(PORT, &self.port))
+                let mut page = body
                     .field(Field::new("Authentication", self.auth.clone()).help(user_note))
+                    .field(
+                        Field::new("Jump", self.jump.clone()).help(
+                            "Connect through a bastion jump host or another SSH session. Manage jump hosts in Settings > Jump Hosts.",
+                        ),
+                    )
                     .field(text(KEEPALIVE, &self.keepalive))
-                    .checkbox(self.legacy.checkbox())
+                    .checkbox(self.legacy.checkbox());
+                if self.agent_available {
+                    page = page
+                        .checkbox(self.agent_forwarding.checkbox())
+                        .help("A forwarded agent can be used by the remote host's administrators.");
+                }
+                page
             }
             _ => self
                 .terminal

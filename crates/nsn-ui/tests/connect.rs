@@ -249,6 +249,7 @@ fn host_key(
             fingerprint: fingerprint(new_fingerprint),
         },
         kind,
+        hop: None,
         respond,
     };
     (prompt, answers)

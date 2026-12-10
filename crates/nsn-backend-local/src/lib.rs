@@ -17,6 +17,7 @@ mod enrich;
 mod guard;
 mod highlights;
 mod host_keys;
+mod jump;
 mod layouts;
 mod local_shell;
 mod session;

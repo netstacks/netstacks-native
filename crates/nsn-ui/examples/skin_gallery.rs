@@ -130,7 +130,9 @@ enum Scene {
     None,
     HostKeyChanged,
     HostKeyNew,
+    HostKeyHop,
     SessionForm,
+    SessionFormConnection,
     SessionFormTerminal,
     SessionFormInherit,
     FolderForm,
@@ -141,6 +143,8 @@ enum Scene {
     Password,
     Delete,
     Details,
+    SessionDetailsChain,
+    BadgeVia,
     HostKeyPopover,
     Menu,
     VaultCreate,
@@ -188,6 +192,7 @@ enum Scene {
 enum SettingsScene {
     Section(Section),
     Search,
+    JumpHostForm,
     HighlightEditor,
     HighlightColour,
     HighlightImport,
@@ -202,6 +207,7 @@ struct Options {
     empty: bool,
 }
 
+#[allow(clippy::too_many_lines)]
 fn options() -> Options {
     let mut skin = Skin::MacOs;
     let mut scene = Scene::None;
@@ -216,13 +222,18 @@ fn options() -> Options {
             "none" => scene = Scene::None,
             "hostkey" => scene = Scene::HostKeyChanged,
             "hostkey-new" => scene = Scene::HostKeyNew,
+            "hostkey-hop" => scene = Scene::HostKeyHop,
             "session-form" => scene = Scene::SessionForm,
+            "session-form-connection" => scene = Scene::SessionFormConnection,
             "folder-form" => scene = Scene::FolderForm,
             "profile-form" => scene = Scene::ProfileForm,
             "profile-form-connection" => scene = Scene::ProfileFormConnection,
             "profile-form-terminal" => scene = Scene::ProfileFormTerminal,
             "session-form-terminal" => scene = Scene::SessionFormTerminal,
             "session-form-inherit" => scene = Scene::SessionFormInherit,
+            "jump-host-form" => scene = Scene::Settings(SettingsScene::JumpHostForm),
+            "session-details-chain" => scene = Scene::SessionDetailsChain,
+            "badge-via" => scene = Scene::BadgeVia,
             "quick-connect" => scene = Scene::QuickConnect,
             "password" => scene = Scene::Password,
             "delete" => scene = Scene::Delete,
@@ -339,6 +350,23 @@ fn host_key_prompt(changed: bool) -> SessionPrompt {
         endpoint,
         presented: presented(NEW_KEY),
         kind,
+        hop: None,
+        respond,
+    })
+}
+
+fn host_key_hop_prompt() -> SessionPrompt {
+    let endpoint = HostKeyEndpoint::new("bastion-east.example.net", 22);
+    let (respond, _answers) = tokio_mpsc::channel(1);
+    SessionPrompt::HostKey(HostKeyPrompt {
+        endpoint,
+        presented: presented(NEW_KEY),
+        kind: HostKeyPromptKind::Unknown,
+        hop: Some(Box::new(nsn_backend::HopLabel {
+            name: "Bastion East".to_owned(),
+            index: 1,
+            total: 3,
+        })),
         respond,
     })
 }
@@ -374,6 +402,7 @@ impl TabSource for FakeTabs {
             let prompt = match self.scene {
                 Scene::HostKeyChanged => Some(host_key_prompt(true)),
                 Scene::HostKeyNew => Some(host_key_prompt(false)),
+                Scene::HostKeyHop => Some(host_key_hop_prompt()),
                 Scene::GuardHold => {
                     let (respond, answers) = tokio_mpsc::channel(1);
                     self.holds.borrow_mut().push(answers);
@@ -483,6 +512,8 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
         credential_profile_id: Some("p1".to_owned()),
         credential_override_id: None,
         jump_host_id: None,
+        jump_session_id: None,
+        jump_direct: false,
         cli_flavour: None,
         terminal_theme_id: None,
         font_family: None,
@@ -579,6 +610,30 @@ impl SessionsSource for FakeCatalog {
                     typed_recent("noc", "oob-gw.example.net", 3_600 * 3),
                     recent("s4", "pe-avl-01.example.net", 3_600 * 30),
                 ],
+                jump_hosts: vec![
+                    nsn_core::JumpHost {
+                        id: "j1".to_owned(),
+                        name: "bastion-east".to_owned(),
+                        host: "bastion-east.example.net".to_owned(),
+                        port: 22,
+                        credential_profile_id: Some("p1".to_owned()),
+                        parent_jump_host_id: None,
+                        position: 0,
+                        created_at: 0,
+                        updated_at: 0,
+                    },
+                    nsn_core::JumpHost {
+                        id: "j2".to_owned(),
+                        name: "dc-jump-02".to_owned(),
+                        host: "10.200.0.2".to_owned(),
+                        port: 2222,
+                        credential_profile_id: Some("p1".to_owned()),
+                        parent_jump_host_id: Some("j1".to_owned()),
+                        position: 1,
+                        created_at: 0,
+                        updated_at: 0,
+                    },
+                ],
             },
             profiles: vec![CredentialProfile {
                 id: "p1".to_owned(),
@@ -589,7 +644,9 @@ impl SessionsSource for FakeCatalog {
                 snmp_version: None,
                 snmp_community_record_id: None,
                 auto_commands: None,
-                jump_host_id: None,
+                jump_host_id: Some("j1".to_owned()),
+                jump_session_id: None,
+                certificate_public_key: None,
                 settings: nsn_core::ProfileSettings {
                     default_port: Some(2222),
                     keepalive_seconds: Some(60),
@@ -718,6 +775,15 @@ fn act(
             select(shell, "session:s1", cx);
             shell.perform(ChromeAction::EditSelection, window, cx);
         }
+        Scene::SessionFormConnection => {
+            select(shell, "session:s1", cx);
+            shell.perform(ChromeAction::EditSelection, window, cx);
+            if let Some(dialog) = shell.session_dialog() {
+                dialog.update(cx, |dialog, _| {
+                    let _ = dialog.pages().select(1);
+                });
+            }
+        }
         Scene::FolderForm => shell.perform(ChromeAction::NewFolder, window, cx),
         Scene::SessionFormTerminal | Scene::SessionFormInherit => {
             select(shell, "session:s1", cx);
@@ -792,7 +858,9 @@ fn act(
             select(shell, "session:s1", cx);
             shell.perform(ChromeAction::DeleteSelection, window, cx);
         }
-        Scene::Details => shell.perform(ChromeAction::ShowSessionDetails, window, cx),
+        Scene::Details | Scene::SessionDetailsChain => {
+            shell.perform(ChromeAction::ShowSessionDetails, window, cx);
+        }
         Scene::HostKeyPopover => shell.perform(ChromeAction::ShowHostKey, window, cx),
         Scene::Menu => shell.perform(ChromeAction::OpenMenu, window, cx),
         Scene::VaultCreate => shell.perform(ChromeAction::CreateVault, window, cx),
@@ -816,6 +884,7 @@ fn act(
             open_pane_menu(shell, window, cx);
         }
         Scene::None
+        | Scene::BadgeVia
         | Scene::TerminalHighlight
         | Scene::HighlightTooltip
         | Scene::Drop
@@ -824,6 +893,7 @@ fn act(
         | Scene::TabDrop
         | Scene::HostKeyChanged
         | Scene::HostKeyNew
+        | Scene::HostKeyHop
         | Scene::Password
         | Scene::GuardHold
         | Scene::Settings(_) => {}
@@ -845,7 +915,7 @@ fn fill_session_form(inherit: bool, shell: &ShellView, cx: &mut gpui::Context<Sh
         return;
     };
     dialog.update(cx, |dialog, cx| {
-        let _ = dialog.pages().select(1);
+        let _ = dialog.pages().select(2);
         if inherit {
             dialog
                 .auth_picker()
@@ -1492,6 +1562,11 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
             SettingsScene::Search => {
                 let field = view.search_field();
                 field.update(cx, |field, cx| field.set_text("copy", cx));
+            }
+            SettingsScene::JumpHostForm => {
+                view.select(Section::JumpHosts, window, cx);
+                let hop = view.jump_hosts().first().cloned();
+                view.open_jump_host_dialog(hop.as_ref(), window, cx);
             }
             SettingsScene::HighlightEditor | SettingsScene::HighlightColour => {
                 view.select(Section::Highlighting, window, cx);

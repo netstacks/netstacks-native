@@ -23,7 +23,9 @@ mod handler;
 mod hooks;
 mod shell;
 
-pub use client::{Algorithms, SshConnection, connect};
+pub use agent::{default_agent_configured, is_reachable as agent_reachable};
+pub use auth::validate_user_certificate;
+pub use client::{Algorithms, Hop, SshConnection, connect, connect_chain};
 pub use config::{AgentLocation, AuthMethod, ConnectConfig, Keepalive, PtyRequest};
 pub use error::SshError;
 pub use hooks::{HostKeyHook, SecretSource};

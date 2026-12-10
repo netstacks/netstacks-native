@@ -52,6 +52,8 @@ impl FakeBackend {
             snmp_community_record_id: None,
             auto_commands: None,
             jump_host_id: None,
+            jump_session_id: None,
+            certificate_public_key: None,
             settings: ProfileSettings::default(),
             created_at: 0,
             updated_at: 0,
@@ -81,6 +83,8 @@ impl SessionCatalog for FakeBackend {
             credential_profile_id: new.credential_profile_id,
             credential_override_id: new.credential_override_id,
             jump_host_id: new.jump_host_id,
+            jump_session_id: new.jump_session_id,
+            jump_direct: new.jump_direct,
             cli_flavour: new.cli_flavour,
             terminal_theme_id: new.terminal_theme_id,
             font_family: new.font_family,
@@ -406,6 +410,7 @@ impl HostKeyStore for FakeBackend {
             endpoint,
             presented,
             kind,
+            hop: None,
             respond,
         };
         let _ = events.send(SessionEvent::Prompt(SessionPrompt::HostKey(prompt)));
@@ -600,6 +605,8 @@ fn new_saved_session(id: &str) -> NewSavedSession {
         credential_profile_id: Some("credential".into()),
         credential_override_id: None,
         jump_host_id: None,
+        jump_session_id: None,
+        jump_direct: false,
         cli_flavour: Some("ios-xe".into()),
         terminal_theme_id: None,
         font_family: None,
@@ -793,6 +800,9 @@ fn secret_changes_never_print_their_contents() {
         kind: CredentialKind::Password,
         username: Some("admin".into()),
         auto_commands: None,
+        jump_host_id: None,
+        jump_session_id: None,
+        certificate_public_key: None,
         settings: ProfileSettings::default(),
         secret: password,
     };
@@ -813,6 +823,9 @@ async fn the_fake_saves_and_deletes_profiles() {
             name: "Edge".into(),
             kind: CredentialKind::Agent,
             auto_commands: None,
+            jump_host_id: None,
+            jump_session_id: None,
+            certificate_public_key: None,
             settings: ProfileSettings::default(),
             username: None,
             secret: SecretChange::Keep,
@@ -843,6 +856,7 @@ fn session_stats_count_bytes_and_keep_what_was_negotiated() {
         user: "admin".to_owned(),
         cipher: "chacha20-poly1305@openssh.com".to_owned(),
         kex: "curve25519-sha256".to_owned(),
+        jump_chain: vec!["bastion-1".to_owned()],
     };
     stats.set_connection(connection.clone());
     assert_eq!(stats.connection(), Some(connection));

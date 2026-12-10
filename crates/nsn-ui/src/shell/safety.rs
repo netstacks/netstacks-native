@@ -197,25 +197,40 @@ impl ShellView {
 
     /// The badges over `tab`'s terminal.
     pub(super) fn badges_of(&self, tab: u64) -> Vec<Badge> {
-        let Some(level) = self
-            .tabs
-            .iter()
-            .find(|pane| pane.id == tab)
-            .and_then(|pane| pane.watch.flagged())
-        else {
+        let Some(pane) = self.tabs.iter().find(|pane| pane.id == tab) else {
             return Vec::new();
         };
-        let (name, tone) = match level {
-            Level::Dangerous => ("This line is a dangerous command", Tone::Danger),
-            Level::Warn | Level::Safe => ("This line will ask before it is sent", Tone::Warning),
-        };
-        vec![Badge::new(
-            "command-warning-badge",
-            IconName::Warning,
-            name,
-            tone,
-            self.theme,
-        )]
+        let mut badges = Vec::new();
+        let jump_chain = self.jump_chain_of(pane);
+        if let Some(first) = jump_chain.first() {
+            let full = jump_chain.join(" -> ");
+            badges.push(
+                Badge::new(
+                    "jump-via-badge",
+                    IconName::Connect,
+                    format!("Connected via {full}"),
+                    Tone::Normal,
+                    self.theme,
+                )
+                .label(format!("via {first}")),
+            );
+        }
+        if let Some(level) = pane.watch.flagged() {
+            let (name, tone) = match level {
+                Level::Dangerous => ("This line is a dangerous command", Tone::Danger),
+                Level::Warn | Level::Safe => {
+                    ("This line will ask before it is sent", Tone::Warning)
+                }
+            };
+            badges.push(Badge::new(
+                "command-warning-badge",
+                IconName::Warning,
+                name,
+                tone,
+                self.theme,
+            ));
+        }
+        badges
     }
 
     /// Open the command warning for the line the user pressed Enter on.

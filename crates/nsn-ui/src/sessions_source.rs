@@ -13,9 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nsn_backend::{AppCore, Backend, CredentialDraft, SecretChange, SessionCatalogSnapshot};
 use nsn_core::{
-    BackendError, BackendIdentity, CredentialKind, CredentialProfile, FolderPatch, NewFolder,
-    NewSavedSession, Osc52Policy, Patch, Placement, ProfileSettings, RequiredPatch, SavedSession,
-    SavedSessionPatch, SessionProtocol, TreeNode, UserFacing,
+    BackendError, BackendIdentity, CredentialKind, CredentialProfile, FolderPatch, JumpHostPatch,
+    NewFolder, NewJumpHost, NewSavedSession, Osc52Policy, Patch, Placement, ProfileSettings,
+    RequiredPatch, SavedSession, SavedSessionPatch, SessionProtocol, TreeNode, UserFacing,
 };
 use tokio::runtime::Handle;
 
@@ -78,6 +78,7 @@ pub struct CatalogData {
 }
 
 /// The values of the New or edit session form.
+#[allow(clippy::struct_excessive_bools)] // Independent form toggles mirror SavedSession.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionDraft {
     /// Display name.
@@ -90,8 +91,16 @@ pub struct SessionDraft {
     pub port: Option<u16>,
     /// Credential profile, or none for the default authentication.
     pub credential_profile_id: Option<String>,
+    /// Dedicated jump host id, or none. Mutually exclusive with `jump_session_id` and `jump_direct`.
+    pub jump_host_id: Option<String>,
+    /// Saved session used as jump hop, or none. Mutually exclusive with `jump_host_id` and `jump_direct`.
+    pub jump_session_id: Option<String>,
+    /// Explicit direct connection overriding the credential profile's default jump.
+    pub jump_direct: bool,
     /// Whether legacy SSH algorithms are enabled.
     pub legacy_algorithms: bool,
+    /// Whether SSH agent forwarding is enabled for this session.
+    pub agent_forwarding: bool,
     /// Keepalive interval in seconds, `0` for none, or none to inherit.
     pub keepalive_seconds: Option<i64>,
     /// Built-in terminal theme id, or none to inherit.
@@ -127,7 +136,11 @@ impl SessionDraft {
             host,
             port,
             credential_profile_id,
+            jump_host_id: None,
+            jump_session_id: None,
+            jump_direct: false,
             legacy_algorithms: false,
+            agent_forwarding: false,
             keepalive_seconds: None,
             terminal_theme_id: None,
             cli_flavour: None,
@@ -150,6 +163,21 @@ pub struct FolderDraft {
     pub parent_id: Option<String>,
 }
 
+/// The values of the New or Edit jump host form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpHostDraft {
+    /// Display name.
+    pub name: String,
+    /// Host name or IP literal.
+    pub host: String,
+    /// SSH TCP port (default 22).
+    pub port: u16,
+    /// Credential profile id, or none for default authentication.
+    pub credential_profile_id: Option<String>,
+    /// Optional outer jump host id (`Through`).
+    pub parent_jump_host_id: Option<String>,
+}
+
 /// The values of the credential profile form.
 #[derive(Debug)]
 pub struct ProfileDraft {
@@ -165,6 +193,12 @@ pub struct ProfileDraft {
     pub secret: SecretChange,
     /// Commands sent after connecting, in order.
     pub auto_commands: Vec<String>,
+    /// Optional default jump host id.
+    pub jump_host_id: Option<String>,
+    /// Optional default jump session id.
+    pub jump_session_id: Option<String>,
+    /// OpenSSH user certificate public text, when `kind` is `Certificate`.
+    pub certificate_public_key: Option<String>,
     /// The connection and terminal fields the profile's sessions inherit.
     pub settings: ProfileSettings,
 }
@@ -207,6 +241,24 @@ pub trait SessionsSource {
 
     /// Delete a credential profile and its vault record.
     fn delete_profile(&self, id: &str) -> SourceReply<()>;
+
+    /// Create a jump host (`id` is none) or update an existing one.
+    fn save_jump_host(&self, _id: Option<&str>, _draft: JumpHostDraft) -> SourceReply<()> {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Err(SourceFailure::other(
+            "Jump hosts are not available on this backend.",
+        )));
+        rx
+    }
+
+    /// Delete a jump host; fails if any session, profile or other jump host uses it.
+    fn delete_jump_host(&self, _id: &str) -> SourceReply<()> {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Err(SourceFailure::other(
+            "Jump hosts are not available on this backend.",
+        )));
+        rx
+    }
 }
 
 /// The catalogue of one backend, run on the application runtime.
@@ -281,7 +333,9 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         port: draft.port.map(i64::from),
         credential_profile_id: draft.credential_profile_id.clone(),
         credential_override_id: None,
-        jump_host_id: None,
+        jump_host_id: draft.jump_host_id.clone(),
+        jump_session_id: draft.jump_session_id.clone(),
+        jump_direct: draft.jump_direct,
         cli_flavour: draft.cli_flavour.clone(),
         terminal_theme_id: draft.terminal_theme_id.clone(),
         font_family: draft.font_family.clone(),
@@ -302,7 +356,7 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         osc52_policy: draft.osc52_policy,
         log_to_file: false,
         record: false,
-        agent_forwarding: false,
+        agent_forwarding: draft.agent_forwarding,
         created_at: stamp,
         updated_at: stamp,
     }
@@ -333,6 +387,8 @@ fn copy_session(original: &SavedSession, id: String, position: i64) -> NewSavedS
         credential_profile_id: original.credential_profile_id.clone(),
         credential_override_id: original.credential_override_id.clone(),
         jump_host_id: original.jump_host_id.clone(),
+        jump_session_id: original.jump_session_id.clone(),
+        jump_direct: original.jump_direct,
         cli_flavour: original.cli_flavour.clone(),
         terminal_theme_id: original.terminal_theme_id.clone(),
         font_family: original.font_family.clone(),
@@ -368,7 +424,11 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
             .port
             .map_or(Patch::Clear, |port| Patch::Set(i64::from(port))),
         credential_profile_id: draft.credential_profile_id.map_or(Patch::Clear, Patch::Set),
+        jump_host_id: draft.jump_host_id.map_or(Patch::Clear, Patch::Set),
+        jump_session_id: draft.jump_session_id.map_or(Patch::Clear, Patch::Set),
+        jump_direct: RequiredPatch::Set(draft.jump_direct),
         legacy_algorithms: RequiredPatch::Set(draft.legacy_algorithms),
+        agent_forwarding: RequiredPatch::Set(draft.agent_forwarding),
         keepalive_seconds: draft.keepalive_seconds.map_or(Patch::Clear, Patch::Set),
         terminal_theme_id: draft.terminal_theme_id.map_or(Patch::Clear, Patch::Set),
         cli_flavour: draft.cli_flavour.map_or(Patch::Clear, Patch::Set),
@@ -544,6 +604,9 @@ impl SessionsSource for BackendSessionsSource {
                     username: draft.username,
                     secret: draft.secret,
                     auto_commands: encode_auto_commands(&draft.auto_commands),
+                    jump_host_id: draft.jump_host_id,
+                    jump_session_id: draft.jump_session_id,
+                    certificate_public_key: draft.certificate_public_key,
                     settings: draft.settings,
                 })
                 .await
@@ -554,5 +617,54 @@ impl SessionsSource for BackendSessionsSource {
     fn delete_profile(&self, id: &str) -> SourceReply<()> {
         let (backend, id) = (self.backend(), id.to_owned());
         self.reply(async move { backend.credentials().delete_profile(&id).await.map(|_| ()) })
+    }
+
+    fn save_jump_host(&self, id: Option<&str>, draft: JumpHostDraft) -> SourceReply<()> {
+        let backend = self.backend();
+        let id = id.map(str::to_owned);
+        self.reply(async move {
+            let catalog = backend.sessions();
+            if let Some(id) = id {
+                let patch = JumpHostPatch {
+                    name: RequiredPatch::Set(draft.name),
+                    host: RequiredPatch::Set(draft.host),
+                    port: RequiredPatch::Set(i64::from(draft.port)),
+                    credential_profile_id: draft
+                        .credential_profile_id
+                        .map_or(Patch::Clear, Patch::Set),
+                    parent_jump_host_id: draft.parent_jump_host_id.map_or(Patch::Clear, Patch::Set),
+                    position: RequiredPatch::Keep,
+                };
+                catalog.update_jump_host(&id, patch, now()).await?;
+            } else {
+                let snapshot = catalog.list().await?;
+                let position = snapshot
+                    .jump_hosts
+                    .iter()
+                    .map(|hop| hop.position)
+                    .max()
+                    .map_or(0, |last| last.saturating_add(1));
+                let stamp = now();
+                catalog
+                    .create_jump_host(NewJumpHost {
+                        id: new_id()?,
+                        name: draft.name,
+                        host: draft.host,
+                        port: i64::from(draft.port),
+                        credential_profile_id: draft.credential_profile_id,
+                        parent_jump_host_id: draft.parent_jump_host_id,
+                        position,
+                        created_at: stamp,
+                        updated_at: stamp,
+                    })
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_jump_host(&self, id: &str) -> SourceReply<()> {
+        let (backend, id) = (self.backend(), id.to_owned());
+        self.reply(async move { backend.sessions().delete_jump_host(&id).await.map(|_| ()) })
     }
 }

@@ -915,6 +915,7 @@ fn session_details_list_the_negotiated_facts_of_an_ssh_tab(cx: &mut TestAppConte
         user: "admin".to_owned(),
         cipher: "chacha20-poly1305@openssh.com".to_owned(),
         kex: "curve25519-sha256".to_owned(),
+        jump_chain: Vec::new(),
     });
     stats.record_received(1_536_000);
     stats.record_sent(12);

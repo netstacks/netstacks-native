@@ -966,6 +966,8 @@ fn saved(id: &str, flavour: Option<&str>) -> SavedSession {
         credential_profile_id: None,
         credential_override_id: None,
         jump_host_id: None,
+        jump_session_id: None,
+        jump_direct: false,
         cli_flavour: flavour.map(str::to_owned),
         terminal_theme_id: None,
         font_family: None,

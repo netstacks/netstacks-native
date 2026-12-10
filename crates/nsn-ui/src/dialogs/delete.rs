@@ -42,14 +42,22 @@ pub enum DeleteTarget {
         /// Its name.
         name: String,
     },
+    /// A dedicated SSH jump host.
+    JumpHost {
+        /// Its identifier.
+        id: String,
+        /// Its name.
+        name: String,
+    },
 }
 
 impl DeleteTarget {
     fn name(&self) -> &str {
         match self {
-            Self::Session { name, .. } | Self::Folder { name, .. } | Self::Profile { name, .. } => {
-                name
-            }
+            Self::Session { name, .. }
+            | Self::Folder { name, .. }
+            | Self::Profile { name, .. }
+            | Self::JumpHost { name, .. } => name,
         }
     }
 
@@ -58,6 +66,7 @@ impl DeleteTarget {
             Self::Session { name, .. } => format!("Delete session {name}?"),
             Self::Folder { name, .. } => format!("Delete folder {name}?"),
             Self::Profile { name, .. } => format!("Delete credential profile {name}?"),
+            Self::JumpHost { name, .. } => format!("Delete jump host {name}?"),
         }
     }
 
@@ -73,6 +82,9 @@ impl DeleteTarget {
             Self::Profile { .. } => {
                 "The profile and the password or key stored for it in the vault are removed. Sessions that used it fall back to the default authentication."
             }
+            Self::JumpHost { .. } => {
+                "The jump host is removed. If any session, profile or other jump host still uses it, the deletion will be refused."
+            }
         }
     }
 
@@ -81,6 +93,7 @@ impl DeleteTarget {
             Self::Session { name, .. } => format!("Deleted session {name}"),
             Self::Folder { name, .. } => format!("Deleted folder {name}"),
             Self::Profile { name, .. } => format!("Deleted credential profile {name}"),
+            Self::JumpHost { name, .. } => format!("Deleted jump host {name}"),
         }
     }
 }
@@ -209,6 +222,7 @@ impl DeleteDialog {
                 DeleteTarget::Session { id, .. } => self.source.delete_session(id),
                 DeleteTarget::Folder { id, .. } => self.source.delete_folder(id),
                 DeleteTarget::Profile { id, .. } => self.source.delete_profile(id),
+                DeleteTarget::JumpHost { id, .. } => self.source.delete_jump_host(id),
             })
             .collect::<Vec<_>>();
         let note = match self.targets.as_slice() {

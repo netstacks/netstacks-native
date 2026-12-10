@@ -25,3 +25,27 @@ pub(crate) async fn connect(location: &AgentLocation) -> Result<Agent, russh::ke
         AgentLocation::Path(path) => Ok(AgentClient::connect_named_pipe(path).await?.dynamic()),
     }
 }
+
+/// Whether an SSH agent at `location` can currently be connected to.
+pub async fn is_reachable(location: &AgentLocation) -> bool {
+    connect(location).await.is_ok()
+}
+
+/// Quick, non-blocking check of whether a default SSH agent appears configured
+/// on this machine (used to decide whether to show the agent-forwarding switch).
+#[cfg(unix)]
+#[must_use]
+pub fn default_agent_configured() -> bool {
+    std::env::var_os("SSH_AUTH_SOCK")
+        .filter(|value| !value.is_empty())
+        .is_some_and(|path| std::path::Path::new(&path).exists())
+}
+
+/// Quick, non-blocking check of whether a default SSH agent appears configured
+/// on Windows (Pageant or OpenSSH agent pipe).
+#[cfg(windows)]
+#[must_use]
+pub fn default_agent_configured() -> bool {
+    std::env::var_os("SSH_AUTH_SOCK").is_some_and(|value| !value.is_empty())
+        || std::path::Path::new(r"\\.\pipe\openssh-ssh-agent").exists()
+}

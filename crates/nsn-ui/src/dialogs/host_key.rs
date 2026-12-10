@@ -36,6 +36,7 @@ fn confirmation_prefix(fingerprint: &str) -> String {
 #[derive(Clone)]
 struct HostKeyFacts {
     endpoint: String,
+    hop: Option<String>,
     key_type: String,
     fingerprint: String,
     art: Option<String>,
@@ -66,8 +67,10 @@ impl HostKeyDialog {
     ) -> Self {
         let changed = matches!(prompt.kind, HostKeyPromptKind::Changed { .. });
         let fingerprint = prompt.presented.fingerprint.to_string();
+        let hop = prompt.hop.as_ref().map(ToString::to_string);
         let facts = HostKeyFacts {
             endpoint: format!("{}:{}", prompt.endpoint.host(), prompt.endpoint.port()),
+            hop: hop.clone(),
             key_type: prompt.presented.key_type.clone(),
             art: randomart(
                 &prompt.presented.fingerprint,
@@ -96,10 +99,11 @@ impl HostKeyDialog {
             })
         });
         let body_typed = typed.clone();
-        let title = if changed {
-            "Host key changed"
-        } else {
-            "Unknown host key"
+        let title = match (changed, &hop) {
+            (true, Some(hop)) => format!("Host key changed \u{2014} {hop}"),
+            (false, Some(hop)) => format!("Unknown host key \u{2014} {hop}"),
+            (true, None) => "Host key changed".to_owned(),
+            (false, None) => "Unknown host key".to_owned(),
         };
         let modal = cx.new(|modal_cx| {
             let mut modal = Modal::alert(
@@ -215,38 +219,39 @@ fn host_key_body(facts: &HostKeyFacts, typed: Option<&Entity<TextField>>) -> For
         )
         .image()
     });
-    let mut body = match &facts.previous {
-        Some((previous_type, previous_fingerprint)) => {
-            let before = format!("Trusted before ({previous_type})");
-            let now = format!("Presented now ({})", facts.key_type);
-            Form::new()
-                .status(
-                    "host-key-warning",
-                    Tone::Danger,
-                    format!(
-                        "The key of {} changed. Someone may be intercepting the connection.",
-                        facts.endpoint
-                    ),
-                )
-                .columns([
-                    Form::new().code(
-                        Some(before.clone()),
-                        Code::new("host-key-previous", before, previous_fingerprint.clone()),
-                    ),
-                    Form::new().code(
-                        Some(now.clone()),
-                        Code::new("host-key-presented", now, facts.fingerprint.clone())
-                            .tone(Tone::Danger),
-                    ),
-                ])
+    let mut body = if let Some((previous_type, previous_fingerprint)) = &facts.previous {
+        let before = format!("Trusted before ({previous_type})");
+        let now = format!("Presented now ({})", facts.key_type);
+        Form::new()
+            .status(
+                "host-key-warning",
+                Tone::Danger,
+                format!(
+                    "The key of {} changed. Someone may be intercepting the connection.",
+                    facts.endpoint
+                ),
+            )
+            .columns([
+                Form::new().code(
+                    Some(before.clone()),
+                    Code::new("host-key-previous", before, previous_fingerprint.clone()),
+                ),
+                Form::new().code(
+                    Some(now.clone()),
+                    Code::new("host-key-presented", now, facts.fingerprint.clone())
+                        .tone(Tone::Danger),
+                ),
+            ])
+    } else {
+        let mut form = Form::new().text(format!(
+            "You have not connected to {} before. Compare this fingerprint with the \
+             one you expect before you trust it.",
+            facts.endpoint
+        ));
+        if let Some(hop) = &facts.hop {
+            form = form.value("Hop", hop.clone());
         }
-        None => Form::new()
-            .text(format!(
-                "You have not connected to {} before. Compare this fingerprint with the \
-                 one you expect before you trust it.",
-                facts.endpoint
-            ))
-            .value("Device", facts.endpoint.clone())
+        form.value("Device", facts.endpoint.clone())
             .value("Key type", facts.key_type.clone())
             .code(
                 Some(FINGERPRINT),
@@ -255,7 +260,7 @@ fn host_key_body(facts: &HostKeyFacts, typed: Option<&Entity<TextField>>) -> For
                     FINGERPRINT,
                     facts.fingerprint.clone(),
                 ),
-            ),
+            )
     };
     if let Some(art) = art {
         body = body.code(Some("Randomart"), art);

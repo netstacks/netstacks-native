@@ -2239,11 +2239,14 @@ impl ShellView {
     ) {
         let detail = match &prompt {
             SessionPrompt::HostKey(prompt) => {
-                let endpoint = format!("{}:{}", prompt.endpoint.host(), prompt.endpoint.port());
+                let target = prompt.hop.as_ref().map_or_else(
+                    || format!("{}:{}", prompt.endpoint.host(), prompt.endpoint.port()),
+                    ToString::to_string,
+                );
                 match prompt.kind {
-                    HostKeyPromptKind::Unknown => format!("Check the host key of {endpoint}"),
+                    HostKeyPromptKind::Unknown => format!("Check the host key of {target}"),
                     HostKeyPromptKind::Changed { .. } => {
-                        format!("The host key of {endpoint} changed")
+                        format!("The host key of {target} changed")
                     }
                 }
             }
@@ -3135,11 +3138,13 @@ impl ShellView {
             return;
         };
         let settings = self.current.clone();
+        let catalog = sessions.data.clone();
         let (source, theme) = (Rc::clone(&sessions.source), self.theme);
         let opener = self.dialog_opener(window, cx);
         let dialog = cx.new(|dialog_cx| {
             ProfileDialog::new(
                 editing.as_ref(),
+                &catalog,
                 &settings,
                 source,
                 theme,

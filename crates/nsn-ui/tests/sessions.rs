@@ -343,7 +343,9 @@ impl SessionsSource for FakeSessions {
             snmp_version: None,
             snmp_community_record_id: None,
             auto_commands: nsn_ui::session_settings::encode_auto_commands(&draft.auto_commands),
-            jump_host_id: None,
+            jump_host_id: draft.jump_host_id,
+            jump_session_id: draft.jump_session_id,
+            certificate_public_key: draft.certificate_public_key,
             settings: draft.settings,
             created_at: 0,
             updated_at: 0,
@@ -446,6 +448,8 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str, port: i64) -> S
         credential_profile_id: None,
         credential_override_id: None,
         jump_host_id: None,
+        jump_session_id: None,
+        jump_direct: false,
         cli_flavour: None,
         terminal_theme_id: None,
         font_family: None,
@@ -484,6 +488,8 @@ fn profile(id: &str, name: &str, kind: CredentialKind, user: Option<&str>) -> Cr
         snmp_community_record_id: None,
         auto_commands: None,
         jump_host_id: None,
+        jump_session_id: None,
+        certificate_public_key: None,
         settings: nsn_core::ProfileSettings::default(),
         created_at: 0,
         updated_at: 0,
@@ -516,6 +522,7 @@ fn seeded() -> CatalogData {
                 themed,
             ],
             recents: vec![recent("s1", "core.example.net", 22)],
+            jump_hosts: Vec::new(),
         },
         profiles: vec![
             profile("p1", "Lab key", CredentialKind::Key, Some("netops")),
@@ -2009,29 +2016,32 @@ fn open_session_form(h: &Harness, cx: &mut VisualTestContext) -> Entity<SessionD
 }
 
 #[gpui::test]
-fn the_session_form_has_a_general_and_a_terminal_page_and_the_platform_chord_changes_page(
+fn the_session_form_has_general_connection_and_terminal_pages_and_the_platform_chord_changes_page(
     cx: &mut TestAppContext,
 ) {
     let (h, cx) = harness(seeded(), cx);
     let dialog = open_session_form(&h, cx);
     let pages = dialog.read_with(cx, |d, _| d.pages());
-    assert_eq!((pages.len(), pages.current()), (2, 0));
+    assert_eq!((pages.len(), pages.current()), (3, 0));
     assert_eq!(pages.label(0), Some("General"));
-    assert_eq!(pages.label(1), Some("Terminal"));
+    assert_eq!(pages.label(1), Some("Connection"));
+    assert_eq!(pages.label(2), Some("Terminal"));
     // GNOME's tab views: Ctrl+Page Down and Ctrl+Page Up, wrapping.
     press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 1);
-    // The first field of the shown page has the keyboard.
+    press("ctrl-pagedown", cx);
+    assert_eq!(pages.current(), 2);
+    // The first field of the Terminal page has the keyboard.
     let scrollback = dialog.read_with(cx, |d, _| d.scrollback_field());
     let handle = scrollback.read_with(cx, gpui::Focusable::focus_handle);
     assert!(focused_is(&handle, cx));
     press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 0, "the last page wraps to the first");
     press("ctrl-pageup", cx);
-    assert_eq!(pages.current(), 1);
+    assert_eq!(pages.current(), 2);
     // Ctrl+Tab is not GNOME's chord, so it only moves focus.
     press("ctrl-tab", cx);
-    assert_eq!(pages.current(), 1);
+    assert_eq!(pages.current(), 2);
 }
 
 #[gpui::test]
@@ -2083,7 +2093,7 @@ fn the_terminal_page_refuses_out_of_range_numbers_and_shows_the_page_that_has_th
     for bad in ["99", "100001", "-5", "lots"] {
         set_text(&scrollback, bad, cx);
         confirm(&modal, cx);
-        assert_eq!(pages.current(), 1, "{bad}");
+        assert_eq!(pages.current(), 2, "{bad}");
         assert_eq!(
             dialog.read_with(cx, |d, _| d.error()).as_deref(),
             Some("Scrollback is a whole number from 100 to 100 000, or empty to use the default."),

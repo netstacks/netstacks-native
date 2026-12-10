@@ -1,13 +1,17 @@
 //! The authentication chain.
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use nsn_backend::SecretPromptKind;
 use nsn_core::{HostKeyEndpoint, Secret};
 use nsn_log::{info, warn};
 use russh::client::{Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::AgentIdentity;
-use russh::keys::{Error as KeyError, PrivateKey, PrivateKeyWithHashAlg, decode_secret_key};
+use russh::keys::ssh_key::certificate::CertType;
+use russh::keys::{
+    Certificate, Error as KeyError, PrivateKey, PrivateKeyWithHashAlg, decode_secret_key,
+};
 
 use crate::agent;
 use crate::config::{AgentLocation, AuthMethod};
@@ -51,10 +55,15 @@ impl Chain<'_> {
     /// Try each method in order. Succeeds on the first accepted one.
     pub(crate) async fn run(mut self, methods: Vec<AuthMethod>) -> Result<(), SshError> {
         let mut rejected_any = false;
+        let mut cert_rejected = false;
         for method in methods {
+            let is_cert = matches!(method, AuthMethod::Certificate { .. });
             let (name, attempt) = match method {
                 AuthMethod::Password => ("password", self.password().await),
                 AuthMethod::PrivateKey { key } => ("private-key", self.private_key(&key).await),
+                AuthMethod::Certificate { key, certificate } => {
+                    ("certificate", self.certificate(&key, &certificate).await)
+                }
                 AuthMethod::KeyboardInteractive => {
                     ("keyboard-interactive", self.keyboard_interactive().await)
                 }
@@ -75,9 +84,15 @@ impl Chain<'_> {
                 }
                 Step::Rejected => {
                     rejected_any = true;
+                    cert_rejected |= is_cert;
                     info!(method = name, endpoint = %self.endpoint, "authentication method rejected");
                 }
             }
+        }
+        if cert_rejected {
+            return Err(SshError::CertificateRejected {
+                target: self.target(),
+            });
         }
         Err(SshError::AuthRejected {
             target: self.target(),
@@ -132,6 +147,75 @@ impl Chain<'_> {
                 self.username,
                 PrivateKeyWithHashAlg::new(Arc::new(key), hash),
             )
+            .await
+            .map_err(|_| self.closed())?;
+        Ok(step(result.success()))
+    }
+
+    async fn certificate(
+        &mut self,
+        bytes: &Secret<Vec<u8>>,
+        cert_text: &str,
+    ) -> Result<Step, SshError> {
+        let cert = Certificate::from_openssh(cert_text.trim()).map_err(|_| {
+            warn!(endpoint = %self.endpoint, "OpenSSH certificate could not be parsed");
+            SshError::CertificateInvalid {
+                target: self.target(),
+            }
+        })?;
+        if cert.cert_type() != CertType::User {
+            warn!(endpoint = %self.endpoint, "certificate is not a user certificate");
+            return Err(SshError::CertificateInvalid {
+                target: self.target(),
+            });
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        if now < cert.valid_after() || now > cert.valid_before() {
+            warn!(endpoint = %self.endpoint, "OpenSSH certificate is outside its validity window");
+            return Err(SshError::CertificateExpired {
+                target: self.target(),
+            });
+        }
+        let Ok(text) = std::str::from_utf8(bytes.expose_secret()) else {
+            warn!(endpoint = %self.endpoint, "certificate private key is not valid text");
+            return Err(SshError::CertificateInvalid {
+                target: self.target(),
+            });
+        };
+        let key = match decode_secret_key(text, None) {
+            Ok(key) => key,
+            Err(KeyError::KeyIsEncrypted) => {
+                let message = format!("Passphrase for the private key of {}", self.endpoint);
+                let passphrase = self
+                    .secrets
+                    .secret(SecretPromptKind::Passphrase, &message, false)
+                    .await
+                    .ok_or_else(|| self.cancelled())?;
+                decode_secret_key(text, Some(passphrase.expose_secret().as_str())).map_err(|_| {
+                    warn!(endpoint = %self.endpoint, "certificate private key could not be decrypted");
+                    SshError::CertificateInvalid {
+                        target: self.target(),
+                    }
+                })?
+            }
+            Err(_) => {
+                warn!(endpoint = %self.endpoint, "certificate private key could not be read");
+                return Err(SshError::CertificateInvalid {
+                    target: self.target(),
+                });
+            }
+        };
+        if cert.public_key() != key.public_key().key_data() {
+            warn!(endpoint = %self.endpoint, "OpenSSH certificate does not match private key");
+            return Err(SshError::CertificateInvalid {
+                target: self.target(),
+            });
+        }
+        let result = self
+            .handle
+            .authenticate_openssh_cert(self.username, Arc::new(key), cert)
             .await
             .map_err(|_| self.closed())?;
         Ok(step(result.success()))
@@ -218,6 +302,13 @@ impl Chain<'_> {
         }
         Ok(Step::Rejected)
     }
+}
+
+/// Validate that `text` is a syntactically valid OpenSSH user certificate.
+#[must_use]
+pub fn validate_user_certificate(text: &str) -> bool {
+    Certificate::from_openssh(text.trim())
+        .is_ok_and(|certificate| certificate.cert_type() == CertType::User)
 }
 
 fn step(accepted: bool) -> Step {
