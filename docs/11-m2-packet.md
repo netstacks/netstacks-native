@@ -563,6 +563,8 @@ The old app supported one hop only.
 
 **Acceptance:** the four gates. The `docs/00` §5 row reads done. Windows and macOS port checks are recorded as owed in T18.
 
+**Status, 2026-12-11: parked, unverified.** The work sits in one snapshot commit on `m2-t7` (`4a3710a`, "WIP m2-t7 snapshot: agents stopped, unverified") based on `d8fdec6`, before T6, T9 and T10; the worktree is clean and the branch is local only. It has never passed a clean build or the four gates. Remaining: rebase onto `main` (conflicts across 28 files, the session dialog and the schema the worst; the snapshot's schema version is 7, and `main` is at 9, so it renumbers to 10), then compile and gate fixes, then the session dialog's fifth page and its focus lists. The `docs/00`, `01` and `06` edits for T7 are inside that snapshot commit, not on `main`. The owner's order is T8 first, then T7 in a later session. **Send Break:** one action covering Telnet and serial tabs, not two.
+
 ## M2-T8. Recordings and playback
 
 **Rows:**
@@ -620,6 +622,8 @@ The old app supported one hop only.
 **Gallery:** `playback-tab`, `settings-recordings`, `badge-rec`, `session-details-recording`.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T8)`.
+
+**Status, 2026-12-11: parked, unverified.** One snapshot commit on `m2-t8` (`e206464`, "WIP m2-t8 snapshot: agents stopped, unverified") based on `d8fdec6`, before T6, T9 and T10; the worktree is clean and the branch is local only. The tests written for it passed when run alone before the agents stopped, but it never passed a clean build or the four gates. Remaining: rebase onto `main` and resolve the session-dialog and canary conflicts with T6; renumber its schema migration from 7 to 10; run the gates. The owner's order is T8 now, T7 later.
 
 ## M2-T9. Port forwards and tunnels
 
