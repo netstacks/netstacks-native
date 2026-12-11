@@ -3,27 +3,27 @@ skin=windows11
 mode=dark
 
 [color]
-bg.app=#241f19
-bg.content=#2b251e
-bg.panel=#3b332a
-bg.panel.tint=#463d32
-bg.chrome=#1e1913
-bg.selected=#a85a35
-bg.selected.subtle=#241a12
-bg.hover=#443a2f
-bg.active=#514539
-fg.text=#efe4d3
-fg.muted=#c2b7a5
-fg.on-selected=#fffaf4
-fg.on-chrome=#e4d8c6
-border=#55483a
-border.control=#a08e76
-brand=#e8967e
-link=#f0a98f
-warning=#e0a458
-danger=#eb9c90
-success=#8fbf7f
-overlay.scrim=#140f0aa0
+bg.app=#0d1117
+bg.content=#131417
+bg.panel=#161b22
+bg.panel.tint=#1b2129
+bg.chrome=#0b1320
+bg.selected=#5b4bd6
+bg.selected.subtle=#141027
+bg.hover=#22262d
+bg.active=#2a2e35
+fg.text=#e6edf3
+fg.muted=#9da5ae
+fg.on-selected=#ffffff
+fg.on-chrome=#e6edf3
+border=#30363d
+border.control=#6e7681
+brand=#5b4bd6
+link=#a99cff
+warning=#f0883e
+danger=#f85149
+success=#3fb950
+overlay.scrim=#0000008c
 
 [typography]
 font.ui=["Segoe UI Variable", "Segoe UI"]
@@ -68,7 +68,7 @@ motion.fast_ms=100
 motion.normal_ms=170
 
 [focus]
-focus.color=#f0a98f
+focus.color=#a99cff
 focus.width=2
 focus.offset=2
 

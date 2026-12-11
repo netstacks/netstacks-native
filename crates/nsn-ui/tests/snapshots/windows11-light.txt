@@ -3,27 +3,27 @@ skin=windows11
 mode=light
 
 [color]
-bg.app=#f3ede3
-bg.content=#fbf7f0
-bg.panel=#fffcf6
-bg.panel.tint=#f4ecdf
-bg.chrome=#2a2318
-bg.selected=#b4593a
-bg.selected.subtle=#f6e6d9
-bg.hover=#f0e7d8
-bg.active=#e7dbc6
-fg.text=#33291e
-fg.muted=#665a4b
-fg.on-selected=#fffbf6
-fg.on-chrome=#f2e8da
-border=#ddd2c0
-border.control=#8a7a64
-brand=#a34e2e
-link=#a34e2e
-warning=#8a5c18
-danger=#b3402f
-success=#45703c
-overlay.scrim=#281e1478
+bg.app=#eef1f5
+bg.content=#ffffff
+bg.panel=#ffffff
+bg.panel.tint=#f6f8fb
+bg.chrome=#0f1b2d
+bg.selected=#1f5fbf
+bg.selected.subtle=#e4edfa
+bg.hover=#eef2f6
+bg.active=#e1e7ee
+fg.text=#1b2430
+fg.muted=#5b6675
+fg.on-selected=#ffffff
+fg.on-chrome=#e6edf3
+border=#dde3ea
+border.control=#7a8899
+brand=#1f5fbf
+link=#1f5fbf
+warning=#b54708
+danger=#c62828
+success=#2e7932
+overlay.scrim=#0f1b2d66
 
 [typography]
 font.ui=["Segoe UI Variable", "Segoe UI"]
@@ -68,7 +68,7 @@ motion.fast_ms=100
 motion.normal_ms=170
 
 [focus]
-focus.color=#c26a48
+focus.color=#4776ad
 focus.width=2
 focus.offset=2
 

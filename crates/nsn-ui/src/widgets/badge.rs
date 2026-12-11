@@ -11,7 +11,7 @@ use gpui::{AnyView, Div, IntoElement, Role, SharedString, Window, div, prelude::
 use super::form::Tone;
 use super::icon::{Icon, IconName, icon_size};
 use super::{Tooltip, gpui_color};
-use crate::tokens::{Color, Theme};
+use crate::tokens::Theme;
 
 /// One pill: an icon, an optional short label, and a name for the tooltip and
 /// for assistive technology.
@@ -22,7 +22,6 @@ pub struct Badge {
     label: Option<SharedString>,
     name: SharedString,
     tone: Tone,
-    solid: Option<(Color, Color)>,
     theme: Theme,
 }
 
@@ -41,7 +40,6 @@ impl Badge {
             label: None,
             name: name.into(),
             tone,
-            solid: None,
             theme,
         }
     }
@@ -50,14 +48,6 @@ impl Badge {
     #[must_use]
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
-        self
-    }
-
-    /// Render as a filled chip of `bg` with `ink` over it, for chips whose hue
-    /// carries meaning of its own — enrichment source badges, status pills.
-    #[must_use]
-    pub fn solid(mut self, bg: Color, ink: Color) -> Self {
-        self.solid = Some((bg, ink));
         self
     }
 
@@ -81,10 +71,6 @@ impl RenderOnce for Badge {
         };
         let name = self.name.clone();
         let selector = format!("badge-{}", self.id);
-        let (border, fill, text) = match self.solid {
-            Some((bg, ink)) => (bg, bg, ink),
-            None => (tone, colors.bg.panel, tone),
-        };
         div()
             .id(self.id.clone())
             .debug_selector(move || selector.clone())
@@ -98,14 +84,14 @@ impl RenderOnce for Badge {
             .h(px(f32::from(theme.spacing.space_5)))
             .rounded(px(f32::from(theme.radius.capsule)))
             .border_1()
-            .border_color(gpui_color(border))
-            .bg(gpui_color(fill))
-            .text_color(gpui_color(text))
+            .border_color(gpui_color(tone))
+            .bg(gpui_color(colors.bg.panel))
+            .text_color(gpui_color(tone))
             .text_size(px(f32::from(theme.typography.caption)))
             .child(Icon::new(
                 self.icon,
                 icon_size(theme.typography.caption),
-                gpui_color(text),
+                gpui_color(tone),
             ))
             .children(self.label.clone())
             .tooltip(move |_window, cx| -> AnyView { Tooltip::view(name.clone(), theme, cx) })
