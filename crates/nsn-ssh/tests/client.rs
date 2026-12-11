@@ -18,8 +18,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 
+#[cfg(unix)]
+use fixture::HOME;
 use fixture::{
-    HOME, HostKeyBehaviour, Proxy, ScriptedHostKeys, ScriptedSecrets, ServerEvent, Spec, TempDir,
+    HostKeyBehaviour, Proxy, ScriptedHostKeys, ScriptedSecrets, ServerEvent, Spec, TempDir,
     TestServer, USER, capture_logs, log_lines, new_key,
 };
 
@@ -1429,6 +1431,7 @@ mod sftp {
     use std::path::Path;
     use std::sync::atomic::Ordering;
 
+    #[cfg(unix)]
     use nsn_core::{FileKind, TreeCount};
     use nsn_ssh::{SftpClient, SftpFailure, TransferControl};
     use tokio::sync::watch;
