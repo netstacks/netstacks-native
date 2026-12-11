@@ -1470,6 +1470,7 @@ mod sftp {
             .collect()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn lists_kinds_links_and_permissions_and_resolves_home() {
         let root = TempDir::new();
@@ -1623,6 +1624,7 @@ mod sftp {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn recursive_delete_removes_everything_it_measured() {
         let root = TempDir::new();
