@@ -761,7 +761,7 @@ impl TerminalView {
         let delta = event.delta.pixel_delta(line_height).y;
         // ⌘ or Ctrl with the wheel zooms this terminal, one pixel a notch,
         // whatever the device asked for.
-        if event.modifiers.secondary(cx) {
+        if open_modifier(event.modifiers, cx) {
             let notches = self.zoom_scroll.push(delta, line_height);
             let steps = i16::try_from(notches.signum()).unwrap_or(0);
             if steps != 0 {
@@ -860,7 +860,7 @@ impl TerminalView {
                 // the terminal is the user moving on.
                 self.dismiss_token(cx);
                 // ⌘-click or Ctrl-click follows a link; a plain click only selects.
-                if event.modifiers.secondary(cx)
+                if open_modifier(event.modifiers, cx)
                     && let Some(link) = self.link_at(line, column)
                     && nsn_term::is_openable(&link.url)
                 {
@@ -948,7 +948,7 @@ impl TerminalView {
             self.grid_point(event.position)
                 .and_then(|(column, line, _)| self.highlight_at(line, column))
         };
-        let modifier = event.modifiers.secondary(cx);
+        let modifier = open_modifier(event.modifiers, cx);
         let token = if link.is_none() && !self.selection.dragging && event.pressed_button.is_none()
         {
             self.grid_point(event.position)
@@ -969,7 +969,7 @@ impl TerminalView {
     /// Ctrl or ⌘ went down or up. Going down is the tap that dismisses the
     /// identifier's card.
     fn on_modifiers_changed(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
-        let modifier = event.modifiers.secondary(cx);
+        let modifier = open_modifier(event.modifiers, cx);
         if modifier == self.open_modifier {
             return;
         }
@@ -1338,6 +1338,12 @@ fn report_button(button: MouseButton) -> Option<ReportButton> {
         MouseButton::Right => Some(ReportButton::Right),
         MouseButton::Navigate(_) => None,
     }
+}
+
+/// The link and card modifier: Ctrl on every platform, plus ⌘ on macOS, as
+/// `docs/00` §16 puts it ("Ctrl or ⌘").
+fn open_modifier(modifiers: Modifiers, cx: &App) -> bool {
+    modifiers.control || modifiers.secondary(cx)
 }
 
 fn report_modifiers(modifiers: Modifiers) -> MouseModifiers {

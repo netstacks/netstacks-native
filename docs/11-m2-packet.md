@@ -22,7 +22,7 @@ If a task cannot be done as specified, merge what is done, record here what is b
 - **Finish order:** T8 first, then T7. One Send Break action covers Telnet and serial tabs; T6 has the Telnet half, and T7 was built with a serial-only one.
 - **What each needs:** rebase onto `main`; resolve the session-dialog conflicts (both) and the canary (T8); renumber each branch's schema migration from 7 to 10 (`main` is at 9); then the four gates. T7 also needs the five-page session dialog's focus lists.
 - **Blocked:** the SSH half of Send Break. RFC 4335's `break` channel request is not exposed by russh 0.65 or `nsn-ssh`; Telnet and serial only (recorded in T6).
-- **Last green baseline:** `6215f1a`, local Linux: fmt, clippy, 1090 tests and deny all passed; CI not run (Actions budget). The `m2-t7` and `m2-t8` pushes may have started runs; check `gh run list`.
+- **CI:** the runs at M2-T10, M2-T6, the first handoff push and the two `m2-t*` snapshot branches were red on macOS and Windows. macOS failed three enrichment tests because Ctrl is not `secondary()` there (that is ⌘), and Windows failed to compile the SFTP test fixture (`std::os::unix::fs::symlink`). Both are fixed in the commit that carries this note; confirm the rerun is green before the next merge. The Linux baseline at `6215f1a` remains fmt, clippy, 1090 tests and deny all pass.
 - **Build environment:** the old host used `CARGO_TARGET_DIR=/home/cwdavis/nsn-build/targets/integrate` and `TMPDIR=/home/cwdavis/nsn-build/tmp/integrate`. Both are host-local; build cold on the new server with the packet's own `~/.cache/nsn-targets/<task>`.
 - **Superseded work:** five earlier snapshots from 2026-12-02 on the old Peter host (M2-T3 base) are tagged `archive/peter-*` there only; they are not needed for the handoff.
 
@@ -42,7 +42,7 @@ Everything in the ground rules of `docs/09` and `docs/10` applies. In short, wit
   - `cargo test -j3`
   - `cargo deny check`
 - **CI is part of done.** After each push to `main`, check the GitHub Actions run on Linux, macOS and Windows (`gh run list`, `gh run view --log-failed`). Fix a red run before the next task merges. Local gates on this Linux host do not prove the other two platforms.
-  - **Caveat: the Actions budget is exhausted.** No run has happened since `d65fc3c` (`docs/05` §1, M1 exit evidence). While that lasts, the four local gates are the bar, and the commit says "CI not run: Actions budget". When the budget returns, check the runs and fix any red one before the next merge.
+  - **The Actions budget returned on 2026-12-11.** Runs happen again; the ones at `M2-T10`, `M2-T6` and the first handoff push were red on macOS and Windows, with the fixes recorded in the handoff above. Check the run and fix any red one before the next merge.
 - **Tests.**
   - GPUI tests are deterministic. A `#[gpui::test]` has no real threads, sockets, PTYs, serial ports or DNS, and uses fakes (a fake backend, fake sources, paused time).
   - Real I/O is tested at the crate level or in a plain `#[test]`:

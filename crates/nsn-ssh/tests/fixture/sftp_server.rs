@@ -311,9 +311,17 @@ impl russh_sftp::server::Handler for SftpServer {
         linkpath: String,
         targetpath: String,
     ) -> Result<Status, Self::Error> {
-        std::os::unix::fs::symlink(self.local(&targetpath), self.local(&linkpath))
-            .map_err(|error| status(&error))?;
-        Ok(ok(id))
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(self.local(&targetpath), self.local(&linkpath))
+                .map_err(|error| status(&error))?;
+            Ok(ok(id))
+        }
+        #[cfg(not(unix))]
+        {
+            let _unsupported = (id, linkpath, targetpath);
+            Err(StatusCode::OpUnsupported)
+        }
     }
 
     async fn extended(
