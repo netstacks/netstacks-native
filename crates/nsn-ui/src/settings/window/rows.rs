@@ -297,6 +297,14 @@ impl SettingsWindow {
             move |this, picker, _event: &PickerEvent, _window, cx| {
                 let value = picker.read(cx).selected().to_owned();
                 this.write(&key, &Value::Text(value), cx);
+                if key == keys::APP_SKIN {
+                    // The layout resolves once at start-up; say so here, or
+                    // the change looks like a dead control.
+                    this.note = Some(SharedString::new_static(
+                        "The new window layout applies the next time the app starts.",
+                    ));
+                    cx.notify();
+                }
             },
         );
         RowControl::Choice {

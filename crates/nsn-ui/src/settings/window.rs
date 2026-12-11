@@ -61,8 +61,6 @@ use crate::widgets::{
     TextRole, surface, text,
 };
 
-/// The width of the macOS settings window; its height follows the page.
-const MACOS_WIDTH: f32 = 1200.;
 /// The widest a page's column grows on macOS and GNOME, as their settings do.
 const PAGE_COLUMN: f32 = 640.;
 
@@ -714,9 +712,12 @@ impl SettingsWindow {
                             .pb(px(f32::from(theme.spacing.space_1)))
                             .gap(px(f32::from(theme.spacing.space_1)))
                             .child(
+                                // As sections grow past one row they wrap into
+                                // centred rows instead of clipping at the edges.
                                 div()
                                     .flex()
                                     .flex_row()
+                                    .flex_wrap()
                                     .flex_1()
                                     .min_w_0()
                                     .justify_center()
@@ -946,8 +947,11 @@ impl SettingsWindow {
             .display(cx)
             .map_or(px(900.), |display| display.bounds().size.height);
         let wanted = (chrome + content).clamp(px(320.), display - px(80.));
+        // Only the height follows the page: the width stays whatever the
+        // window opened at or the person resized it to, so fitting never
+        // yanks the window sideways under the cursor.
         if (wanted - viewport.height).abs() > px(1.) {
-            window.resize(size(px(MACOS_WIDTH), wanted));
+            window.resize(size(viewport.width, wanted));
         }
     }
 }
