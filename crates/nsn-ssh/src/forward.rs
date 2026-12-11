@@ -418,11 +418,6 @@ async fn serve_socks5(
     if request[0] != SOCKS_VERSION {
         return Err("invalid request version");
     }
-    if request[1] != CMD_CONNECT {
-        let _ = send_socks_reply(&mut stream, REPLY_CMD_NOT_SUPPORTED).await;
-        return Err("unsupported SOCKS command");
-    }
-
     let target_host = match request[3] {
         ATYP_IPV4 => {
             let mut octets = [0_u8; 4];
@@ -464,6 +459,14 @@ async fn serve_socks5(
         .await
         .map_err(|_| "short port")?;
     let target_port = u16::from_be_bytes(port_bytes);
+
+    // The whole request is read before refusing it: a close with unread
+    // request bytes makes Windows reset the connection and the client loses
+    // the reply.
+    if request[1] != CMD_CONNECT {
+        let _ = send_socks_reply(&mut stream, REPLY_CMD_NOT_SUPPORTED).await;
+        return Err("unsupported SOCKS command");
+    }
 
     let Ok(channel) = handle
         .channel_open_direct_tcpip(
