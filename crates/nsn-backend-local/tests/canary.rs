@@ -2,8 +2,8 @@
 //! session, a jump hop, a tunnel, an SFTP browser), a key passphrase, the vault
 //! master password and device output; sessions run through `LocalBackend`
 //! against in-process `russh` servers; then the log files, the `clips` rows,
-//! the vault rows, the recordings (`.cast`, M2-T8) and every byte of the SQLite
-//! files
+//! the vault rows, the recordings (`.cast`, M2-T8), the session logs (M2-T11)
+//! and every byte of the SQLite files
 //! (database, `-wal`, `-shm`) are scanned. A marker may appear nowhere, except
 //! that the vault's ciphertext hides it.
 //!
@@ -25,8 +25,8 @@ use nsn_backend::{
 };
 use nsn_backend_local::LocalBackend;
 use nsn_core::{
-    BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialRef, Secret, TermSize,
-    UserFacing,
+    BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialRef, LogRequest,
+    Secret, SessionLogFormat, TermSize, UserFacing,
 };
 use nsn_store::{DataDir, NewCredentialProfile};
 use nsn_term::{FairMutex, TerminalModel};
@@ -1160,6 +1160,121 @@ impl Rig {
         .expect("the session closes");
     }
 
+    /// Log one session in all three formats, each after the device printed
+    /// its secret and the user typed a password at an echo-off prompt, then
+    /// check every file holds the device's line redacted and neither marker
+    /// (`docs/11` M2-T11).
+    #[allow(clippy::too_many_lines)]
+    async fn log_a_session(&self) {
+        let mut handle = open_session(&self.backend, self.server.addr, "stored-password", None)
+            .await
+            .expect("open");
+        wait_for_text(&handle.model, "lab-rtr#").await;
+        let logs = self
+            .backend
+            .session_logs()
+            .expect("the local backend keeps session logs");
+        let send = |bytes: &[u8]| TermInput::Bytes(bytes.to_vec());
+        for (round, (format, stem)) in [
+            (0, (SessionLogFormat::Plain, "canary-plain")),
+            (1, (SessionLogFormat::Raw, "canary-raw")),
+            (2, (SessionLogFormat::Html, "canary-html")),
+        ] {
+            let log = logs
+                .start(
+                    &handle.id,
+                    LogRequest {
+                        name: stem.to_owned(),
+                        format,
+                        timestamps: true,
+                        directory: None,
+                    },
+                )
+                .await
+                .expect("start the log");
+            handle
+                .input
+                .send(send(b"show version\n"))
+                .await
+                .expect("input");
+            // The device's line reaches the terminal again; the greeting
+            // arrived once at connect, so this round's line makes the count
+            // `round + 2`.
+            let deadline = tokio::time::Instant::now() + WAIT;
+            while text(&handle.model).matches("snmp-server community").count() < round + 2
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                text(&handle.model).contains(&self.markers.device),
+                "{stem}: the device's secret is on screen"
+            );
+            handle.input.send(send(b"enable\n")).await.expect("input");
+            // The prompt arriving is what tells the fixture the password is
+            // next and not echoed; wait for this round's prompt, not a past
+            // one, so the two sends never merge into one read.
+            let deadline = tokio::time::Instant::now() + WAIT;
+            while text(&handle.model).matches("Password:").count() < round + 1
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let typed = format!("{}\n", self.markers.password);
+            handle
+                .input
+                .send(send(typed.as_bytes()))
+                .await
+                .expect("input");
+            let deadline = tokio::time::Instant::now() + WAIT;
+            while text(&handle.model).matches("(enabled)#").count() < round + 1
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let stopped = logs
+                .stop(&handle.id)
+                .await
+                .expect("stop")
+                .expect("the log row");
+            assert_eq!(stopped.format, format, "{stem}: the format is kept");
+            assert!(stopped.size_bytes > 0, "{stem}: the file has content");
+            let written = std::fs::read_to_string(&log.path).expect("read the log");
+            for moment in [
+                "show version",
+                "snmp-server community",
+                "[REDACTED]",
+                "Password:",
+                "(enabled)#",
+            ] {
+                assert!(
+                    written.contains(moment),
+                    "the {} log holds {moment:?}: {written}",
+                    format.extension()
+                );
+            }
+            assert!(
+                !written.contains(&self.markers.device),
+                "{}: the device's secret is redacted",
+                log.name
+            );
+            assert!(
+                !written.contains(&self.markers.password),
+                "{}: the typed password is nowhere in the log",
+                log.name
+            );
+        }
+        handle.input.send(send(b"exit\n")).await.expect("exit");
+        timeout(WAIT, async {
+            while !matches!(
+                handle.events.recv().await,
+                Ok(SessionEvent::Closed(_)) | Err(_)
+            ) {}
+        })
+        .await
+        .expect("the session closes");
+    }
+
     /// Facts that make a clean scan mean something: the secrets really are stored,
     /// the log really recorded the sessions, and the clips really exist.
     async fn check_the_controls(&self) {
@@ -1168,6 +1283,12 @@ impl Rig {
             casts.len(),
             1,
             "one recording was made, so the scan of the `.cast` files means something"
+        );
+        let logs = files_under(&self.data.root().join("session-logs"));
+        assert_eq!(
+            logs.len(),
+            3,
+            "three session logs were written, one per format, so the scan of them means something"
         );
         let stored = self
             .vault
@@ -1219,8 +1340,9 @@ impl Rig {
                 && scanned
                     .iter()
                     .any(|name| name.starts_with("logs/netstacks"))
-                && scanned.iter().any(|name| name.starts_with("recordings/")),
-            "the scan saw the database, the log and the recording: {scanned:?}"
+                && scanned.iter().any(|name| name.starts_with("recordings/"))
+                && scanned.iter().any(|name| name.starts_with("session-logs/")),
+            "the scan saw the database, the log, the recording and the session logs: {scanned:?}"
         );
         self.scan_rows(&mut found);
 
@@ -1271,6 +1393,7 @@ async fn no_marker_reaches_a_log_a_clip_or_the_sqlite_files() {
     rig.run_sessions().await;
     rig.browse_files().await;
     rig.record_a_session().await;
+    rig.log_a_session().await;
     rig.check_the_controls().await;
     let found = rig.scan_everything();
     assert!(found.is_empty(), "markers leaked: {found:#?}");

@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, Keystroke, SharedString, Subscription,
-    Window,
+    AppContext, Context, Entity, FocusHandle, Focusable, Keystroke, PathPromptOptions,
+    SharedString, Subscription, Window,
 };
 use nsn_term::TerminalTheme;
 
@@ -47,6 +47,12 @@ pub(super) enum RowControl {
         field: Entity<ColourField>,
         _subscription: Subscription,
     },
+    /// A directory path: a text field written on Enter or blur, and a
+    /// **Choose…** button beside it that opens the folder picker.
+    Path {
+        field: Entity<TextField>,
+        _subscriptions: [Subscription; 2],
+    },
 }
 
 fn id(prefix: &str, key: &str) -> SharedString {
@@ -66,7 +72,39 @@ impl SettingsWindow {
         }
     }
 
+    /// The text field of the setting `key`, so a test can read or drive it.
+    #[must_use]
+    pub fn control_field(&self, key: &str) -> Option<Entity<TextField>> {
+        match self.controls.get(key)? {
+            RowControl::Path { field, .. } | RowControl::Number { field, .. } => {
+                Some(field.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn control_for(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        match setting.kind {
+            Kind::Bool => RowControl::Toggle(cx.focus_handle().tab_stop(true)),
+            Kind::Chord(_) => RowControl::Chord(cx.focus_handle().tab_stop(true)),
+            Kind::Int { .. } => self.number_control(setting, settings, window, cx),
+            Kind::ThemeJson => self.json_control(setting, settings, window, cx),
+            Kind::Colour => self.colour_control(setting, settings, window, cx),
+            Kind::Choice(_) | Kind::FontFamily | Kind::TerminalTheme => {
+                self.choice_control(setting, settings, window, cx)
+            }
+            Kind::Path => self.path_control(setting, settings, window, cx),
+        }
+    }
+
+    /// A whole-number field, committed on submit and on blur.
+    fn number_control(
         &self,
         setting: &Setting,
         settings: &Settings,
@@ -75,103 +113,159 @@ impl SettingsWindow {
     ) -> RowControl {
         let theme = self.theme;
         let key = setting.key.clone();
-        match setting.kind {
-            Kind::Bool => RowControl::Toggle(cx.focus_handle().tab_stop(true)),
-            Kind::Chord(_) => RowControl::Chord(cx.focus_handle().tab_stop(true)),
-            Kind::Int { .. } => {
-                let value = settings.value(setting).to_string();
-                let field = cx.new(|field_cx| {
-                    let mut field = TextField::new(
-                        id("setting", &key),
-                        setting.label.clone(),
-                        "",
-                        theme,
-                        field_cx,
-                    );
-                    field.set_text(&value, field_cx);
-                    field
-                });
-                let submit_key = key.clone();
-                let changed = cx.subscribe_in(
-                    &field,
-                    window,
-                    move |this, _field, event: &TextFieldEvent, _window, cx| match event {
-                        TextFieldEvent::Submit => this.commit_number(&submit_key, cx),
-                        TextFieldEvent::Changed => this.clear_number_error(&submit_key, cx),
-                        TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
-                    },
-                );
-                let focus = field.read(cx).focus_handle(cx);
-                let blur_key = key.clone();
-                let left = cx.on_blur(&focus, window, move |this, _window, cx| {
-                    this.commit_number(&blur_key, cx);
-                });
-                RowControl::Number {
-                    field,
-                    error: None,
-                    _subscriptions: [changed, left],
+        let value = settings.value(setting).to_string();
+        let field = cx.new(|field_cx| {
+            let mut field = TextField::new(
+                id("setting", &key),
+                setting.label.clone(),
+                "",
+                theme,
+                field_cx,
+            );
+            field.set_text(&value, field_cx);
+            field
+        });
+        let submit_key = key.clone();
+        let changed = cx.subscribe_in(
+            &field,
+            window,
+            move |this, _field, event: &TextFieldEvent, _window, cx| match event {
+                TextFieldEvent::Submit => this.commit_number(&submit_key, cx),
+                TextFieldEvent::Changed => this.clear_number_error(&submit_key, cx),
+                TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
+            },
+        );
+        let focus = field.read(cx).focus_handle(cx);
+        let blur_key = key.clone();
+        let left = cx.on_blur(&focus, window, move |this, _window, cx| {
+            this.commit_number(&blur_key, cx);
+        });
+        RowControl::Number {
+            field,
+            error: None,
+            _subscriptions: [changed, left],
+        }
+    }
+
+    /// The custom-theme JSON editor; it retires a parse error as soon as the
+    /// text changes again.
+    fn json_control(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        let theme = self.theme;
+        let key = setting.key.clone();
+        let stored = settings.value(setting).to_string();
+        let area = cx.new(|area_cx| {
+            let mut area = TextArea::new(
+                id("setting", &key),
+                setting.label.clone(),
+                "{ \"base\": \"nord\", \"background\": \"#101820\" }",
+                theme,
+                area_cx,
+            )
+            .with_monospace(true)
+            .with_rows(6);
+            area.set_text(&stored, area_cx);
+            area
+        });
+        let subscription = cx.subscribe_in(
+            &area,
+            window,
+            |this, _area, event: &TextAreaEvent, _window, cx| {
+                if *event == TextAreaEvent::Changed && this.theme_error.take().is_some() {
+                    cx.notify();
                 }
-            }
-            Kind::ThemeJson => {
-                let stored = settings.value(setting).to_string();
-                let area = cx.new(|area_cx| {
-                    let mut area = TextArea::new(
-                        id("setting", &key),
-                        setting.label.clone(),
-                        "{ \"base\": \"nord\", \"background\": \"#101820\" }",
-                        theme,
-                        area_cx,
-                    )
-                    .with_monospace(true)
-                    .with_rows(6);
-                    area.set_text(&stored, area_cx);
-                    area
-                });
-                let subscription = cx.subscribe_in(
-                    &area,
-                    window,
-                    |this, _area, event: &TextAreaEvent, _window, cx| {
-                        if *event == TextAreaEvent::Changed && this.theme_error.take().is_some() {
-                            cx.notify();
-                        }
-                    },
-                );
-                RowControl::Json {
-                    area,
-                    _subscription: subscription,
-                }
-            }
-            Kind::Colour => {
-                let stored = settings.value(setting).to_string();
-                let terminal = nsn_term::TerminalTheme::default();
-                let field = cx.new(|field_cx| {
-                    let mut field = ColourField::new(
-                        id("setting", &key),
-                        setting.label.clone(),
-                        &terminal,
-                        true,
-                        theme,
-                        field_cx,
-                    );
-                    field.set_value((!stored.is_empty()).then_some(stored.as_str()), field_cx);
-                    field
-                });
-                let subscription = cx.subscribe_in(
-                    &field,
-                    window,
-                    move |this, field, _event: &ColourEvent, _window, cx| {
-                        let value = field.read(cx).value().unwrap_or_default().to_owned();
-                        this.write(&key, &Value::Text(value), cx);
-                    },
-                );
-                RowControl::Colour {
-                    field,
-                    _subscription: subscription,
-                }
-            }
-            Kind::Choice(_) | Kind::FontFamily | Kind::TerminalTheme => {
-                self.choice_control(setting, settings, window, cx)
-            }
+            },
+        );
+        RowControl::Json {
+            area,
+            _subscription: subscription,
+        }
+    }
+
+    /// A colour swatch that writes each choice straight through.
+    fn colour_control(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        let theme = self.theme;
+        let key = setting.key.clone();
+        let stored = settings.value(setting).to_string();
+        let terminal = nsn_term::TerminalTheme::default();
+        let field = cx.new(|field_cx| {
+            let mut field = ColourField::new(
+                id("setting", &key),
+                setting.label.clone(),
+                &terminal,
+                true,
+                theme,
+                field_cx,
+            );
+            field.set_value((!stored.is_empty()).then_some(stored.as_str()), field_cx);
+            field
+        });
+        let subscription = cx.subscribe_in(
+            &field,
+            window,
+            move |this, field, _event: &ColourEvent, _window, cx| {
+                let value = field.read(cx).value().unwrap_or_default().to_owned();
+                this.write(&key, &Value::Text(value), cx);
+            },
+        );
+        RowControl::Colour {
+            field,
+            _subscription: subscription,
+        }
+    }
+
+    /// A path field with a "Choose…" button beside it.
+    fn path_control(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        let theme = self.theme;
+        let key = setting.key.clone();
+        let value = settings.value(setting).to_string();
+        let field = cx.new(|field_cx| {
+            let mut field = TextField::new(
+                id("setting", &key),
+                setting.label.clone(),
+                "",
+                theme,
+                field_cx,
+            );
+            field.set_text(&value, field_cx);
+            field
+        });
+        let submit_key = key.clone();
+        let changed = cx.subscribe_in(
+            &field,
+            window,
+            move |this, _field, event: &TextFieldEvent, _window, cx| match event {
+                TextFieldEvent::Submit => this.commit_path(&submit_key, cx),
+                TextFieldEvent::Changed
+                | TextFieldEvent::SubmitBackward
+                | TextFieldEvent::Cancelled => {}
+            },
+        );
+        let focus = field.read(cx).focus_handle(cx);
+        let blur_key = key.clone();
+        let left = cx.on_blur(&focus, window, move |this, _window, cx| {
+            this.commit_path(&blur_key, cx);
+        });
+        RowControl::Path {
+            field,
+            _subscriptions: [changed, left],
         }
     }
 
@@ -250,6 +344,48 @@ impl SettingsWindow {
         }
     }
 
+    fn commit_path(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(RowControl::Path { field, .. }) = self.controls.get(key) else {
+            return;
+        };
+        let typed = field.read(cx).text().trim().to_owned();
+        let settings = self.model.read(cx).settings();
+        let Some(setting) = settings.registry().get(key).cloned() else {
+            return;
+        };
+        if typed == settings.value(&setting).to_string() {
+            return;
+        }
+        self.write(key, &Value::Text(typed), cx);
+    }
+
+    /// Ask for the directory `key` points at, and write what was chosen.
+    fn choose_directory(key: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the directory for session logs".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let chosen = path.to_string_lossy().into_owned();
+                if let Some(RowControl::Path { field, .. }) = this.controls.get(&key) {
+                    let field = field.clone();
+                    field.update(cx, |field, field_cx| field.set_text(&chosen, field_cx));
+                }
+                this.write(&key, &Value::Text(chosen), cx);
+            });
+        })
+        .detach();
+    }
+
     fn clear_number_error(&mut self, key: &str, cx: &mut Context<Self>) {
         if matches!(
             self.controls.get(key),
@@ -305,6 +441,12 @@ impl SettingsWindow {
                         field.update(cx, |field, field_cx| field.set_value(shown, field_cx));
                     }
                 }
+                Some(RowControl::Path { field, .. }) => {
+                    let focused = field.read(cx).focus_handle(cx).is_focused(window);
+                    if !focused && field.read(cx).text() != value {
+                        field.update(cx, |field, field_cx| field.set_text(&value, field_cx));
+                    }
+                }
                 Some(RowControl::Toggle(_) | RowControl::Chord(_)) | None => {}
             }
         }
@@ -355,6 +497,16 @@ impl SettingsWindow {
                 Field::new(label.clone(), picker.clone())
             }
             (Some(RowControl::Colour { field, .. }), _) => Field::new(label.clone(), field.clone()),
+            (Some(RowControl::Path { field, .. }), _) => {
+                let choose_key = SharedString::from(key.as_ref());
+                Field::new(label.clone(), field.clone()).accessory(
+                    Button::new(id("settings-choose", &key), "Choose…", theme).on_click(
+                        cx.listener(move |_this, _event, window, cx| {
+                            Self::choose_directory(choose_key.clone(), window, cx);
+                        }),
+                    ),
+                )
+            }
             (Some(RowControl::Json { area, .. }), _) => Field::new(label.clone(), area.clone())
                 .error(self.theme_error.clone())
                 .accessory(
@@ -774,9 +926,12 @@ fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec
             }
             options
         }
-        Kind::Bool | Kind::Int { .. } | Kind::ThemeJson | Kind::Chord(_) | Kind::Colour => {
-            Vec::new()
-        }
+        Kind::Bool
+        | Kind::Int { .. }
+        | Kind::ThemeJson
+        | Kind::Chord(_)
+        | Kind::Colour
+        | Kind::Path => Vec::new(),
     }
 }
 

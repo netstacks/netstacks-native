@@ -8,6 +8,7 @@ use nsn_term::{ClipboardType, FairMutex, Osc52Policy, TerminalEvent, TerminalMod
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::recordings::SessionRecording;
+use crate::session_log::SessionLogLink;
 
 /// Queued input commands per session.
 const INPUT_BUFFER: usize = 256;
@@ -31,6 +32,8 @@ pub(crate) struct SessionTask {
     pub(crate) wake: Arc<WakeHub>,
     /// The link to this session's recording slot (`docs/11` M2-T8).
     recording: Option<SessionRecording>,
+    /// The link to this session's log slot (`docs/11` M2-T11).
+    session_log: Option<SessionLogLink>,
 }
 
 impl SessionTask {
@@ -69,6 +72,7 @@ impl SessionTask {
             completion: Some(completion_tx),
             wake,
             recording: None,
+            session_log: None,
         };
         (task, handle)
     }
@@ -156,8 +160,17 @@ impl SessionTask {
         self.recording = Some(link);
     }
 
+    /// Link the session to its log slot; the link ends a running log when the
+    /// task ends (`docs/11` M2-T11).
+    pub(crate) fn set_session_log(&mut self, link: SessionLogLink) {
+        self.session_log = Some(link);
+    }
+
     fn record_output(&self, bytes: &[u8]) {
         if let Some(link) = &self.recording {
+            link.output(bytes);
+        }
+        if let Some(link) = &self.session_log {
             link.output(bytes);
         }
     }

@@ -23,7 +23,7 @@ use nsn_backend::{
 };
 use nsn_core::{
     Acted, CredentialKind, CredentialProfile, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
-    HostKeySource as TrustSource, Secret, Tunnel,
+    HostKeySource as TrustSource, LogFile, LogRequest, Secret, SessionId, SessionLog, Tunnel,
 };
 use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::highlights_source::HighlightsSource;
@@ -31,6 +31,7 @@ use nsn_ui::host_key_source::HostKeySource;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::palette;
 use nsn_ui::recordings_source::{PlaybackData, RecordingSource};
+use nsn_ui::session_logs_source::SessionLogSource;
 use nsn_ui::sessions_source::{
     CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceFailure,
     SourceReply,
@@ -467,6 +468,65 @@ impl RecordingSource for FakeRecordings {
     }
 }
 
+/// Session logs held in memory: deletes change them (`docs/11` M2-T11).
+#[derive(Default)]
+struct FakeSessionLogs {
+    rows: RefCell<Vec<LogFile>>,
+}
+
+impl FakeSessionLogs {
+    fn sample() -> Self {
+        let row = |name: &str, modified_at| LogFile {
+            name: name.to_owned(),
+            path: format!("/session-logs/{name}"),
+            size_bytes: 18_400,
+            modified_at,
+        };
+        Self {
+            rows: RefCell::new(vec![
+                row("core-rtr-01-20251206-093000.log", 1_765_000_000),
+                row("edge-fw-20251205-141500.ansi.log", 1_764_900_000),
+            ]),
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.rows
+            .borrow()
+            .iter()
+            .map(|row| row.name.clone())
+            .collect()
+    }
+}
+
+impl SessionLogSource for FakeSessionLogs {
+    fn files(&self, _directory: Option<&str>) -> SourceReply<Vec<LogFile>> {
+        answered(Ok(self.rows.borrow().clone()))
+    }
+
+    fn start(&self, _session: &SessionId, _request: LogRequest) -> SourceReply<SessionLog> {
+        answered(Err(SourceFailure::other("no session here")))
+    }
+
+    fn stop(&self, _session: &SessionId) -> SourceReply<Option<SessionLog>> {
+        answered(Ok(None))
+    }
+
+    fn delete(&self, _directory: Option<&str>, name: &str) -> SourceReply<()> {
+        self.rows.borrow_mut().retain(|row| row.name != name);
+        answered(Ok(()))
+    }
+
+    fn export(
+        &self,
+        _directory: Option<&str>,
+        _name: &str,
+        _destination: &std::path::Path,
+    ) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+}
+
 /// Highlight rules: none kept.
 #[derive(Default)]
 struct FakeHighlights;
@@ -561,6 +621,7 @@ struct Harness {
     settings: Rc<FakeSettings>,
     trust: Rc<FakeTrust>,
     recordings: Rc<FakeRecordings>,
+    session_logs: Rc<FakeSessionLogs>,
     vault: Rc<FakeVault>,
 }
 
@@ -586,6 +647,7 @@ fn harness<'a>(
         .extend([host_key("10.0.0.1", "AAA"), host_key("10.0.0.2", "BBB")]);
     let vault = FakeVault::new();
     let recordings = Rc::new(FakeRecordings::sample());
+    let session_logs = Rc::new(FakeSessionLogs::sample());
     let actions = app_actions(skin);
     let source: Rc<dyn SettingsSource> = settings.clone();
     let model = cx.update(|app| {
@@ -602,6 +664,7 @@ fn harness<'a>(
         enrichment: Some(Rc::new(FakeEnrichment)),
         tunnels: Some(Rc::new(FakeTunnels)),
         recordings: Some(recordings.clone()),
+        session_logs: Some(session_logs.clone()),
     };
     let window_model = model.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -624,6 +687,7 @@ fn harness<'a>(
             settings,
             trust,
             recordings,
+            session_logs,
             vault,
         },
         cx,
@@ -888,6 +952,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             tunnels: None,
             files: None,
             recordings: None,
+            session_logs: None,
             serial: None,
         },
         |_| WindowOptions::default(),
@@ -1073,6 +1138,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             tunnels: None,
             files: None,
             recordings: None,
+            session_logs: None,
             serial: None,
         },
         |_| WindowOptions::default(),
@@ -1282,6 +1348,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             tunnels: None,
             files: None,
             recordings: None,
+            session_logs: None,
             serial: None,
         },
         |_| WindowOptions::default(),
@@ -1467,5 +1534,141 @@ fn export_asks_where_and_an_empty_list_explains_itself(cx: &mut TestAppContext) 
     assert!(
         cx.debug_bounds("form-field: Filter").is_none(),
         "no filter for nothing"
+    );
+}
+
+// ----- session logs (M2-T11) --------------------------------------------------
+
+#[gpui::test]
+fn the_session_logs_list_filters_by_name_or_date(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::SessionLogs, cx);
+    assert_eq!(h.view.read_with(cx, |view, _| view.session_logs().len()), 2);
+    let core = "form-field: core-rtr-01-20251206-093000.log";
+    let edge = "form-field: edge-fw-20251205-141500.ansi.log";
+    assert!(cx.debug_bounds(core).is_some());
+    assert!(cx.debug_bounds(edge).is_some());
+
+    let filter = h.view.read_with(cx, |view, _| view.session_log_filter());
+    filter.update(cx, |field, cx| field.set_text("EDGE", cx));
+    flush(cx);
+    assert!(cx.debug_bounds(core).is_none());
+    assert!(cx.debug_bounds(edge).is_some());
+
+    // The rows' dates read as the list shows them, so a date part filters too.
+    filter.update(cx, |field, cx| field.set_text("2025-12-06", cx));
+    flush(cx);
+    assert!(cx.debug_bounds(core).is_some());
+    assert!(cx.debug_bounds(edge).is_none());
+
+    filter.update(cx, |field, cx| field.set_text("nothing like it", cx));
+    flush(cx);
+    assert!(cx.debug_bounds(core).is_none());
+    assert!(cx.debug_bounds(edge).is_none());
+}
+
+#[gpui::test]
+fn deleting_a_session_log_asks_first(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Windows11, &[], cx);
+    h.select(Section::SessionLogs, cx);
+    let name = "core-rtr-01-20251206-093000.log";
+    let delete = Box::leak(format!("button: Delete {name}").into_boxed_str());
+    click(delete, cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the alert");
+    assert_eq!(
+        alert.read_with(cx, |modal, _| modal.accessibility()).role,
+        gpui::Role::AlertDialog
+    );
+    assert_eq!(
+        h.session_logs.names().len(),
+        2,
+        "nothing is deleted before the answer"
+    );
+
+    // Escape keeps the file.
+    press("escape", cx);
+    assert_eq!(h.session_logs.names().len(), 2);
+    assert!(h.view.read_with(cx, |view, _| view.alert()).is_none());
+
+    click(delete, cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the alert");
+    alert.update_in(cx, nsn_ui::widgets::Modal::confirm);
+    flush(cx);
+    assert_eq!(h.session_logs.names(), ["edge-fw-20251205-141500.ansi.log"]);
+    assert_eq!(h.view.read_with(cx, |view, _| view.session_logs().len()), 1);
+}
+
+#[gpui::test]
+fn exporting_a_session_log_asks_where_and_an_empty_list_hides_the_filter(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::SessionLogs, cx);
+    let export = Box::leak(
+        "button: Export core-rtr-01-20251206-093000.log"
+            .to_string()
+            .into_boxed_str(),
+    );
+    click(export, cx);
+    assert!(cx.did_prompt_for_new_path(), "the platform's save dialog");
+
+    h.session_logs.rows.borrow_mut().clear();
+    h.view
+        .update_in(cx, nsn_ui::settings::SettingsWindow::reload_lists);
+    flush(cx);
+    assert!(
+        h.view
+            .read_with(cx, |view, _| view.session_logs().is_empty())
+    );
+    assert!(
+        cx.debug_bounds("form-field: Filter").is_none(),
+        "no filter for nothing"
+    );
+}
+
+#[gpui::test]
+fn the_log_directory_row_chooses_a_folder_and_writes_what_is_typed(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::MacOs, &[], cx);
+    h.select(Section::SessionLogs, cx);
+    assert!(cx.debug_bounds("form-field: Log directory").is_some());
+    click("button: Choose…", cx);
+    assert!(cx.did_prompt_for_paths(), "the folder picker");
+
+    // A write by anything else arrives through the watch and shows in the field.
+    h.model.update(cx, |model, cx| {
+        model
+            .set(
+                keys::SESSION_LOGS_DIRECTORY,
+                &Value::Text("/var/log/netstacks".to_owned()),
+                cx,
+            )
+            .expect("a directory");
+    });
+    flush(cx);
+    let field = h
+        .view
+        .read_with(cx, |view, _| {
+            view.control_field(keys::SESSION_LOGS_DIRECTORY)
+        })
+        .expect("the field");
+    assert_eq!(
+        field.read_with(cx, |field, _| field.text().to_owned()),
+        "/var/log/netstacks"
+    );
+
+    // Typing a path and pressing Enter writes it.
+    cx.update(|window, app| {
+        let handle = gpui::Focusable::focus_handle(field.read(app), app);
+        window.focus(&handle, app);
+    });
+    field.update(cx, |field, cx| field.set_text("/tmp/logs", cx));
+    press("enter", cx);
+    assert_eq!(
+        h.value(keys::SESSION_LOGS_DIRECTORY, cx),
+        Some(Value::Text("/tmp/logs".to_owned()))
     );
 }

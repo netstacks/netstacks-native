@@ -711,6 +711,96 @@ pub struct Recording {
     pub rows: u16,
 }
 
+/// The format a session log is written in (`docs/11` M2-T11).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SessionLogFormat {
+    /// Plain text: escape sequences removed with the VT parser.
+    #[default]
+    Plain,
+    /// Raw: the bytes as received, scrubbed per complete line.
+    Raw,
+    /// HTML: one document in the session theme's colours.
+    Html,
+}
+
+impl SessionLogFormat {
+    /// The value the settings store and the picker use.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Raw => "raw",
+            Self::Html => "html",
+        }
+    }
+
+    /// The file's extension for this format: `log`, `ansi.log` or `html`.
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Plain => "log",
+            Self::Raw => "ansi.log",
+            Self::Html => "html",
+        }
+    }
+
+    /// The format a stored setting value names; unknown values are [`Self::Plain`],
+    /// the default format.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "raw" => Self::Raw,
+            "html" => Self::Html,
+            _ => Self::Plain,
+        }
+    }
+}
+
+/// A session log's file, while it is being written or once it is finished.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionLog {
+    /// The file's name, unique within its directory.
+    pub name: String,
+    /// The file's full path.
+    pub path: String,
+    /// The format it is written in.
+    pub format: SessionLogFormat,
+    /// Whether every line carries its start timestamp.
+    pub timestamps: bool,
+    /// When writing began, in seconds since the Unix epoch.
+    pub started_at: i64,
+    /// The file's size in bytes; final once the log has stopped.
+    pub size_bytes: i64,
+}
+
+/// One log file in the logs directory, for the settings page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogFile {
+    /// The file's name.
+    pub name: String,
+    /// The file's full path.
+    pub path: String,
+    /// The file's size in bytes.
+    pub size_bytes: i64,
+    /// Its last modification, in seconds since the Unix epoch.
+    pub modified_at: i64,
+}
+
+/// What Start Session Log… asks the backend for (`docs/11` M2-T11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogRequest {
+    /// The file name's stem; the backend appends the timestamp and extension
+    /// and sanitises what cannot be a file name.
+    pub name: String,
+    /// The format to write.
+    pub format: SessionLogFormat,
+    /// Whether every line carries its start timestamp.
+    pub timestamps: bool,
+    /// The directory to write in, or `None` for the backend's default (the
+    /// data directory, open question 12).
+    pub directory: Option<String>,
+}
+
 /// One SSH hop in a jump chain. `parent_jump_host_id` links to the next outer hop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JumpHost {

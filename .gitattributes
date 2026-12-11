@@ -1,4 +1,7 @@
 crates/nsn-backend-local/tests/data/*.cast text eol=lf
+crates/nsn-backend-local/tests/data/*.log text eol=lf
+crates/nsn-backend-local/tests/data/*.ansi.log -text
+crates/nsn-backend-local/tests/data/*.html text eol=lf
 crates/nsn-term/tests/transcripts/*.ansi -text
 crates/nsn-term/tests/transcripts/*.expected.txt text eol=lf
 crates/nsn-ui/tests/snapshots/*.txt text eol=lf

@@ -22,6 +22,7 @@ mod highlighting;
 mod lists;
 mod recordings;
 mod rows;
+mod session_logs;
 
 pub use highlighting::{EXPORT_NAME, ImportFormat};
 pub use lists::CLEAR_CONFIRMATION;
@@ -35,7 +36,7 @@ use gpui::{
     div, prelude::*, px, size,
 };
 use nsn_backend::{HighlightRule, Snippet, TunnelSnapshot};
-use nsn_core::{CredentialProfile, HostKeyRecord, JumpHost, Recording};
+use nsn_core::{CredentialProfile, HostKeyRecord, JumpHost, LogFile, Recording};
 
 use super::{Section, SettingsModel};
 use crate::dialogs::{
@@ -46,6 +47,7 @@ use crate::enrichment_source::EnrichmentSource;
 use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
 use crate::recordings_source::RecordingSource;
+use crate::session_logs_source::SessionLogSource;
 use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::skin::actions::{CloseWindow, OpenSettings, Quit};
 use crate::skin::{ActionSet, ChromeAction};
@@ -80,6 +82,8 @@ pub struct SettingsServices {
     pub highlights: Option<Rc<dyn HighlightsSource>>,
     /// The recordings.
     pub recordings: Option<Rc<dyn RecordingSource>>,
+    /// The session logs (`docs/11` M2-T11).
+    pub session_logs: Option<Rc<dyn SessionLogSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
     /// Standalone SSH tunnels.
@@ -145,6 +149,10 @@ pub struct SettingsWindow {
     recording_filter: Entity<TextField>,
     /// The recording being renamed in place, with its field.
     renaming: Option<(String, Entity<TextField>)>,
+    /// The session log files as last read.
+    session_logs: Vec<LogFile>,
+    /// The field that narrows the Session logs list.
+    session_log_filter: Entity<TextField>,
     /// The saved sessions a rule can be limited to, as `(id, name)`.
     saved_sessions: Vec<(String, String)>,
     /// The field that narrows the rule list.
@@ -262,6 +270,25 @@ impl SettingsWindow {
                 TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
             },
         ));
+        let session_log_filter = cx.new(|field_cx| {
+            TextField::new(
+                "settings-session-log-filter",
+                "Filter logs",
+                "Name or date",
+                theme,
+                field_cx,
+            )
+            .with_search()
+        });
+        subscriptions.push(cx.subscribe_in(
+            &session_log_filter,
+            window,
+            |_this, field, event: &TextFieldEvent, _window, cx| match event {
+                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Cancelled => field.update(cx, TextField::clear),
+                TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
+            },
+        ));
         let highlight_filter = cx.new(|field_cx| {
             TextField::new(
                 "settings-highlight-filter",
@@ -324,6 +351,8 @@ impl SettingsWindow {
             recordings: Vec::new(),
             recording_filter,
             renaming: None,
+            session_logs: Vec::new(),
+            session_log_filter,
             saved_sessions: Vec::new(),
             highlight_filter,
             highlight_category,
@@ -381,6 +410,7 @@ impl SettingsWindow {
                 Section::Snippets => self.services.snippets.is_some(),
                 Section::Highlighting => self.services.highlights.is_some(),
                 Section::Recordings => self.services.recordings.is_some(),
+                Section::SessionLogs => self.services.session_logs.is_some(),
                 Section::Security => self.services.vault.is_some(),
                 Section::Enrichment => self.services.enrichment.is_some(),
                 _ => true,
@@ -398,6 +428,9 @@ impl SettingsWindow {
         self.resize_pending = true;
         self.page_scroll.set_offset(gpui::Point::default());
         window.set_window_title(&self.window_title());
+        if section == Section::SessionLogs {
+            self.reload_session_logs(window, cx);
+        }
         cx.notify();
     }
 
@@ -497,6 +530,7 @@ impl SettingsWindow {
             Section::Appearance => form = self.appearance_extras(form, window, cx),
             Section::Clipboard => form = Self::clipboard_extras(form),
             Section::Security => form = self.security_extras(form, cx),
+            Section::SessionLogs => form = self.session_logs_extras(form, cx),
             _ => {}
         }
         self.reset_section_row(section, form, cx)

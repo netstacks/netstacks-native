@@ -51,8 +51,11 @@
 //! `sidebar-console-icon` (a session row that has console access, with the
 //! console icon), `playback-tab` (a recording playing back in a read-only tab),
 //! `badge-rec` (the REC badge while a session records),
-//! `session-details-recording` (Session details with its recording row on) and
-//! `settings-recordings` (the Recordings page of the settings window).
+//! `session-details-recording` (Session details with its recording row on),
+//! `settings-recordings` (the Recordings page of the settings window),
+//! `log-start` (the Start Session Log modal), `badge-log` (the LOG badge while
+//! a session logs), `session-details-log` (Session details with its log file
+//! row on) and `settings-session-logs` (the Session logs page).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -78,8 +81,8 @@ use nsn_backend::{
 use nsn_core::{BackendIdentity, ConnectTarget, FileEntry, FileKind, TreeCount};
 use nsn_core::{
     CredentialKind, CredentialProfile, Folder, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
-    HostKeySource, Osc52Policy, PresentedHostKey, Recording, SavedSession, Secret, SessionId,
-    SessionProtocol,
+    HostKeySource, LogFile, LogRequest, Osc52Policy, PresentedHostKey, Recording, SavedSession,
+    Secret, SessionId, SessionLog, SessionLogFormat, SessionProtocol,
 };
 use nsn_term::{Matchers, SelectionSide, TokenKind};
 use nsn_ui::enrichment_source::EnrichmentSource;
@@ -88,6 +91,7 @@ use nsn_ui::host_key_source::HostKeySource as TrustStore;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::playback::{PlaybackEvent, PlaybackEventKind};
 use nsn_ui::recordings_source::{PlaybackData, RecordingSource};
+use nsn_ui::session_logs_source::SessionLogSource;
 use nsn_ui::sessions_source::{
     CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceFailure,
     SourceReply,
@@ -235,6 +239,12 @@ enum Scene {
     BadgeRec,
     /// Session details with its recording row on.
     SessionDetailsRecording,
+    /// The Start Session Log modal (`docs/11` M2-T11).
+    LogStart,
+    /// The LOG badge while the active session logs.
+    BadgeLog,
+    /// Session details with its log file row on.
+    SessionDetailsLog,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -360,6 +370,9 @@ fn options() -> Options {
             "playback-tab" => scene = Scene::PlaybackTab,
             "badge-rec" => scene = Scene::BadgeRec,
             "session-details-recording" => scene = Scene::SessionDetailsRecording,
+            "log-start" => scene = Scene::LogStart,
+            "badge-log" => scene = Scene::BadgeLog,
+            "session-details-log" => scene = Scene::SessionDetailsLog,
             "--light" => light = true,
             "--relight" => relight = true,
             "--empty" => empty = true,
@@ -475,8 +488,16 @@ impl TabSource for FakeTabs {
                     "file://core-rtr-01/home/admin/configs".to_owned(),
                 ));
             }
-            if matches!(self.scene, Scene::BadgeRec | Scene::SessionDetailsRecording) {
-                // The shell needs the backend's session id to record this tab.
+            if matches!(
+                self.scene,
+                Scene::BadgeRec
+                    | Scene::SessionDetailsRecording
+                    | Scene::LogStart
+                    | Scene::BadgeLog
+                    | Scene::SessionDetailsLog
+            ) {
+                // The shell needs the backend's session id to record or log
+                // this tab.
                 events.send(TabEvent::SessionId(SessionId::new("sess-core-rtr-01")));
             }
         }
@@ -979,6 +1000,71 @@ impl RecordingSource for FakeRecordings {
     }
 }
 
+/// Session logs held in memory: two finished files for the settings page and
+/// a start that succeeds (`docs/11` M2-T11).
+struct FakeSessionLogs;
+
+impl FakeSessionLogs {
+    /// The first row, as the settings page lists it.
+    fn sample() -> LogFile {
+        LogFile {
+            name: "core-rtr-01-20251206-093000.log".to_owned(),
+            path: "/session-logs/core-rtr-01-20251206-093000.log".to_owned(),
+            size_bytes: 18_400,
+            modified_at: 1_765_011_000,
+        }
+    }
+}
+
+impl SessionLogSource for FakeSessionLogs {
+    fn files(&self, _directory: Option<&str>) -> SourceReply<Vec<LogFile>> {
+        reply(Ok(vec![
+            Self::sample(),
+            LogFile {
+                name: "edge-fw-20251205-141500.ansi.log".to_owned(),
+                path: "/session-logs/edge-fw-20251205-141500.ansi.log".to_owned(),
+                size_bytes: 6_150,
+                modified_at: 1_764_951_300,
+            },
+        ]))
+    }
+
+    fn start(&self, _session: &SessionId, request: LogRequest) -> SourceReply<SessionLog> {
+        reply(Ok(SessionLog {
+            name: format!("{}-20251206-100000.log", request.name),
+            path: format!("/session-logs/{}-20251206-100000.log", request.name),
+            format: request.format,
+            timestamps: request.timestamps,
+            started_at: 1_765_014_000,
+            size_bytes: 0,
+        }))
+    }
+
+    fn stop(&self, _session: &SessionId) -> SourceReply<Option<SessionLog>> {
+        reply(Ok(Some(SessionLog {
+            name: "core-rtr-01-20251206-100000.log".to_owned(),
+            path: "/session-logs/core-rtr-01-20251206-100000.log".to_owned(),
+            format: SessionLogFormat::Plain,
+            timestamps: true,
+            started_at: 1_765_014_000,
+            size_bytes: 1_240,
+        })))
+    }
+
+    fn delete(&self, _directory: Option<&str>, _name: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn export(
+        &self,
+        _directory: Option<&str>,
+        _name: &str,
+        _destination: &std::path::Path,
+    ) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+}
+
 /// What the scene does once the window is up.
 // One arm per scene reads best as one function.
 #[allow(clippy::too_many_lines)]
@@ -1215,6 +1301,11 @@ fn act(
         Scene::BadgeRec | Scene::SessionDetailsRecording => {
             // The fake answers at once, so the badge is up by the next frame.
             shell.perform(ChromeAction::StartRecording, window, cx);
+        }
+        Scene::LogStart | Scene::BadgeLog | Scene::SessionDetailsLog => {
+            // The modal asks for the name, the format and the timestamps; the
+            // badge scenes confirm it further down.
+            shell.perform(ChromeAction::StartSessionLog, window, cx);
         }
         Scene::PlaybackTab => {
             shell.open_playback(&FakeRecordings::sample(), window, cx);
@@ -1596,7 +1687,8 @@ fn main() {
                 .with_sessions()
                 .with_snippets()
                 .with_files()
-                .with_recordings();
+                .with_recordings()
+                .with_session_logs();
             let files = Rc::new(FakeFiles {
                 scene,
                 events: RefCell::default(),
@@ -1637,6 +1729,7 @@ fn main() {
                         shell.set_enrichment_source(Rc::new(FakeEnrichment), cx);
                         shell.set_files_source(shell_files, cx);
                         shell.set_recordings_source(Rc::new(FakeRecordings), window, cx);
+                        shell.set_session_logs_source(Rc::new(FakeSessionLogs), window, cx);
                         if matches!(scene, Scene::TerminalHighlight | Scene::HighlightTooltip) {
                             shell.set_highlights_source(
                                 Rc::new(FakeHighlights::sample()),
@@ -1675,6 +1768,28 @@ fn main() {
                 }
                 if scene == Scene::SessionDetailsRecording {
                     // The recording has landed; open the details over it.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        shell.perform(ChromeAction::ShowSessionDetails, window, cx);
+                    });
+                }
+                if matches!(scene, Scene::BadgeLog | Scene::SessionDetailsLog) {
+                    // The modal is up; confirm it so the log starts.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        if let Some(dialog) = shell.session_log_dialog() {
+                            dialog.update(cx, |dialog, dialog_cx| {
+                                dialog.submit(window, dialog_cx);
+                            });
+                        }
+                    });
+                }
+                if scene == Scene::SessionDetailsLog {
+                    // The log has landed; open the details over it.
                     cx.background_executor()
                         .timer(Duration::from_millis(400))
                         .await;
@@ -1919,6 +2034,7 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         enrichment: Some(Rc::new(FakeEnrichment)),
         tunnels: Some(Rc::new(FakeTunnels)),
         recordings: Some(Rc::new(FakeRecordings)),
+        session_logs: Some(Rc::new(FakeSessionLogs)),
     };
     let mut options = window_options(skin);
     let (width, height) = match skin {

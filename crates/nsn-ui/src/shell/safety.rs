@@ -255,6 +255,18 @@ impl ShellView {
                 .label("REC"),
             );
         }
+        if let Some(log) = pane.session_log.as_ref() {
+            badges.push(
+                Badge::new(
+                    "log-badge",
+                    IconName::File,
+                    format!("Logging this session to {}", log.path),
+                    Tone::Normal,
+                    self.theme,
+                )
+                .label("LOG"),
+            );
+        }
         badges
     }
 

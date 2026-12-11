@@ -119,6 +119,7 @@ pub struct SessionDialog {
     console_legacy: CheckRow,
     console_wake: Entity<TextField>,
     record: CheckRow,
+    log_to_file: CheckRow,
     fwd_direction: Entity<Picker>,
     fwd_local_port: Entity<TextField>,
     fwd_remote_host: Entity<TextField>,
@@ -168,6 +169,7 @@ struct Fields {
     console_legacy: CheckRow,
     console_wake: Entity<TextField>,
     record: CheckRow,
+    log_to_file: CheckRow,
 }
 
 /// The choices of the Protocol picker: SSH and Telnet always, plus Serial
@@ -493,6 +495,13 @@ impl Fields {
                 cx,
             )
             .with_hook(hook),
+            log_to_file: CheckRow::new(
+                "session-log-to-file",
+                "Log to file automatically",
+                edit.is_some_and(|session| session.log_to_file),
+                cx,
+            )
+            .with_hook(hook),
         }
     }
 }
@@ -619,6 +628,7 @@ impl SessionDialog {
             console_legacy: fields.console_legacy.clone(),
             console_wake: fields.console_wake.clone(),
             record: fields.record.clone(),
+            log_to_file: fields.log_to_file.clone(),
             profiles: catalog.profiles.clone(),
             dialog: cx.weak_entity(),
             theme,
@@ -682,6 +692,7 @@ impl SessionDialog {
             console_legacy: fields.console_legacy,
             console_wake: fields.console_wake,
             record: fields.record,
+            log_to_file: fields.log_to_file,
             fwd_direction: fields.fwd_direction,
             fwd_local_port: fields.fwd_local_port,
             fwd_remote_host: fields.fwd_remote_host,
@@ -805,6 +816,7 @@ impl SessionDialog {
         terminal.push(self.flavour.read(cx).focus_handle(cx));
         terminal.push(self.osc52.focus());
         terminal.push(self.record.focus());
+        terminal.push(self.log_to_file.focus());
         let pages = [
             general,
             connection,
@@ -1502,6 +1514,7 @@ impl SessionDialog {
             console_legacy_algorithms: self.console_legacy.is_on(),
             console_wake_delay_ms: (console_port.is_some()).then_some(console_wake),
             record: self.record.is_on(),
+            log_to_file: self.log_to_file.is_on(),
         })
     }
 
@@ -1643,6 +1656,7 @@ struct Body {
     console_legacy: CheckRow,
     console_wake: Entity<TextField>,
     record: CheckRow,
+    log_to_file: CheckRow,
     profiles: Vec<CredentialProfile>,
     dialog: gpui::WeakEntity<SessionDialog>,
     theme: Theme,
@@ -1745,7 +1759,9 @@ impl Body {
                 ))
                 .checkbox(self.osc52.checkbox())
                 .checkbox(self.record.checkbox())
-                .help("Starts recording the session as soon as it connects; the REC pill shows it is on."),
+                .help("Starts recording the session as soon as it connects; the REC pill shows it is on.")
+                .checkbox(self.log_to_file.checkbox())
+                .help("Starts a session log as soon as the session connects, in the default format from Settings > Session logs; the LOG pill shows it is on."),
             CONSOLE_PAGE => {
                 let telnet = self.console_protocol.read(cx).selected() == "telnet";
                 let page = body

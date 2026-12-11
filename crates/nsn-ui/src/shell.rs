@@ -23,7 +23,7 @@ use nsn_backend::{
 };
 use nsn_core::{
     BackendIdentity, ConnectTarget, ConsoleTransport, CredentialRef, NextAction, SessionId,
-    UserFacing,
+    SessionLog, UserFacing,
 };
 use nsn_term::{
     FairMutex, Link, PasteHygiene, Shell, TerminalModel, TerminalTheme, WindowSize,
@@ -36,8 +36,8 @@ use crate::command_safety::CommandWatch;
 use crate::dialogs::{
     CommandWarningDialog, DeleteDialog, DialogEvent, FilesDialog, FilesQuestion, FolderDialog,
     GuardHoldDialog, HostKeyDialog, PaletteDialog, PreviewTarget, ProfileDialog,
-    QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog, SnippetDialog,
-    TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
+    QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog, SessionLogDialog,
+    SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::files_source::FilesSource;
 use crate::host_key_source::HostKeySource;
@@ -45,6 +45,7 @@ use crate::inbox::{EventQueue, EventSender, event_channel};
 use crate::palette;
 use crate::panes::{Direction, Edge, PaneLayout};
 use crate::recordings_source::RecordingSource;
+use crate::session_logs_source::SessionLogSource;
 use crate::session_settings::{
     Application, Origin, PROMPT_WINDOW_BYTES, effective, ends_in_prompt, local_echo_bytes,
 };
@@ -81,6 +82,7 @@ mod groups;
 mod highlights;
 mod recordings;
 mod safety;
+mod session_logs;
 mod snippets;
 mod tree;
 
@@ -146,6 +148,10 @@ struct LocalTab {
     recording: Option<SharedString>,
     /// Whether this pane's saved session asked to start recording on connect.
     auto_record: bool,
+    /// The session log running for this pane, if any (`docs/11` M2-T11).
+    session_log: Option<SessionLog>,
+    /// Whether this pane's saved session asked to start logging on connect.
+    auto_log: bool,
     /// The playback tab's state, when this pane plays back a recording.
     playback: Option<recordings::PlaybackState>,
     route: Route,
@@ -215,6 +221,8 @@ enum DialogKind {
     Hold(Entity<GuardHoldDialog>),
     /// A Files tab's question, or the upload of files dropped on a terminal.
     Files(Entity<FilesDialog>),
+    /// The Start Session Log modal (`docs/11` M2-T11).
+    SessionLog(Entity<SessionLogDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -320,7 +328,7 @@ const FALLBACK_MENU: [ChromeAction; 4] = [
 /// The terminal's context menu, in sections. The link actions join it, after
 /// the first section, when the right-click was over a link; Edit Session… is
 /// there only for a saved session's tab (`ShellView::tab_menu_state`).
-const TERMINAL_MENU: [&[ChromeAction]; 6] = [
+const TERMINAL_MENU: [&[ChromeAction]; 7] = [
     &[
         ChromeAction::Copy,
         ChromeAction::Paste,
@@ -337,6 +345,7 @@ const TERMINAL_MENU: [&[ChromeAction]; 6] = [
     ],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
     &[ChromeAction::StartRecording, ChromeAction::StopRecording],
+    &[ChromeAction::StartSessionLog, ChromeAction::StopSessionLog],
     &[ChromeAction::EditSession],
     &[ChromeAction::SendBreak],
 ];
@@ -638,6 +647,8 @@ pub struct ShellView {
     snippets: Option<Entity<SnippetsView>>,
     /// The recordings a backend keeps, for recording and playback.
     recordings: Option<Rc<dyn RecordingSource>>,
+    /// The session logs a backend keeps, for logging (`docs/11` M2-T11).
+    session_logs: Option<Rc<dyn SessionLogSource>>,
     /// The lookup card of identifiers in the terminal, when the backend serves enrichment.
     enrich: Option<Entity<EnrichCard>>,
     /// The highlight rules this window applies.
@@ -801,6 +812,7 @@ impl ShellView {
             clip_history: None,
             snippets: None,
             recordings: None,
+            session_logs: None,
             enrich: None,
             highlights: None,
             tunnels: None,
@@ -1247,6 +1259,7 @@ impl ShellView {
         let find = cx.new(|find_cx| FindBar::new(terminal.clone(), self.theme, find_cx));
         let subscriptions = Self::wire_pane(id, &terminal, &find, window, cx);
         let auto_record = self.auto_record_for(&target);
+        let auto_log = self.auto_log_for(&target);
         self.tabs.push(LocalTab {
             id,
             generation: 0,
@@ -1269,6 +1282,8 @@ impl ShellView {
             session: None,
             recording: None,
             auto_record,
+            session_log: None,
+            auto_log,
             playback: None,
             route: Rc::new(RefCell::new(
                 window
@@ -1626,6 +1641,13 @@ impl ShellView {
             ChromeAction::Snippets => self.toggle_snippets(window, cx),
             ChromeAction::StartRecording => self.start_recording(window, cx),
             ChromeAction::StopRecording => self.stop_recording(window, cx),
+            ChromeAction::StartSessionLog => self.open_session_log_dialog(window, cx),
+            ChromeAction::StopSessionLog => self.stop_session_log(window, cx),
+            ChromeAction::SessionLogsSettings => {
+                if let Some(spawner) = &self.spawner {
+                    spawner.open_settings_section(crate::settings::Section::SessionLogs, cx);
+                }
+            }
             ChromeAction::Settings => {
                 if let Some(spawner) = self.spawner.clone() {
                     spawner.open_settings(cx);
@@ -1811,11 +1833,12 @@ impl ShellView {
         match event {
             TabEvent::SessionId(session) => {
                 state_changed = false;
-                // A new session starts without a recording; any recording of
-                // the one before ended with it.
+                // A new session starts without a recording or a log; any
+                // recording or log of the one before ended with it.
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.session = Some(session);
                     tab.recording = None;
+                    tab.session_log = None;
                 }
             }
             TabEvent::Running => {
@@ -1825,6 +1848,7 @@ impl ShellView {
                 self.set_connection_state(id, TabConnectionState::Connected, None, cx);
                 self.advance_auto_commands(id, window, cx);
                 self.on_session_running(id, window, cx);
+                self.on_session_log_running(id, window, cx);
             }
             TabEvent::Stats(stats) => {
                 state_changed = false;
@@ -1869,10 +1893,12 @@ impl ShellView {
             }
             TabEvent::Failed(failure) => {
                 self.session_ended(id);
+                self.log_session_ended(id);
                 self.fail_tab(id, failure, cx);
             }
             TabEvent::Closed(detail) => {
                 self.session_ended(id);
+                self.log_session_ended(id);
                 self.set_connection_state(
                     id,
                     TabConnectionState::Closed,
@@ -2019,6 +2045,9 @@ impl ShellView {
             ChromeAction::ShowHostKey => self.host_keys.is_some(),
             ChromeAction::Snippets => self.snippets.is_some(),
             ChromeAction::StartRecording | ChromeAction::StopRecording => self.recordings.is_some(),
+            ChromeAction::StartSessionLog
+            | ChromeAction::StopSessionLog
+            | ChromeAction::SessionLogsSettings => self.session_logs.is_some(),
             ChromeAction::ToggleSidebar
             | ChromeAction::ShowSessions
             | ChromeAction::QuickConnect
@@ -2161,6 +2190,8 @@ impl ShellView {
                 .is_some_and(|closed| !closed.0.is_empty()),
             ChromeAction::StartRecording => self.can_start_recording(cx),
             ChromeAction::StopRecording => self.can_stop_recording(cx),
+            ChromeAction::StartSessionLog => self.can_start_log(cx),
+            ChromeAction::StopSessionLog => self.can_stop_log(cx),
             _ => true,
         }
     }
@@ -2701,6 +2732,11 @@ impl ShellView {
                 self.save_and_connect(target, title, window, cx);
                 keyboard_returned = true;
             }
+            (DialogKind::SessionLog(_), DialogEvent::SessionLog(request)) => {
+                if let Some(pane) = finished.tab {
+                    self.start_session_log_pane(pane, request.clone(), window, cx);
+                }
+            }
             (DialogKind::Warning(_), event) => self.on_warning_answer(finished.tab, event, cx),
             (DialogKind::Unpin(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
@@ -2798,6 +2834,7 @@ impl ShellView {
             Some(DialogKind::Unpin(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Snippet(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::SaveSession(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::SessionLog(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Warning(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Hold(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Files(dialog)) => dialog.read(cx).modal(),
@@ -2820,6 +2857,7 @@ impl ShellView {
             Some(DialogKind::Unpin(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Snippet(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::SaveSession(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::SessionLog(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Warning(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Hold(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Files(dialog)) => dialog.clone().into_any_element(),
@@ -3752,6 +3790,15 @@ impl ShellView {
     pub fn save_session_dialog(&self) -> Option<Entity<SaveSessionDialog>> {
         match self.dialog.as_ref().map(|active| &active.kind) {
             Some(DialogKind::SaveSession(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open Start Session Log dialog (`docs/11` M2-T11).
+    #[must_use]
+    pub fn session_log_dialog(&self) -> Option<Entity<SessionLogDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::SessionLog(dialog)) => Some(dialog.clone()),
             _ => None,
         }
     }

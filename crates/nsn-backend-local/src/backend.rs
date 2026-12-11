@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use nsn_backend::{
     Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, Enrichment, FileService,
-    HighlightStore, HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SettingsStore,
-    SnippetStore, TerminalService, TopologyService, TunnelService, VaultService, WakeHub,
+    HighlightStore, HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SessionLogStore,
+    SettingsStore, SnippetStore, TerminalService, TopologyService, TunnelService, VaultService,
+    WakeHub,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -25,6 +26,7 @@ use crate::highlights::LocalHighlights;
 use crate::host_keys::LocalHostKeys;
 use crate::layouts::LocalLayouts;
 use crate::recordings::{LocalRecordings, RecordingHub};
+use crate::session_log::{LocalSessionLogs, SessionLogHub};
 use crate::settings::LocalSettings;
 use crate::snippets::LocalSnippets;
 use crate::terminals::LocalTerminals;
@@ -69,6 +71,7 @@ pub struct LocalBackend {
     highlights: LocalHighlights,
     snippets: LocalSnippets,
     recordings: LocalRecordings,
+    session_logs: LocalSessionLogs,
     terminals: Arc<LocalTerminals>,
     files: LocalFiles,
     tunnels: LocalTunnels,
@@ -114,22 +117,29 @@ impl LocalBackend {
             host_keys.clone(),
             events.subscribe(),
         );
-        // The data directory keeps the database; recordings live beside it.
-        // An in-memory store has no directory, so its recordings use a
-        // process-private temp folder.
-        let directory = store
+        // The data directory keeps the database; recordings and session logs
+        // live beside it. An in-memory store has no directory, so those files
+        // use process-private temp folders.
+        let parent = store
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .path()
             .and_then(std::path::Path::parent)
-            .map_or_else(
-                || {
-                    std::env::temp_dir()
-                        .join(format!("netstacks-recordings-{}", std::process::id()))
-                },
-                |parent| parent.join("recordings"),
-            );
+            .map(std::path::Path::to_path_buf);
+        let directory = match &parent {
+            Some(parent) => parent.join("recordings"),
+            None => {
+                std::env::temp_dir().join(format!("netstacks-recordings-{}", std::process::id()))
+            }
+        };
+        let log_directory = match &parent {
+            Some(parent) => parent.join("session-logs"),
+            None => {
+                std::env::temp_dir().join(format!("netstacks-session-logs-{}", std::process::id()))
+            }
+        };
         let recordings = Arc::new(RecordingHub::default());
+        let session_logs = Arc::new(SessionLogHub::default());
         let terminals = Arc::new(LocalTerminals::new(
             db.clone(),
             catalog.clone(),
@@ -140,9 +150,11 @@ impl LocalBackend {
             wake,
             shell,
             Arc::clone(&recordings),
+            Arc::clone(&session_logs),
         ));
         let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
-        let recordings = LocalRecordings::new(db, recordings, directory);
+        let recordings = LocalRecordings::new(db.clone(), recordings, directory);
+        let session_logs = LocalSessionLogs::new(db, session_logs, log_directory);
         let serial_available_clone = Arc::clone(&serial_available);
         Self {
             serial_available,
@@ -157,6 +169,7 @@ impl LocalBackend {
             snippets,
             highlights,
             recordings,
+            session_logs,
             terminals,
             files,
             tunnels,
@@ -208,6 +221,10 @@ impl Backend for LocalBackend {
 
     fn recordings(&self) -> Option<&dyn RecordingStore> {
         Some(&self.recordings)
+    }
+
+    fn session_logs(&self) -> Option<&dyn SessionLogStore> {
+        Some(&self.session_logs)
     }
 
     fn vault(&self) -> Option<&dyn VaultService> {

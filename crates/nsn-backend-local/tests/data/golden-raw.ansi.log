@@ -1,0 +1,7 @@
+[T+250ms] core-rtr-01#show running-config
+[T+1000ms] enable secret 5 [REDACTED]
+[T+1500ms] snmp-server community [REDACTED] RO
+[T+1500ms] end
+[T+1500ms] core-rtr-01#
+[T+2000ms] [1;32mOK[0m[K
+[T+2500ms] held prompt#

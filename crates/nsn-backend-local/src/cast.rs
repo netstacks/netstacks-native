@@ -202,7 +202,7 @@ impl<W: Write> CastWriter<W> {
 
 /// How many bytes at the end of `bytes` start a UTF-8 character that is not
 /// complete yet (0 to 3).
-fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
+pub(crate) fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
     match std::str::from_utf8(bytes) {
         Ok(_) => 0,
         Err(error) if error.error_len().is_none() => bytes.len() - error.valid_up_to(),

@@ -68,6 +68,7 @@ pub trait Backend: Send + Sync {
     fn topology(&self) -> Option<&dyn TopologyService>;
     fn assistant(&self) -> Option<&dyn Assistant>;
     fn recordings(&self) -> Option<&dyn RecordingStore>;
+    fn session_logs(&self) -> Option<&dyn SessionLogStore>; // defaults to None
     fn vault(&self) -> Option<&dyn VaultService>;
     fn clips(&self) -> Option<&dyn ClipboardHistory>; // defaults to None
     fn snippets(&self) -> Option<&dyn SnippetStore>; // defaults to None
@@ -228,6 +229,18 @@ pub trait RecordingStore: Send + Sync {
     async fn rename(&self, id: &str, name: &str) -> Result<(), BackendError>;
     async fn delete(&self, id: &str) -> Result<(), BackendError>;
     async fn export(&self, id: &str, destination: &Path) -> Result<(), BackendError>;
+}
+
+#[async_trait]
+pub trait SessionLogStore: Send + Sync {
+    // M2-T11 decisions: text files a session writes as it runs, in the logs
+    // directory. There is no catalogue; the folder is the list, so every
+    // method works on file names.
+    async fn files(&self, directory: Option<&str>) -> Result<Vec<LogFile>, BackendError>;
+    async fn start(&self, session: &SessionId, request: LogRequest) -> Result<SessionLog, BackendError>;
+    async fn stop(&self, session: &SessionId) -> Result<Option<SessionLog>, BackendError>;
+    async fn delete(&self, directory: Option<&str>, name: &str) -> Result<(), BackendError>;
+    async fn export(&self, directory: Option<&str>, name: &str, destination: &Path) -> Result<(), BackendError>;
 }
 ```
 

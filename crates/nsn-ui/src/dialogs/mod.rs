@@ -25,6 +25,7 @@ mod save_session;
 mod secret;
 mod serial_page;
 mod session;
+mod session_log;
 mod snippet;
 mod terminal_page;
 mod tunnel;
@@ -46,6 +47,7 @@ pub use safety::{CommandWarningDialog, GuardHoldDialog};
 pub use save_session::SaveSessionDialog;
 pub use secret::SecretDialog;
 pub use session::SessionDialog;
+pub use session_log::SessionLogDialog;
 pub use snippet::SnippetDialog;
 pub use tunnel::TunnelDialog;
 pub use unpin::UnpinDialog;
@@ -106,4 +108,7 @@ pub enum DialogEvent {
     /// A font changed in the form: show it in the open tabs it would apply to,
     /// until the dialog ends. The dialog stays open.
     Preview(TerminalPreview),
+    /// Start Session Log asked for a log: start writing the pane's session to
+    /// a new file under this request (`docs/11` M2-T11).
+    SessionLog(nsn_core::LogRequest),
 }

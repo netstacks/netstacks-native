@@ -77,7 +77,7 @@ impl Setting {
                 .find(|choice| choice.value == trimmed)
                 .map(|choice| Value::Text(choice.value.to_owned()))
                 .ok_or_else(|| "Choose one of the listed values.".to_owned()),
-            Kind::FontFamily => Ok(Value::Text(trimmed.to_owned())),
+            Kind::FontFamily | Kind::Path => Ok(Value::Text(trimmed.to_owned())),
             Kind::TerminalTheme => {
                 if trimmed.is_empty()
                     || trimmed == CustomTheme::ID

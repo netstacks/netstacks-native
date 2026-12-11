@@ -360,6 +360,14 @@ impl ShellView {
                     .map_or_else(|| "Off".to_owned(), |name| format!("On, as {name}")),
             ));
         }
+        if self.session_logs.is_some() {
+            rows.push(InfoRow::new(
+                "Log file",
+                pane.session_log
+                    .as_ref()
+                    .map_or_else(|| "Off".to_owned(), |log| format!("On, as {}", log.name)),
+            ));
+        }
         let uptime = pane
             .connected_at
             .filter(|_| pane.state == TabConnectionState::Connected)

@@ -63,6 +63,8 @@ pub enum Section {
     Highlighting,
     /// The recordings.
     Recordings,
+    /// The session logs: their directory, format and files.
+    SessionLogs,
     /// The vault.
     Security,
     /// Hover cards and detected identifiers.
@@ -71,7 +73,7 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order the window lists them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::General,
         Self::Terminal,
         Self::Appearance,
@@ -84,6 +86,7 @@ impl Section {
         Self::Snippets,
         Self::Highlighting,
         Self::Recordings,
+        Self::SessionLogs,
         Self::Enrichment,
         Self::Security,
     ];
@@ -104,6 +107,7 @@ impl Section {
             Self::Snippets => "Snippets",
             Self::Highlighting => "Highlighting",
             Self::Recordings => "Recordings",
+            Self::SessionLogs => "Session Logs",
             Self::Security => "Security",
             Self::Enrichment => "Enrichment",
         }
@@ -125,6 +129,7 @@ impl Section {
             Self::Snippets => "snippets",
             Self::Highlighting => "highlighting",
             Self::Recordings => "recordings",
+            Self::SessionLogs => "session-logs",
             Self::Security => "security",
             Self::Enrichment => "enrichment",
         }
@@ -146,6 +151,7 @@ impl Section {
             Self::Snippets => IconName::Snippets,
             Self::Highlighting => IconName::Regex,
             Self::Recordings => IconName::Record,
+            Self::SessionLogs => IconName::File,
             Self::Security => IconName::Lock,
             Self::Enrichment => IconName::Info,
         }
@@ -188,6 +194,14 @@ impl Section {
                 "asciicast",
                 "playback",
                 "play",
+            ],
+            Self::SessionLogs => &[
+                "log",
+                "logging",
+                "session log",
+                "transcript",
+                "text",
+                "html",
             ],
             Self::Security => &["vault", "master password", "lock", "remember", "idle"],
             Self::Enrichment => &["hover", "lookup", "dns", "oui", "asn", "detect", "popup"],
@@ -241,6 +255,9 @@ pub enum Kind {
     /// A colour as `#rrggbb` or `#rrggbbaa`, or empty for none: a swatch and a
     /// palette popover.
     Colour,
+    /// A directory path: a text field with a **Choose…** button that opens the
+    /// system's folder picker.
+    Path,
 }
 
 /// Where a setting's value applies.
@@ -353,7 +370,20 @@ pub mod keys {
     pub const KEYBOARD_PREFIX: &str = "keyboard.";
     /// Colour matches of the highlight rules in terminal output.
     pub const HIGHLIGHT_ENABLED: &str = "highlight.enabled";
+    /// The directory session logs are written to; empty is the data directory.
+    pub const SESSION_LOGS_DIRECTORY: &str = "session_logs.directory";
+    /// The format a new session log is written in: `plain`, `raw` or `html`.
+    pub const SESSION_LOGS_FORMAT: &str = "session_logs.format";
+    /// Whether every line of a session log starts with its timestamp.
+    pub const SESSION_LOGS_TIMESTAMPS: &str = "session_logs.timestamps";
 }
+
+/// The choices of the session log format.
+pub const SESSION_LOG_FORMATS: &[Choice] = &[
+    choice("plain", "Plain text"),
+    choice("raw", "Raw (with escape sequences)"),
+    choice("html", "HTML"),
+];
 
 /// The choices of the sidebar's sort order.
 pub const SIDEBAR_SORTS: &[Choice] = &[
@@ -452,7 +482,7 @@ impl Setting {
 // One table of every setting reads best as one function.
 #[allow(clippy::too_many_lines)]
 fn fixed_declarations() -> Vec<Setting> {
-    use Section::{Appearance, Clipboard, General, Highlighting, Security, Terminal};
+    use Section::{Appearance, Clipboard, General, Highlighting, Security, SessionLogs, Terminal};
     vec![
         declare(
             keys::RESTORE_WINDOWS,
@@ -673,6 +703,33 @@ fn fixed_declarations() -> Vec<Setting> {
             "Colour the text that matches a rule below. Turn it off to see the device's own colours.",
         )
         .keywords(&["keyword", "colour", "color", "rules"]),
+        declare(
+            keys::SESSION_LOGS_DIRECTORY,
+            Kind::Path,
+            Value::Text(String::new()),
+            (SessionLogs, "Location"),
+            "Log directory",
+            "Where session logs are written. Empty is the data directory, beside the recordings.",
+        )
+        .keywords(&["folder", "path", "location", "choose"]),
+        declare(
+            keys::SESSION_LOGS_FORMAT,
+            Kind::Choice(SESSION_LOG_FORMATS),
+            Value::Text("plain".to_owned()),
+            (SessionLogs, "Logging"),
+            "Default format",
+            "The format Start Session Log… begins with: plain text, raw bytes, or one HTML document in the session's colours.",
+        )
+        .keywords(&["plain", "raw", "html", "escape"]),
+        declare(
+            keys::SESSION_LOGS_TIMESTAMPS,
+            Kind::Bool,
+            Value::Bool(false),
+            (SessionLogs, "Logging"),
+            "Line timestamps",
+            "Start every line of a new log with its timestamp in your local time.",
+        )
+        .keywords(&["time", "stamp", "clock"]),
         declare(
             keys::IDLE_LOCK_MINUTES,
             Kind::Choice(IDLE_LOCKS),

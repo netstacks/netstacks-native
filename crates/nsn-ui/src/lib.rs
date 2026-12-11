@@ -21,6 +21,7 @@ pub mod panes;
 pub mod playback;
 pub mod recordings_source;
 pub mod serial_source;
+pub mod session_logs_source;
 pub mod session_settings;
 pub mod sessions_source;
 pub mod settings;
@@ -51,6 +52,7 @@ use layout_source::{BackendLayoutSource, LayoutSource};
 use nsn_backend::AppCore;
 use recordings_source::{BackendRecordingSource, RecordingSource};
 use serial_source::{BackendSerialPortSource, SerialPortSource};
+use session_logs_source::{BackendSessionLogSource, SessionLogSource};
 use sessions_source::{BackendSessionsSource, SessionsSource};
 use settings_source::{BackendSettingsSource, SettingsSource};
 use skin::{ActionSet, install_chrome, window_options};
@@ -99,6 +101,9 @@ pub fn run(core: &AppCore) {
     // Recordings exist only when the backend keeps them.
     let recordings = BackendRecordingSource::local(core)
         .map(|recordings| Rc::new(recordings) as Rc<dyn RecordingSource>);
+    // Session logs exist only when the backend keeps them (`docs/11` M2-T11).
+    let session_logs = BackendSessionLogSource::local(core)
+        .map(|session_logs| Rc::new(session_logs) as Rc<dyn SessionLogSource>);
     // The terminal settings have their defaults when the backend keeps none.
     let settings = BackendSettingsSource::local(core)
         .map(|settings| Rc::new(settings) as Rc<dyn SettingsSource>);
@@ -140,6 +145,9 @@ pub fn run(core: &AppCore) {
             if recordings.is_some() {
                 actions = actions.with_recordings();
             }
+            if session_logs.is_some() {
+                actions = actions.with_session_logs();
+            }
             if let Err(error) = install_chrome(cx, skin, &actions) {
                 eprintln!("failed to install NetStacks chrome: {error}");
                 std::process::exit(1);
@@ -159,6 +167,7 @@ pub fn run(core: &AppCore) {
                     layouts,
                     enrichment,
                     recordings,
+                    session_logs,
                     settings,
                     tunnels,
                     files,

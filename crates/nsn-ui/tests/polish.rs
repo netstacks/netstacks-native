@@ -317,6 +317,7 @@ fn typing_works_after_launch_and_after_the_window_is_active_again(cx: &mut TestA
             tunnels: None,
             files: None,
             recordings: None,
+            session_logs: None,
             serial: None,
         },
         |_| WindowOptions::default(),

@@ -26,6 +26,7 @@ mod local_shell;
 mod recordings;
 mod serial;
 mod session;
+mod session_log;
 mod settings;
 mod snippets;
 mod ssh;

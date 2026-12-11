@@ -13,6 +13,7 @@ pub mod highlighting;
 pub mod host_keys;
 pub mod layouts;
 pub mod recordings;
+pub mod session_logs;
 pub mod settings;
 pub mod snippets;
 pub mod terminal;
@@ -36,6 +37,7 @@ pub use highlighting::*;
 pub use host_keys::*;
 pub use layouts::*;
 pub use recordings::*;
+pub use session_logs::*;
 pub use settings::*;
 pub use snippets::*;
 pub use terminal::*;
@@ -99,6 +101,13 @@ pub trait Backend: Send + Sync {
 
     /// Recording catalogue and playback, absent when not served.
     fn recordings(&self) -> Option<&dyn RecordingStore>;
+
+    /// Session logs, absent when the backend keeps none.
+    ///
+    /// Defaults to absent so a backend that has none says nothing.
+    fn session_logs(&self) -> Option<&dyn SessionLogStore> {
+        None
+    }
 
     /// Vault lifecycle, absent when the backend keeps no local secrets.
     fn vault(&self) -> Option<&dyn VaultService>;

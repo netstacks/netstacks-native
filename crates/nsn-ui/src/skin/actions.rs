@@ -235,6 +235,12 @@ actions!(
         StartRecording,
         /// Stop recording the active terminal's session.
         StopRecording,
+        /// Start writing the active terminal's session to a log file.
+        StartSessionLog,
+        /// Stop writing the active terminal's session's log file.
+        StopSessionLog,
+        /// Open the settings window on its Session logs page.
+        SessionLogsSettings,
     ]
 );
 
@@ -449,6 +455,12 @@ pub enum ChromeAction {
     StartRecording,
     /// Stop recording the active terminal's session.
     StopRecording,
+    /// Start writing the active terminal's session to a log file.
+    StartSessionLog,
+    /// Stop writing the active terminal's session's log file.
+    StopSessionLog,
+    /// Open the settings window on its Session logs page.
+    SessionLogsSettings,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -457,6 +469,7 @@ pub const GO_TO_TAB_COUNT: u8 = 8;
 impl ChromeAction {
     /// The user-visible action label.
     #[must_use]
+    #[allow(clippy::too_many_lines)] // The exhaustive label table: every action on its own line.
     pub const fn label(self) -> &'static str {
         match self {
             Self::NewTab => "New Tab",
@@ -556,6 +569,9 @@ impl ChromeAction {
             Self::RefreshSessions => "Refresh",
             Self::StartRecording => "Start Recording",
             Self::StopRecording => "Stop Recording",
+            Self::StartSessionLog => "Start Session Log…",
+            Self::StopSessionLog => "Stop Session Log",
+            Self::SessionLogsSettings => "Session Logs…",
         }
     }
 
@@ -655,6 +671,9 @@ impl ChromeAction {
         Self::RefreshSessions,
         Self::StartRecording,
         Self::StopRecording,
+        Self::StartSessionLog,
+        Self::StopSessionLog,
+        Self::SessionLogsSettings,
     ];
 
     /// Every action, with each tab number from 1 through [`GO_TO_TAB_COUNT`].
@@ -848,6 +867,9 @@ impl ChromeAction {
             Self::RefreshSessions => Box::new(RefreshSessions),
             Self::StartRecording => Box::new(StartRecording),
             Self::StopRecording => Box::new(StopRecording),
+            Self::StartSessionLog => Box::new(StartSessionLog),
+            Self::StopSessionLog => Box::new(StopSessionLog),
+            Self::SessionLogsSettings => Box::new(SessionLogsSettings),
         };
         Some(action)
     }
@@ -1041,6 +1063,17 @@ impl ActionSet {
     pub fn with_recordings(mut self) -> Self {
         self.actions
             .extend([ChromeAction::StartRecording, ChromeAction::StopRecording]);
+        self
+    }
+
+    /// The session log actions, when the backend keeps session logs.
+    #[must_use]
+    pub fn with_session_logs(mut self) -> Self {
+        self.actions.extend([
+            ChromeAction::StartSessionLog,
+            ChromeAction::StopSessionLog,
+            ChromeAction::SessionLogsSettings,
+        ]);
         self
     }
 
@@ -1709,6 +1742,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 ],
                 vec![ChromeAction::Snippets],
                 vec![ChromeAction::StartRecording, ChromeAction::StopRecording],
+                vec![ChromeAction::StartSessionLog, ChromeAction::StopSessionLog],
             ],
         ),
         (
@@ -1780,6 +1814,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 ChromeAction::LockVault,
             ]],
         ),
+        ("Tools", vec![vec![ChromeAction::SessionLogsSettings]]),
         (
             "Window",
             vec![

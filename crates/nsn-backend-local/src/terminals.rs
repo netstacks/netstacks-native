@@ -28,6 +28,7 @@ use crate::local_shell;
 use crate::recordings::RecordingHub;
 use crate::serial;
 use crate::session::{DEFAULT_SCROLLBACK, SessionTask};
+use crate::session_log::SessionLogHub;
 use crate::ssh::{self, PreparedHop, SshPlan};
 use crate::telnet;
 use crate::tunnels::LocalTunnels;
@@ -206,6 +207,7 @@ pub(crate) struct LocalTerminals {
     wake: Arc<WakeHub>,
     local_shell: Option<Shell>,
     recordings: Arc<RecordingHub>,
+    session_logs: Arc<SessionLogHub>,
     next_id: AtomicU64,
 }
 
@@ -221,6 +223,7 @@ impl LocalTerminals {
         wake: Arc<WakeHub>,
         local_shell: Option<Shell>,
         recordings: Arc<RecordingHub>,
+        session_logs: Arc<SessionLogHub>,
     ) -> Self {
         Self {
             db,
@@ -232,6 +235,7 @@ impl LocalTerminals {
             wake,
             local_shell,
             recordings,
+            session_logs,
             next_id: AtomicU64::new(1),
         }
     }
@@ -255,6 +259,7 @@ impl LocalTerminals {
             Arc::clone(&self.wake),
         );
         task.set_recording(self.recordings.register(&task.id, None));
+        task.set_session_log(self.session_logs.register(&task.id, None));
         task.set_osc52(term_policy(osc52));
         let options: LocalShellOptions =
             nsn_term::local_shell::LocalShell::options(self.local_shell.clone());
@@ -278,12 +283,15 @@ impl LocalTerminals {
         if target.host.trim().is_empty() || target.port == 0 {
             return Err(ConnectError::InvalidTarget { target: label });
         }
-        let (task, handle) = SessionTask::new(
+        let (mut task, handle) = SessionTask::new(
             self.next_session(),
             size,
             target.scrollback,
             Arc::clone(&self.wake),
         );
+        // A Telnet tab has no saved-session catalogue entry, so its log carries
+        // no saved-session id and writes with the default theme.
+        task.set_session_log(self.session_logs.register(&task.id, None));
         task.set_osc52(term_policy(target.osc52));
         let events = task.events.clone();
         let span = nsn_log::span!(session = %task.id, endpoint = %label, "telnet_session");
@@ -382,6 +390,10 @@ impl LocalTerminals {
             self.recordings
                 .register(&task.id, target.origin_session_id.clone()),
         );
+        task.set_session_log(
+            self.session_logs
+                .register(&task.id, target.origin_session_id.clone()),
+        );
         task.set_osc52(term_policy(target.osc52));
         let events = task.events.clone();
         let span = nsn_log::span!(session = %task.id, endpoint = %label, "ssh_session");
@@ -432,12 +444,15 @@ impl LocalTerminals {
         if settings.device.trim().is_empty() {
             return Err(ConnectError::InvalidTarget { target: label });
         }
-        let (task, handle) = SessionTask::new(
+        let (mut task, handle) = SessionTask::new(
             self.next_session(),
             size,
             scrollback.max(1),
             Arc::clone(&self.wake),
         );
+        // A serial tab has no saved-session catalogue entry, so its log carries
+        // no saved-session id and writes with the default theme.
+        task.set_session_log(self.session_logs.register(&task.id, None));
         task.set_osc52(term_policy(osc52));
         serial::start(task, settings, size).map_err(|error| {
             let correlation_id = correlation_id();

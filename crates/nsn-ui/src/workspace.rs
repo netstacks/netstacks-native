@@ -24,6 +24,7 @@ use crate::layout::{SavedBounds, SavedLayout};
 use crate::layout_source::LayoutSource;
 use crate::recordings_source::RecordingSource;
 use crate::serial_source::SerialPortSource;
+use crate::session_logs_source::SessionLogSource;
 use crate::sessions_source::{SessionsSource, SourceReply};
 use crate::settings::{
     AppTheme, Registry, Section, SettingsChanged, SettingsModel, SettingsServices, SettingsWindow,
@@ -65,6 +66,8 @@ pub struct Services {
     pub enrichment: Option<Rc<dyn EnrichmentSource>>,
     /// The recordings a backend keeps.
     pub recordings: Option<Rc<dyn RecordingSource>>,
+    /// The session logs a backend keeps (`docs/11` M2-T11).
+    pub session_logs: Option<Rc<dyn SessionLogSource>>,
     /// The application settings.
     pub settings: Option<Rc<dyn SettingsSource>>,
     /// Standalone SSH tunnels and per-session port forwards.
@@ -339,6 +342,7 @@ impl Workspace {
             enrichment: self.services.enrichment.clone(),
             highlights: self.services.highlights.clone(),
             recordings: self.services.recordings.clone(),
+            session_logs: self.services.session_logs.clone(),
             vault: self.services.vault.clone(),
             tunnels: self.services.tunnels.clone(),
         };
@@ -560,6 +564,9 @@ impl Workspace {
                 }
                 if let Some(recordings) = &services.recordings {
                     shell.set_recordings_source(Rc::clone(recordings), window, cx);
+                }
+                if let Some(session_logs) = &services.session_logs {
+                    shell.set_session_logs_source(Rc::clone(session_logs), window, cx);
                 }
                 shell.set_settings(settings.clone(), cx);
                 shell.set_window_spawner(Rc::clone(&workspace) as Rc<dyn WindowSpawner>);
