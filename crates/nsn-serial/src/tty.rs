@@ -126,7 +126,9 @@ fn io_error(source: &std::io::Error) -> SerialError {
     }
 }
 
-#[cfg(test)]
+// Every test below needs a PTY pair, which is Unix-only; on Windows the whole
+// module steps aside so its import does not sit unused.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
