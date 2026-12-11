@@ -820,7 +820,8 @@ fn registry() -> Rc<Registry> {
 }
 
 #[test]
-fn the_enrichment_page_declares_the_switch_the_delay_every_source_and_every_matcher() {
+fn the_enrichment_page_declares_the_switch_the_delay_every_source_every_matcher_and_the_integrations()
+ {
     let registry = registry();
     let declared: Vec<&str> = registry
         .section(Section::Enrichment)
@@ -828,10 +829,13 @@ fn the_enrichment_page_declares_the_switch_the_delay_every_source_and_every_matc
         .collect();
     assert_eq!(
         declared.len(),
-        2 + EnrichSource::ALL.len() + Matcher::ALL.len()
+        5 + EnrichSource::ALL.len() + Matcher::ALL.len()
     );
     assert!(declared.contains(&"enrichment.enabled"));
     assert!(declared.contains(&"enrichment.delay"));
+    assert!(declared.contains(&"enrichment.crawler_url"));
+    assert!(declared.contains(&"enrichment.netbox_url"));
+    assert!(declared.contains(&"enrichment.netbox_api_token"));
     for source in EnrichSource::ALL {
         assert!(
             declared.contains(&source_key(source).as_str()),

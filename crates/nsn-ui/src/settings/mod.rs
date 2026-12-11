@@ -242,6 +242,12 @@ pub enum Kind {
     },
     /// One of a fixed list: a picker.
     Choice(&'static [Choice]),
+    /// Any text, or empty: a text field. An API token or other secret-like
+    /// value lives here, stored as typed.
+    Text,
+    /// A service's base URL, or empty for unconfigured: a text field that
+    /// refuses anything that is not `http://` or `https://`.
+    Url,
     /// A monospace font family, or the skin's own (empty): a picker of the
     /// installed families.
     FontFamily,

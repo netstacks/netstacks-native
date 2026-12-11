@@ -1183,6 +1183,12 @@ impl ShellView {
         self.refresh_tab_settings(cx);
     }
 
+    /// The terminal settings new panes take, as last applied.
+    #[must_use]
+    pub const fn terminal_settings(&self) -> &TerminalSettings {
+        &self.terminal_settings
+    }
+
     /// The clipboard history popover view, when the window has a history.
     #[must_use]
     pub fn clip_history(&self) -> Option<Entity<ClipHistoryView>> {

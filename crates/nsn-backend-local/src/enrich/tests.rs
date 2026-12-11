@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use nsn_backend::{EnrichRequest, EnrichSource, Enrichment, Outcome, SourceAnswer};
+use nsn_backend::{EnrichRequest, EnrichSource, Enrichment, Fact, Outcome, SourceAnswer};
 use nsn_term::TokenKind;
 
 use super::resolver::fake::FakeResolver;
@@ -23,11 +23,11 @@ async fn ask(
     sources: &[EnrichSource],
 ) -> HashMap<EnrichSource, Outcome> {
     let mut answers = enrichment
-        .lookup(EnrichRequest {
+        .lookup(EnrichRequest::local(
             kind,
-            value: value.to_owned(),
-            sources: sources.to_vec(),
-        })
+            value.to_owned(),
+            sources.to_vec(),
+        ))
         .await;
     let mut found = HashMap::new();
     while let Some(SourceAnswer { source, outcome }) = answers.recv().await {
@@ -291,11 +291,11 @@ impl Resolver for Silent {
 async fn a_slow_source_does_not_hold_back_the_others_and_then_times_out() {
     let enrichment = LocalEnrichment::with_resolver(Arc::new(Silent));
     let mut answers = enrichment
-        .lookup(EnrichRequest {
-            kind: TokenKind::Mac,
-            value: "00:00:0c:00:00:01".to_owned(),
-            sources: vec![EnrichSource::OuiVendor],
-        })
+        .lookup(EnrichRequest::local(
+            TokenKind::Mac,
+            "00:00:0c:00:00:01",
+            vec![EnrichSource::OuiVendor],
+        ))
         .await;
     assert!(matches!(
         answers.recv().await.map(|answer| answer.outcome),
@@ -304,11 +304,11 @@ async fn a_slow_source_does_not_hold_back_the_others_and_then_times_out() {
     assert!(answers.recv().await.is_none());
 
     let mut answers = enrichment
-        .lookup(EnrichRequest {
-            kind: TokenKind::Ipv4,
-            value: "10.0.0.1".to_owned(),
-            sources: vec![EnrichSource::Dns, EnrichSource::Subnet],
-        })
+        .lookup(EnrichRequest::local(
+            TokenKind::Ipv4,
+            "10.0.0.1",
+            vec![EnrichSource::Dns, EnrichSource::Subnet],
+        ))
         .await;
     let started = tokio::time::Instant::now();
     let answer = answers.recv().await.expect("answer");
@@ -316,4 +316,327 @@ async fn a_slow_source_does_not_hold_back_the_others_and_then_times_out() {
     assert!(matches!(answer.outcome, Outcome::Failed(_)));
     assert!(started.elapsed() >= SOURCE_TIMEOUT);
     assert!(answers.recv().await.is_none());
+}
+
+// ─── integrations ──────────────────────────────────────────────────────────
+
+/// A transport that answers from one canned result, recording every request
+/// it served (URL and auth) so tests can assert what was asked.
+#[derive(Default)]
+struct FakeTransport {
+    replies: std::sync::Mutex<Vec<(String, Option<String>)>>,
+    answer: Option<Result<serde_json::Value, String>>,
+}
+
+#[async_trait]
+impl super::integrations::Transport for FakeTransport {
+    async fn get(
+        &self,
+        url: &str,
+        auth: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, String> {
+        self.replies
+            .lock()
+            .expect("unpoisoned")
+            .push((url.to_owned(), auth.map(str::to_owned)));
+        match self.answer.clone() {
+            Some(Ok(value)) => Ok(Some(value)),
+            Some(Err(reason)) => Err(reason),
+            None => Ok(None),
+        }
+    }
+}
+
+/// What the enrichment asked of the "network", in order: URL and auth.
+type CallLog = Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
+
+fn integration_enrichment(transport: FakeTransport) -> (LocalEnrichment, CallLog) {
+    // The recorder is handed back separately so tests can inspect what the
+    // enrichment asked of the "network".
+    let recorder = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let resolver = Arc::new(FakeResolver::default());
+    let transport: Arc<dyn super::integrations::Transport> = Arc::new(RecordingTransport {
+        answer: transport.answer,
+        log: Arc::clone(&recorder),
+    });
+    (LocalEnrichment::with_all(resolver, transport), recorder)
+}
+
+/// The transport that serves the canned answer while logging to a shared
+/// list, which [`FakeTransport`] alone cannot do once moved into an `Arc`.
+struct RecordingTransport {
+    answer: Option<Result<serde_json::Value, String>>,
+    log: CallLog,
+}
+
+#[async_trait]
+impl super::integrations::Transport for RecordingTransport {
+    async fn get(
+        &self,
+        url: &str,
+        auth: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, String> {
+        self.log
+            .lock()
+            .expect("unpoisoned")
+            .push((url.to_owned(), auth.map(str::to_owned)));
+        match self.answer.clone() {
+            Some(Ok(value)) => Ok(Some(value)),
+            Some(Err(reason)) => Err(reason),
+            None => Ok(None),
+        }
+    }
+}
+
+fn integrations_with_urls() -> nsn_backend::Integrations {
+    nsn_backend::Integrations {
+        crawler_base_url: "https://crawler.example".to_owned(),
+        netbox_base_url: "https://netbox.example".to_owned(),
+        netbox_api_token: "tok".to_owned(),
+    }
+}
+
+fn session() -> nsn_backend::SessionInfo {
+    nsn_backend::SessionInfo {
+        host: "sw1.example".to_owned(),
+        name: "core switch".to_owned(),
+    }
+}
+
+async fn ask_integrations(
+    enrichment: &LocalEnrichment,
+    kind: TokenKind,
+    value: &str,
+    sources: &[EnrichSource],
+    integrations: nsn_backend::Integrations,
+    session: Option<nsn_backend::SessionInfo>,
+) -> HashMap<EnrichSource, Outcome> {
+    let mut request = EnrichRequest::local(kind, value.to_owned(), sources.to_vec());
+    request.integrations = integrations;
+    request.session = session;
+    let mut answers = enrichment.lookup(request).await;
+    let mut found = HashMap::new();
+    while let Some(SourceAnswer { source, outcome }) = answers.recv().await {
+        found.insert(source, outcome);
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_crawler_device_question_becomes_facts_from_the_search_answer() {
+    let (enrichment, log) = integration_enrichment(FakeTransport {
+        answer: Some(Ok(serde_json::json!([{
+            "name": "sw1.example",
+            "vendor": "Arista",
+            "model": "7050X3",
+            "os": "EOS 4.34F",
+            "uptime": 172_800
+        }]))),
+        ..FakeTransport::default()
+    });
+    let answers = ask_integrations(
+        &enrichment,
+        TokenKind::Ipv4,
+        "10.0.0.1",
+        &[EnrichSource::CrawlerDevice],
+        integrations_with_urls(),
+        None,
+    )
+    .await;
+    let Outcome::Facts(found) = &answers[&EnrichSource::CrawlerDevice] else {
+        panic!("{:?}", answers[&EnrichSource::CrawlerDevice]);
+    };
+    assert_eq!(
+        found
+            .iter()
+            .map(|fact| (fact.label.as_str(), fact.value.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Name", "sw1.example"),
+            ("Vendor", "Arista"),
+            ("Model", "7050X3"),
+            ("OS", "EOS 4.34F"),
+            ("Uptime", "2d")
+        ]
+    );
+    // The token went out encoded in the search query; a device question
+    // needs no session.
+    let asked = log.lock().expect("unpoisoned");
+    assert_eq!(
+        asked[0].0,
+        "https://crawler.example/api/v1/search/device?q=10.0.0.1"
+    );
+    assert_eq!(asked[0].1, None);
+}
+
+#[tokio::test]
+async fn a_netbox_question_carries_its_token_and_unwraps_results() {
+    let (enrichment, log) = integration_enrichment(FakeTransport {
+        answer: Some(Ok(serde_json::json!({"results": [{
+            "assigned_object": {"device": {"name": "r1"}},
+            "vrf": {"name": "mgmt"},
+            "status": {"label": "Active"}
+        }]}))),
+        ..FakeTransport::default()
+    });
+    let answers = ask_integrations(
+        &enrichment,
+        TokenKind::Ipv4,
+        "10.0.0.1",
+        &[EnrichSource::NetboxIp],
+        integrations_with_urls(),
+        None,
+    )
+    .await;
+    let Outcome::Facts(found) = &answers[&EnrichSource::NetboxIp] else {
+        panic!("{:?}", answers[&EnrichSource::NetboxIp]);
+    };
+    assert_eq!(found[0], Fact::new("Device", "r1"));
+    assert_eq!(found[2].tone, Some(nsn_backend::FactTone::Success));
+    let asked = log.lock().expect("unpoisoned");
+    assert_eq!(
+        asked[0].0,
+        "https://netbox.example/api/ipam/ip-addresses/?address=10.0.0.1"
+    );
+    assert_eq!(asked[0].1.as_deref(), Some("tok"));
+}
+
+#[tokio::test]
+async fn a_port_question_goes_to_the_sessions_neighbours() {
+    let (enrichment, log) = integration_enrichment(FakeTransport {
+        answer: Some(Ok(serde_json::json!([
+            {"port": "Gi0/1", "remote_dns": "spine1", "remote_port": "Eth1"}
+        ]))),
+        ..FakeTransport::default()
+    });
+    let answers = ask_integrations(
+        &enrichment,
+        TokenKind::Interface,
+        "Gi0/1",
+        &[EnrichSource::CrawlerPort],
+        integrations_with_urls(),
+        Some(session()),
+    )
+    .await;
+    assert!(matches!(
+        answers[&EnrichSource::CrawlerPort],
+        Outcome::Facts(_)
+    ));
+    let asked = log.lock().expect("unpoisoned");
+    assert_eq!(
+        asked[0].0,
+        "https://crawler.example/api/v1/device/sw1.example/neighbors"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_record_is_not_found_and_an_error_says_so() {
+    let (missing, _log) = integration_enrichment(FakeTransport::default());
+    let answers = ask_integrations(
+        &missing,
+        TokenKind::Ipv4,
+        "10.0.0.1",
+        &[EnrichSource::CrawlerDevice],
+        integrations_with_urls(),
+        None,
+    )
+    .await;
+    assert!(matches!(
+        answers[&EnrichSource::CrawlerDevice],
+        Outcome::NotFound(_)
+    ));
+
+    let (broken, _log) = integration_enrichment(FakeTransport {
+        answer: Some(Err("HTTP 500 Internal Server Error".to_owned())),
+        ..FakeTransport::default()
+    });
+    let answers = ask_integrations(
+        &broken,
+        TokenKind::Ipv4,
+        "10.0.0.1",
+        &[EnrichSource::CrawlerDevice],
+        integrations_with_urls(),
+        None,
+    )
+    .await;
+    assert!(matches!(
+        answers[&EnrichSource::CrawlerDevice],
+        Outcome::Failed(_)
+    ));
+}
+
+#[tokio::test]
+async fn unconfigured_integrations_and_contextless_port_questions_are_never_asked() {
+    let (enrichment, log) = integration_enrichment(FakeTransport::default());
+    // Every source of an address with no URLs configured: only the local
+    // ones answer, silently — no request leaves at all.
+    let answers = ask_integrations(
+        &enrichment,
+        TokenKind::Ipv4,
+        "10.0.0.1",
+        &EnrichSource::ALL,
+        nsn_backend::Integrations::default(),
+        None,
+    )
+    .await;
+    assert!(answers.contains_key(&EnrichSource::Dns));
+    assert!(!answers.contains_key(&EnrichSource::CrawlerDevice));
+    assert!(!answers.contains_key(&EnrichSource::NetboxIp));
+    assert!(log.lock().expect("unpoisoned").is_empty());
+
+    // Configured, but the port questions still have no device to ask about.
+    let answers = ask_integrations(
+        &enrichment,
+        TokenKind::Interface,
+        "Gi0/1",
+        &[EnrichSource::CrawlerPort, EnrichSource::NetboxInterface],
+        integrations_with_urls(),
+        None,
+    )
+    .await;
+    assert!(!answers.contains_key(&EnrichSource::CrawlerPort));
+    // The NetBox interface question needs no session, so it is asked.
+    assert!(answers.contains_key(&EnrichSource::NetboxInterface));
+}
+
+#[tokio::test]
+async fn integration_answers_are_cached_per_base_url() {
+    let (enrichment, log) = integration_enrichment(FakeTransport {
+        answer: Some(Ok(serde_json::json!([]))),
+        ..FakeTransport::default()
+    });
+    let mut first = integrations_with_urls();
+    ask_integrations(
+        &enrichment,
+        TokenKind::Ipv4,
+        "10.0.0.1",
+        &[EnrichSource::CrawlerDevice],
+        first.clone(),
+        None,
+    )
+    .await;
+    ask_integrations(
+        &enrichment,
+        TokenKind::Ipv4,
+        "10.0.0.1",
+        &[EnrichSource::CrawlerDevice],
+        first.clone(),
+        None,
+    )
+    .await;
+    // The second hover of the same token at the same service is answered
+    // from the cache...
+    assert_eq!(log.lock().expect("unpoisoned").len(), 1);
+    // ...while a different base URL asks again: keys never cross services.
+    first.crawler_base_url = "https://other.example".to_owned();
+    ask_integrations(
+        &enrichment,
+        TokenKind::Ipv4,
+        "10.0.0.1",
+        &[EnrichSource::CrawlerDevice],
+        first,
+        None,
+    )
+    .await;
+    assert_eq!(log.lock().expect("unpoisoned").len(), 2);
 }

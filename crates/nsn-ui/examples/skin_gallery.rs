@@ -184,10 +184,13 @@ enum Scene {
     ContextMenu,
     TerminalMenu,
     TerminalMenuLink,
-    /// The lookup card of a MAC, an address and a prefix, as the pointer opens it.
+    /// The lookup card of a MAC, an address, a prefix and an interface, as
+    /// the pointer opens it. The interface scene has its integrations
+    /// configured, so the Crawler and `NetBox` sections show.
     EnrichMac,
     EnrichIp,
     EnrichCidr,
+    EnrichInterface,
     /// The terminal's menu over an address.
     TokenMenu,
     Palette,
@@ -319,6 +322,7 @@ fn options() -> Options {
             "enrich-popover-mac" => scene = Scene::EnrichMac,
             "enrich-popover-ip" => scene = Scene::EnrichIp,
             "enrich-popover-cidr" => scene = Scene::EnrichCidr,
+            "enrich-popover-if" => scene = Scene::EnrichInterface,
             "token-menu" => scene = Scene::TokenMenu,
             "palette" => scene = Scene::Palette,
             "palette-query" => scene = Scene::PaletteQuery,
@@ -1260,7 +1264,20 @@ fn act(
             cx.set_global(nsn_ui::idle::LockCountdown(Some(24)));
             cx.notify();
         }
-        Scene::EnrichMac | Scene::EnrichIp | Scene::EnrichCidr | Scene::TokenMenu => {
+        Scene::EnrichMac
+        | Scene::EnrichIp
+        | Scene::EnrichCidr
+        | Scene::EnrichInterface
+        | Scene::TokenMenu => {
+            if scene == Scene::EnrichInterface {
+                // As if the user had configured both integrations, so the
+                // card shows what those sources answer.
+                let mut settings = shell.terminal_settings().clone();
+                "https://crawler.lab.example.net".clone_into(&mut settings.enrich.crawler_url);
+                "https://netbox.lab.example.net".clone_into(&mut settings.enrich.netbox_url);
+                "tok0_live_read_only".clone_into(&mut settings.enrich.netbox_api_token);
+                shell.apply_terminal_settings(settings, cx);
+            }
             print_identifiers(shell, cx);
         }
         Scene::Delete => {
@@ -1601,6 +1618,41 @@ impl EnrichmentSource for FakeEnrichment {
                     Fact::new("Last host", "10.20.30.254"),
                     Fact::new("Usable hosts", "254"),
                 ]),
+                (EnrichSource::CrawlerDevice, _) => Outcome::Facts(vec![
+                    Fact::new("Name", "core-rtr-01.lab.example.net"),
+                    Fact::new("Vendor", "Arista"),
+                    Fact::new("Model", "7050X3-48"),
+                    Fact::new("OS", "EOS 4.34.2F"),
+                    Fact::new("Uptime", "214d"),
+                ]),
+                (EnrichSource::CrawlerMac, _) => Outcome::Facts(vec![
+                    Fact::new("Switch", "acc-sw-12.lab.example.net"),
+                    Fact::new("Port", "Gi0/1"),
+                    Fact::new("VLAN", "120"),
+                    Fact::new("Last Seen", "4 min ago"),
+                ]),
+                (EnrichSource::CrawlerPort, _) => Outcome::Facts(vec![
+                    Fact::new("Port", "Gi0/1"),
+                    Fact::new("Remote", "spine-sw-01.lab.example.net"),
+                    Fact::new("Remote Port", "Eth49"),
+                ]),
+                (EnrichSource::CrawlerNeighbor, _) => Outcome::Facts(vec![
+                    Fact::new("Remote IP", "10.20.0.2"),
+                    Fact::new("Remote DNS", "spine-sw-01.lab.example.net"),
+                    Fact::new("Remote Port", "Eth49"),
+                    Fact::new("Platform", "Arista vEOS"),
+                ]),
+                (EnrichSource::NetboxIp, _) => Outcome::Facts(vec![
+                    Fact::new("Device", "core-rtr-01"),
+                    Fact::new("VRF", "production"),
+                    Fact::toned("Status", "Active", nsn_backend::FactTone::Success),
+                ]),
+                (EnrichSource::NetboxInterface, _) => Outcome::Facts(vec![
+                    Fact::new("Type", "10GBase-T (1000BASE-T)"),
+                    Fact::new("MTU", "9216"),
+                    Fact::toned("Enabled", "Enabled", nsn_backend::FactTone::Success),
+                    Fact::new("Mode", "Access"),
+                ]),
             };
             let _ = answers.send(SourceAnswer { source, outcome });
         }
@@ -1613,6 +1665,7 @@ const fn token_scene(scene: Scene) -> Option<TokenKind> {
     match scene {
         Scene::EnrichMac => Some(TokenKind::Mac),
         Scene::EnrichCidr => Some(TokenKind::Cidr),
+        Scene::EnrichInterface => Some(TokenKind::Interface),
         Scene::EnrichIp | Scene::TokenMenu => Some(TokenKind::Ipv4),
         _ => None,
     }

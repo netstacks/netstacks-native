@@ -30,6 +30,13 @@ pub(super) enum RowControl {
         error: Option<String>,
         _subscriptions: [Subscription; 2],
     },
+    /// Free text — an address or a token — written when Enter is pressed or
+    /// the field is left.
+    Text {
+        field: Entity<TextField>,
+        error: Option<String>,
+        _subscriptions: [Subscription; 2],
+    },
     /// A picker of the setting's values.
     Choice {
         picker: Entity<Picker>,
@@ -76,9 +83,9 @@ impl SettingsWindow {
     #[must_use]
     pub fn control_field(&self, key: &str) -> Option<Entity<TextField>> {
         match self.controls.get(key)? {
-            RowControl::Path { field, .. } | RowControl::Number { field, .. } => {
-                Some(field.clone())
-            }
+            RowControl::Path { field, .. }
+            | RowControl::Number { field, .. }
+            | RowControl::Text { field, .. } => Some(field.clone()),
             _ => None,
         }
     }
@@ -94,6 +101,7 @@ impl SettingsWindow {
             Kind::Bool => RowControl::Toggle(cx.focus_handle().tab_stop(true)),
             Kind::Chord(_) => RowControl::Chord(cx.focus_handle().tab_stop(true)),
             Kind::Int { .. } => self.number_control(setting, settings, window, cx),
+            Kind::Text | Kind::Url => self.text_control(setting, settings, window, cx),
             Kind::ThemeJson => self.json_control(setting, settings, window, cx),
             Kind::Colour => self.colour_control(setting, settings, window, cx),
             Kind::Choice(_) | Kind::FontFamily | Kind::TerminalTheme => {
@@ -141,6 +149,55 @@ impl SettingsWindow {
             this.commit_number(&blur_key, cx);
         });
         RowControl::Number {
+            field,
+            error: None,
+            _subscriptions: [changed, left],
+        }
+    }
+
+    /// A free-text field — an address or a token — committed on submit and
+    /// on blur, exactly like the number field but with no parsing.
+    fn text_control(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        let theme = self.theme;
+        let key = setting.key.clone();
+        let value = settings.value(setting).to_string();
+        let placeholder = match setting.kind {
+            Kind::Url => "https://…",
+            _ => "",
+        };
+        let field = cx.new(|field_cx| {
+            let mut field = TextField::new(
+                id("setting", &key),
+                setting.label.clone(),
+                placeholder,
+                theme,
+                field_cx,
+            );
+            field.set_text(&value, field_cx);
+            field
+        });
+        let submit_key = key.clone();
+        let changed = cx.subscribe_in(
+            &field,
+            window,
+            move |this, _field, event: &TextFieldEvent, _window, cx| match event {
+                TextFieldEvent::Submit => this.commit_text(&submit_key, cx),
+                TextFieldEvent::Changed => this.clear_text_error(&submit_key, cx),
+                TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
+            },
+        );
+        let focus = field.read(cx).focus_handle(cx);
+        let blur_key = key.clone();
+        let left = cx.on_blur(&focus, window, move |this, _window, cx| {
+            this.commit_text(&blur_key, cx);
+        });
+        RowControl::Text {
             field,
             error: None,
             _subscriptions: [changed, left],
@@ -412,6 +469,45 @@ impl SettingsWindow {
         }
     }
 
+    fn commit_text(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(RowControl::Text { field, .. }) = self.controls.get(key) else {
+            return;
+        };
+        let typed = field.read(cx).text().trim().to_owned();
+        let settings = self.model.read(cx).settings();
+        let Some(setting) = settings.registry().get(key).cloned() else {
+            return;
+        };
+        if typed == settings.value(&setting).to_string() {
+            return;
+        }
+        match setting.parse(&typed) {
+            Ok(value) => {
+                self.write(key, &value, cx);
+                self.set_text_error(key, None, cx);
+            }
+            Err(reason) => self.set_text_error(key, Some(reason), cx),
+        }
+    }
+
+    fn clear_text_error(&mut self, key: &str, cx: &mut Context<Self>) {
+        if matches!(
+            self.controls.get(key),
+            Some(RowControl::Text { error: Some(_), .. })
+        ) {
+            self.set_text_error(key, None, cx);
+        }
+    }
+
+    fn set_text_error(&mut self, key: &str, reason: Option<String>, cx: &mut Context<Self>) {
+        if let Some(RowControl::Text { field, error, .. }) = self.controls.get_mut(key) {
+            let invalid = reason.is_some();
+            *error = reason;
+            field.update(cx, |field, field_cx| field.set_invalid(invalid, field_cx));
+            cx.notify();
+        }
+    }
+
     /// Bring every control to the model's values: a change made elsewhere
     /// (another window, a reset) shows here. A field being typed in keeps
     /// its text.
@@ -422,6 +518,12 @@ impl SettingsWindow {
             let value = settings.value(setting).to_string();
             match self.controls.get(&setting.key) {
                 Some(RowControl::Number { field, .. }) => {
+                    let focused = field.read(cx).focus_handle(cx).is_focused(window);
+                    if !focused && field.read(cx).text() != value {
+                        field.update(cx, |field, field_cx| field.set_text(&value, field_cx));
+                    }
+                }
+                Some(RowControl::Text { field, .. }) => {
                     let focused = field.read(cx).focus_handle(cx).is_focused(window);
                     if !focused && field.read(cx).text() != value {
                         field.update(cx, |field, field_cx| field.set_text(&value, field_cx));
@@ -498,9 +600,12 @@ impl SettingsWindow {
                     )),
                 )
             }
-            (Some(RowControl::Number { field, error, .. }), _) => {
-                Field::new(label.clone(), field.clone()).error(error.clone())
-            }
+            (
+                Some(
+                    RowControl::Number { field, error, .. } | RowControl::Text { field, error, .. },
+                ),
+                _,
+            ) => Field::new(label.clone(), field.clone()).error(error.clone()),
             (Some(RowControl::Choice { picker, .. }), _) => {
                 Field::new(label.clone(), picker.clone())
             }
@@ -936,6 +1041,8 @@ fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec
         }
         Kind::Bool
         | Kind::Int { .. }
+        | Kind::Text
+        | Kind::Url
         | Kind::ThemeJson
         | Kind::Chord(_)
         | Kind::Colour

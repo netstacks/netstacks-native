@@ -23,16 +23,35 @@ pub enum EnrichSource {
     Asn,
     /// The facts of a prefix, worked out locally.
     Subnet,
+    /// The device an address or hostname belongs to, from the crawler.
+    CrawlerDevice,
+    /// The switchport a MAC was last seen on, from the crawler.
+    CrawlerMac,
+    /// The ports of the session's device and their neighbours, from the
+    /// crawler. Needs to know which device the session is on.
+    CrawlerPort,
+    /// The `CDP` or `LLDP` neighbour of an interface, from the crawler.
+    CrawlerNeighbor,
+    /// The IP address assignment of an address, from `NetBox`.
+    NetboxIp,
+    /// The interface record of an interface name, from `NetBox`.
+    NetboxInterface,
 }
 
 impl EnrichSource {
     /// Every source, in the order a card shows them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 11] = [
         Self::OuiVendor,
         Self::MacType,
+        Self::CrawlerMac,
         Self::Dns,
         Self::Asn,
+        Self::CrawlerDevice,
+        Self::NetboxIp,
         Self::Subnet,
+        Self::CrawlerPort,
+        Self::CrawlerNeighbor,
+        Self::NetboxInterface,
     ];
 
     /// A stable name, used in setting keys.
@@ -44,6 +63,12 @@ impl EnrichSource {
             Self::Dns => "dns",
             Self::Asn => "asn",
             Self::Subnet => "subnet",
+            Self::CrawlerDevice => "crawler_device",
+            Self::CrawlerMac => "crawler_mac",
+            Self::CrawlerPort => "crawler_port",
+            Self::CrawlerNeighbor => "crawler_neighbor",
+            Self::NetboxIp => "netbox_ip",
+            Self::NetboxInterface => "netbox_interface",
         }
     }
 
@@ -56,21 +81,92 @@ impl EnrichSource {
             Self::Dns => "DNS",
             Self::Asn => "AS (Team Cymru)",
             Self::Subnet => "Subnet",
+            Self::CrawlerDevice => "Crawler (device)",
+            Self::CrawlerMac => "Crawler (MAC)",
+            Self::CrawlerPort => "Crawler Port",
+            Self::CrawlerNeighbor => "CDP/LLDP Neighbor",
+            Self::NetboxIp => "NetBox IPAM",
+            Self::NetboxInterface => "NetBox Interface",
         }
+    }
+
+    /// Whether the source asks an integration over HTTP rather than answering
+    /// locally. An integration stays quiet until its base URL is configured.
+    #[must_use]
+    pub const fn is_integration(self) -> bool {
+        matches!(
+            self,
+            Self::CrawlerDevice
+                | Self::CrawlerMac
+                | Self::CrawlerPort
+                | Self::CrawlerNeighbor
+                | Self::NetboxIp
+                | Self::NetboxInterface
+        )
     }
 
     /// Whether the source has anything to say about a token of `kind`.
     #[must_use]
     pub const fn applies_to(self, kind: TokenKind) -> bool {
         match self {
-            Self::OuiVendor | Self::MacType => matches!(kind, TokenKind::Mac),
+            Self::OuiVendor | Self::MacType | Self::CrawlerMac => {
+                matches!(kind, TokenKind::Mac)
+            }
             Self::Dns => matches!(
                 kind,
                 TokenKind::Ipv4 | TokenKind::Ipv6 | TokenKind::Hostname
             ),
             Self::Asn => matches!(kind, TokenKind::Ipv4 | TokenKind::Ipv6 | TokenKind::Asn),
             Self::Subnet => matches!(kind, TokenKind::Cidr),
+            Self::CrawlerDevice => {
+                matches!(
+                    kind,
+                    TokenKind::Ipv4 | TokenKind::Ipv6 | TokenKind::Hostname
+                )
+            }
+            Self::NetboxIp => matches!(kind, TokenKind::Ipv4 | TokenKind::Ipv6),
+            Self::CrawlerPort | Self::CrawlerNeighbor | Self::NetboxInterface => {
+                matches!(kind, TokenKind::Interface)
+            }
         }
+    }
+}
+
+/// The session whose terminal a token was found in, when there is one.
+/// Port and neighbour questions need to know which device the pointer rests
+/// on; a bare interface name does not say.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SessionInfo {
+    /// The host the session connects to.
+    pub host: String,
+    /// The session's display name.
+    pub name: String,
+}
+
+/// Where the API integrations live. A base URL that is empty means the
+/// integration is unconfigured: its sources stay quiet, the way the old
+/// app kept sources without an API resource unbound.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Integrations {
+    /// The base URL of the NetStacks-Crawler (`Netdisco`-lineage) service.
+    pub crawler_base_url: String,
+    /// The base URL of the `NetBox` instance.
+    pub netbox_base_url: String,
+    /// The `NetBox` API token, sent as `Authorization: Token <token>`.
+    pub netbox_api_token: String,
+}
+
+impl Integrations {
+    /// Whether the crawler has a base URL.
+    #[must_use]
+    pub fn crawler_configured(&self) -> bool {
+        !self.crawler_base_url.trim().is_empty()
+    }
+
+    /// Whether `NetBox` has a base URL.
+    #[must_use]
+    pub fn netbox_configured(&self) -> bool {
+        !self.netbox_base_url.trim().is_empty()
     }
 }
 
@@ -83,6 +179,38 @@ pub struct EnrichRequest {
     pub value: String,
     /// The sources to ask, in the order the card shows them.
     pub sources: Vec<EnrichSource>,
+    /// Where the API integrations live; unconfigured ones stay quiet.
+    pub integrations: Integrations,
+    /// The session the token was found in, when it is known.
+    pub session: Option<SessionInfo>,
+}
+
+impl EnrichRequest {
+    /// A request for `sources` about one token, with no integration or
+    /// session context: the local sources only.
+    #[must_use]
+    pub fn local(kind: TokenKind, value: impl Into<String>, sources: Vec<EnrichSource>) -> Self {
+        Self {
+            kind,
+            value: value.into(),
+            sources,
+            integrations: Integrations::default(),
+            session: None,
+        }
+    }
+}
+
+/// How a fact's value is drawn on the card.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FactTone {
+    /// Good: active, up, enabled.
+    Success,
+    /// Caution: warning, degraded.
+    Warning,
+    /// Bad: down, disabled, failed.
+    Danger,
+    /// Neutral information worth colouring anyway.
+    Info,
 }
 
 /// One labelled fact of an answer.
@@ -92,6 +220,9 @@ pub struct Fact {
     pub label: String,
     /// The value.
     pub value: String,
+    /// `None` draws the value as plain text; `Some` draws a tinted status
+    /// pill, for values like `NetBox`'s Active or Deprecated.
+    pub tone: Option<FactTone>,
 }
 
 impl Fact {
@@ -101,6 +232,17 @@ impl Fact {
         Self {
             label: label.into(),
             value: value.into(),
+            tone: None,
+        }
+    }
+
+    /// A fact whose value is drawn as a tinted status pill.
+    #[must_use]
+    pub fn toned(label: impl Into<String>, value: impl Into<String>, tone: FactTone) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            tone: Some(tone),
         }
     }
 }
@@ -156,6 +298,7 @@ mod tests {
                     TokenKind::Cidr,
                     TokenKind::Asn,
                     TokenKind::Hostname,
+                    TokenKind::Interface,
                 ]
                 .into_iter()
                 .any(|kind| source.applies_to(kind)),
@@ -174,18 +317,37 @@ mod tests {
         };
         assert_eq!(
             applying(TokenKind::Mac),
-            [EnrichSource::OuiVendor, EnrichSource::MacType]
+            [
+                EnrichSource::OuiVendor,
+                EnrichSource::MacType,
+                EnrichSource::CrawlerMac
+            ]
         );
         assert_eq!(
             applying(TokenKind::Ipv4),
-            [EnrichSource::Dns, EnrichSource::Asn]
+            [
+                EnrichSource::Dns,
+                EnrichSource::Asn,
+                EnrichSource::CrawlerDevice,
+                EnrichSource::NetboxIp
+            ]
         );
         assert_eq!(applying(TokenKind::Ipv6), applying(TokenKind::Ipv4));
-        assert_eq!(applying(TokenKind::Hostname), [EnrichSource::Dns]);
+        assert_eq!(
+            applying(TokenKind::Hostname),
+            [EnrichSource::Dns, EnrichSource::CrawlerDevice]
+        );
         assert_eq!(applying(TokenKind::Asn), [EnrichSource::Asn]);
         assert_eq!(applying(TokenKind::Cidr), [EnrichSource::Subnet]);
-        // Nothing is known about an interface or a VLAN: they are M3's.
-        assert_eq!(applying(TokenKind::Interface), []);
+        assert_eq!(
+            applying(TokenKind::Interface),
+            [
+                EnrichSource::CrawlerPort,
+                EnrichSource::CrawlerNeighbor,
+                EnrichSource::NetboxInterface
+            ]
+        );
+        // Nothing is known about a VLAN: it is M3's.
         assert_eq!(applying(TokenKind::Vlan), []);
     }
 }

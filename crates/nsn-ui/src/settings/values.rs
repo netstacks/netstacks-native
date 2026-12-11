@@ -77,7 +77,23 @@ impl Setting {
                 .find(|choice| choice.value == trimmed)
                 .map(|choice| Value::Text(choice.value.to_owned()))
                 .ok_or_else(|| "Choose one of the listed values.".to_owned()),
-            Kind::FontFamily | Kind::Path => Ok(Value::Text(trimmed.to_owned())),
+            Kind::FontFamily | Kind::Path | Kind::Text => Ok(Value::Text(trimmed.to_owned())),
+            Kind::Url => {
+                if trimmed.is_empty() {
+                    return Ok(Value::Text(String::new()));
+                }
+                let looks_like_address = (trimmed.starts_with("http://")
+                    || trimmed.starts_with("https://"))
+                    && !trimmed.chars().any(char::is_whitespace);
+                if looks_like_address {
+                    Ok(Value::Text(trimmed.trim_end_matches('/').to_owned()))
+                } else {
+                    Err(
+                        "Enter the service's address, starting with http:// or https://."
+                            .to_owned(),
+                    )
+                }
+            }
             Kind::TerminalTheme => {
                 if trimmed.is_empty()
                     || trimmed == CustomTheme::ID

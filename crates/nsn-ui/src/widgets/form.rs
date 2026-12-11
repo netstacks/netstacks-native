@@ -38,16 +38,19 @@ pub enum Tone {
     Warning,
     /// Done or trusted.
     Success,
+    /// Information worth colouring anyway: an integration's neutral status.
+    Info,
 }
 
 impl Tone {
-    const fn color(self, theme: &Theme) -> Color {
+    pub(crate) const fn color(self, theme: &Theme) -> Color {
         match self {
             Self::Normal => theme.colors.fg.text,
             Self::Muted => theme.colors.fg.muted,
             Self::Danger => theme.colors.danger,
             Self::Warning => theme.colors.warning,
             Self::Success => theme.colors.success,
+            Self::Info => theme.colors.brand,
         }
     }
 }
@@ -71,6 +74,9 @@ pub enum Control {
     Short(SharedString),
     /// A read-only monospace value (fingerprints, addresses) that wraps.
     Mono(SharedString),
+    /// A read-only value drawn as a tinted status pill (an integration's
+    /// Active or Deprecated).
+    Pill(SharedString, Tone),
     /// On or off: a checkbox with the row's label in a dialog's grid and on
     /// macOS, a switch at the row's end in cards and boxed rows.
     Toggle(Checkbox),
@@ -1165,7 +1171,7 @@ impl Painter {
         // its width, so its buttons follow it (Vault: Unlocked [Lock Now]).
         let grows = !matches!(
             control,
-            Some(Control::Value(_) | Control::Short(_) | Control::Mono(_))
+            Some(Control::Value(_) | Control::Short(_) | Control::Mono(_) | Control::Pill(..))
         );
         let control = control.map(|control| self.control(label, control, switch));
         if accessories.is_empty() {
@@ -1367,6 +1373,28 @@ impl Painter {
                 .font_family(self.mono.clone())
                 .child(text)
                 .into_any_element(),
+            Control::Pill(text, tone) => {
+                let colors = theme.colors;
+                let color = gpui_color(tone.color(&theme));
+                value_row(text.clone())
+                    .child(
+                        div()
+                            .debug_selector(move || "enrich-pill".to_owned())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .px(px(f32::from(theme.spacing.space_2)))
+                            .h(px(f32::from(theme.spacing.space_5)))
+                            .rounded(px(f32::from(theme.radius.capsule)))
+                            .border_1()
+                            .border_color(color)
+                            .bg(gpui_color(colors.bg.panel))
+                            .text_color(color)
+                            .text_size(px(f32::from(theme.typography.caption)))
+                            .child(text),
+                    )
+                    .into_any_element()
+            }
             Control::Toggle(checkbox) => self.toggle(checkbox, switch),
         }
     }

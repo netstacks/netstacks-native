@@ -14,7 +14,7 @@ use std::sync::Arc;
 use gpui::{SharedString, TextSystem};
 
 pub use clip_history::ClipHistoryView;
-pub use enrich::{CardContent, CardSection, EnrichCard, SectionState};
+pub use enrich::{CardContent, CardSection, EnrichCard, LookupContext, SectionState};
 pub use files::{
     EDIT_POLL, FilesKey, FilesRequest, FilesState, FilesView, FilesViewEvent, TransferRow,
     TransferStatus, files_chord, files_key, is_text_file,

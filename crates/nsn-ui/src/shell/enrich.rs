@@ -3,13 +3,13 @@
 use std::rc::Rc;
 
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, Window};
-use nsn_backend::EnrichSource;
+use nsn_backend::{EnrichSource, SessionInfo};
 use nsn_core::ConnectTarget;
 use nsn_term::{CliFlavour, TokenKind};
 
 use super::ShellView;
 use crate::enrichment_source::EnrichmentSource;
-use crate::views::{EnrichCard, TokenTarget};
+use crate::views::{EnrichCard, LookupContext, TokenTarget};
 use crate::widgets::ContextMenuItem;
 
 /// The commands a menu item types at the prompt, for an address or a name.
@@ -75,14 +75,47 @@ impl ShellView {
         let (Some(card), Some(terminal)) = (self.enrich.clone(), self.terminal(pane)) else {
             return;
         };
-        let sources = terminal
-            .read(cx)
-            .settings()
-            .enrich
-            .sources_for(target.token.kind);
+        let enrich = terminal.read(cx).settings().enrich.clone();
+        let sources = enrich.sources_for(target.token.kind);
+        let context = self.lookup_context(pane, &enrich);
         card.update(cx, |card, card_cx| {
-            card.show_hover(&target.token, sources, target.anchor, window, card_cx);
+            card.show_hover(
+                &target.token,
+                sources,
+                context,
+                target.anchor,
+                window,
+                card_cx,
+            );
         });
+    }
+
+    /// Where the lookups of pane `pane` ask: the configured integrations and
+    /// the session the pane sits on, for the questions a bare token cannot
+    /// answer ("which device is Gi0/1 on?"). A local shell or a serial cable
+    /// is not a device the Crawler knows, so they sit on nothing.
+    fn lookup_context(&self, pane: u64, enrich: &crate::settings::EnrichSettings) -> LookupContext {
+        let session =
+            self.tabs
+                .iter()
+                .find(|tab| tab.id == pane)
+                .and_then(|tab| match &tab.target {
+                    ConnectTarget::Saved { id, .. } => self.session(id).map(|saved| SessionInfo {
+                        host: saved.host.clone().unwrap_or_default(),
+                        name: saved.name.clone(),
+                    }),
+                    ConnectTarget::Ssh { host, .. }
+                    | ConnectTarget::Telnet { host, .. }
+                    | ConnectTarget::Console { host, .. } => Some(SessionInfo {
+                        host: host.clone(),
+                        name: host.clone(),
+                    }),
+                    _ => None,
+                });
+        LookupContext {
+            integrations: enrich.integrations(),
+            session,
+        }
     }
 
     /// The pointer left the identifier.
@@ -113,10 +146,13 @@ impl ShellView {
             return;
         };
         let restore = terminal.read(cx).focus_handle(cx);
+        let enrich = terminal.read(cx).settings().enrich.clone();
+        let context = self.lookup_context(pane, &enrich);
         card.update(cx, |card, card_cx| {
             card.show_attached(
                 &target.token,
                 sources,
+                context,
                 target.anchor,
                 &restore,
                 window,

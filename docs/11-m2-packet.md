@@ -401,6 +401,8 @@ The CLI flavour field arrives with its first consumer, T2 or T3, whichever merge
 
 **Acceptance:** the four gates. The OUI table's provenance file is checked in, and the rows read `M2-done (T4)`.
 
+**Status, 2026-12-11: integrations added (owner request).** The API-resource sources this section dropped were rebuilt natively — no agent middleware; the app owns matching and talks to the services directly. Where it landed: `docs/01` §3 (**integration sources**: six Crawler and NetBox sources with the old app's path templates, unwraps and picked fields verbatim, behind a `Transport` trait), `docs/06` §10 (the **Integrations** group in Settings → Enrichment — Crawler address, NetBox address (`Kind::Url`), NetBox API token (`Kind::Text`) — and the card's status pills, `Control::Pill` + `Tone::Info`), `docs/03` (what leaves the machine once an integration is configured). Choices this section left closed, decided here: unconfigured integrations are never asked and stay out of every card (the old app's silent no-op for sources without an API resource); the port and neighbour sources keep the old app's behaviour of answering from the session device's *first* recorded neighbour, because their templates carried no `{token}` marker — flagged to the owner as a follow-up candidate; read-only consumption only, no CRUD UI for custom sources; `{session_host_ip}` resolution is not ported (no built-in source uses it). New gallery scene: `enrich-popover-if` (an interface with both integrations configured).
+
 ## M2-T5. Jump chains and SSH completeness
 
 **Rows:**

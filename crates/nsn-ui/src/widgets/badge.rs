@@ -68,6 +68,7 @@ impl RenderOnce for Badge {
             Tone::Danger => colors.danger,
             Tone::Warning => colors.warning,
             Tone::Success => colors.success,
+            Tone::Info => colors.brand,
         };
         let name = self.name.clone();
         let selector = format!("badge-{}", self.id);

@@ -14,6 +14,13 @@ pub const ENABLED: &str = "enrichment.enabled";
 /// How long the pointer rests on an identifier before the card opens, in
 /// milliseconds.
 pub const DELAY: &str = "enrichment.delay";
+/// The base URL of the Crawler (`Netdisco`-lineage) service, or empty for
+/// unconfigured: its sources then stay out of every card.
+pub const CRAWLER_URL: &str = "enrichment.crawler_url";
+/// The base URL of the `NetBox` instance, or empty for unconfigured.
+pub const NETBOX_URL: &str = "enrichment.netbox_url";
+/// The `NetBox` API token, sent as `Authorization: Token`, stored as typed.
+pub const NETBOX_API_TOKEN: &str = "enrichment.netbox_api_token";
 
 /// The choices of the hover delay, in milliseconds.
 pub const DELAYS: &[Choice] = &[
@@ -61,6 +68,24 @@ const fn source_help(source: EnrichSource) -> &'static str {
         }
         EnrichSource::Subnet => {
             "Network, mask, broadcast and usable hosts of a prefix, worked out here."
+        }
+        EnrichSource::CrawlerDevice => {
+            "The device an address or hostname belongs to — name, vendor, model, OS and uptime — from the Crawler. Needs its address below."
+        }
+        EnrichSource::CrawlerMac => {
+            "The switchport a MAC was last seen on, with its VLAN and time, from the Crawler. Needs its address below."
+        }
+        EnrichSource::CrawlerPort => {
+            "The port the session's device shows for an interface and what connects to it, from the Crawler. Needs its address below and a session to place the device on."
+        }
+        EnrichSource::CrawlerNeighbor => {
+            "The CDP or LLDP neighbour of an interface — remote address, port and platform, from the Crawler. Needs its address below and a session to place the device on."
+        }
+        EnrichSource::NetboxIp => {
+            "The IP address assignment of an address — device, VRF and status — from NetBox. Needs its address and token below."
+        }
+        EnrichSource::NetboxInterface => {
+            "The interface record of an interface name — type, MTU, enabled state and mode — from NetBox. Needs its address and token below."
         }
     }
 }
@@ -120,6 +145,45 @@ pub(super) fn declarations() -> Vec<Setting> {
             &["lookup", "dns", "oui", "vendor", "asn", "cymru", "subnet"],
         )
     }));
+    settings.push(Setting {
+        key: SharedString::new_static(CRAWLER_URL),
+        kind: Kind::Url,
+        default: Value::Text(String::new()),
+        section: Section::Enrichment,
+        group: "Integrations",
+        label: SharedString::new_static("Crawler address"),
+        help: SharedString::new_static(
+            "The base URL of the NetStacks-Crawler (Netdisco-lineage) service, such as https://crawler.example. Empty leaves its sources out of every card.",
+        ),
+        keywords: &["netdisco", "integration", "api", "url", "address"],
+        scope: Scope::Global,
+    });
+    settings.push(Setting {
+        key: SharedString::new_static(NETBOX_URL),
+        kind: Kind::Url,
+        default: Value::Text(String::new()),
+        section: Section::Enrichment,
+        group: "Integrations",
+        label: SharedString::new_static("NetBox address"),
+        help: SharedString::new_static(
+            "The base URL of the NetBox instance, such as https://netbox.example. Empty leaves its sources out of every card.",
+        ),
+        keywords: &["ipam", "dcim", "integration", "api", "url", "address"],
+        scope: Scope::Global,
+    });
+    settings.push(Setting {
+        key: SharedString::new_static(NETBOX_API_TOKEN),
+        kind: Kind::Text,
+        default: Value::Text(String::new()),
+        section: Section::Enrichment,
+        group: "Integrations",
+        label: SharedString::new_static("NetBox API token"),
+        help: SharedString::new_static(
+            "A NetBox API token with read access, sent as an Authorization header on lookups and stored on this computer. Without it NetBox answers 401.",
+        ),
+        keywords: &["token", "secret", "api key", "authorization", "netbox"],
+        scope: Scope::Global,
+    });
     settings.extend(Matcher::ALL.map(|matcher| {
         declaration(
             matcher_key(matcher),
@@ -144,6 +208,12 @@ pub struct EnrichSettings {
     pub sources: Vec<EnrichSource>,
     /// The matchers that are on.
     pub matchers: Matchers,
+    /// The Crawler's base URL; empty leaves it unconfigured.
+    pub crawler_url: String,
+    /// The `NetBox` instance's base URL; empty leaves it unconfigured.
+    pub netbox_url: String,
+    /// The `NetBox` API token, stored as typed.
+    pub netbox_api_token: String,
 }
 
 impl Default for EnrichSettings {
@@ -156,6 +226,9 @@ impl Default for EnrichSettings {
                 .filter(|source| source_default(*source))
                 .collect(),
             matchers: Matchers::all(),
+            crawler_url: String::new(),
+            netbox_url: String::new(),
+            netbox_api_token: String::new(),
         }
     }
 }
@@ -176,16 +249,49 @@ impl EnrichSettings {
                 .fold(Matchers::none(), |set, matcher| {
                     set.with(matcher, settings.flag(&matcher_key(matcher)))
                 }),
+            crawler_url: settings.text(CRAWLER_URL).clone(),
+            netbox_url: settings.text(NETBOX_URL).clone(),
+            netbox_api_token: settings.text(NETBOX_API_TOKEN).clone(),
         }
     }
 
-    /// The sources that are on and have something to say about `kind`.
+    /// The backend view of where the integrations live.
+    #[must_use]
+    pub fn integrations(&self) -> nsn_backend::Integrations {
+        nsn_backend::Integrations {
+            crawler_base_url: self.crawler_url.clone(),
+            netbox_base_url: self.netbox_url.clone(),
+            netbox_api_token: self.netbox_api_token.clone(),
+        }
+    }
+
+    /// Whether `source`'s integration has an address configured. An
+    /// unconfigured integration is silent, exactly like a switched-off
+    /// source, so its switches stay out of cards until then.
+    #[must_use]
+    pub fn integration_configured(&self, source: EnrichSource) -> bool {
+        if matches!(
+            source,
+            EnrichSource::CrawlerDevice
+                | EnrichSource::CrawlerMac
+                | EnrichSource::CrawlerPort
+                | EnrichSource::CrawlerNeighbor
+        ) {
+            !self.crawler_url.trim().is_empty()
+        } else {
+            !self.netbox_url.trim().is_empty()
+        }
+    }
+
+    /// The sources that are on, configured, and have something to say about
+    /// `kind`.
     #[must_use]
     pub fn sources_for(&self, kind: TokenKind) -> Vec<EnrichSource> {
         self.sources
             .iter()
             .copied()
             .filter(|source| source.applies_to(kind))
+            .filter(|source| !source.is_integration() || self.integration_configured(*source))
             .collect()
     }
 

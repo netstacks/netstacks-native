@@ -86,6 +86,32 @@ fn the_documented_defaults() {
     assert_eq!(settings.number(keys::CLIPS_MAX_AGE_DAYS), 30);
     assert_eq!(settings.idle_lock_minutes(), Some(15));
     assert_eq!(settings.shortcuts(), crate::skin::UserShortcuts::default());
+    // The integrations start unconfigured, so their sources stay quiet.
+    assert_eq!(settings.text(enrichment::CRAWLER_URL), "");
+    assert_eq!(settings.text(enrichment::NETBOX_URL), "");
+    assert_eq!(settings.text(enrichment::NETBOX_API_TOKEN), "");
+}
+
+#[test]
+fn an_address_reads_only_as_an_http_or_https_url_and_a_token_as_text() {
+    let registry = registry(Skin::MacOs);
+    let url = registry.get(enrichment::CRAWLER_URL).expect("declared");
+    assert_eq!(
+        url.parse("https://netbox.example/"),
+        Ok(Value::Text("https://netbox.example".to_owned()))
+    );
+    assert_eq!(url.parse(""), Ok(Value::Text(String::new())));
+    assert!(url.parse("ftp://netbox.example").is_err());
+    assert!(url.parse("not a url").is_err());
+    assert!(url.parse("https://two words.example").is_err());
+    let token = registry
+        .get(enrichment::NETBOX_API_TOKEN)
+        .expect("declared");
+    // A token is any text: it carries no scheme to check.
+    assert_eq!(
+        token.parse("tok0_live_read only"),
+        Ok(Value::Text("tok0_live_read only".to_owned()))
+    );
 }
 
 #[test]

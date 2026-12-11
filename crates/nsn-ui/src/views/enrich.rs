@@ -24,12 +24,14 @@ use gpui::{
     AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, IntoElement, Pixels, Render,
     SharedString, Window, div, prelude::*, px, size,
 };
-use nsn_backend::{EnrichRequest, EnrichSource, Fact, Outcome, SourceAnswer};
+use nsn_backend::{
+    EnrichRequest, EnrichSource, Fact, FactTone, Integrations, Outcome, SessionInfo, SourceAnswer,
+};
 use nsn_term::{Token, TokenKind};
 
 use crate::enrichment_source::EnrichmentSource;
 use crate::tokens::Theme;
-use crate::widgets::{Form, Popover, PopoverItem, PopoverKind, Tone};
+use crate::widgets::{Control, Field, Form, Popover, PopoverItem, PopoverKind, Tone};
 
 /// How long a dismissed token stays quiet.
 pub const SNOOZE: Duration = Duration::from_secs(30);
@@ -37,6 +39,18 @@ pub const SNOOZE: Duration = Duration::from_secs(30);
 /// How long after the pointer leaves a token its card closes, so the pointer
 /// can travel onto the card.
 pub const LEAVE_GRACE: Duration = Duration::from_millis(150);
+
+/// Where a lookup asks: the integrations configured in the settings, and the
+/// session the token was found in. Port and neighbour questions need the
+/// session to place the device on; an unconfigured integration simply stays
+/// out of the answers.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LookupContext {
+    /// Where the API integrations live.
+    pub integrations: Integrations,
+    /// The session the token was found in, when it is known.
+    pub session: Option<SessionInfo>,
+}
 
 /// What one source's section shows.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -176,6 +190,7 @@ impl EnrichCard {
         &mut self,
         token: &Token,
         sources: Vec<EnrichSource>,
+        context: LookupContext,
         anchor: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -188,15 +203,17 @@ impl EnrichCard {
             return;
         }
         self.snoozed.retain(|value, _| *value == token.value);
-        self.begin(token, sources, anchor, None, window, cx);
+        self.begin(token, sources, context, anchor, None, window, cx);
     }
 
     /// Open the card for `token` on request, with the keyboard in it; closing
     /// it gives the keyboard to `restore`. A snooze does not apply.
+    #[allow(clippy::too_many_arguments)]
     pub fn show_attached(
         &mut self,
         token: &Token,
         sources: Vec<EnrichSource>,
+        context: LookupContext,
         anchor: Bounds<Pixels>,
         restore: &FocusHandle,
         window: &mut Window,
@@ -205,13 +222,15 @@ impl EnrichCard {
         if sources.is_empty() {
             return;
         }
-        self.begin(token, sources, anchor, Some(restore), window, cx);
+        self.begin(token, sources, context, anchor, Some(restore), window, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn begin(
         &mut self,
         token: &Token,
         sources: Vec<EnrichSource>,
+        context: LookupContext,
         anchor: Bounds<Pixels>,
         restore: Option<&FocusHandle>,
         window: &mut Window,
@@ -248,6 +267,8 @@ impl EnrichCard {
             kind: token.kind,
             value: token.value.clone(),
             sources,
+            integrations: context.integrations,
+            session: context.session,
         });
         cx.spawn(async move |this, cx| {
             while let Some(answer) = answers.recv().await {
@@ -379,7 +400,14 @@ fn body_form(content: &CardContent) -> Form {
                 "Looking up\u{2026}",
             ),
             SectionState::Facts(facts) => facts.iter().fold(Form::new(), |form, fact| {
-                form.mono_value(fact.label.clone(), fact.value.clone())
+                match fact.tone {
+                    // A status worth colouring: Active, Deprecated, …
+                    Some(tone) => form.field(Field::new(
+                        fact.label.clone(),
+                        Control::Pill(SharedString::from(fact.value.clone()), tone_color(tone)),
+                    )),
+                    None => form.mono_value(fact.label.clone(), fact.value.clone()),
+                }
             }),
             SectionState::NotFound(note) => Form::new().help(note.clone()),
             SectionState::Failed(reason) => Form::new().toned(Tone::Danger, reason.clone()),
@@ -387,6 +415,16 @@ fn body_form(content: &CardContent) -> Form {
         form = form.section(Some(section.source.label()), body);
     }
     form
+}
+
+/// The form tone of an integration fact's own tone.
+const fn tone_color(tone: FactTone) -> Tone {
+    match tone {
+        FactTone::Success => Tone::Success,
+        FactTone::Warning => Tone::Warning,
+        FactTone::Danger => Tone::Danger,
+        FactTone::Info => Tone::Info,
+    }
 }
 
 impl Render for EnrichCard {
