@@ -534,6 +534,28 @@ impl Skin {
             Self::Gnome
         }
     }
+
+    /// This skin's stored id: the value of the `appearance.skin` setting.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::MacOs => "macos",
+            Self::Windows11 => "windows",
+            Self::Gnome => "gnome",
+        }
+    }
+
+    /// The skin whose stored id is `id`. `"auto"` and unknown names are
+    /// `None`, and the computer's own skin is used then.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "macos" => Some(Self::MacOs),
+            "windows" => Some(Self::Windows11),
+            "gnome" => Some(Self::Gnome),
+            _ => None,
+        }
+    }
 }
 
 /// Applies one skin's exact value overrides to a light or dark base theme.
@@ -664,5 +686,24 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
         themed.with_reduced_motion()
     } else {
         themed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Skin;
+
+    #[test]
+    fn every_skin_has_an_id_of_its_own_and_comes_back_from_it() {
+        for skin in [Skin::MacOs, Skin::Windows11, Skin::Gnome] {
+            assert_eq!(Skin::from_id(skin.id()), Some(skin));
+        }
+    }
+
+    #[test]
+    fn auto_and_unknown_names_pick_no_skin() {
+        for name in ["auto", "", "Auto", "linux", "banana"] {
+            assert_eq!(Skin::from_id(name), None, "{name}");
+        }
     }
 }

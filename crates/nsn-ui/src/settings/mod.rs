@@ -346,6 +346,8 @@ pub mod keys {
     pub const BELL: &str = "terminal.bell";
     /// The application theme: `system`, `light` or `dark`.
     pub const APP_THEME: &str = "appearance.theme";
+    /// The window layout's skin: `auto`, `macos`, `windows` or `gnome`.
+    pub const APP_SKIN: &str = "appearance.skin";
     /// The terminal colour theme of tabs that name none.
     pub const TERMINAL_THEME: &str = "terminal.theme";
     /// The custom terminal theme, as JSON.
@@ -414,6 +416,13 @@ pub const APP_THEMES: &[Choice] = &[
     choice("system", "Match the system"),
     choice("light", "Light"),
     choice("dark", "Dark"),
+];
+/// The choices of the window layout's skin. `auto` keeps the computer's own.
+pub const SKINS: &[Choice] = &[
+    choice("auto", "Auto (this computer)"),
+    choice("macos", "macOS"),
+    choice("windows", "Windows 11"),
+    choice("gnome", "GNOME"),
 ];
 /// The choices of the idle lock, in minutes.
 pub const IDLE_LOCKS: &[Choice] = &[
@@ -631,6 +640,22 @@ fn fixed_declarations() -> Vec<Setting> {
             "Light or dark windows, or whichever the system uses. Every window changes at once.",
         )
         .keywords(&["dark mode", "light mode", "appearance"]),
+        declare(
+            keys::APP_SKIN,
+            Kind::Choice(SKINS),
+            text("auto"),
+            (Appearance, "Application"),
+            "Window layout",
+            "The look and arrangement windows take, whichever computer they run on: this computer's own, macOS, Windows 11 or GNOME. A change applies the next time the app starts.",
+        )
+        .keywords(&[
+            "skin",
+            "layout",
+            "chrome",
+            "title bar",
+            "sidebar",
+            "arrangement",
+        ]),
         declare(
             keys::TERMINAL_THEME,
             Kind::TerminalTheme,

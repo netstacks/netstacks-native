@@ -39,6 +39,7 @@ pub mod widgets;
 pub mod workspace;
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::App;
 
@@ -54,6 +55,7 @@ use recordings_source::{BackendRecordingSource, RecordingSource};
 use serial_source::{BackendSerialPortSource, SerialPortSource};
 use session_logs_source::{BackendSessionLogSource, SessionLogSource};
 use sessions_source::{BackendSessionsSource, SessionsSource};
+use settings::keys;
 use settings_source::{BackendSettingsSource, SettingsSource};
 use skin::{ActionSet, install_chrome, window_options};
 use snippets_source::{BackendSnippetsSource, SnippetsSource};
@@ -62,6 +64,42 @@ use tunnels_source::{BackendTunnelsSource, TunnelsSource};
 use vault_source::{BackendVaultSource, VaultSource};
 use widgets::Assets;
 use workspace::{Services, Workspace};
+
+/// How long the start-up waits for the stored layout skin before giving up.
+const SKIN_READ_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The skin windows take at start: the one picked under **Settings →
+/// Appearance → Window layout**, or the computer's own.
+///
+/// The one stored key is read before the first window opens, so the chrome
+/// installs in the picked skin. The read runs on the application runtime and
+/// the wait is bounded — a local store answers in microseconds — and every
+/// surprise (no backend keeping settings, no stored value, an unknown name)
+/// falls back to [`Skin::current`]: start-up never fails over a preference.
+fn saved_layout_skin(
+    runtime: &tokio::runtime::Handle,
+    settings: Option<&Rc<dyn SettingsSource>>,
+) -> Skin {
+    let Some(source) = settings else {
+        return Skin::current();
+    };
+    let receiver = source.with_prefix(keys::APP_SKIN);
+    let stored = runtime.block_on(async move {
+        // Three layers peel off: the wait's own deadline, the receiver's
+        // closed-channel error, and the store's failure — anything odd falls
+        // through to the computer's own skin.
+        match tokio::time::timeout(SKIN_READ_TIMEOUT, receiver).await {
+            Ok(Ok(Ok(pairs))) => pairs
+                .into_iter()
+                .find_map(|(key, value)| (key == keys::APP_SKIN).then_some(value)),
+            _ => None,
+        }
+    });
+    stored
+        .as_deref()
+        .and_then(Skin::from_id)
+        .unwrap_or_else(Skin::current)
+}
 
 /// Runs the application event loop.
 ///
@@ -115,10 +153,10 @@ pub fn run(core: &AppCore) {
     // The serial forms enumerate the platform's ports when there is a local backend.
     let serial = BackendSerialPortSource::local(core)
         .map(|serial| Rc::new(serial) as Rc<dyn SerialPortSource>);
+    let skin = saved_layout_skin(core.runtime(), settings.as_ref());
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            let skin = Skin::current();
             let theme = tokens(skin, Theme::dark());
             let mut actions = ActionSet::local_shell(skin, false).with_windows();
             if clips.is_some() {
