@@ -322,12 +322,12 @@ impl Workspace {
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Settings".into());
             if self.skin == Skin::MacOs {
-                // No sidebar here: the traffic lights sit in the title row.
+                // The traffic lights float over the top of the sidebar.
                 titlebar.traffic_light_position = Some(point(px(12.), px(12.)));
             }
         }
         let (width, height) = match self.skin {
-            Skin::MacOs => (1040., 560.),
+            Skin::MacOs => (960., 680.),
             Skin::Windows11 => (1000., 700.),
             Skin::Gnome => (900., 680.),
         };

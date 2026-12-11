@@ -3,8 +3,8 @@
 //! One window for every setting, laid out as each platform lays out its own
 //! settings, from the shared widgets only:
 //!
-//! - **macOS**, like Xcode's settings: a toolbar of icon tabs, one per
-//!   section, under the page's title; the window resizes to each page; the
+//! - **macOS**, like System Settings: a sidebar of sections
+//!   beside the page under its title; the window keeps its size; the
 //!   page is a centred form, labels right-aligned against the controls.
 //! - **Windows**, like Windows 11 Settings: a search field over a navigation
 //!   list with icons on the left; a page title and a card per setting.
@@ -33,7 +33,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, Render, Role, ScrollHandle, SharedString, Subscription, Window, WindowControlArea,
-    div, prelude::*, px, size,
+    div, prelude::*, px,
 };
 use nsn_backend::{HighlightRule, Snippet, TunnelSnapshot};
 use nsn_core::{CredentialProfile, HostKeyRecord, JumpHost, LogFile, Recording};
@@ -171,8 +171,6 @@ pub struct SettingsWindow {
     remember_focus: FocusHandle,
     font: SharedString,
     page_scroll: ScrollHandle,
-    /// The macOS window resizes to the next page once it is laid out.
-    resize_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -213,12 +211,10 @@ impl SettingsWindow {
                 window,
                 |this, field, event: &TextFieldEvent, window, cx| match event {
                     TextFieldEvent::Changed => {
-                        this.resize_pending = true;
                         cx.notify();
                     }
                     TextFieldEvent::Cancelled => {
                         field.update(cx, TextField::clear);
-                        this.resize_pending = true;
                         let focus = this.root_focus.clone();
                         window.focus(&focus, cx);
                     }
@@ -364,7 +360,6 @@ impl SettingsWindow {
             remember_focus: cx.focus_handle().tab_stop(true),
             font,
             page_scroll: ScrollHandle::new(),
-            resize_pending: true,
             _subscriptions: Vec::new(),
         };
         this.build_controls(window, cx);
@@ -423,7 +418,6 @@ impl SettingsWindow {
         }
         self.recording = None;
         self.section = section;
-        self.resize_pending = true;
         self.page_scroll.set_offset(gpui::Point::default());
         window.set_window_title(&self.window_title());
         if section == Section::SessionLogs {
@@ -923,43 +917,6 @@ impl SettingsWindow {
             )
             .into_any_element()
     }
-
-    /// On macOS the window takes each page's height, as Xcode's settings do:
-    /// once a new page has been laid out, measure it and resize.
-    fn schedule_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.skin != Skin::MacOs || !self.resize_pending {
-            return;
-        }
-        self.resize_pending = false;
-        cx.on_next_frame(window, Self::fit_to_page);
-    }
-
-    fn fit_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let bounds = self.page_scroll.bounds();
-        // The page's one child is its content, at its natural height.
-        let content = self
-            .page_scroll
-            .bounds_for_item(0)
-            .map(|item| item.size.height);
-        let Some(content) = content.filter(|_| bounds.size.height > px(0.)) else {
-            // Not laid out yet: measure on the next frame.
-            self.resize_pending = true;
-            cx.notify();
-            return;
-        };
-        let viewport = window.viewport_size();
-        let chrome = viewport.height - bounds.size.height;
-        let display = window
-            .display(cx)
-            .map_or(px(900.), |display| display.bounds().size.height);
-        let wanted = (chrome + content).clamp(px(320.), display - px(80.));
-        // Only the height follows the page: the width stays whatever the
-        // window opened at or the person resized it to, so fitting never
-        // yanks the window sideways under the cursor.
-        if (wanted - viewport.height).abs() > px(1.) {
-            window.resize(size(viewport.width, wanted));
-        }
-    }
 }
 
 impl Focusable for SettingsWindow {
@@ -975,7 +932,6 @@ impl Render for SettingsWindow {
             Skin::Windows11 => self.render_windows(window, cx),
             Skin::Gnome => self.render_gnome(window, cx),
         };
-        self.schedule_fit(window, cx);
         let page = match self.open_modal(cx) {
             Some(modal) => modal
                 .read(cx)
