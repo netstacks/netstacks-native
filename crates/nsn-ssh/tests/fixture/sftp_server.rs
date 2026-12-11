@@ -319,7 +319,7 @@ impl russh_sftp::server::Handler for SftpServer {
         }
         #[cfg(not(unix))]
         {
-            let _unsupported = (id, linkpath, targetpath);
+            drop((id, linkpath, targetpath));
             Err(StatusCode::OpUnsupported)
         }
     }
