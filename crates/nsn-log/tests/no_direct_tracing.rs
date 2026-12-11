@@ -29,7 +29,11 @@ fn no_other_crate_depends_on_tracing() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut manifests = vec![workspace.join("Cargo.toml")];
     for entry in fs::read_dir(workspace.join("crates")).expect("crates directory") {
-        manifests.push(entry.expect("entry").path().join("Cargo.toml"));
+        // Skip what is not a crate, such as the `.DS_Store` Finder leaves.
+        let manifest = entry.expect("entry").path().join("Cargo.toml");
+        if manifest.is_file() {
+            manifests.push(manifest);
+        }
     }
     let mut checked = 0;
     for manifest in manifests {
