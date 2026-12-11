@@ -24,7 +24,9 @@ use tokio::task::JoinHandle;
 
 mod sftp_server;
 
-pub use sftp_server::{HOME, TempDir};
+#[cfg(unix)]
+pub use sftp_server::HOME;
+pub use sftp_server::TempDir;
 
 /// The only user name the server accepts.
 pub const USER: &str = "tester";
