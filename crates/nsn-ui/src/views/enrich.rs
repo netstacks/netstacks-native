@@ -21,8 +21,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, IntoElement, Pixels, Render,
-    SharedString, Window, div, prelude::*, px, size,
+    AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, IntoElement, Pixels, Render,
+    SharedString, WeakEntity, Window, div, prelude::*, px, size,
 };
 use nsn_backend::{
     EnrichRequest, EnrichSource, Fact, FactTone, Integrations, Outcome, SessionInfo, SourceAnswer,
@@ -31,7 +31,9 @@ use nsn_term::{Token, TokenKind};
 
 use crate::enrichment_source::EnrichmentSource;
 use crate::tokens::Theme;
-use crate::widgets::{Control, Field, Form, Popover, PopoverItem, PopoverKind, Tone};
+use crate::widgets::{
+    CardChrome, CardNote, Chip, IconToggle, KeyValues, LookupSection, Popover, PopoverKind, Tone,
+};
 
 /// How long a dismissed token stays quiet.
 pub const SNOOZE: Duration = Duration::from_secs(30);
@@ -72,13 +74,21 @@ pub struct CardSection {
     pub source: EnrichSource,
     /// What it shows now.
     pub state: SectionState,
+    /// The JSON the service answered with, for an integration's `{}` toggle;
+    /// `None` for a source that has no raw response.
+    pub raw: Option<String>,
+    /// Whether the raw response is shown under the facts.
+    pub raw_shown: bool,
 }
 
 /// What the card shows.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CardContent {
-    /// The token, as the heading: its kind and normalised value.
-    pub heading: SharedString,
+    /// The token's normalised value, the card's title.
+    pub title: SharedString,
+    /// What kind of token it is, in the short lowercase form of the type
+    /// badge (`ipv4`, `mac`).
+    pub badge: SharedString,
     /// The sections, in the order the sources were asked.
     pub sections: Vec<CardSection>,
 }
@@ -114,6 +124,7 @@ impl EnrichCard {
         let content = Rc::new(RefCell::new(CardContent::default()));
         let body = Rc::clone(&content);
         let dismissed = cx.weak_entity();
+        let owner = cx.weak_entity();
         let popover = cx.new(|popover_cx| {
             Popover::new(
                 "enrich-card",
@@ -125,7 +136,7 @@ impl EnrichCard {
             )
             .with_kind(PopoverKind::Details)
             .with_compact()
-            .with_body(move |_window, _cx| body_form(&body.borrow()))
+            .with_card(move |chrome, window, _cx| card_view(&body.borrow(), chrome, &owner, window))
             .with_dismiss_handler(move |window, cx| {
                 // Inside the popover's own update: note it, close afterwards.
                 let dismissed = dismissed.clone();
@@ -245,24 +256,27 @@ impl EnrichCard {
             value: token.value.clone(),
         });
         *self.content.borrow_mut() = CardContent {
-            heading: SharedString::from(format!("{}: {}", token.kind.label(), token.value)),
+            title: SharedString::from(token.value.clone()),
+            badge: SharedString::from(badge_name(token.kind)),
             sections: sources
                 .iter()
                 .map(|source| CardSection {
                     source: *source,
                     state: SectionState::Looking,
+                    raw: None,
+                    raw_shown: false,
                 })
                 .collect(),
         };
-        let value = token.value.clone();
-        let copy = PopoverItem::new("Copy", cx, move |_window, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-        });
+        let pointer = window.mouse_position();
         self.popover.update(cx, |popover, popover_cx| {
-            // Items change on a closed panel, so the keyboard is not moved.
             popover.close(window, popover_cx);
-            popover.set_items([copy], window, popover_cx);
-            popover.open_at(anchor, restore, window, popover_cx);
+            match restore {
+                // Asked for from the menu: below the token, keyboard inside.
+                Some(restore) => popover.open_at(anchor, Some(restore), window, popover_cx),
+                // The pointer rested on the token: beside the pointer.
+                None => popover.open_at_pointer(anchor, pointer, window, popover_cx),
+            }
         });
         let mut answers = self.source.lookup(EnrichRequest {
             kind: token.kind,
@@ -304,6 +318,11 @@ impl EnrichCard {
                 Outcome::Facts(facts) => {
                     content.sections[position].state = SectionState::Facts(facts);
                 }
+                Outcome::Record { facts, raw } => {
+                    let section = &mut content.sections[position];
+                    section.state = SectionState::Facts(facts);
+                    section.raw = Some(raw);
+                }
                 Outcome::NotFound(note) => {
                     content.sections[position].state = SectionState::NotFound(note);
                 }
@@ -315,6 +334,23 @@ impl EnrichCard {
                     content.sections.remove(position);
                 }
             }
+        }
+        self.popover.update(cx, |_, popover_cx| popover_cx.notify());
+        cx.notify();
+    }
+
+    /// Show or hide the raw response of `source`'s section.
+    fn toggle_raw(&mut self, source: EnrichSource, cx: &mut Context<Self>) {
+        {
+            let mut content = self.content.borrow_mut();
+            let Some(section) = content
+                .sections
+                .iter_mut()
+                .find(|section| section.source == source && section.raw.is_some())
+            else {
+                return;
+            };
+            section.raw_shown = !section.raw_shown;
         }
         self.popover.update(cx, |_, popover_cx| popover_cx.notify());
         cx.notify();
@@ -390,32 +426,118 @@ impl EnrichCard {
     }
 }
 
-/// The card's body: the token, then a section per source.
-fn body_form(content: &CardContent) -> Form {
-    let mut form = Form::new().text(content.heading.clone());
-    for section in &content.sections {
-        let body = match &section.state {
-            SectionState::Looking => Form::new().status(
-                format!("enrich-looking-{}", section.source.id()),
-                Tone::Muted,
-                "Looking up\u{2026}",
-            ),
-            SectionState::Facts(facts) => facts.iter().fold(Form::new(), |form, fact| {
+/// The short lowercase name of a token's kind, as the type badge shows it.
+const fn badge_name(kind: TokenKind) -> &'static str {
+    match kind {
+        TokenKind::Ipv4 => "ipv4",
+        TokenKind::Ipv6 => "ipv6",
+        TokenKind::Mac => "mac",
+        TokenKind::Cidr => "cidr",
+        TokenKind::Asn => "asn",
+        TokenKind::Hostname => "host",
+        TokenKind::Vlan => "vlan",
+        TokenKind::Interface => "interface",
+    }
+}
+
+/// The source's tag over its section, and the tone that tints it: the
+/// integrations are coloured by service, the rest are neutral, and a failure
+/// is red.
+fn tag_tone(source: EnrichSource, failed: bool) -> Option<Tone> {
+    if failed {
+        return Some(Tone::Danger);
+    }
+    match source {
+        EnrichSource::CrawlerDevice
+        | EnrichSource::CrawlerMac
+        | EnrichSource::CrawlerPort
+        | EnrichSource::CrawlerNeighbor => Some(Tone::Success),
+        EnrichSource::NetboxIp | EnrichSource::NetboxInterface => Some(Tone::Info),
+        EnrichSource::OuiVendor
+        | EnrichSource::MacType
+        | EnrichSource::Dns
+        | EnrichSource::Asn
+        | EnrichSource::Subnet => None,
+    }
+}
+
+/// The card: a header with the token, then a section per source.
+fn card_view(
+    content: &CardContent,
+    chrome: &CardChrome,
+    owner: &WeakEntity<EnrichCard>,
+    window: &Window,
+) -> AnyElement {
+    let theme = chrome.theme();
+    let last = content.sections.len().saturating_sub(1);
+    div()
+        .flex()
+        .flex_col()
+        .child(chrome.header(
+            content.title.clone(),
+            Chip::badge(content.badge.clone(), Tone::Success, theme),
+            window,
+        ))
+        .children(
+            content
+                .sections
+                .iter()
+                .enumerate()
+                .map(|(index, section)| section_view(section, index == last, owner, theme)),
+        )
+        .into_any_element()
+}
+
+/// One source's section.
+fn section_view(
+    section: &CardSection,
+    last: bool,
+    owner: &WeakEntity<EnrichCard>,
+    theme: Theme,
+) -> LookupSection {
+    let source = section.source;
+    let failed = matches!(section.state, SectionState::Failed(_));
+    let tag = Chip::tag(source.label(), tag_tone(source, failed), theme);
+    let id = format!("enrich-{}", source.id());
+    let view = LookupSection::new(id.clone(), tag, theme).last(last);
+    match &section.state {
+        SectionState::Looking => view.looking(),
+        SectionState::NotFound(note) => view.row(CardNote::new(note.clone(), Tone::Muted, theme)),
+        SectionState::Failed(reason) => {
+            view.row(CardNote::new(reason.clone(), Tone::Danger, theme))
+        }
+        SectionState::Facts(facts) => {
+            let rows = facts.iter().fold(KeyValues::new(theme), |rows, fact| {
                 match fact.tone {
                     // A status worth colouring: Active, Deprecated, …
-                    Some(tone) => form.field(Field::new(
-                        fact.label.clone(),
-                        Control::Pill(SharedString::from(fact.value.clone()), tone_color(tone)),
-                    )),
-                    None => form.mono_value(fact.label.clone(), fact.value.clone()),
+                    Some(tone) => {
+                        rows.chip(fact.label.clone(), fact.value.clone(), tone_color(tone))
+                    }
+                    None => rows.row(fact.label.clone(), fact.value.clone()),
                 }
-            }),
-            SectionState::NotFound(note) => Form::new().help(note.clone()),
-            SectionState::Failed(reason) => Form::new().toned(Tone::Danger, reason.clone()),
-        };
-        form = form.section(Some(section.source.label()), body);
+            });
+            let mut view = view.row(rows);
+            if let Some(raw) = &section.raw {
+                let owner = owner.clone();
+                view = view.toggle(
+                    IconToggle::new(
+                        format!("{id}-raw-toggle"),
+                        "{}",
+                        format!("Raw response of {}", source.label()),
+                        section.raw_shown,
+                        theme,
+                    )
+                    .on_click(move |_window, cx| {
+                        let _ = owner.update(cx, |card, card_cx| card.toggle_raw(source, card_cx));
+                    }),
+                );
+                if section.raw_shown {
+                    view = view.raw(format!("Raw response of {}", source.label()), raw.clone());
+                }
+            }
+            view
+        }
     }
-    form
 }
 
 /// The form tone of an integration fact's own tone.

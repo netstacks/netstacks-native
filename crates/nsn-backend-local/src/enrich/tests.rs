@@ -443,7 +443,7 @@ async fn a_crawler_device_question_becomes_facts_from_the_search_answer() {
         None,
     )
     .await;
-    let Outcome::Facts(found) = &answers[&EnrichSource::CrawlerDevice] else {
+    let Outcome::Record { facts: found, raw } = &answers[&EnrichSource::CrawlerDevice] else {
         panic!("{:?}", answers[&EnrichSource::CrawlerDevice]);
     };
     assert_eq!(
@@ -459,6 +459,7 @@ async fn a_crawler_device_question_becomes_facts_from_the_search_answer() {
             ("Uptime", "2d")
         ]
     );
+    assert!(raw.contains("sw1.example"), "the answering body is kept");
     // The token went out encoded in the search query; a device question
     // needs no session.
     let asked = log.lock().expect("unpoisoned");
@@ -488,10 +489,11 @@ async fn a_netbox_question_carries_its_token_and_unwraps_results() {
         None,
     )
     .await;
-    let Outcome::Facts(found) = &answers[&EnrichSource::NetboxIp] else {
+    let Outcome::Record { facts: found, raw } = &answers[&EnrichSource::NetboxIp] else {
         panic!("{:?}", answers[&EnrichSource::NetboxIp]);
     };
     assert_eq!(found[0], Fact::new("Device", "r1"));
+    assert!(raw.contains("\"r1\""), "the answering body is kept");
     assert_eq!(found[2].tone, Some(nsn_backend::FactTone::Success));
     let asked = log.lock().expect("unpoisoned");
     assert_eq!(
@@ -520,7 +522,7 @@ async fn a_port_question_goes_to_the_sessions_neighbours() {
     .await;
     assert!(matches!(
         answers[&EnrichSource::CrawlerPort],
-        Outcome::Facts(_)
+        Outcome::Record { .. }
     ));
     let asked = log.lock().expect("unpoisoned");
     assert_eq!(

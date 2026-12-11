@@ -1654,6 +1654,17 @@ impl EnrichmentSource for FakeEnrichment {
                     Fact::new("Mode", "Access"),
                 ]),
             };
+            // An integration also keeps the JSON it answered with.
+            let outcome = match outcome {
+                Outcome::Facts(facts) if source.is_integration() => Outcome::Record {
+                    raw: format!(
+                        "{{\n  \"count\": 1,\n  \"results\": [\n    {{\n      \"id\": {}\n    }}\n  ]\n}}",
+                        facts.len()
+                    ),
+                    facts,
+                },
+                other => other,
+            };
             let _ = answers.send(SourceAnswer { source, outcome });
         }
         receiver

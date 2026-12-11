@@ -16,11 +16,12 @@ use std::rc::Rc;
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Element, ElementId, FocusHandle,
     FontWeight, GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId, MouseButton, Pixels,
-    Point, Render, Role, ScrollHandle, SharedString, Size, WeakEntity, Window, WindowId, anchored,
-    deferred, div, point, prelude::*, px,
+    Point, Render, Role, ScrollHandle, SharedString, Size, Stateful, WeakEntity, Window, WindowId,
+    anchored, deferred, div, point, prelude::*, px, relative,
 };
 
 use crate::tokens::Theme;
+use crate::views::resolve_font_family;
 use crate::widgets::button::action_row;
 use crate::widgets::{
     Button, ButtonVariant, DragGhost, Form, FormFactory, IconName, Surface, clamp_origin,
@@ -28,6 +29,24 @@ use crate::widgets::{
 };
 
 type SelectionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Builds the contents of a card popover (see [`Popover::with_card`]).
+type CardFactory = Rc<dyn Fn(&CardChrome, &mut Window, &mut App) -> AnyElement>;
+
+/// How far right of the pointer a card opens, in logical pixels.
+const POINTER_OFFSET: f32 = 20.;
+/// How near the window's edge a card may come, in logical pixels.
+const CARD_MARGIN: f32 = 4.;
+/// Narrowest a card is, in logical pixels.
+const CARD_MIN_WIDTH: f32 = 160.;
+/// Spacing of a card's header row, in logical pixels: gap, sides, top and bottom.
+const HEADER_GAP: f32 = 6.;
+const HEADER_SIDE: f32 = 7.;
+const HEADER_TOP: f32 = 3.;
+/// Alpha of the header's fill: the text colour at about 3%.
+const HEADER_ALPHA: u8 = 8;
+/// Line height of a card's text, as a multiple of its size.
+const CARD_LINE_HEIGHT: f32 = 1.35;
 
 /// What a right-click on a menu item runs, with where the pointer was.
 type SecondaryCallback = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
@@ -251,6 +270,12 @@ pub struct Popover {
     dropdown: bool,
     /// A dense card: caption-size text, tight spacing and the compact radius.
     compact: bool,
+    /// The card's own contents, which replace the header, the body and the
+    /// actions (see [`Popover::with_card`]).
+    card: Option<CardFactory>,
+    /// Where the pointer was when a free card opened: the card then opens
+    /// beside it instead of below its anchor.
+    pointer: Option<Point<Pixels>>,
     theme: Theme,
     panel_size: Size<Pixels>,
     body: Option<FormFactory>,
@@ -296,6 +321,8 @@ impl Popover {
             kind: PopoverKind::default(),
             dropdown: false,
             compact: false,
+            card: None,
+            pointer: None,
             theme,
             panel_size,
             body: None,
@@ -342,6 +369,21 @@ impl Popover {
     pub fn with_compact(mut self) -> Self {
         self.compact = true;
         self.theme = self.theme.dense();
+        self
+    }
+
+    /// Make the panel a card that draws everything itself: `card` builds its
+    /// contents, header included, with the [`CardChrome`] for the pieces only
+    /// the popover can supply (a close button, a drag handle). The panel is as
+    /// wide as its contents, between 160 and `panel_size.width` pixels, has no
+    /// padding of its own and turns opaque under the pointer. Closing it by
+    /// the keyboard needs no item: focus starts on the close button.
+    #[must_use]
+    pub fn with_card(
+        mut self,
+        card: impl Fn(&CardChrome, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.card = Some(Rc::new(card));
         self
     }
 
@@ -484,6 +526,7 @@ impl Popover {
             .initial_focus
             .clone()
             .or_else(|| self.items.first().map(|item| item.focus.clone()))
+            .or_else(|| self.card.as_ref().map(|_| self.close_focus.clone()))
             .unwrap_or_else(|| self.anchor_focus.clone());
         self.schedule_focus(&initial, window, cx);
         cx.notify();
@@ -506,7 +549,35 @@ impl Popover {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_free(anchor, None, take_focus, window, cx);
+    }
+
+    /// Open this popover as [`Popover::open_at`] does, without moving the
+    /// keyboard, but hanging beside `pointer` instead of below `anchor`:
+    /// [`POINTER_OFFSET`] pixels to its right and centred on it vertically,
+    /// or to its left when there is no room on the right, and never nearer
+    /// than [`CARD_MARGIN`] pixels to the window's edge. `anchor` still
+    /// decides which clicks count as outside the panel.
+    pub fn open_at_pointer(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        pointer: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_free(anchor, Some(pointer), None, window, cx);
+    }
+
+    fn open_free(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        pointer: Option<Point<Pixels>>,
+        take_focus: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.free_anchor = Some(anchor);
+        self.pointer = pointer;
         self.restore_focus = take_focus.cloned();
         if self.open {
             // Already open (the pointer moved to another token): the panel
@@ -1010,55 +1081,59 @@ impl Popover {
     /// close button.
     fn header(&self) -> AnyElement {
         let theme = self.theme;
-        let grab = Rc::clone(&self.drag_grab);
-        let panel = self.panel_bounds.clone();
-        let owner = self.this.entity_id();
         let this = self.this.clone();
-        div()
-            .id((self.id.clone(), "drag-handle"))
-            .role(Role::Group)
-            .aria_label(SharedString::from(format!("Move {}", self.panel_label)))
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .gap(px(f32::from(theme.spacing.space_2)))
-            .pl(px(f32::from(theme.spacing.space_4)))
-            .pr(px(f32::from(theme.spacing.space_2)))
-            .pt(px(f32::from(theme.spacing.space_2)))
-            .cursor_move()
-            .on_mouse_down(MouseButton::Left, move |event, window, _cx| {
-                // Pressing the handle neither moves the keyboard nor lets the
-                // panel jump: the panel keeps its offset from the pointer.
-                window.prevent_default();
-                *grab.borrow_mut() = event.position - panel.bounds().origin;
-            })
-            .on_drag(DragGhost { owner }, move |_ghost, _offset, _window, cx| {
-                cx.new(|_| DragGhost { owner })
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.panel_label.clone()),
+        drag_handle(
+            div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .gap(px(f32::from(theme.spacing.space_2)))
+                .pl(px(f32::from(theme.spacing.space_4)))
+                .pr(px(f32::from(theme.spacing.space_2)))
+                .pt(px(f32::from(theme.spacing.space_2))),
+            (self.id.clone(), "drag-handle"),
+            &self.panel_label,
+            self.this.entity_id(),
+            &self.drag_grab,
+            &self.panel_bounds,
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(self.panel_label.clone()),
+        )
+        .child(
+            Button::icon(
+                (self.id.clone(), "close"),
+                IconName::Close,
+                format!("Close {}", self.panel_label),
+                theme,
             )
-            .child(
-                Button::icon(
-                    (self.id.clone(), "close"),
-                    IconName::Close,
-                    format!("Close {}", self.panel_label),
-                    theme,
-                )
-                .variant(ButtonVariant::Quiet)
-                .height(px(f32::from(theme.size.button.saturating_sub(4))))
-                .focus(&self.close_focus)
-                .on_click(move |_event, window, cx| {
-                    let _ = this.update(cx, |popover, cx| popover.dismiss(window, cx));
-                }),
-            )
-            .into_any_element()
+            .variant(ButtonVariant::Quiet)
+            .height(px(f32::from(theme.size.button.saturating_sub(4))))
+            .focus(&self.close_focus)
+            .on_click(move |_event, window, cx| {
+                let _ = this.update(cx, |popover, cx| popover.dismiss(window, cx));
+            }),
+        )
+        .into_any_element()
+    }
+
+    /// The pieces of the card's contents that only the popover can supply.
+    fn chrome(&self) -> CardChrome {
+        CardChrome {
+            id: self.id.clone(),
+            this: self.this.clone(),
+            label: self.panel_label.clone(),
+            close_focus: self.close_focus.clone(),
+            panel: self.panel_bounds.clone(),
+            grab: Rc::clone(&self.drag_grab),
+            theme: self.theme,
+        }
     }
 
     fn anchor(&self, cx: &mut Context<Self>) -> Button {
@@ -1109,6 +1184,126 @@ impl Popover {
     }
 }
 
+/// `base` made the handle that detaches a panel when dragged: pressing it
+/// neither moves the keyboard nor lets the panel jump, since the panel keeps
+/// its offset from the pointer.
+fn drag_handle(
+    base: gpui::Div,
+    id: (ElementId, &'static str),
+    label: &SharedString,
+    owner: gpui::EntityId,
+    grab: &Rc<RefCell<Point<Pixels>>>,
+    panel: &ScrollHandle,
+) -> Stateful<gpui::Div> {
+    let (grab, panel) = (Rc::clone(grab), panel.clone());
+    base.id(id)
+        .role(Role::Group)
+        .aria_label(SharedString::from(format!("Move {label}")))
+        .cursor_move()
+        .on_mouse_down(MouseButton::Left, move |event, window, _cx| {
+            window.prevent_default();
+            *grab.borrow_mut() = event.position - panel.bounds().origin;
+        })
+        .on_drag(DragGhost { owner }, move |_ghost, _offset, _window, cx| {
+            cx.new(|_| DragGhost { owner })
+        })
+}
+
+/// What a popover card's contents get from the popover: the close button,
+/// which dismisses the card and is where the keyboard starts, and the drag
+/// handle that detaches it.
+#[derive(Clone)]
+pub struct CardChrome {
+    id: ElementId,
+    this: WeakEntity<Popover>,
+    label: SharedString,
+    close_focus: FocusHandle,
+    panel: ScrollHandle,
+    grab: Rc<RefCell<Point<Pixels>>>,
+    theme: Theme,
+}
+
+impl CardChrome {
+    /// The card's close button: quiet and small, named "Close" and the card's
+    /// label.
+    #[must_use]
+    pub fn close_button(&self) -> Button {
+        let this = self.this.clone();
+        Button::icon(
+            (self.id.clone(), "close"),
+            IconName::Close,
+            format!("Close {}", self.label),
+            self.theme,
+        )
+        .variant(ButtonVariant::Quiet)
+        .height(px(f32::from(self.theme.size.control)))
+        .focus(&self.close_focus)
+        .on_click(move |_event, window, cx| {
+            let _ = this.update(cx, |popover, cx| popover.dismiss(window, cx));
+        })
+    }
+
+    /// The card's theme, for the widgets laid inside it.
+    #[must_use]
+    pub const fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    /// The card's header row: the close button, `title` in the monospace
+    /// font (wrapping anywhere, as an address or a name must), and `badge` at
+    /// the right, on a faint fill over a hairline. It is also the handle the
+    /// card is dragged by.
+    #[must_use]
+    pub fn header(
+        &self,
+        title: impl Into<SharedString>,
+        badge: impl IntoElement,
+        window: &Window,
+    ) -> Stateful<gpui::Div> {
+        let theme = self.theme;
+        let mono = resolve_font_family(
+            theme.typography.font_mono,
+            "monospace",
+            window.text_system().as_ref(),
+        );
+        self.draggable(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(HEADER_GAP))
+                .px(px(HEADER_SIDE))
+                .py(px(HEADER_TOP))
+                .bg(gpui_color(theme.colors.fg.text.with_alpha(HEADER_ALPHA)))
+                .border_b_1()
+                .border_color(gpui_color(theme.colors.border.normal)),
+        )
+        .child(self.close_button())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_family(mono)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
+        .child(badge)
+    }
+
+    /// `header` made the handle the card is dragged by.
+    #[must_use]
+    pub fn draggable(&self, header: gpui::Div) -> Stateful<gpui::Div> {
+        drag_handle(
+            header,
+            (self.id.clone(), "drag-handle"),
+            &self.label,
+            self.this.entity_id(),
+            &self.grab,
+            &self.panel,
+        )
+    }
+}
+
 impl Render for Popover {
     // The panel is one declared tree: anchor, header, body, items and placement.
     #[allow(clippy::too_many_lines)]
@@ -1151,6 +1346,32 @@ impl Render for Popover {
                 placement(anchor_rect, panel_size, viewport, margin + gap),
                 max_height,
             )
+        };
+        let card = self.card.clone().map(|card| {
+            let chrome = self.chrome();
+            card(&chrome, window, cx)
+        });
+        let is_card = card.is_some();
+        // A card opened by the pointer hangs beside it, centred on it. Its
+        // size is last frame's, so it is asked to draw once more after its
+        // first frame to find its centre.
+        let beside = self
+            .pointer
+            .filter(|_| self.position.is_none())
+            .map(|pointer| {
+                let size = self.panel_bounds.bounds().size;
+                if size.width <= px(0.) {
+                    let this = self.this.clone();
+                    window.on_next_frame(move |_window, cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+                beside_origin(pointer, size, viewport)
+            });
+        let max_height = if beside.is_some() {
+            (viewport.height - px(CARD_MARGIN) * 2.).max(px(0.))
+        } else {
+            max_height
         };
         let body = self
             .body
@@ -1216,13 +1437,25 @@ impl Render for Popover {
             })
             .flex()
             .flex_col()
-            .w(panel_size.width)
             .max_h(max_height)
             .overflow_hidden()
             .rounded(px(f32::from(radius)))
             .text_color(gpui_color(colors.fg.text))
             .text_size(px(f32::from(theme.typography.body)))
-            .when(!self.dropdown, |content| content.child(self.header()))
+            .when(is_card, |content| {
+                // A card fits its contents, and solidifies under the pointer.
+                let solid = gpui_color(theme.glass.fill.with_alpha(u8::MAX));
+                content
+                    .line_height(relative(CARD_LINE_HEIGHT))
+                    .hover(move |style| style.bg(solid))
+            })
+            .when(!is_card, |content| content.w(panel_size.width))
+            .when(is_card, |content| {
+                content.min_w(px(CARD_MIN_WIDTH)).max_w(panel_size.width)
+            })
+            .when(!self.dropdown && !is_card, |content| {
+                content.child(self.header())
+            })
             .child(
                 // Only this part scrolls; the header and the action row stay put.
                 div()
@@ -1232,10 +1465,13 @@ impl Render for Popover {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.panel_scroll)
-                    .p(px(f32::from(theme.spacing.space_1)))
-                    .when(!self.dropdown, |scroll| {
+                    .when(!is_card, |scroll| {
+                        scroll.p(px(f32::from(theme.spacing.space_1)))
+                    })
+                    .when(!self.dropdown && !is_card, |scroll| {
                         scroll.pt(px(f32::from(theme.spacing.space_2)))
                     })
+                    .children(card)
                     .children(body)
                     .children(items),
             )
@@ -1249,8 +1485,8 @@ impl Render for Popover {
         };
 
         // Above a modal (priority 2), so a picker inside a form is not covered by it.
-        let floating = match self.position {
-            Some(position) => anchored()
+        let floating = match (self.position, beside) {
+            (Some(position), _) => anchored()
                 .position(clamp_origin(
                     position,
                     self.panel_bounds.bounds().size,
@@ -1259,7 +1495,11 @@ impl Render for Popover {
                 ))
                 .snap_to_window_with_margin(margin)
                 .child(panel),
-            None => anchored()
+            (None, Some(origin)) => anchored()
+                .position(origin)
+                .snap_to_window_with_margin(px(CARD_MARGIN))
+                .child(panel),
+            (None, None) => anchored()
                 .attach(anchor_rect, placement.target_corner)
                 .anchor(placement.panel_anchor)
                 .offset(placement.offset)
@@ -1269,6 +1509,28 @@ impl Render for Popover {
         root = root.child(deferred(floating).with_priority(3));
         root
     }
+}
+
+/// Where a card of `size` hangs beside `pointer`: [`POINTER_OFFSET`] to its
+/// right, or to its left when that would pass the window's edge, centred on
+/// it vertically, and clamped [`CARD_MARGIN`] from every edge.
+fn beside_origin(
+    pointer: Point<Pixels>,
+    size: Size<Pixels>,
+    viewport: Size<Pixels>,
+) -> Point<Pixels> {
+    let (offset, margin) = (px(POINTER_OFFSET), px(CARD_MARGIN));
+    let x = if pointer.x + offset + size.width + margin > viewport.width {
+        pointer.x - offset - size.width
+    } else {
+        pointer.x + offset
+    };
+    clamp_origin(
+        point(x, pointer.y - size.height / 2.),
+        size,
+        viewport,
+        margin,
+    )
 }
 
 fn fitted_panel_size(

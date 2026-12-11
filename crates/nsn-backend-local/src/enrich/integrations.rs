@@ -586,6 +586,26 @@ pub fn plan(source: EnrichSource) -> Option<(&'static str, &'static str, &'stati
     })
 }
 
+/// The most raw JSON a card keeps: a list answer can be huge and the card
+/// only shows a window onto it.
+const RAW_LIMIT: usize = 16 * 1024;
+
+/// The service's whole answer as indented JSON for the card's raw view, cut
+/// at [`RAW_LIMIT`] bytes. It is the response body only: the request, and so
+/// the API token, is not in it.
+fn raw_text(body: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(body).unwrap_or_default();
+    if text.len() > RAW_LIMIT {
+        let mut end = RAW_LIMIT;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("\n\u{2026}");
+    }
+    text
+}
+
 /// Fetch one source's URL, unwrap it, and reduce it to facts. `base` is the
 /// integration's configured base URL; `template` the source's path template;
 /// `auth` an API token sent as `NetBox`'s `Authorization: Token`, when there
@@ -618,7 +638,10 @@ pub async fn answer(
             if found.is_empty() {
                 Outcome::NotFound("Nothing to show for this".to_owned())
             } else {
-                Outcome::Facts(found)
+                Outcome::Record {
+                    facts: found,
+                    raw: raw_text(&body),
+                }
             }
         }
         Err(reason) => Outcome::Failed(reason),
@@ -848,5 +871,15 @@ mod tests {
         assert_eq!(found[2].tone, Some(FactTone::Success));
         // A search answer with nothing picked drops the section entirely.
         assert_eq!(facts(NETBOX_IP, &json!({})), Vec::new());
+    }
+
+    #[test]
+    fn the_raw_view_is_the_indented_body_cut_to_a_limit() {
+        let body = json!({"results": [{"status": {"label": "Active"}}]});
+        assert!(raw_text(&body).contains("\n  \"results\""));
+        let long = json!({"text": "\u{e9}".repeat(RAW_LIMIT)});
+        let text = raw_text(&long);
+        assert!(text.len() <= RAW_LIMIT + 8);
+        assert!(text.ends_with('\u{2026}'));
     }
 }

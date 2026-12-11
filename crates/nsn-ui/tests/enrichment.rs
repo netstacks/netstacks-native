@@ -445,9 +445,11 @@ fn a_failed_and_an_empty_source_are_shown_for_what_they_are(cx: &mut TestAppCont
 #[gpui::test]
 fn an_answer_for_an_earlier_token_is_dropped(cx: &mut TestAppContext) {
     let (s, cx) = scene(cx);
-    rest_on("10.1.1.1", cx);
-    after(cx, 500);
+    // The second token is to the left of the first: the card opens to the
+    // right of the pointer, and moving onto the card keeps it.
     rest_on("00:11:22:aa:bb:cc", cx);
+    after(cx, 500);
+    rest_on("10.1.1.1", cx);
     after(cx, 500);
     assert_eq!(s.enrichment.asked().len(), 2);
     // Moving from one card to the next never takes the keyboard from the terminal.
@@ -457,20 +459,20 @@ fn an_answer_for_an_earlier_token_is_dropped(cx: &mut TestAppContext) {
     // The slow answer to the first question arrives after the second card opened.
     s.enrichment.answer(
         0,
-        EnrichSource::Dns,
-        Outcome::Facts(vec![Fact::new("PTR", "stale.example")]),
+        EnrichSource::MacType,
+        Outcome::Facts(vec![Fact::new("Type", "stale")]),
     );
     flush(cx);
     assert_eq!(s.sections(cx), before);
     // The current card still takes its own.
     s.enrichment.answer(
         1,
-        EnrichSource::MacType,
+        EnrichSource::Dns,
         Outcome::Failed("late but current".to_owned()),
     );
     flush(cx);
     assert!(s.sections(cx).iter().any(|(source, state)| {
-        *source == EnrichSource::MacType
+        *source == EnrichSource::Dns
             && *state == SectionState::Failed("late but current".to_owned())
     }));
 }
@@ -814,6 +816,66 @@ fn a_one_source_item_asks_only_that_source(cx: &mut TestAppContext) {
 }
 
 // ----- the settings -----------------------------------------------------------------------
+
+#[gpui::test]
+fn an_integration_answer_offers_a_raw_toggle_that_shows_its_json(cx: &mut TestAppContext) {
+    let (s, cx) = scene(cx);
+    s.apply(
+        TerminalSettings {
+            enrich: EnrichSettings {
+                crawler_url: "https://crawler.example".to_owned(),
+                ..EnrichSettings::default()
+            },
+            ..TerminalSettings::default()
+        },
+        cx,
+    );
+    rest_on("10.1.1.1", cx);
+    after(cx, 500);
+    let toggle = "toggle: Raw response of Crawler (device)";
+    let block = "raw: Raw response of Crawler (device)";
+    s.enrichment.answer(
+        0,
+        EnrichSource::Dns,
+        Outcome::Facts(vec![Fact::new("PTR", "gw.example")]),
+    );
+    s.enrichment.answer(
+        0,
+        EnrichSource::CrawlerDevice,
+        Outcome::Record {
+            facts: vec![Fact::new("Name", "sw1.example")],
+            raw: "{\n  \"id\": 7\n}".to_owned(),
+        },
+    );
+    flush(cx);
+    // Only the integration has a raw answer to offer, and it starts hidden.
+    assert!(cx.debug_bounds(toggle).is_some());
+    assert!(cx.debug_bounds("toggle: Raw response of DNS").is_none());
+    assert!(cx.debug_bounds(block).is_none());
+    let bounds = cx.debug_bounds(toggle).expect("the toggle is drawn");
+    cx.simulate_mouse_down(bounds.center(), MouseButton::Left, NONE);
+    cx.simulate_mouse_up(bounds.center(), MouseButton::Left, NONE);
+    flush(cx);
+    assert!(
+        cx.debug_bounds(block).is_some(),
+        "the toggle shows the JSON"
+    );
+}
+
+#[gpui::test]
+fn the_pointers_card_hangs_20_px_beside_the_pointer(cx: &mut TestAppContext) {
+    let (s, cx) = scene(cx);
+    let at = Scene::cells(cx).at(Scene::column("10.1.1.1"), 0);
+    rest_on("10.1.1.1", cx);
+    after(cx, 500);
+    flush(cx);
+    let bounds = s
+        .card(cx)
+        .read_with(cx, |card, cx| card.popover().read(cx).panel_bounds());
+    let right = (bounds.left() - (at.x + px(20.))).abs() < px(1.);
+    let left = (bounds.right() - (at.x - px(20.))).abs() < px(1.);
+    assert!(right || left, "{bounds:?} beside {at:?}");
+}
 
 fn registry() -> Rc<Registry> {
     Rc::new(Registry::new(SKIN, &ActionSet::local_shell(SKIN, false)))

@@ -252,6 +252,15 @@ impl Fact {
 pub enum Outcome {
     /// Facts to show.
     Facts(Vec<Fact>),
+    /// Facts from an integration, with the JSON body that answered them
+    /// (pretty-printed, never the request, so never a token) for the card's
+    /// raw view.
+    Record {
+        /// The picked facts.
+        facts: Vec<Fact>,
+        /// The service's answer as indented JSON.
+        raw: String,
+    },
     /// The source looked and found nothing worth a section ("No PTR record").
     NotFound(String),
     /// The source has nothing to say about this token, so its section is
