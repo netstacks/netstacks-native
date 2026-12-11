@@ -14,9 +14,10 @@ nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }
 nsn-ssh = { path = "../nsn-ssh" }
 nsn-store = { path = "../nsn-store" }
+nsn-telnet = { path = "../nsn-telnet" }
 nsn-term = { path = "../nsn-term" }
 nsn-vault = { path = "../nsn-vault" }
-tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 nsn-log = { path = "../nsn-log" }
 zeroize.workspace = true
 
@@ -24,7 +25,7 @@ zeroize.workspace = true
 rand = { version = "0.10", features = ["thread_rng"] }
 russh.workspace = true
 russh-sftp.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [lints]
 workspace = true

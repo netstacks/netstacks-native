@@ -201,6 +201,19 @@ impl ShellView {
             return Vec::new();
         };
         let mut badges = Vec::new();
+        if let nsn_core::ConnectTarget::Console { host, port, .. } = &pane.target {
+            let endpoint = format!("console {host}:{port}");
+            badges.push(
+                Badge::new(
+                    "console-badge",
+                    IconName::Terminal,
+                    format!("Console session via {host}:{port}"),
+                    Tone::Normal,
+                    self.theme,
+                )
+                .label(endpoint),
+            );
+        }
         let jump_chain = self.jump_chain_of(pane);
         if let Some(first) = jump_chain.first() {
             let full = jump_chain.join(" -> ");

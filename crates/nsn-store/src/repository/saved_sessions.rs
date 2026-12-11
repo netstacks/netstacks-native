@@ -20,7 +20,8 @@ const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
      console_host, console_port, console_wake_delay_ms, serial_device, \
      serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
-     created_at, updated_at, local_echo, jump_session_id, jump_direct, sftp_start_path";
+     created_at, updated_at, local_echo, jump_session_id, jump_direct, sftp_start_path, \
+     console_protocol, console_profile_id, console_legacy_algorithms, telnet_auto_login";
 
 /// The columns a row is read with: the written ones, then those a new row defaults.
 const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
@@ -29,7 +30,8 @@ const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, por
      console_host, console_port, console_wake_delay_ms, serial_device, \
      serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
-     created_at, updated_at, favorite, local_echo, jump_session_id, jump_direct, sftp_start_path";
+     created_at, updated_at, favorite, local_echo, jump_session_id, jump_direct, sftp_start_path, \
+     console_protocol, console_profile_id, console_legacy_algorithms, telnet_auto_login";
 
 impl<'connection> SavedSessionRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
@@ -43,7 +45,8 @@ impl<'connection> SavedSessionRepository<'connection> {
         let sql = format!(
             "INSERT INTO saved_sessions ({COLUMNS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-              ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)"
+              ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, \
+              ?36, ?37, ?38, ?39, ?40)"
         );
         self.connection.execute(
             &sql,
@@ -83,7 +86,11 @@ impl<'connection> SavedSessionRepository<'connection> {
                 new.local_echo,
                 new.jump_session_id,
                 new.jump_direct,
-                new.sftp_start_path
+                new.sftp_start_path,
+                new.console_protocol.map(SessionProtocol::as_str),
+                new.console_profile_id,
+                new.console_legacy_algorithms,
+                new.telnet_auto_login
             ],
         )?;
         Ok(())
@@ -193,6 +200,10 @@ impl<'connection> SavedSessionRepository<'connection> {
         required!(agent_forwarding);
         required!(favorite);
         required!(local_echo);
+        nullable_text!(console_protocol);
+        nullable!(console_profile_id);
+        required!(console_legacy_algorithms);
+        required!(telnet_auto_login);
         update_by_id(
             self.connection,
             "saved_sessions",
@@ -255,6 +266,15 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         jump_session_id: row.get(34)?,
         jump_direct: row.get(35)?,
         sftp_start_path: row.get(36)?,
+        console_protocol: optional_text_enum(
+            row,
+            37,
+            "console transport",
+            SessionProtocol::from_persisted,
+        )?,
+        console_profile_id: row.get(38)?,
+        console_legacy_algorithms: row.get(39)?,
+        telnet_auto_login: row.get(40)?,
     })
 }
 
@@ -359,6 +379,10 @@ mod tests {
             console_host: Some("console.example.com".into()),
             console_port: Some(2022),
             console_wake_delay_ms: Some(500),
+            console_protocol: Some(SessionProtocol::Telnet),
+            console_profile_id: Some("credential".into()),
+            console_legacy_algorithms: true,
+            telnet_auto_login: true,
             serial_device: Some("/dev/ttyUSB0".into()),
             serial_baud_rate: Some(9_600),
             serial_parity: Some(SerialParity::None),
@@ -408,6 +432,10 @@ mod tests {
                 console_host: original.console_host.clone(),
                 console_port: original.console_port,
                 console_wake_delay_ms: original.console_wake_delay_ms,
+                console_protocol: original.console_protocol,
+                console_profile_id: original.console_profile_id.clone(),
+                console_legacy_algorithms: original.console_legacy_algorithms,
+                telnet_auto_login: original.telnet_auto_login,
                 serial_device: original.serial_device.clone(),
                 serial_baud_rate: original.serial_baud_rate,
                 serial_parity: original.serial_parity,
@@ -464,6 +492,10 @@ mod tests {
                     console_host: Patch::Clear,
                     console_port: Patch::Clear,
                     console_wake_delay_ms: Patch::Clear,
+                    console_protocol: Patch::Keep,
+                    console_profile_id: Patch::Keep,
+                    console_legacy_algorithms: RequiredPatch::Keep,
+                    telnet_auto_login: RequiredPatch::Keep,
                     serial_device: Patch::Set("/dev/ttyUSB1".into()),
                     serial_baud_rate: Patch::Set(115_200),
                     serial_parity: Patch::Set(SerialParity::Even),
@@ -548,6 +580,10 @@ mod tests {
                     console_host: Patch::Set("console".into()),
                     console_port: Patch::Set(2000),
                     console_wake_delay_ms: Patch::Set(100),
+                    console_protocol: Patch::Keep,
+                    console_profile_id: Patch::Keep,
+                    console_legacy_algorithms: RequiredPatch::Keep,
+                    telnet_auto_login: RequiredPatch::Keep,
                     serial_device: Patch::Clear,
                     serial_baud_rate: Patch::Clear,
                     serial_parity: Patch::Clear,

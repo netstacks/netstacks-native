@@ -192,6 +192,7 @@ fn term_input(command: TabCommand) -> TermInput {
             columns: size.num_cols,
             rows: size.num_lines,
         }),
+        TabCommand::Signal(signal) => TermInput::Signal(signal),
     }
 }
 

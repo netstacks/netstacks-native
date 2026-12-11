@@ -156,16 +156,24 @@ fn apply(
             task.resize_model(size);
             shell.resize(*grid);
         }
-        TermInput::Signal(signal) => pending.push_back(vec![signal_byte(signal)]),
+        TermInput::Signal(signal) => {
+            if let Some(byte) = signal_byte(signal) {
+                pending.push_back(vec![byte]);
+            }
+        }
     }
 }
 
 /// The control character a terminal line discipline turns into the signal.
-pub(crate) const fn signal_byte(signal: TermSignal) -> u8 {
+///
+/// `None` means the transport has no single-byte spelling: the local shell and
+/// the SSH byte stream cannot assert RFC 4335 break, so Break is refused here.
+pub(crate) const fn signal_byte(signal: TermSignal) -> Option<u8> {
     match signal {
-        TermSignal::Interrupt => 0x03,
-        TermSignal::Suspend => 0x1a,
-        TermSignal::Quit => 0x1c,
+        TermSignal::Interrupt => Some(0x03),
+        TermSignal::Suspend => Some(0x1a),
+        TermSignal::Quit => Some(0x1c),
+        TermSignal::Break => None,
     }
 }
 

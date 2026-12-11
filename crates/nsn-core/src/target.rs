@@ -220,6 +220,9 @@ pub enum ConnectTarget {
         port: u16,
         /// Optional credential profile for opt-in prompt injection.
         credential: Option<CredentialRef>,
+        /// Whether to log in at the device's prompts with the profile's user
+        /// name and password. Defaults to off.
+        auto_login: bool,
     },
     /// Physical serial-port target.
     Serial {
@@ -246,6 +249,8 @@ pub enum ConnectTarget {
         transport: ConsoleTransport,
         /// Optional terminal-server credential profile.
         credential: Option<CredentialRef>,
+        /// Whether legacy SSH algorithms are enabled for an SSH console.
+        legacy_algorithms: bool,
         /// Delay before the wake carriage return, in milliseconds.
         wake_delay_ms: u64,
     },

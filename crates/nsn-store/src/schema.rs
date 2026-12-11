@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 struct Migration {
     version: u32,
@@ -389,6 +389,20 @@ CREATE INDEX tunnels_session ON tunnels(session_id);
         rebuilds_tables: false,
         sql: r"
 ALTER TABLE saved_sessions ADD COLUMN sftp_start_path TEXT;
+",
+    },
+    Migration {
+        // Console through a terminal server and Telnet prompt login (M2-T6).
+        version: 9,
+        rebuilds_tables: false,
+        sql: r"
+ALTER TABLE saved_sessions ADD COLUMN console_protocol TEXT
+    CHECK (console_protocol IS NULL OR console_protocol IN ('ssh', 'telnet'));
+ALTER TABLE saved_sessions ADD COLUMN console_profile_id TEXT
+    REFERENCES credential_profiles(id) ON DELETE SET NULL;
+ALTER TABLE saved_sessions ADD COLUMN console_legacy_algorithms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE saved_sessions ADD COLUMN telnet_auto_login INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX saved_sessions_console_profile ON saved_sessions(console_profile_id);
 ",
     },
 ];

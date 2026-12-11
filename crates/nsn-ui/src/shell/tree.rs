@@ -12,7 +12,7 @@ use gpui::{
 };
 use nsn_core::{BackendIdentity, ConnectTarget, CredentialRef, TreeNode};
 
-use super::{DialogKind, EditTarget, PaneDrop, ShellView};
+use super::{DialogKind, EditTarget, PaneDrop, ShellView, console_target_for};
 use crate::catalog_tree::{MoveTo, RowRef, SortOrder, direct_label, folder_row, plan_move, recent};
 use crate::dialogs::{DeleteDialog, DeleteTarget, ProfileDialog, SaveSessionDialog};
 use crate::panes::Edge;
@@ -145,6 +145,14 @@ impl ShellView {
         let single = self.only_selected(cx);
         let row = single.as_deref().and_then(RowRef::parse);
         let session = self.only_session(cx);
+        // Open Console acts on a sidebar selection when one is named, and on
+        // the active pane's session otherwise (the main `action_works` decides).
+        if action == ChromeAction::OpenConsole {
+            return session
+                .as_deref()
+                .and_then(|id| self.session(id))
+                .map(|session| session.protocol != nsn_core::SessionProtocol::Console);
+        }
         let works = match action {
             ChromeAction::ConnectSelected | ChromeAction::ConnectAll => {
                 !self.selected_sessions(cx).is_empty()
@@ -323,7 +331,7 @@ impl ShellView {
     }
 
     /// Open saved session `id`. With `reuse`, a tab of it that has ended opens
-    /// again instead.
+    /// again instead. A console session opens as a console tab.
     fn connect_saved(
         &mut self,
         id: &str,
@@ -331,9 +339,15 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(name) = self.session(id).map(|session| session.name.clone()) else {
+        let Some(session) = self.session(id).cloned() else {
             return;
         };
+        if session.protocol == nsn_core::SessionProtocol::Console
+            && let Some(target) = console_target_for(&session)
+        {
+            self.open_console_tab(target, &session.name, window, cx);
+            return;
+        }
         let ended = self
             .tabs
             .iter()
@@ -359,7 +373,7 @@ impl ShellView {
                 backend: BackendIdentity::Local,
                 id: id.to_owned(),
             };
-            self.open_target(target, name, window, cx);
+            self.open_target(target, session.name.clone(), window, cx);
         }
         self.focus_active_terminal_unchecked(window, cx);
     }
@@ -755,7 +769,12 @@ impl ShellView {
             [only] => match RowRef::parse(only) {
                 Some(RowRef::Session(id)) => {
                     let starred = self.session(id).is_some_and(|session| session.favorite);
-                    let mut open = vec![A::ConnectSession, A::ConnectInNewTab, A::ConnectInSplit];
+                    let mut open = vec![
+                        A::ConnectSession,
+                        A::ConnectInNewTab,
+                        A::ConnectInSplit,
+                        A::OpenConsole,
+                    ];
                     if self.session_is_open(id) {
                         open.push(A::DisconnectSession);
                     }
@@ -875,6 +894,13 @@ impl ShellView {
                 }
             }
             ChromeAction::ConnectInSplit => self.connect_in_split(window, cx),
+            ChromeAction::OpenConsole => {
+                if let Some(id) = self.only_session(cx)
+                    && let Some(session) = self.session(&id).cloned()
+                {
+                    self.open_console_for_session(&session, window, cx);
+                }
+            }
             ChromeAction::DisconnectSession => self.disconnect_selected(cx),
             ChromeAction::DuplicateSelection => self.duplicate_selected(window, cx),
             ChromeAction::AddFavorite | ChromeAction::RemoveFavorite => {

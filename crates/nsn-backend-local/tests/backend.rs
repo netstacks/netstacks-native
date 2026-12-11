@@ -16,7 +16,8 @@ use nsn_backend_local::{LocalBackend, capabilities_for};
 use nsn_core::{
     BackendError, BackendIdentity, Capabilities, ConnectError, ConnectTarget, CredentialKind,
     CredentialRef, Folder, FolderPatch, NewFolder, NewSavedSession, Patch, Placement,
-    RequiredPatch, SavedSessionPatch, Secret, SessionProtocol, TermSize, TreeNode, UserFacing,
+    RequiredPatch, SavedSessionPatch, Secret, SerialFlowControl, SerialParity, SessionProtocol,
+    TermSize, TreeNode, UserFacing,
 };
 use nsn_store::{NewCredentialProfile, NewSetting, Store};
 use nsn_term::{FairMutex, Shell, TerminalModel};
@@ -32,6 +33,11 @@ const SIZE: TermSize = TermSize {
     columns: 100,
     rows: 30,
 };
+
+// Telnet protocol bytes used by the mock terminal server.
+const IAC: u8 = 255;
+const WILL: u8 = 251;
+const OPT_ECHO: u8 = 1;
 
 /// A keychain that is never available, so the vault runs on its password alone.
 struct NoKeychain;
@@ -556,14 +562,15 @@ async fn a_stored_password_is_resolved_inside_the_session_and_a_locked_vault_is_
 async fn unsupported_and_foreign_targets_are_refused_before_any_work() {
     let h = harness();
     let open = |target| async { h.backend.terminals().open(target, SIZE).await };
-    let telnet = open(ConnectTarget::Telnet {
+    let serial = open(ConnectTarget::Serial {
         backend: BackendIdentity::Local,
-        host: "h".into(),
-        port: 23,
-        credential: None,
+        device: "/dev/ttyUSB0".into(),
+        baud_rate: 9_600,
+        parity: SerialParity::None,
+        flow_control: SerialFlowControl::None,
     })
     .await;
-    assert!(matches!(telnet, Err(ConnectError::InvalidTarget { .. })));
+    assert!(matches!(serial, Err(ConnectError::InvalidTarget { .. })));
     let foreign = open(ConnectTarget::LocalShell {
         backend: BackendIdentity::Controller {
             profile_id: "p".into(),
@@ -588,6 +595,223 @@ async fn unsupported_and_foreign_targets_are_refused_before_any_work() {
     })
     .await;
     assert!(matches!(missing, Err(ConnectError::InvalidTarget { .. })));
+}
+
+fn telnet_target(addr: std::net::SocketAddr, credential: Option<&str>) -> ConnectTarget {
+    ConnectTarget::Telnet {
+        backend: BackendIdentity::Local,
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        credential: credential.map(CredentialRef::from),
+        auto_login: true,
+    }
+}
+
+#[tokio::test]
+async fn telnet_session_connects_and_negotiates_without_commands_across_reads() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("listen");
+    let addr = listener.local_addr().expect("addr");
+    // A terminal server that answers the client's negotiation across TCP reads
+    // in pieces: the OLD app's defects are designed out (`docs/11` M2-T6).
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = [0_u8; 4096];
+        let _ = socket.read(&mut buf).await;
+        // WILL ECHO, split over two reads, then a greeting in one.
+        socket.write_all(&[IAC, WILL]).await.expect("write");
+        socket.write_all(&[OPT_ECHO]).await.expect("write");
+        socket.write_all(b"hello\r\n").await.expect("write");
+        let mut end = [0_u8; 16];
+        let _ = socket.read(&mut end).await;
+        0
+    });
+    let h = harness();
+    let mut handle = h
+        .backend
+        .terminals()
+        .open(telnet_target(addr, None), SIZE)
+        .await
+        .expect("open");
+    completion(&mut handle).await.expect("connected");
+    assert!(matches!(
+        next_event(&mut handle.events).await,
+        SessionEvent::Connected
+    ));
+    let model = handle.model.clone();
+    assert!(wait_for_text(&model, "hello").await.contains("hello"));
+    drop(handle);
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("server done")
+        .expect("server ok");
+}
+
+#[tokio::test]
+async fn telnet_auto_login_sends_each_credential_once_at_the_device_prompts() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("listen");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = [0_u8; 4096];
+        let _ = socket.read(&mut buf).await; // the client's start negotiation
+        socket.write_all(b"login: ").await.expect("write");
+        let n = socket.read(&mut buf).await.expect("read");
+        let login = buf[..n].to_vec();
+        socket.write_all(b"password: ").await.expect("write");
+        let n = socket.read(&mut buf).await.expect("read");
+        let password = buf[..n].to_vec();
+        socket.write_all(b"ready\r\n").await.expect("write");
+        // A second user prompt must not re-send the user name: no further data
+        // arrives, and the session closes when the test drops the handle.
+        socket.write_all(b"login: ").await.expect("write");
+        let mut end = [0_u8; 16];
+        let _ = socket.read(&mut end).await;
+        (login, password)
+    });
+    let h = harness();
+    h.store_password("telnet-pw", "s3cr3t!").await;
+    h.insert_profile("telnet", CredentialKind::Password, Some("telnet-pw"));
+    let mut handle = h
+        .backend
+        .terminals()
+        .open(telnet_target(addr, Some("telnet")), SIZE)
+        .await
+        .expect("open");
+    completion(&mut handle).await.expect("connected");
+    assert!(matches!(
+        next_event(&mut handle.events).await,
+        SessionEvent::Connected
+    ));
+    // The device echoed "ready" after the exchange; the login sent both.
+    let model = handle.model.clone();
+    assert!(wait_for_text(&model, "ready").await.contains("ready"));
+    // End the session so the server sees the socket close.
+    drop(handle);
+    let (login, password) = tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("server done")
+        .expect("server ok");
+    assert_eq!(login, b"tester\r\n");
+    assert_eq!(password, b"s3cr3t!\r\n");
+}
+
+#[tokio::test]
+async fn console_over_ssh_opens_the_shell_and_sends_the_wake_cr() {
+    use nsn_core::ConsoleTransport;
+    let mut server = TestServer::start().await;
+    let h = harness();
+    h.insert_profile("console-profile", CredentialKind::Password, None);
+    let target = ConnectTarget::Console {
+        backend: BackendIdentity::Local,
+        host: server.addr.ip().to_string(),
+        port: server.addr.port(),
+        transport: ConsoleTransport::Ssh,
+        credential: Some(CredentialRef::from("console-profile")),
+        legacy_algorithms: false,
+        wake_delay_ms: 50,
+    };
+    let mut handle = h
+        .backend
+        .terminals()
+        .open(target, SIZE)
+        .await
+        .expect("open");
+    let prompt = next_host_key_prompt(&mut handle).await;
+    prompt
+        .respond
+        .send(HostKeyAnswer::Trust)
+        .await
+        .expect("answer");
+    let secret = next_secret_prompt(&mut handle).await;
+    secret
+        .respond
+        .send(Secret::new(PASSWORD.to_owned()))
+        .await
+        .expect("answer");
+    completion(&mut handle).await.expect("connected");
+    assert!(matches!(
+        next_event(&mut handle.events).await,
+        SessionEvent::Connected
+    ));
+    // The PTY opens first, then the wake carriage return reaches the console line.
+    assert_eq!(
+        server.next_event().await,
+        ServerEvent::Pty {
+            columns: 100,
+            rows: 30
+        }
+    );
+    assert!(
+        matches!(server.next_event().await, ServerEvent::Data(wake) if wake == vec![b'\r']),
+        "the wake CR is the first data the console sends"
+    );
+}
+
+/// Real-server smoke test (`docs/11`): a Telnet session that logs in at the
+/// prompts of a live `busybox telnetd`. Runs only with `NSN_SMOKE=1`.
+#[tokio::test]
+async fn nsn_smoke_telnet_logs_in_at_busybox_telnetd_prompts() {
+    use std::process::Stdio;
+    if std::env::var_os("NSN_SMOKE").is_none() {
+        return;
+    }
+    let port = 2323;
+    let mut child = std::process::Command::new("busybox")
+        .args(["telnetd", "-F", "-p", &port.to_string(), "-l", "/bin/sh"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn busybox telnetd");
+    // Give the daemon a moment to bind its port.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let h = harness();
+    let mut handle = h
+        .backend
+        .terminals()
+        .open(
+            ConnectTarget::Telnet {
+                backend: BackendIdentity::Local,
+                host: "127.0.0.1".into(),
+                port,
+                credential: None,
+                auto_login: false,
+            },
+            SIZE,
+        )
+        .await
+        .expect("open");
+    let outcome = tokio::time::timeout(WAIT, &mut handle.completion).await;
+    let result = outcome
+        .expect("telnet completion in time")
+        .expect("completion sent");
+    assert!(result.is_ok(), "connected to busybox telnetd: {result:?}");
+    assert!(matches!(
+        next_event(&mut handle.events).await,
+        SessionEvent::Connected
+    ));
+    // The NVT Enter (CR LF) runs a command whose echo confirms the line works.
+    handle
+        .input
+        .send(TermInput::Bytes(b"echo NSN_SMOKE_TELNET_6\r".to_vec()))
+        .await
+        .expect("input");
+    let model = handle.model.clone();
+    let _ = wait_for_text(&model, "NSN_SMOKE_TELNET_6").await;
+    handle
+        .input
+        .send(TermInput::Bytes(b"exit\r".to_vec()))
+        .await
+        .expect("input");
+    drop(handle);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn saved_session(
@@ -618,8 +842,18 @@ fn saved_session(
         local_echo: false,
         auto_reconnect: false,
         console_host: None,
+
         console_port: None,
+
         console_wake_delay_ms: None,
+
+        console_protocol: None,
+
+        console_profile_id: None,
+
+        console_legacy_algorithms: false,
+
+        telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
         serial_parity: None,

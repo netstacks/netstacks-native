@@ -26,6 +26,7 @@ mod session;
 mod settings;
 mod snippets;
 mod ssh;
+mod telnet;
 mod terminals;
 mod tunnels;
 mod vault_service;

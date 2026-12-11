@@ -20,6 +20,9 @@ pub enum TermSignal {
     Suspend,
     /// Quit the foreground process.
     Quit,
+    /// Assert a break on the remote line: Telnet IAC BRK, or the SSH RFC 4335
+    /// break request where the transport supports it.
+    Break,
 }
 
 /// Input from a terminal view to its session task.

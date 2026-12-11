@@ -330,6 +330,30 @@ pub enum ConnectError {
         /// UI-safe target scope.
         target: String,
     },
+    /// The Telnet peer refused the connection.
+    #[error("the Telnet service at {target} refused the connection")]
+    TelnetRefused {
+        /// UI-safe target scope.
+        target: String,
+    },
+    /// No Telnet service could be reached.
+    #[error("no Telnet service could be reached at {target}")]
+    TelnetUnreachable {
+        /// UI-safe target scope.
+        target: String,
+    },
+    /// The Telnet connection or handshake timed out.
+    #[error("the Telnet connection to {target} timed out")]
+    TelnetTimeout {
+        /// UI-safe target scope.
+        target: String,
+    },
+    /// The device rejected the auto-login credentials.
+    #[error("the device at {target} rejected the credentials")]
+    TelnetAuthRejected {
+        /// UI-safe target scope.
+        target: String,
+    },
     /// The server rejected the OpenSSH user certificate.
     #[error("{target} rejected the OpenSSH certificate")]
     CertificateRejected {
@@ -371,7 +395,8 @@ impl UserFacing for ConnectError {
             Self::AuthenticationRejected { .. }
             | Self::CertificateInvalid { .. }
             | Self::CertificateExpired { .. }
-            | Self::CertificateRejected { .. } => "Authentication failed",
+            | Self::CertificateRejected { .. }
+            | Self::TelnetAuthRejected { .. } => "Authentication failed",
             Self::Controller(error) => error.title(),
             _ => "Could not connect",
         }
@@ -422,6 +447,18 @@ impl UserFacing for ConnectError {
             Self::CertificateExpired { target } => format!(
                 "The OpenSSH certificate for {target} is not valid at this time. Replace it in the credential profile."
             ),
+            Self::TelnetRefused { target } => format!(
+                "The Telnet service at {target} refused the connection. Check that the device's Telnet service is listening on that port."
+            ),
+            Self::TelnetUnreachable { target } => format!(
+                "No Telnet service could be reached at {target}. Check the endpoint and network before retrying."
+            ),
+            Self::TelnetTimeout { target } => format!(
+                "The Telnet connection to {target} timed out before the service answered. Check the endpoint and retry."
+            ),
+            Self::TelnetAuthRejected { target } => format!(
+                "The device at {target} rejected the credentials. Review the selected credential profile; credential values are not shown."
+            ),
             Self::CertificateRejected { target } => format!(
                 "{target} rejected the OpenSSH certificate. Review the credential profile and server CA trust."
             ),
@@ -447,6 +484,9 @@ impl UserFacing for ConnectError {
             Self::Unreachable { .. }
             | Self::Cancelled { .. }
             | Self::JumpForwardRefused { .. }
+            | Self::TelnetRefused { .. }
+            | Self::TelnetUnreachable { .. }
+            | Self::TelnetTimeout { .. }
             | Self::Internal { .. } => Some(NextAction::Retry),
             Self::HostKeyUnanswered { .. } | Self::HostKeyDeclined { .. } => {
                 Some(NextAction::TrustHostKey)
@@ -454,7 +494,8 @@ impl UserFacing for ConnectError {
             Self::AuthenticationRejected { .. }
             | Self::CertificateInvalid { .. }
             | Self::CertificateExpired { .. }
-            | Self::CertificateRejected { .. } => Some(NextAction::OpenSettings(Page::Profiles)),
+            | Self::CertificateRejected { .. }
+            | Self::TelnetAuthRejected { .. } => Some(NextAction::OpenSettings(Page::Profiles)),
             Self::JumpMissing { .. } | Self::JumpCycle { .. } | Self::JumpDepthExceeded { .. } => {
                 Some(NextAction::OpenSettings(Page::JumpHosts))
             }
@@ -480,6 +521,10 @@ impl UserFacing for ConnectError {
             Self::CertificateInvalid { .. } => "ssh.auth.certificate_invalid",
             Self::CertificateExpired { .. } => "ssh.auth.certificate_expired",
             Self::CertificateRejected { .. } => "ssh.auth.certificate_rejected",
+            Self::TelnetRefused { .. } => "telnet.connect.refused",
+            Self::TelnetUnreachable { .. } => "telnet.connect.unreachable",
+            Self::TelnetTimeout { .. } => "telnet.timeout",
+            Self::TelnetAuthRejected { .. } => "telnet.auth.rejected",
             Self::Controller(error) => error.code(),
             Self::Internal { .. } => "session.internal",
         }
@@ -788,6 +833,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn every_connect_variant_has_safe_stable_user_facing_behaviour() {
         let cases = vec![
             (
@@ -855,6 +901,38 @@ mod tests {
                 "Could not connect",
                 "session.internal",
                 Some(NextAction::Retry),
+            ),
+            (
+                ConnectError::TelnetRefused {
+                    target: "core-rtr-01:23".into(),
+                },
+                "Could not connect",
+                "telnet.connect.refused",
+                Some(NextAction::Retry),
+            ),
+            (
+                ConnectError::TelnetUnreachable {
+                    target: "core-rtr-01:23".into(),
+                },
+                "Could not connect",
+                "telnet.connect.unreachable",
+                Some(NextAction::Retry),
+            ),
+            (
+                ConnectError::TelnetTimeout {
+                    target: "core-rtr-01:23".into(),
+                },
+                "Could not connect",
+                "telnet.timeout",
+                Some(NextAction::Retry),
+            ),
+            (
+                ConnectError::TelnetAuthRejected {
+                    target: "core-rtr-01:23".into(),
+                },
+                "Authentication failed",
+                "telnet.auth.rejected",
+                Some(NextAction::OpenSettings(Page::Profiles)),
             ),
         ];
         for (error, title, code, next) in cases {

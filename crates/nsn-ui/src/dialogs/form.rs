@@ -74,6 +74,12 @@ pub(crate) trait Saving: gpui::EventEmitter<DialogEvent> + Sized + 'static {
     /// Repaint the body.
     fn redraw(&self, cx: &mut Context<Self>);
 
+    /// How the dialog ends when the save succeeded. A dialog whose save also
+    /// opens a connection (Save and Open Console) overrides this.
+    fn success_outcome(&self, note: String) -> DialogEvent {
+        DialogEvent::Answered { note: Some(note) }
+    }
+
     /// The save was refused or failed: stay open and say why.
     fn refused(
         &mut self,
@@ -111,7 +117,7 @@ pub(crate) fn await_save<D: Saving, T: Send + 'static>(
                 .update(cx, |modal, modal_cx| modal.set_busy(false, modal_cx));
             match outcome {
                 Ok(Ok(_)) => {
-                    dialog.set_outcome(DialogEvent::Answered { note: Some(note) });
+                    dialog.set_outcome(dialog.success_outcome(note));
                     dialog
                         .modal_entity()
                         .update(cx, |modal, modal_cx| modal.close(window, modal_cx));
@@ -283,6 +289,11 @@ impl CheckRow {
         self.on.set(!self.on.get());
     }
 
+    /// Set the switch to exactly `on`.
+    pub(crate) fn set(&self, on: bool) {
+        self.on.set(on);
+    }
+
     /// The checkbox that shows and flips this row's state.
     pub(crate) fn checkbox(&self) -> Checkbox {
         let state = Rc::clone(&self.on);
@@ -300,30 +311,6 @@ impl CheckRow {
     }
 }
 
-/// Why a host or port was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EndpointError {
-    /// The host is empty or has characters a host name cannot have.
-    Host(&'static str),
-    /// The port is not a number from 1 to 65535.
-    Port(&'static str),
-}
-
-impl EndpointError {
-    pub(crate) const fn text(self) -> &'static str {
-        match self {
-            Self::Host(text) | Self::Port(text) => text,
-        }
-    }
-}
-
-/// The host and port a form may connect to. An empty port means 22.
-pub(crate) fn parse_endpoint(host: &str, port: &str) -> Result<(String, u16), EndpointError> {
-    let host = parse_host(host).map_err(EndpointError::Host)?;
-    let number = parse_port(port).map_err(EndpointError::Port)?.unwrap_or(22);
-    Ok((host, number))
-}
-
 /// The user name typed in a form, or none when it is blank.
 pub(crate) fn parse_user(user: &str) -> Option<String> {
     let user = user.trim();
@@ -336,6 +323,34 @@ pub(crate) fn auth_options(
     default_label: &str,
 ) -> Vec<PickerOption> {
     let mut options = vec![PickerOption::new("", default_label)];
+    options.extend(profiles.iter().map(|profile| {
+        PickerOption::new(
+            profile.id.clone(),
+            format!("{} ({})", profile.name, kind_label(profile.kind)),
+        )
+    }));
+    options
+}
+
+/// The protocols the session dialog offers: SSH and Telnet.
+pub(crate) fn protocol_options() -> Vec<PickerOption> {
+    vec![
+        PickerOption::new("ssh", "SSH"),
+        PickerOption::new("telnet", "Telnet"),
+    ]
+}
+
+/// The transports a console may use to reach a terminal server.
+pub(crate) fn console_transport_options() -> Vec<PickerOption> {
+    vec![
+        PickerOption::new("ssh", "SSH"),
+        PickerOption::new("telnet", "Telnet"),
+    ]
+}
+
+/// Console login choices: none, then every profile.
+pub(crate) fn console_auth_options(profiles: &[CredentialProfile]) -> Vec<PickerOption> {
+    let mut options = vec![PickerOption::new("", "None (no login prompt)")];
     options.extend(profiles.iter().map(|profile| {
         PickerOption::new(
             profile.id.clone(),
@@ -696,6 +711,15 @@ pub(crate) fn parse_port(port: &str) -> Result<Option<u16>, &'static str> {
     }
 }
 
+/// A host that may be left blank: empty is `None`, otherwise it must be a host.
+pub(crate) fn parse_optional_host(host: &str) -> Result<Option<String>, &'static str> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Ok(None);
+    }
+    parse_host(host).map(Some)
+}
+
 /// The host typed in a form.
 pub(crate) fn parse_host(host: &str) -> Result<String, &'static str> {
     let host = host.trim();
@@ -724,33 +748,6 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
-    }
-
-    #[test]
-    fn endpoints_are_trimmed_and_the_port_defaults_to_22() {
-        assert_eq!(
-            parse_endpoint(" core-rtr-01 ", ""),
-            Ok(("core-rtr-01".to_owned(), 22))
-        );
-        assert_eq!(
-            parse_endpoint("10.0.0.1", "2222"),
-            Ok(("10.0.0.1".to_owned(), 2222))
-        );
-        assert!(matches!(
-            parse_endpoint("  ", "22"),
-            Err(EndpointError::Host(_))
-        ));
-        assert!(matches!(
-            parse_endpoint("a b", "22"),
-            Err(EndpointError::Host(_))
-        ));
-        for port in ["0", "65536", "-1", "ssh", "22x"] {
-            assert!(
-                matches!(parse_endpoint("h", port), Err(EndpointError::Port(_))),
-                "{port}"
-            );
-        }
-        assert_eq!(parse_endpoint("h", "65535"), Ok(("h".to_owned(), 65535)));
     }
 
     #[test]

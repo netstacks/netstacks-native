@@ -12,7 +12,8 @@ use nsn_core::{BackendIdentity, ConnectTarget, CredentialProfile, CredentialRef}
 
 use super::DialogEvent;
 use super::form::{
-    EndpointError, FormState, SharedForm, auth_options, field, parse_endpoint, parse_user,
+    CheckRow, FormState, SharedForm, auth_options, field, parse_host, parse_port, parse_user,
+    protocol_options,
 };
 use crate::ago::{ago, unix_now};
 use crate::catalog_tree::direct_label;
@@ -43,6 +44,8 @@ pub struct QuickConnectDialog {
     port: Entity<TextField>,
     user: Entity<TextField>,
     auth: Entity<Picker>,
+    protocol: Entity<Picker>,
+    auto_login: CheckRow,
     form: SharedForm,
     profiles: Vec<CredentialProfile>,
     outcome: Option<DialogEvent>,
@@ -51,6 +54,7 @@ pub struct QuickConnectDialog {
 
 impl QuickConnectDialog {
     /// Build the dialog over the saved credential `profiles`.
+    #[allow(clippy::too_many_lines)]
     pub fn new(
         profiles: &[CredentialProfile],
         recents: &[RecentConnection],
@@ -78,12 +82,30 @@ impl QuickConnectDialog {
                 picker_cx,
             )
         });
+        let protocol = cx.new(|picker_cx| {
+            Picker::new(
+                "quick-connect-protocol",
+                "Protocol",
+                protocol_options(),
+                "ssh",
+                theme,
+                picker_cx,
+            )
+        });
+        let auto_login = CheckRow::new(
+            "quick-connect-telnet-auto-login",
+            "Log in at the device's prompts",
+            false,
+            cx,
+        );
         let body = Body {
             form: Rc::clone(&form),
             host: host.clone(),
             port: port.clone(),
             user: user.clone(),
             auth: auth.clone(),
+            protocol: protocol.clone(),
+            auto_login: auto_login.clone(),
             profiles: profiles.to_vec(),
             recents: recents.to_vec(),
             scroll: ScrollHandle::new(),
@@ -101,12 +123,14 @@ impl QuickConnectDialog {
                 modal_cx,
             )
             .with_size(ModalSize::Medium)
-            .with_description("Open an SSH session without saving it")
+            .with_description("Open a session without saving it")
             .with_confirm_keeps_open()
             .with_focusable(host.read(modal_cx).focus_handle(modal_cx))
             .with_focusable(port.read(modal_cx).focus_handle(modal_cx))
             .with_focusable(user.read(modal_cx).focus_handle(modal_cx))
             .with_focusable(auth.read(modal_cx).focus_handle(modal_cx))
+            .with_focusable(protocol.read(modal_cx).focus_handle(modal_cx))
+            .with_focusable(auto_login.focus())
         });
         let mut subscriptions = vec![
             cx.subscribe_in(
@@ -120,6 +144,14 @@ impl QuickConnectDialog {
                 &auth,
                 window,
                 |this, _auth, _event: &PickerEvent, _window, cx| {
+                    this.edited(cx);
+                },
+            ),
+            cx.subscribe_in(
+                &protocol,
+                window,
+                |this, _picker, _event: &PickerEvent, _window, cx| {
+                    this.relabel_protocol(cx);
                     this.edited(cx);
                 },
             ),
@@ -141,11 +173,26 @@ impl QuickConnectDialog {
             port,
             user,
             auth,
+            protocol,
+            auto_login,
             form,
             profiles: profiles.to_vec(),
             outcome: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The protocol picker drives the port placeholder and which fields show.
+    fn relabel_protocol(&mut self, cx: &mut Context<Self>) {
+        let default = if self.protocol.read(cx).selected() == "telnet" {
+            "23"
+        } else {
+            "22"
+        };
+        self.port.update(cx, |field, field_cx| {
+            field.set_placeholder(default, field_cx);
+        });
+        self.modal.update(cx, |_modal, modal_cx| modal_cx.notify());
     }
 
     /// Show the dialog with the host field focused. `opener` gets focus back afterwards.
@@ -184,6 +231,23 @@ impl QuickConnectDialog {
         self.auth.clone()
     }
 
+    /// The protocol picker.
+    #[must_use]
+    pub fn protocol_picker(&self) -> Entity<Picker> {
+        self.protocol.clone()
+    }
+
+    /// Whether Telnet login at the device's prompts is on.
+    #[must_use]
+    pub fn auto_login(&self) -> bool {
+        self.auto_login.is_on()
+    }
+
+    /// Flip the Telnet prompt-login switch (used by the gallery).
+    pub fn toggle_auto_login(&mut self) {
+        self.auto_login.toggle();
+    }
+
     /// The refusal text the body shows, if any.
     #[must_use]
     pub fn error(&self) -> Option<String> {
@@ -218,18 +282,23 @@ impl QuickConnectDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(ConnectTarget, String)> {
-        let host = self.host.read(cx).text().to_owned();
-        let port = self.port.read(cx).text().to_owned();
-        let (host, port) = match parse_endpoint(&host, &port) {
-            Ok(endpoint) => endpoint,
-            Err(error) => {
-                let (bad, label, other) = match error {
-                    EndpointError::Host(_) => (self.host.clone(), HOST, self.port.clone()),
-                    EndpointError::Port(_) => (self.port.clone(), PORT, self.host.clone()),
-                };
-                bad.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
-                other.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
-                self.fail(error.text(), label, &bad, window, cx);
+        let telnet = self.protocol.read(cx).selected() == "telnet";
+        let host_text = self.host.read(cx).text().to_owned();
+        let host_handle = self.host.clone();
+        let host = match parse_host(&host_text) {
+            Ok(host) => host,
+            Err(text) => {
+                self.fail(text, HOST, &host_handle, window, cx);
+                return None;
+            }
+        };
+        let default_port = if telnet { 23 } else { 22 };
+        let port_text = self.port.read(cx).text().to_owned();
+        let port_handle = self.port.clone();
+        let port = match parse_port(&port_text) {
+            Ok(port) => port.unwrap_or(default_port),
+            Err(text) => {
+                self.fail(text, PORT, &port_handle, window, cx);
                 return None;
             }
         };
@@ -243,16 +312,24 @@ impl QuickConnectDialog {
         .then(|| CredentialRef::from(profile));
         // The tab is named by the host; the header's subtitle adds the user.
         let title = host.clone();
-        Some((
+        let target = if telnet {
+            ConnectTarget::Telnet {
+                backend: BackendIdentity::Local,
+                host,
+                port,
+                credential: credential.clone(),
+                auto_login: self.auto_login.is_on() && credential.is_some(),
+            }
+        } else {
             ConnectTarget::Ssh {
                 backend: BackendIdentity::Local,
                 host,
                 port,
                 user,
                 credential,
-            },
-            title,
-        ))
+            }
+        };
+        Some((target, title))
     }
 
     fn fail(
@@ -303,6 +380,8 @@ struct Body {
     port: Entity<TextField>,
     user: Entity<TextField>,
     auth: Entity<Picker>,
+    protocol: Entity<Picker>,
+    auto_login: CheckRow,
     profiles: Vec<CredentialProfile>,
     recents: Vec<RecentConnection>,
     scroll: ScrollHandle,
@@ -312,6 +391,7 @@ struct Body {
 
 impl Body {
     fn render(&self, cx: &gpui::App) -> Form {
+        let telnet = self.protocol.read(cx).selected() == "telnet";
         let selected = self.auth.read(cx).selected().to_owned();
         let profile_user = self
             .profiles
@@ -319,25 +399,37 @@ impl Body {
             .find(|profile| profile.id == selected)
             .and_then(|profile| profile.username.clone());
         let explanation = if selected.is_empty() {
-            "Without a profile the SSH agent is tried first, then you are asked for a password."
-                .to_owned()
+            if telnet {
+                "Without a login profile nothing is sent at the device's prompts.".to_owned()
+            } else {
+                "Without a profile the SSH agent is tried first, then you are asked for a password."
+                    .to_owned()
+            }
         } else if let Some(user) = &profile_user {
             format!("The profile signs in as {user}; the user above is not used.")
         } else {
             "The profile supplies the credential.".to_owned()
         };
         let form = self.form.borrow();
-        Form::new()
+        let mut page = Form::new()
             .error(form.form_error())
             .field(Field::new(HOST, self.host.clone()).error(form.field_error(HOST)))
             .field(Field::new(PORT, self.port.clone()).error(form.field_error(PORT)))
-            .field(Field::new("User (optional)", self.user.clone()))
-            .field(Field::new("Authentication", self.auth.clone()).help(explanation))
-            .section(
-                Some("Recent connections"),
-                Form::new().list(self.recent_list()),
+            .field(
+                Field::new("Protocol", self.protocol.clone())
+                    .help("SSH, or Telnet for a device that predates SSH."),
             )
-            .custom(self.save_button())
+            .field(Field::new("Authentication", self.auth.clone()).help(explanation));
+        if telnet {
+            page = page.checkbox(self.auto_login.checkbox());
+        } else {
+            page = page.field(Field::new("User (optional)", self.user.clone()));
+        }
+        page.section(
+            Some("Recent connections"),
+            Form::new().list(self.recent_list()),
+        )
+        .custom(self.save_button())
     }
 
     /// The button that connects and also saves the host as a session.
@@ -356,6 +448,7 @@ impl Body {
         let rows = self.recents.iter().map(|recent| {
             let (host, port, user) = (self.host.clone(), self.port.clone(), self.user.clone());
             let auth = self.auth.clone();
+            let protocol = self.protocol.clone();
             let known = self.profiles.clone();
             let recent = recent.clone();
             let label = direct_label(&recent);
@@ -369,8 +462,10 @@ impl Body {
                 };
                 port.update(cx, |field, field_cx| field.set_text(&port_text, field_cx));
                 user.update(cx, |field, field_cx| {
+                    let _ = &recent.user;
                     field.set_text(recent.user.as_deref().unwrap_or(""), field_cx);
                 });
+                protocol.update(cx, |picker, picker_cx| picker.choose("ssh", picker_cx));
                 let profile = recent
                     .credential_profile_id
                     .clone()

@@ -77,6 +77,8 @@ struct Markers {
     tunnel_password: String,
     /// Password used for a standalone SFTP browser (`docs/11` M2-T10).
     sftp_password: String,
+    /// Telnet auto-login password, sent at the device's prompt (`docs/11` M2-T6).
+    telnet_password: String,
 }
 
 impl Markers {
@@ -90,10 +92,11 @@ impl Markers {
             jump_password: marker("JUMPPW"),
             tunnel_password: marker("TUNNELPW"),
             sftp_password: marker("SFTPPW"),
+            telnet_password: marker("TELNETPW"),
         }
     }
 
-    fn all(&self) -> [(&'static str, &str); 8] {
+    fn all(&self) -> [(&'static str, &str); 9] {
         [
             ("ssh password", &self.password),
             ("wrong ssh password", &self.wrong_password),
@@ -103,6 +106,7 @@ impl Markers {
             ("jump hop password", &self.jump_password),
             ("tunnel profile password", &self.tunnel_password),
             ("sftp browser password", &self.sftp_password),
+            ("telnet auto-login password", &self.telnet_password),
         ]
     }
 }
@@ -608,6 +612,14 @@ impl Rig {
             .await
             .expect("store the sftp password");
         vault
+            .put(
+                RecordKind::CredentialProfile,
+                "rec-telnet-password",
+                &Secret::new(markers.telnet_password.clone().into_bytes()),
+            )
+            .await
+            .expect("store the telnet password");
+        vault
             .put(RecordKind::SshKey, "rec-key", &Secret::new(encrypted_pem))
             .await
             .expect("store the key");
@@ -631,6 +643,11 @@ impl Rig {
                 "sftp-password",
                 CredentialKind::Password,
                 Some("rec-sftp-password"),
+            ),
+            (
+                "telnet-password",
+                CredentialKind::Password,
+                Some("rec-telnet-password"),
             ),
             ("typed-password", CredentialKind::Password, None),
             ("vault-key", CredentialKind::Key, Some("rec-key")),
@@ -702,8 +719,18 @@ impl Rig {
                 local_echo: false,
                 auto_reconnect: false,
                 console_host: None,
+
                 console_port: None,
+
                 console_wake_delay_ms: None,
+
+                console_protocol: None,
+
+                console_profile_id: None,
+
+                console_legacy_algorithms: false,
+
+                telnet_auto_login: false,
                 serial_device: None,
                 serial_baud_rate: None,
                 serial_parity: None,
@@ -922,6 +949,72 @@ impl Rig {
             .expect("canary tunnel connects");
             tunnels.stop("canary-tunnel").await.expect("stop tunnel");
         }
+        // A Telnet session that logs in at the device's prompts with a vault
+        // password, resolved inside the task (`docs/11` M2-T6).
+        {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .expect("telnet listener");
+            let telnet_addr = listener.local_addr().expect("telnet addr");
+            let device = markers.device.clone();
+            let _telnet_server = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = [0_u8; 4096];
+                let _ = socket.read(&mut buf).await; // the start negotiation
+                socket.write_all(b"login: ").await.expect("write");
+                let _ = socket.read(&mut buf).await; // the user name
+                socket.write_all(b"password: ").await.expect("write");
+                let _ = socket.read(&mut buf).await; // the password
+                socket
+                    .write_all(format!("\r\nsnmp-server community {device} RO\r\n").as_bytes())
+                    .await
+                    .expect("write");
+                // Echo typed commands as a device does (not the login, and
+                // never a Telnet command, which starts with IAC 0xFF), and
+                // close the line when the client says exit.
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 || buf[..n].windows(4).any(|window| window == b"exit") {
+                        break;
+                    }
+                    if !buf[..n].contains(&0xFF) {
+                        let _ = socket.write_all(&buf[..n]).await;
+                    }
+                }
+            });
+            let mut handle = self
+                .backend
+                .terminals()
+                .open(
+                    ConnectTarget::Telnet {
+                        backend: BackendIdentity::Local,
+                        host: telnet_addr.ip().to_string(),
+                        port: telnet_addr.port(),
+                        credential: Some(nsn_core::CredentialRef::from("telnet-password")),
+                        auto_login: true,
+                    },
+                    SIZE,
+                )
+                .await
+                .expect("open telnet");
+            let mut completion = handle.completion;
+            loop {
+                tokio::select! {
+                    outcome = &mut completion => {
+                        outcome.expect("completion").expect("telnet connected");
+                        break;
+                    }
+                    event = handle.events.recv() => {
+                        if let Ok(SessionEvent::Prompt(_)) = event {
+                            panic!("telnet has no prompts to answer");
+                        }
+                    }
+                }
+            }
+            handle.completion = tokio::sync::oneshot::channel().1;
+            sessions.push(("telnet", handle));
+        }
 
         let clips = self
             .backend
@@ -1051,7 +1144,7 @@ impl Rig {
     fn scan_rows(&self, found: &mut Vec<String>) {
         let store = self.store.lock().expect("store");
         let records = store.vault_records().list().expect("vault records");
-        assert_eq!(records.len(), 5);
+        assert_eq!(records.len(), 6);
         for record in &records {
             found.extend(leaks(
                 &self.markers,

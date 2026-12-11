@@ -184,6 +184,14 @@ impl SessionsSource for FakeSessions {
         session.auto_commands =
             nsn_ui::session_settings::encode_auto_commands(&draft.auto_commands);
         session.osc52_policy = draft.osc52_policy;
+        session.protocol = draft.protocol;
+        session.telnet_auto_login = draft.telnet_auto_login;
+        session.console_host = draft.console_host;
+        session.console_port = draft.console_port.map(i64::from);
+        session.console_protocol = draft.console_protocol;
+        session.console_profile_id = draft.console_profile_id;
+        session.console_legacy_algorithms = draft.console_legacy_algorithms;
+        session.console_wake_delay_ms = draft.console_wake_delay_ms;
         let saved_id = session.id.clone();
         reply(Ok(saved_id))
     }
@@ -461,6 +469,10 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str, port: i64) -> S
         console_host: None,
         console_port: None,
         console_wake_delay_ms: None,
+        console_protocol: None,
+        console_profile_id: None,
+        console_legacy_algorithms: false,
+        telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
         serial_parity: None,
@@ -1890,8 +1902,8 @@ fn edit_session_is_in_the_tab_and_terminal_menus_of_a_saved_session_only(cx: &mu
     right_click_at("terminal-view".to_owned(), cx);
     assert_eq!(
         menu_rows(&h, cx).last(),
-        Some(&("Edit Session…".to_owned(), true)),
-        "the terminal menu ends with it, before any snippets"
+        Some(&("Send Break".to_owned(), false)),
+        "the terminal menu ends with Send Break, shown disabled for a tab that cannot send one"
     );
     menu.update_in(cx, nsn_ui::widgets::ContextMenu::close);
     right_click_at(format!("terminal-tab-{saved}"), cx);
@@ -2023,11 +2035,12 @@ fn the_session_form_has_general_connection_and_terminal_pages_and_the_platform_c
     let (h, cx) = harness(seeded(), cx);
     let dialog = open_session_form(&h, cx);
     let pages = dialog.read_with(cx, |d, _| d.pages());
-    assert_eq!((pages.len(), pages.current()), (4, 0));
+    assert_eq!((pages.len(), pages.current()), (5, 0));
     assert_eq!(pages.label(0), Some("General"));
     assert_eq!(pages.label(1), Some("Connection"));
     assert_eq!(pages.label(2), Some("Terminal"));
-    assert_eq!(pages.label(3), Some("Forwards"));
+    assert_eq!(pages.label(3), Some("Console"));
+    assert_eq!(pages.label(4), Some("Forwards"));
     // GNOME's tab views: Ctrl+Page Down and Ctrl+Page Up, wrapping.
     press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 1);
@@ -2040,12 +2053,14 @@ fn the_session_form_has_general_connection_and_terminal_pages_and_the_platform_c
     press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 3);
     press("ctrl-pagedown", cx);
+    assert_eq!(pages.current(), 4);
+    press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 0, "the last page wraps to the first");
     press("ctrl-pageup", cx);
-    assert_eq!(pages.current(), 3);
+    assert_eq!(pages.current(), 4);
     // Ctrl+Tab is not GNOME's chord, so it only moves focus.
     press("ctrl-tab", cx);
-    assert_eq!(pages.current(), 3);
+    assert_eq!(pages.current(), 4);
 }
 
 #[gpui::test]
@@ -2437,7 +2452,7 @@ fn sent(h: &Harness) -> Vec<String> {
         .try_iter()
         .filter_map(|command| match command {
             TabCommand::Write(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-            TabCommand::Resize(_) => None,
+            TabCommand::Resize(_) | TabCommand::Signal(_) => None,
         })
         .collect()
 }
@@ -2619,4 +2634,117 @@ fn a_profile_can_turn_local_echo_on_for_its_sessions(cx: &mut TestAppContext) {
     flush(cx);
     type_into_active_tab(&h, "abc", cx);
     assert!(screen(&h).contains("abc"));
+}
+
+// ----- Open Console (M2-T6) ------------------------------------------------
+
+#[gpui::test]
+fn open_console_opens_a_console_tab_with_the_console_pill_title(cx: &mut TestAppContext) {
+    let mut data = seeded();
+    data.snapshot.sessions[0].console_host = Some("ts.example.net".into());
+    data.snapshot.sessions[0].console_port = Some(2001);
+    data.snapshot.sessions[0].console_protocol = Some(SessionProtocol::Telnet);
+    let (h, cx) = harness(data, cx);
+    open_saved(&h, "s1", cx);
+    h.perform(ChromeAction::OpenConsole, cx);
+    assert_eq!(
+        h.tabs.targets().last(),
+        Some(&ConnectTarget::Console {
+            backend: BackendIdentity::Local,
+            host: "ts.example.net".to_owned(),
+            port: 2001,
+            transport: nsn_core::ConsoleTransport::Telnet,
+            credential: None,
+            legacy_algorithms: false,
+            wake_delay_ms: 300,
+        }),
+        "the SSH tab is never reused; a console tab opens"
+    );
+    let title = h.shell.read_with(cx, |shell, cx| {
+        shell
+            .tab_strip()
+            .read(cx)
+            .tabs()
+            .last()
+            .map(|tab| tab.title.to_string())
+    });
+    assert_eq!(title.as_deref(), Some("core-rtr-01 — console"));
+}
+
+#[gpui::test]
+fn open_console_without_console_config_opens_the_console_form_and_save_opens_it(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(seeded(), cx);
+    open_saved(&h, "s1", cx);
+    h.perform(ChromeAction::OpenConsole, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("the console form opened");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.pages().current()),
+        3,
+        "it opens on its Console page"
+    );
+    assert_eq!(
+        h.tabs.targets().len(),
+        2,
+        "only the startup local shell and the opened session"
+    );
+
+    // Fill the terminal server and save with the "Save and Open Console" confirm.
+    set_text(
+        &dialog.read_with(cx, |d, _| d.name_field()),
+        "core-rtr-01",
+        cx,
+    );
+    set_text(
+        &dialog.read_with(cx, |d, _| d.console_host_field()),
+        "ts.example.net",
+        cx,
+    );
+    set_text(
+        &dialog.read_with(cx, |d, _| d.console_port_field()),
+        "2001",
+        cx,
+    );
+    confirm(&dialog.read_with(cx, |d, _| d.modal()), cx);
+    assert_eq!(
+        h.tabs.targets().last(),
+        Some(&ConnectTarget::Console {
+            backend: BackendIdentity::Local,
+            host: "ts.example.net".to_owned(),
+            port: 2001,
+            transport: nsn_core::ConsoleTransport::Ssh,
+            credential: None,
+            legacy_algorithms: false,
+            wake_delay_ms: 300,
+        }),
+        "saving and opening the console opens a console tab"
+    );
+}
+
+#[gpui::test]
+fn the_console_form_refuses_a_host_without_a_port(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    open_saved(&h, "s1", cx);
+    h.perform(ChromeAction::OpenConsole, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("dialog");
+    set_text(
+        &dialog.read_with(cx, |d, _| d.console_host_field()),
+        "ts.example.net",
+        cx,
+    );
+    confirm(&dialog.read_with(cx, |d, _| d.modal()), cx);
+    assert!(dialog.read_with(cx, |d, _| d.error()).is_some(), "refused");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.pages()).current(),
+        3,
+        "the refusal is on the Console page"
+    );
+    assert_eq!(h.tabs.targets().len(), 2, "the refusal opens nothing");
 }

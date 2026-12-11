@@ -218,17 +218,51 @@ fn endpoint(session: &SavedSession) -> Option<SharedString> {
     )))
 }
 
+/// Whether the session has an out-of-band console configured: a host and port
+/// that go together (`docs/11` M2-T6).
+fn has_console(session: &SavedSession) -> bool {
+    session
+        .console_host
+        .as_deref()
+        .is_some_and(|host| !host.trim().is_empty())
+        && session.console_port.is_some_and(|port| port > 0)
+}
+
+/// The console's "host:port", as the row shows it on hover.
+fn console_endpoint(session: &SavedSession) -> Option<SharedString> {
+    let host = session.console_host.as_deref()?.trim();
+    (!host.is_empty()).then(|| {
+        SharedString::from(format!(
+            "console {host}:{}",
+            session.console_port.unwrap_or(0)
+        ))
+    })
+}
+
 fn session_row(session: &SavedSession) -> SidebarRow {
-    SidebarRow::new(format!("session:{}", session.id), session.name.clone())
-        .with_mark(RowMark::Session(session.id.clone().into()))
-        .session(endpoint(session), session.favorite)
-        .draggable()
+    let row = SidebarRow::new(format!("session:{}", session.id), session.name.clone())
+        .session(
+            endpoint(session).or_else(|| console_endpoint(session)),
+            session.favorite,
+        )
+        .draggable();
+    if has_console(session) {
+        row.with_mark(RowMark::Console(session.id.clone().into()))
+    } else {
+        row.with_mark(RowMark::Session(session.id.clone().into()))
+    }
 }
 
 fn favorite_row(session: &SavedSession) -> SidebarRow {
-    SidebarRow::new(format!("favorite:{}", session.id), session.name.clone())
-        .with_mark(RowMark::Session(session.id.clone().into()))
-        .session(endpoint(session), true)
+    let row = SidebarRow::new(format!("favorite:{}", session.id), session.name.clone()).session(
+        endpoint(session).or_else(|| console_endpoint(session)),
+        true,
+    );
+    if has_console(session) {
+        row.with_mark(RowMark::Console(session.id.clone().into()))
+    } else {
+        row.with_mark(RowMark::Session(session.id.clone().into()))
+    }
 }
 
 /// The label of a connection that was typed into Quick connect.
@@ -583,6 +617,10 @@ mod tests {
             console_host: None,
             console_port: None,
             console_wake_delay_ms: None,
+            console_protocol: None,
+            console_profile_id: None,
+            console_legacy_algorithms: false,
+            telnet_auto_login: false,
             serial_device: None,
             serial_baud_rate: None,
             serial_parity: None,

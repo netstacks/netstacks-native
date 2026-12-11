@@ -243,7 +243,7 @@ impl Harness {
             .try_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(bytes),
-                TabCommand::Resize(_) => None,
+                TabCommand::Resize(_) | TabCommand::Signal(_) => None,
             })
             .collect()
     }

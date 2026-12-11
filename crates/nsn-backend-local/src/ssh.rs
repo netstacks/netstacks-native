@@ -5,13 +5,13 @@
 //! prompt, so concurrent sessions cannot answer each other's prompts.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use nsn_backend::{
     ActiveForward, HOST_KEY_PROMPT_TIMEOUT, HopLabel, HostKeyDecision, HostKeyStore, SecretPrompt,
     SecretPromptKind, SessionCloseReason, SessionConnection, SessionEvent, SessionPrompt,
-    TermInput,
+    TermInput, TermSignal,
 };
 use nsn_core::{
     BackendError, ConnectError, HostKeyEndpoint, PresentedHostKey, Secret, TermSize, Tunnel,
@@ -134,6 +134,8 @@ pub(crate) struct SshPlan {
     /// The saved session this opens and where its connection is offered to the
     /// file browser while it is up (`docs/11` M2-T10).
     pub(crate) share: Option<(String, SftpRegistry)>,
+    /// Send a wake carriage return this many milliseconds after the shell opens.
+    pub(crate) wake_cr_ms: Option<u64>,
 }
 
 /// Connect, open a shell, and run it until it closes or the tab goes away.
@@ -261,6 +263,11 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let shared = share.map(|(saved, registry)| (registry.register(saved, sftp), registry));
     task.complete(Ok(()));
     task.publish(SessionEvent::Connected);
+    if let Some(delay_ms) = plan.wake_cr_ms {
+        // A console line shows nothing until it sees input; nudge it once.
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        let _ = shell.write(vec![b'\r']).await;
+    }
     let reason = pump(&mut task, &mut shell, size, guard).await;
     if let Some((token, registry)) = shared {
         registry.unregister(token);
@@ -350,7 +357,14 @@ async fn pump(
                     let _ = shell.resize(size).await;
                 }
                 Some(TermInput::Signal(signal)) => {
-                    let _ = shell.write(vec![signal_byte(signal)]).await;
+                    if let Some(byte) = signal_byte(signal) {
+                        let _ = shell.write(vec![byte]).await;
+                    } else if signal == TermSignal::Break {
+                        // RFC 4335 break needs a channel request that russh does
+                        // not expose (docs/11 M2-T6); the UI hides Send Break for
+                        // SSH tabs, so this is only reached defensively.
+                        warn!(session = %task.id, "SSH break is not supported");
+                    }
                 }
                 None => {
                     shell.close().await;

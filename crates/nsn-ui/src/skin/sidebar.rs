@@ -39,6 +39,9 @@ pub enum RowMark {
     /// The connection state of the saved session this key names: its state
     /// icon while a tab has it open, the idle dot otherwise.
     Session(SharedString),
+    /// A saved session with an out-of-band console: the console icon, still
+    /// reflecting the connection state, with the terminal server as tooltip.
+    Console(SharedString),
     /// A fixed icon, such as a credential profile's key.
     Icon(IconName),
 }
@@ -409,6 +412,10 @@ impl VisibleRow {
                     Some(state.map_or(IconName::Idle, TabConnectionState::icon)),
                     state,
                 )
+            }
+            (RowMark::Console(key), None) => {
+                let state = states.get(key).copied();
+                (Some(IconName::Terminal), state)
             }
             (RowMark::Icon(icon), None) => (Some(*icon), None),
             (RowMark::None, None) => (None, None),

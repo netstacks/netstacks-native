@@ -121,6 +121,22 @@ pub struct SessionDraft {
     pub auto_commands: Vec<String>,
     /// Whether the device may write to the clipboard.
     pub osc52_policy: Osc52Policy,
+    /// The protocol the session connects with.
+    pub protocol: SessionProtocol,
+    /// Whether a Telnet session logs in at the device's prompts.
+    pub telnet_auto_login: bool,
+    /// Optional terminal-server host for an out-of-band console.
+    pub console_host: Option<String>,
+    /// Optional terminal-server port for an out-of-band console.
+    pub console_port: Option<u16>,
+    /// Optional terminal-server transport for an out-of-band console.
+    pub console_protocol: Option<SessionProtocol>,
+    /// Optional terminal-server credential profile for an out-of-band console.
+    pub console_profile_id: Option<String>,
+    /// Whether legacy SSH algorithms are enabled for an SSH console.
+    pub console_legacy_algorithms: bool,
+    /// Optional delay before the console wake carriage return.
+    pub console_wake_delay_ms: Option<i64>,
 }
 
 impl SessionDraft {
@@ -153,6 +169,14 @@ impl SessionDraft {
             local_echo: false,
             auto_commands: Vec::new(),
             osc52_policy: Osc52Policy::Disabled,
+            protocol: SessionProtocol::Ssh,
+            telnet_auto_login: false,
+            console_host: None,
+            console_port: None,
+            console_protocol: None,
+            console_profile_id: None,
+            console_legacy_algorithms: false,
+            console_wake_delay_ms: None,
         }
     }
 }
@@ -331,7 +355,7 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         name: draft.name.clone(),
         folder_id: draft.folder_id.clone(),
         position,
-        protocol: SessionProtocol::Ssh,
+        protocol: draft.protocol,
         host: Some(draft.host.clone()),
         port: draft.port.map(i64::from),
         credential_profile_id: draft.credential_profile_id.clone(),
@@ -347,9 +371,13 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         scrollback_lines: draft.scrollback_lines,
         local_echo: draft.local_echo,
         auto_reconnect: false,
-        console_host: None,
-        console_port: None,
-        console_wake_delay_ms: None,
+        console_host: draft.console_host.clone(),
+        console_port: draft.console_port.map(i64::from),
+        console_wake_delay_ms: draft.console_wake_delay_ms,
+        console_protocol: draft.console_protocol,
+        console_profile_id: draft.console_profile_id.clone(),
+        console_legacy_algorithms: draft.console_legacy_algorithms,
+        telnet_auto_login: draft.telnet_auto_login,
         serial_device: None,
         serial_baud_rate: None,
         serial_parity: None,
@@ -404,6 +432,10 @@ fn copy_session(original: &SavedSession, id: String, position: i64) -> NewSavedS
         console_host: original.console_host.clone(),
         console_port: original.console_port,
         console_wake_delay_ms: original.console_wake_delay_ms,
+        console_protocol: original.console_protocol,
+        console_profile_id: original.console_profile_id.clone(),
+        console_legacy_algorithms: original.console_legacy_algorithms,
+        telnet_auto_login: original.telnet_auto_login,
         serial_device: original.serial_device.clone(),
         serial_baud_rate: original.serial_baud_rate,
         serial_parity: original.serial_parity,
@@ -444,6 +476,16 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
         local_echo: RequiredPatch::Set(draft.local_echo),
         auto_commands: encode_auto_commands(&draft.auto_commands).map_or(Patch::Clear, Patch::Set),
         osc52_policy: RequiredPatch::Set(draft.osc52_policy),
+        protocol: RequiredPatch::Set(draft.protocol),
+        console_host: draft.console_host.map_or(Patch::Clear, Patch::Set),
+        console_port: draft
+            .console_port
+            .map_or(Patch::Clear, |port| Patch::Set(i64::from(port))),
+        console_wake_delay_ms: draft.console_wake_delay_ms.map_or(Patch::Clear, Patch::Set),
+        console_protocol: draft.console_protocol.map_or(Patch::Clear, Patch::Set),
+        console_profile_id: draft.console_profile_id.map_or(Patch::Clear, Patch::Set),
+        console_legacy_algorithms: RequiredPatch::Set(draft.console_legacy_algorithms),
+        telnet_auto_login: RequiredPatch::Set(draft.telnet_auto_login),
         ..SavedSessionPatch::default()
     }
 }

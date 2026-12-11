@@ -526,6 +526,8 @@ The old app supported one hop only.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T6)`.
 
+**Status, 2026-12-11: built.** Where it landed: the codec in `crates/nsn-telnet` (`docs/01` §6.3), the Telnet session task and the console (SSH and Telnet) through a terminal server in `nsn-backend-local/src/{telnet,terminals}.rs`, and the UI (Protocol picker, prompt-login switch, Console page with "Save and Open Console", Open Console in the tab context and sidebar menus, the console pill and sidebar icon, Send Break) in `nsn-ui`. Schema migration 9 adds `console_protocol`, `console_profile_id`, `console_legacy_algorithms` and `telnet_auto_login`. The canary carries a Telnet auto-login password marker; an `NSN_SMOKE` test logs into busybox `telnetd`; the console-over-SSH fixture test sees the wake CR. **Blocked:** the SSH half of Send Break. RFC 4335's break needs a `break` channel request that neither russh 0.65.4 nor `nsn-ssh` exposes (there is no generic channel-request primitive to build on), so SSH tabs do not offer Send Break; Telnet sends `IAC BRK`. The menu item appears (disabled) only where the backend cannot serve it.
+
 ## M2-T7. Serial
 
 **Rows:** `docs/00` §5 "Physical serial port" (Change: add), with port picker, baud, parity and flow control. The old app had no serial (`agent/src/models.rs:188-192`).

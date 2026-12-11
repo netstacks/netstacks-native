@@ -137,7 +137,7 @@ impl FakeSource {
             .try_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-                TabCommand::Resize(_) => None,
+                TabCommand::Resize(_) | TabCommand::Signal(_) => None,
             })
             .collect()
     }
@@ -978,6 +978,10 @@ fn saved(id: &str, flavour: Option<&str>) -> SavedSession {
         console_host: None,
         console_port: None,
         console_wake_delay_ms: None,
+        console_protocol: None,
+        console_profile_id: None,
+        console_legacy_algorithms: false,
+        telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
         serial_parity: None,

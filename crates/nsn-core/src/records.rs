@@ -197,6 +197,14 @@ pub struct SavedSession {
     pub console_port: Option<i64>,
     /// Optional delay before the console wake carriage return.
     pub console_wake_delay_ms: Option<i64>,
+    /// Optional transport used to reach an out-of-band console terminal server.
+    pub console_protocol: Option<SessionProtocol>,
+    /// Optional terminal-server credential profile for a console.
+    pub console_profile_id: Option<String>,
+    /// Whether legacy SSH algorithms are enabled for an SSH console.
+    pub console_legacy_algorithms: bool,
+    /// Whether a Telnet session logs in at the device's prompts.
+    pub telnet_auto_login: bool,
     /// Optional serial device path/name.
     pub serial_device: Option<String>,
     /// Optional serial baud rate.
@@ -277,6 +285,14 @@ pub struct NewSavedSession {
     pub console_port: Option<i64>,
     /// Optional delay before the console wake carriage return.
     pub console_wake_delay_ms: Option<i64>,
+    /// Optional transport used to reach an out-of-band console terminal server.
+    pub console_protocol: Option<SessionProtocol>,
+    /// Optional terminal-server credential profile for a console.
+    pub console_profile_id: Option<String>,
+    /// Whether legacy SSH algorithms are enabled for an SSH console.
+    pub console_legacy_algorithms: bool,
+    /// Whether a Telnet session logs in at the device's prompts.
+    pub telnet_auto_login: bool,
     /// Optional serial device path/name.
     pub serial_device: Option<String>,
     /// Optional serial baud rate.
@@ -352,6 +368,14 @@ pub struct SavedSessionPatch {
     pub console_port: Patch<i64>,
     /// Set, clear, or retain the console wake carriage return.
     pub console_wake_delay_ms: Patch<i64>,
+    /// Set, clear, or retain the console transport.
+    pub console_protocol: Patch<SessionProtocol>,
+    /// Set, clear, or retain the console terminal-server credential profile.
+    pub console_profile_id: Patch<String>,
+    /// Replace or retain legacy SSH algorithms for an SSH console.
+    pub console_legacy_algorithms: RequiredPatch<bool>,
+    /// Replace or retain Telnet login at the device's prompts.
+    pub telnet_auto_login: RequiredPatch<bool>,
     /// Set, clear, or retain the serial device.
     pub serial_device: Patch<String>,
     /// Set, clear, or retain the serial baud rate.

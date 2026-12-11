@@ -181,8 +181,18 @@ fn saved(id: &str, name: &str, host: &str) -> SavedSession {
         local_echo: false,
         auto_reconnect: false,
         console_host: None,
+
         console_port: None,
+
         console_wake_delay_ms: None,
+
+        console_protocol: None,
+
+        console_profile_id: None,
+
+        console_legacy_algorithms: false,
+
+        telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
         serial_parity: None,

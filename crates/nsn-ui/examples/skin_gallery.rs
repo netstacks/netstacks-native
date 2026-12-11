@@ -10,7 +10,8 @@
 //! catalogue and one local shell, to show the sidebar's empty state.
 //! Scenes: `none` (the default), `hostkey` (a changed host key), `hostkey-new`,
 //! `session-form`, `session-form-terminal`, `session-form-inherit`,
-//! `folder-form`, `profile-form` (and `-connection`, `-terminal`), `quick-connect`, `password`,
+//! `session-form-telnet`, `session-form-console`, `folder-form`, `profile-form`
+//! (and `-connection`, `-terminal`), `quick-connect`, `quick-connect-telnet`, `password`,
 //! `delete`, `popover` (Session details), `host-key-popover`, `menu`,
 //! `vault-create` (the Create Vault modal, on a window with no vault yet),
 //! `context-menu` (the global Edit menu over the terminal, with a disabled item,
@@ -45,7 +46,10 @@
 //! `files-menu` (a file's context menu), `files-path-entry` (the path bar as a
 //! field), `files-transfers` (the transfers panel mid-transfer), `files-conflict`
 //! (Replace or Skip), `files-drop` (local files dragged over a folder row) and
-//! `terminal-drop-upload` (the question after files are dropped on an SSH tab).
+//! `terminal-drop-upload` (the question after files are dropped on an SSH tab),
+//! `tab-console-pill` (a console tab with its "console host:port" badge) and
+//! `sidebar-console-icon` (a session row that has console access, with the
+//! console icon).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -146,11 +150,14 @@ enum Scene {
     SessionFormTerminal,
     SessionFormInherit,
     SessionFormForwards,
+    SessionFormTelnet,
+    SessionFormConsole,
     FolderForm,
     ProfileForm,
     ProfileFormConnection,
     ProfileFormTerminal,
     QuickConnect,
+    QuickConnectTelnet,
     Password,
     Delete,
     Details,
@@ -190,6 +197,8 @@ enum Scene {
     SidebarRecentMenu,
     SidebarEmptyMenu,
     SidebarCollapsed,
+    SidebarConsoleIcon,
+    TabConsolePill,
     IdleCountdown,
     CommandWarning,
     CommandWarningIndicator,
@@ -261,6 +270,9 @@ fn options() -> Options {
             "session-form-terminal" => scene = Scene::SessionFormTerminal,
             "session-form-inherit" => scene = Scene::SessionFormInherit,
             "session-form-forwards" => scene = Scene::SessionFormForwards,
+            "session-form-telnet" => scene = Scene::SessionFormTelnet,
+            "session-form-console" => scene = Scene::SessionFormConsole,
+            "quick-connect-telnet" => scene = Scene::QuickConnectTelnet,
             "jump-host-form" => scene = Scene::Settings(SettingsScene::JumpHostForm),
             "tunnel-form" => scene = Scene::Settings(SettingsScene::TunnelForm),
             "tunnels-popover" => scene = Scene::TunnelsPopover,
@@ -311,6 +323,8 @@ fn options() -> Options {
             "sidebar-recent-menu" => scene = Scene::SidebarRecentMenu,
             "sidebar-empty-menu" => scene = Scene::SidebarEmptyMenu,
             "sidebar-collapsed" => scene = Scene::SidebarCollapsed,
+            "sidebar-console-icon" => scene = Scene::SidebarConsoleIcon,
+            "tab-console-pill" => scene = Scene::TabConsolePill,
             "idle-countdown" => scene = Scene::IdleCountdown,
             "command-warning" => scene = Scene::CommandWarning,
             "command-warning-indicator" => scene = Scene::CommandWarningIndicator,
@@ -572,6 +586,10 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
         console_host: None,
         console_port: None,
         console_wake_delay_ms: None,
+        console_protocol: None,
+        console_profile_id: None,
+        console_legacy_algorithms: false,
+        telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
         serial_parity: None,
@@ -647,7 +665,12 @@ impl SessionsSource for FakeCatalog {
                         ..saved("s2", "core-rtr-02", Some("core"), "core-rtr-02.example.net")
                     },
                     saved("s3", "core-rr-01", Some("core"), "core-rr-01.example.net"),
-                    saved("s4", "pe-avl-01", Some("edge"), "pe-avl-01.example.net"),
+                    SavedSession {
+                        console_host: Some("oob-ts-01.example.net".to_owned()),
+                        console_port: Some(3001),
+                        console_protocol: Some(SessionProtocol::Ssh),
+                        ..saved("s4", "pe-avl-01", Some("edge"), "pe-avl-01.example.net")
+                    },
                     saved("s5", "pe-avl-02", Some("edge"), "pe-avl-02.example.net"),
                     saved("s6", "pe-clt-01", Some("edge"), "pe-clt-01.example.net"),
                     saved("s7", "xrd-lab-1", Some("lab"), "xrd-lab-1.example.net"),
@@ -843,13 +866,43 @@ fn act(
             shell.perform(ChromeAction::EditSelection, window, cx);
             if let Some(dialog) = shell.session_dialog() {
                 dialog.update(cx, |dialog, _| {
-                    let _ = dialog.pages().select(3);
+                    let _ = dialog.pages().select(4);
                 });
             }
         }
         Scene::TunnelsPopover | Scene::TunnelMenu => {
             if let Some(view) = shell.tunnels_view() {
                 view.update(cx, |view, cx| view.toggle(window, cx));
+            }
+        }
+        Scene::SessionFormTelnet => {
+            select(shell, "session:s1", cx);
+            shell.perform(ChromeAction::EditSelection, window, cx);
+            if let Some(dialog) = shell.session_dialog() {
+                dialog.update(cx, |dialog, cx| {
+                    dialog
+                        .protocol_picker()
+                        .update(cx, |picker, cx| picker.choose("telnet", cx));
+                    dialog.toggle_telnet_auto_login(cx);
+                });
+            }
+        }
+        Scene::SessionFormConsole => {
+            select(shell, "session:s1", cx);
+            shell.perform(ChromeAction::EditSelection, window, cx);
+            if let Some(dialog) = shell.session_dialog() {
+                dialog.update(cx, |dialog, cx| {
+                    let _ = dialog.pages().select(3);
+                    dialog
+                        .console_host_field()
+                        .update(cx, |field, cx| field.set_text("oob-ts-01.example.net", cx));
+                    dialog
+                        .console_port_field()
+                        .update(cx, |field, cx| field.set_text("3001", cx));
+                    dialog
+                        .console_auth_picker()
+                        .update(cx, |picker, cx| picker.choose("p1", cx));
+                });
             }
         }
         Scene::ProfileForm | Scene::ProfileFormConnection | Scene::ProfileFormTerminal => {
@@ -861,8 +914,34 @@ fn act(
             };
             show_profile_page(page, shell, cx);
         }
-        Scene::QuickConnect | Scene::QuickConnectRecent => {
+        Scene::QuickConnect | Scene::QuickConnectRecent | Scene::QuickConnectTelnet => {
             shell.perform(ChromeAction::QuickConnect, window, cx);
+            if scene == Scene::QuickConnectTelnet
+                && let Some(quick) = shell.quick_connect_dialog()
+            {
+                quick.update(cx, |quick, cx| {
+                    quick
+                        .protocol_picker()
+                        .update(cx, |picker, cx| picker.choose("telnet", cx));
+                    quick.toggle_auto_login();
+                });
+            }
+        }
+        Scene::TabConsolePill => {
+            shell.open_target(
+                ConnectTarget::Console {
+                    backend: BackendIdentity::Local,
+                    host: "oob-ts-01.example.net".to_owned(),
+                    port: 3001,
+                    transport: nsn_core::ConsoleTransport::Ssh,
+                    credential: Some(nsn_core::CredentialRef::from("p1")),
+                    legacy_algorithms: false,
+                    wake_delay_ms: 300,
+                },
+                "pe-avl-01 — console",
+                window,
+                cx,
+            );
         }
         Scene::SidebarSearch => {
             if let Some(sidebar) = shell.sidebar() {
@@ -966,6 +1045,7 @@ fn act(
         | Scene::HostKeyHop
         | Scene::Password
         | Scene::GuardHold
+        | Scene::SidebarConsoleIcon
         | Scene::Settings(_) => {}
     }
 }

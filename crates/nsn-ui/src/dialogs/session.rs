@@ -15,14 +15,16 @@ use gpui::{
     SharedString, Subscription, Window,
 };
 use nsn_core::{
-    CredentialProfile, JumpHost, Osc52Policy, SavedSession, Tunnel, TunnelDirection, limits,
+    BackendIdentity, ConnectTarget, ConsoleTransport, CredentialProfile, CredentialRef, JumpHost,
+    Osc52Policy, SavedSession, SessionProtocol, Tunnel, TunnelDirection, limits,
 };
 use nsn_term::CliFlavour;
 
 use super::form::{
     CheckRow, DirtyHook, FormState, Saving, SharedForm, auth_options, await_save,
-    decode_session_jump, encode_session_jump, field, flavour_options, folder_options, parse_host,
-    parse_inherited, parse_port, profile_jump_label, session_jump_options, ssh_agent_reachable,
+    console_auth_options, console_transport_options, decode_session_jump, encode_session_jump,
+    field, flavour_options, folder_options, parse_host, parse_inherited, parse_optional_host,
+    parse_port, profile_jump_label, protocol_options, session_jump_options, ssh_agent_reachable,
 };
 use super::terminal_page::{TerminalFields, TerminalValues};
 use super::{DialogEvent, PreviewTarget, TerminalPreview};
@@ -39,7 +41,9 @@ use crate::widgets::{
 /// The choice for a session that names no profile.
 const DEFAULT_AUTH: &str = "Default: agent, then ask for a password";
 /// The pages of the form, in order.
-const PAGES: [&str; 4] = ["General", "Connection", "Terminal", "Forwards"];
+const PAGES: [&str; 5] = ["General", "Connection", "Terminal", "Console", "Forwards"];
+/// The Console page, which "Open Console" opens on when no console is set.
+const CONSOLE_PAGE: usize = 3;
 const NAME: &str = "Name";
 const HOST: &str = "Host";
 const PORT: &str = "Port";
@@ -64,6 +68,10 @@ fn direction_from_str(value: &str) -> TunnelDirection {
     }
 }
 
+const CONSOLE_HOST: &str = "Console terminal server";
+const CONSOLE_PORT: &str = "Console port";
+const CONSOLE_WAKE: &str = "Console wake delay ms";
+
 /// The modal that creates a saved session or edits one.
 ///
 /// Saving goes through the [`SessionsSource`]; the modal stays open while it
@@ -74,6 +82,7 @@ pub struct SessionDialog {
     id: Option<String>,
     name: Entity<TextField>,
     folder: Entity<Picker>,
+    protocol: Entity<Picker>,
     host: Entity<TextField>,
     port: Entity<TextField>,
     auth: Entity<Picker>,
@@ -88,6 +97,13 @@ pub struct SessionDialog {
     osc52: CheckRow,
     forwards: Rc<RefCell<Vec<Tunnel>>>,
     tunnels: Option<Rc<dyn TunnelsSource>>,
+    telnet_auto_login: CheckRow,
+    console_protocol: Entity<Picker>,
+    console_host: Entity<TextField>,
+    console_port: Entity<TextField>,
+    console_auth: Entity<Picker>,
+    console_legacy: CheckRow,
+    console_wake: Entity<TextField>,
     pages: Pages,
     profiles: Vec<CredentialProfile>,
     jump_hosts: Vec<JumpHost>,
@@ -96,6 +112,9 @@ pub struct SessionDialog {
     form: SharedForm,
     source: Rc<dyn SessionsSource>,
     outcome: Option<DialogEvent>,
+    /// How the dialog ends when the save succeeded, in "Save and Open Console"
+    /// mode: a connect to the console the user just configured.
+    then_connect: Option<(ConnectTarget, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,6 +122,7 @@ pub struct SessionDialog {
 struct Fields {
     name: Entity<TextField>,
     folder: Entity<Picker>,
+    protocol: Entity<Picker>,
     host: Entity<TextField>,
     port: Entity<TextField>,
     auth: Entity<Picker>,
@@ -118,6 +138,13 @@ struct Fields {
     fwd_local_port: Entity<TextField>,
     fwd_remote_host: Entity<TextField>,
     fwd_remote_port: Entity<TextField>,
+    telnet_auto_login: CheckRow,
+    console_protocol: Entity<Picker>,
+    console_host: Entity<TextField>,
+    console_port: Entity<TextField>,
+    console_auth: Entity<Picker>,
+    console_legacy: CheckRow,
+    console_wake: Entity<TextField>,
 }
 
 /// The CLI flavour picker, on the flavour `edit` declares.
@@ -158,7 +185,7 @@ impl Fields {
         let inherited = labels(named, application);
         let name = field("session-name", NAME, "Core router", theme, cx);
         let host = field("session-host", HOST, "core-rtr-01.example.net", theme, cx);
-        let port = field("session-port", PORT, inherited.port.clone(), theme, cx);
+        let port = field("session-port", PORT, "22", theme, cx);
         let keepalive = field(
             "session-keepalive",
             KEEPALIVE,
@@ -167,6 +194,66 @@ impl Fields {
             cx,
         );
         let sftp_start = field("session-sftp-start", SFTP_START, "flash:/", theme, cx);
+        let protocol = cx.new(|picker_cx| {
+            Picker::new(
+                "session-protocol",
+                "Protocol",
+                protocol_options(),
+                match edit.map(|session| session.protocol) {
+                    Some(SessionProtocol::Telnet) => "telnet",
+                    _ => "ssh",
+                },
+                theme,
+                picker_cx,
+            )
+        });
+        let telnet_auto_login = CheckRow::new(
+            "session-telnet-auto-login",
+            "Log in at the device's prompts",
+            edit.is_some_and(|session| session.telnet_auto_login),
+            cx,
+        )
+        .with_hook(hook);
+        let console_protocol = cx.new(|picker_cx| {
+            Picker::new(
+                "session-console-transport",
+                "Protocol",
+                console_transport_options(),
+                match edit.and_then(|session| session.console_protocol) {
+                    Some(SessionProtocol::Telnet) => "telnet",
+                    _ => "ssh",
+                },
+                theme,
+                picker_cx,
+            )
+        });
+        let console_host = field(
+            "session-console-host",
+            CONSOLE_HOST,
+            "ts-01.example.net",
+            theme,
+            cx,
+        );
+        let console_port = field("session-console-port", CONSOLE_PORT, "3001", theme, cx);
+        let console_auth = cx.new(|picker_cx| {
+            Picker::new(
+                "session-console-auth",
+                "Login profile",
+                console_auth_options(&catalog.profiles),
+                edit.and_then(|session| session.console_profile_id.as_deref())
+                    .unwrap_or(""),
+                theme,
+                picker_cx,
+            )
+        });
+        let console_legacy = CheckRow::new(
+            "session-console-legacy",
+            "Enable legacy SSH algorithms",
+            edit.is_some_and(|session| session.console_legacy_algorithms),
+            cx,
+        )
+        .with_hook(hook);
+        let console_wake = field("session-console-wake", CONSOLE_WAKE, "300", theme, cx);
         let start_folder = edit
             .and_then(|session| session.folder_id.as_deref())
             .or(folder)
@@ -247,8 +334,25 @@ impl Fields {
             if let Some(start) = &session.sftp_start_path {
                 sftp_start.update(cx, |field, field_cx| field.set_text(start, field_cx));
             }
+            if let Some(console_host_value) = session.console_host.as_deref() {
+                console_host.update(cx, |field, field_cx| {
+                    field.set_text(console_host_value, field_cx);
+                });
+            }
+            if let Some(number) = session.console_port {
+                console_port.update(cx, |field, field_cx| {
+                    field.set_text(&number.to_string(), field_cx);
+                });
+            }
+            if let Some(ms) = session.console_wake_delay_ms {
+                console_wake.update(cx, |field, field_cx| {
+                    field.set_text(&ms.to_string(), field_cx);
+                });
+            }
         }
         Self {
+            protocol,
+            telnet_auto_login,
             name,
             folder: folder_picker,
             host,
@@ -303,11 +407,17 @@ impl Fields {
                 cx,
             ),
             fwd_remote_port: field("session-fwd-remote-port", "Remote port", "80", theme, cx),
+            console_protocol,
+            console_host,
+            console_port,
+            console_auth,
+            console_legacy,
+            console_wake,
         }
     }
 
     /// The controls of each page, in Tab order.
-    fn focus(&self, agent_available: bool, cx: &gpui::App) -> [Vec<FocusHandle>; 4] {
+    fn focus(&self, agent_available: bool, cx: &gpui::App) -> [Vec<FocusHandle>; 5] {
         let mut connection = vec![
             self.auth.read(cx).focus_handle(cx),
             self.jump.read(cx).focus_handle(cx),
@@ -325,11 +435,20 @@ impl Fields {
             vec![
                 self.name.read(cx).focus_handle(cx),
                 self.folder.read(cx).focus_handle(cx),
+                self.protocol.read(cx).focus_handle(cx),
                 self.host.read(cx).focus_handle(cx),
                 self.port.read(cx).focus_handle(cx),
             ],
             connection,
             terminal,
+            vec![
+                self.console_protocol.read(cx).focus_handle(cx),
+                self.console_host.read(cx).focus_handle(cx),
+                self.console_port.read(cx).focus_handle(cx),
+                self.console_auth.read(cx).focus_handle(cx),
+                self.console_wake.read(cx).focus_handle(cx),
+                self.console_legacy.focus(),
+            ],
             vec![
                 self.fwd_direction.read(cx).focus_handle(cx),
                 self.fwd_local_port.read(cx).focus_handle(cx),
@@ -362,6 +481,34 @@ impl SessionDialog {
             settings,
             source,
             ssh_agent_reachable(),
+            false,
+            theme,
+            window,
+            cx,
+        )
+    }
+
+    /// Build the dialog for **Open Console…**: it starts on its Console page
+    /// and its confirm both saves and opens the console.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_open_console(
+        edit: Option<&SavedSession>,
+        folder: Option<&str>,
+        catalog: &CatalogData,
+        settings: &Settings,
+        source: Rc<dyn SessionsSource>,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_agent_available(
+            edit,
+            folder,
+            catalog,
+            settings,
+            source,
+            ssh_agent_reachable(),
+            true,
             theme,
             window,
             cx,
@@ -370,7 +517,9 @@ impl SessionDialog {
 
     /// Build the dialog with an explicit `agent_available` flag (used by tests
     /// and the gallery to show or hide the Forward SSH agent switch deterministically).
-    #[allow(clippy::too_many_arguments)]
+    /// `open_console` starts the dialog on its Console page, labels the confirm
+    /// "Save and Open Console" and, after the save, opens the console tab.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn with_agent_available(
         edit: Option<&SavedSession>,
         folder: Option<&str>,
@@ -378,6 +527,7 @@ impl SessionDialog {
         settings: &Settings,
         source: Rc<dyn SessionsSource>,
         agent_available: bool,
+        open_console: bool,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -396,6 +546,7 @@ impl SessionDialog {
             pages: pages.clone(),
             name: fields.name.clone(),
             folder: fields.folder.clone(),
+            protocol: fields.protocol.clone(),
             host: fields.host.clone(),
             port: fields.port.clone(),
             auth: fields.auth.clone(),
@@ -414,7 +565,15 @@ impl SessionDialog {
             fwd_remote_host: fields.fwd_remote_host.clone(),
             fwd_remote_port: fields.fwd_remote_port.clone(),
             hook: hook.clone(),
+            telnet_auto_login: fields.telnet_auto_login.clone(),
+            console_protocol: fields.console_protocol.clone(),
+            console_host: fields.console_host.clone(),
+            console_port: fields.console_port.clone(),
+            console_auth: fields.console_auth.clone(),
+            console_legacy: fields.console_legacy.clone(),
+            console_wake: fields.console_wake.clone(),
             profiles: catalog.profiles.clone(),
+            dialog: cx.weak_entity(),
             theme,
         };
         let title = if edit.is_some() {
@@ -422,28 +581,37 @@ impl SessionDialog {
         } else {
             "New session"
         };
+        let confirm = if open_console {
+            "Save and Open Console"
+        } else {
+            "Save"
+        };
         let modal = cx.new(|modal_cx| {
             Modal::form(
                 "session",
                 title,
                 "Cancel",
-                "Save",
+                confirm,
                 move |window, cx| body.render(window, cx),
                 theme,
                 modal_cx,
             )
             .with_size(ModalSize::Medium)
-            .with_description("A saved SSH session in the sidebar")
+            .with_description("A saved session in the sidebar")
             .with_confirm_keeps_open()
             .with_pages(pages.clone())
         });
         hook.attach(&modal);
         let subscriptions = Self::subscribe(&modal, &fields, window, cx);
+        if open_console {
+            let _ = pages.select(CONSOLE_PAGE);
+        }
         Self {
             modal,
             id: edit.map(|session| session.id.clone()),
             name: fields.name,
             folder: fields.folder,
+            protocol: fields.protocol,
             host: fields.host,
             port: fields.port,
             auth: fields.auth,
@@ -458,6 +626,13 @@ impl SessionDialog {
             osc52: fields.osc52,
             forwards,
             tunnels: None,
+            telnet_auto_login: fields.telnet_auto_login,
+            console_protocol: fields.console_protocol,
+            console_host: fields.console_host,
+            console_port: fields.console_port,
+            console_auth: fields.console_auth,
+            console_legacy: fields.console_legacy,
+            console_wake: fields.console_wake,
             pages,
             profiles: catalog.profiles.clone(),
             jump_hosts: catalog.snapshot.jump_hosts.clone(),
@@ -466,6 +641,7 @@ impl SessionDialog {
             form,
             source,
             outcome: None,
+            then_connect: None,
             _subscriptions: subscriptions,
         }
     }
@@ -499,6 +675,7 @@ impl SessionDialog {
         self.forwards.borrow().clone()
     }
 
+    #[allow(clippy::too_many_lines)]
     fn subscribe(
         modal: &Entity<Modal>,
         fields: &Fields,
@@ -542,6 +719,27 @@ impl SessionDialog {
             window,
             |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
         ));
+        subscriptions.push(cx.subscribe_in(
+            &fields.protocol,
+            window,
+            |this, _picker, _event: &PickerEvent, window, cx| {
+                this.relabel_port(window, cx);
+                this.edited(cx);
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &fields.console_protocol,
+            window,
+            |this, _picker, _event: &PickerEvent, window, cx| {
+                this.relabel_console_transport(window, cx);
+                this.edited(cx);
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &fields.console_auth,
+            window,
+            |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
+        ));
         for picker in fields.terminal.pickers() {
             subscriptions.push(cx.subscribe_in(
                 picker,
@@ -558,6 +756,21 @@ impl SessionDialog {
             &fields.port,
             &fields.keepalive,
             &fields.sftp_start,
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                text,
+                window,
+                |this, _field, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Submit => this.submit(window, cx),
+                    TextFieldEvent::Changed => this.edited(cx),
+                    TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
+                },
+            ));
+        }
+        for text in [
+            &fields.console_host,
+            &fields.console_port,
+            &fields.console_wake,
         ] {
             subscriptions.push(cx.subscribe_in(
                 text,
@@ -634,6 +847,54 @@ impl SessionDialog {
     #[must_use]
     pub fn port_field(&self) -> Entity<TextField> {
         self.port.clone()
+    }
+
+    /// The protocol picker of the General page.
+    #[must_use]
+    pub fn protocol_picker(&self) -> Entity<Picker> {
+        self.protocol.clone()
+    }
+
+    /// Whether Telnet login at the device's prompts is on.
+    #[must_use]
+    pub fn telnet_auto_login(&self) -> bool {
+        self.telnet_auto_login.is_on()
+    }
+
+    /// Flip the Telnet prompt-login switch (used by the gallery and tests).
+    pub fn toggle_telnet_auto_login(&mut self, cx: &mut Context<Self>) {
+        self.telnet_auto_login.toggle();
+        self.edited(cx);
+    }
+
+    /// The console transport picker of the Console page.
+    #[must_use]
+    pub fn console_protocol_picker(&self) -> Entity<Picker> {
+        self.console_protocol.clone()
+    }
+
+    /// The terminal-server host field of the Console page.
+    #[must_use]
+    pub fn console_host_field(&self) -> Entity<TextField> {
+        self.console_host.clone()
+    }
+
+    /// The terminal-server port field of the Console page.
+    #[must_use]
+    pub fn console_port_field(&self) -> Entity<TextField> {
+        self.console_port.clone()
+    }
+
+    /// The console login-profile picker.
+    #[must_use]
+    pub fn console_auth_picker(&self) -> Entity<Picker> {
+        self.console_auth.clone()
+    }
+
+    /// Whether the console's legacy-algorithms switch is on.
+    #[must_use]
+    pub fn console_legacy_algorithms(&self) -> bool {
+        self.console_legacy.is_on()
     }
 
     /// The keepalive field.
@@ -809,6 +1070,34 @@ impl SessionDialog {
         self.preview_font(cx);
     }
 
+    /// The General page's port placeholder follows the protocol: 22 or the
+    /// profile's default for SSH, 23 for Telnet.
+    fn relabel_port(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.protocol.read(cx).selected() == "telnet" {
+            self.port.update(cx, |field, field_cx| {
+                field.set_placeholder("23", field_cx);
+            });
+            return;
+        }
+        let inherited = self.inherited(cx);
+        self.port.update(cx, |field, field_cx| {
+            field.set_placeholder(inherited.port.clone(), field_cx);
+        });
+    }
+
+    /// The Console page's terminal-server placeholder follows the transport:
+    /// 3001 for SSH, 2001 for Telnet.
+    fn relabel_console_transport(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = if self.console_protocol.read(cx).selected() == "telnet" {
+            "2001"
+        } else {
+            "3001"
+        };
+        self.console_host.update(cx, |field, field_cx| {
+            field.set_placeholder(placeholder, field_cx);
+        });
+    }
+
     /// Show the font as it stands in the form on the open tabs of this session.
     fn preview_font(&self, cx: &mut Context<Self>) {
         let Some(id) = self.id.clone() else {
@@ -834,6 +1123,9 @@ impl SessionDialog {
                 return;
             }
         };
+        // In "Save and Open Console" mode the dialog ends by opening a console
+        // tab for the session just saved.
+        self.then_connect = connection_to_save(&draft);
         let note = format!("Saved session {}", draft.name);
         let reply = self.source.save_session(self.id.as_deref(), draft);
         let tunnels = self.tunnels.clone();
@@ -871,6 +1163,10 @@ impl SessionDialog {
         if name.is_empty() {
             return Err((0, NAME, "Give the session a name.".to_owned()));
         }
+        let protocol = match self.protocol.read(cx).selected() {
+            "telnet" => SessionProtocol::Telnet,
+            _ => SessionProtocol::Ssh,
+        };
         let host =
             parse_host(self.host.read(cx).text()).map_err(|text| (0, HOST, text.to_owned()))?;
         let port =
@@ -891,6 +1187,38 @@ impl SessionDialog {
         };
         let (jump_host_id, jump_session_id, jump_direct) =
             decode_session_jump(self.jump.read(cx).selected());
+        let console_host = parse_optional_host(self.console_host.read(cx).text())
+            .map_err(|text| (3, CONSOLE_HOST, text.to_owned()))?;
+        let console_port = parse_port(self.console_port.read(cx).text())
+            .map_err(|text| (3, CONSOLE_PORT, text.to_owned()))?;
+        match (&console_host, console_port) {
+            (Some(_), None) => {
+                return Err((
+                    3,
+                    CONSOLE_PORT,
+                    "A console port goes with the terminal server.".to_owned(),
+                ));
+            }
+            (None, Some(_)) => {
+                return Err((
+                    3,
+                    CONSOLE_HOST,
+                    "A terminal server goes with the console port.".to_owned(),
+                ));
+            }
+            _ => {}
+        }
+        let console_wake = parse_inherited(
+            self.console_wake.read(cx).text(),
+            &(1..=60_000),
+            "The console wake delay",
+        )
+        .map_err(|text| (3, CONSOLE_WAKE, text.clone()))?
+        .unwrap_or(300);
+        let console_protocol = match self.console_protocol.read(cx).selected() {
+            "telnet" => Some(SessionProtocol::Telnet),
+            _ => Some(SessionProtocol::Ssh),
+        };
         Ok(SessionDraft {
             name,
             folder_id: optional(&self.folder),
@@ -917,6 +1245,14 @@ impl SessionDialog {
             } else {
                 Osc52Policy::Disabled
             },
+            protocol,
+            telnet_auto_login: self.telnet_auto_login.is_on(),
+            console_host,
+            console_port,
+            console_protocol,
+            console_profile_id: optional(&self.console_auth),
+            console_legacy_algorithms: self.console_legacy.is_on(),
+            console_wake_delay_ms: (console_port.is_some()).then_some(console_wake),
         })
     }
 
@@ -935,6 +1271,9 @@ impl SessionDialog {
             HOST => Some(self.host.clone()),
             PORT => Some(self.port.clone()),
             KEEPALIVE => Some(self.keepalive.clone()),
+            CONSOLE_HOST => Some(self.console_host.clone()),
+            CONSOLE_PORT => Some(self.console_port.clone()),
+            CONSOLE_WAKE => Some(self.console_wake.clone()),
             super::terminal_page::SCROLLBACK => Some(self.terminal.scrollback_field()),
             _ => Some(self.terminal.font_size_field()),
         };
@@ -956,6 +1295,9 @@ impl SessionDialog {
                 self.host.clone(),
                 self.port.clone(),
                 self.keepalive.clone(),
+                self.console_host.clone(),
+                self.console_port.clone(),
+                self.console_wake.clone(),
                 self.terminal.scrollback_field(),
                 self.terminal.font_size_field(),
             ] {
@@ -988,6 +1330,19 @@ impl Saving for SessionDialog {
         self.outcome = Some(outcome);
     }
 
+    fn success_outcome(&self, note: String) -> DialogEvent {
+        match &self.then_connect {
+            Some((target, title)) => {
+                let _ = note;
+                DialogEvent::Connect {
+                    target: target.clone(),
+                    title: title.clone(),
+                }
+            }
+            None => DialogEvent::Answered { note: Some(note) },
+        }
+    }
+
     fn redraw(&self, cx: &mut Context<Self>) {
         self.modal.update(cx, |_modal, modal_cx| modal_cx.notify());
         cx.notify();
@@ -999,6 +1354,7 @@ struct Body {
     pages: Pages,
     name: Entity<TextField>,
     folder: Entity<Picker>,
+    protocol: Entity<Picker>,
     host: Entity<TextField>,
     port: Entity<TextField>,
     auth: Entity<Picker>,
@@ -1017,8 +1373,38 @@ struct Body {
     fwd_remote_host: Entity<TextField>,
     fwd_remote_port: Entity<TextField>,
     hook: DirtyHook,
+    telnet_auto_login: CheckRow,
+    console_protocol: Entity<Picker>,
+    console_host: Entity<TextField>,
+    console_port: Entity<TextField>,
+    console_auth: Entity<Picker>,
+    console_legacy: CheckRow,
+    console_wake: Entity<TextField>,
     profiles: Vec<CredentialProfile>,
+    dialog: gpui::WeakEntity<SessionDialog>,
     theme: Theme,
+}
+
+/// The console target "Save and Open Console" opens, when the draft configures one.
+fn connection_to_save(draft: &SessionDraft) -> Option<(ConnectTarget, String)> {
+    let host = draft.console_host.clone()?;
+    let port = draft.console_port?;
+    let transport = match draft.console_protocol {
+        Some(SessionProtocol::Telnet) => ConsoleTransport::Telnet,
+        _ => ConsoleTransport::Ssh,
+    };
+    let target = ConnectTarget::Console {
+        backend: BackendIdentity::Local,
+        host: host.clone(),
+        port,
+        transport,
+        credential: draft.console_profile_id.clone().map(CredentialRef::from),
+        legacy_algorithms: draft.console_legacy_algorithms,
+        wake_delay_ms: draft
+            .console_wake_delay_ms
+            .map_or(300, |ms| u64::try_from(ms).unwrap_or(300).max(1)),
+    };
+    Some((target, format!("{} — console", draft.name)))
 }
 
 impl Body {
@@ -1030,22 +1416,44 @@ impl Body {
             Field::new(label, entity.clone()).error(form.field_error(label))
         };
         match self.pages.current() {
-            0 => body
-                .field(text(NAME, &self.name))
-                .field(Field::new("Folder", self.folder.clone()))
-                .field(text(HOST, &self.host))
-                .field(text(PORT, &self.port)),
+            0 => {
+                let telnet = self.protocol.read(cx).selected() == "telnet";
+                let mut page = body
+                    .field(text(NAME, &self.name))
+                    .field(Field::new("Folder", self.folder.clone()))
+                    .field(Field::new("Protocol", self.protocol.clone()))
+                    .field(text(HOST, &self.host))
+                    .field(text(PORT, &self.port));
+                if telnet {
+                    page = page
+                        .checkbox(self.telnet_auto_login.checkbox())
+                        .help("Send the profile's user name and password when the device asks for them.");
+                }
+                page
+            }
             1 => {
+                let telnet = self.protocol.read(cx).selected() == "telnet";
                 let selected = self.auth.read(cx).selected().to_owned();
                 let user_note = match self.profiles.iter().find(|profile| profile.id == selected) {
                     Some(profile) => match &profile.username {
                         Some(user) => format!("Signs in as {user}."),
                         None => "The profile names no user; your login name is used.".to_owned(),
                     },
-                    None => "Signs in with your login name.".to_owned(),
+                    None => {
+                        if telnet {
+                            "Used when logging in at the device's prompts.".to_owned()
+                        } else {
+                            "Signs in with your login name.".to_owned()
+                        }
+                    }
                 };
                 let mut page = body
                     .field(Field::new("Authentication", self.auth.clone()).help(user_note))
+                    .checkbox(self.legacy.checkbox());
+                if telnet {
+                    return page;
+                }
+                page = page
                     .field(
                         Field::new("Jump", self.jump.clone()).help(
                             "Connect through a bastion jump host or another SSH session. Manage jump hosts in Settings > Jump Hosts.",
@@ -1054,8 +1462,7 @@ impl Body {
                     .field(text(KEEPALIVE, &self.keepalive))
                     .field(text(SFTP_START, &self.sftp_start).help(
                         "The folder the file browser opens in. Empty: the CLI flavour's own (flash:/ for Cisco IOS), else your home folder.",
-                    ))
-                    .checkbox(self.legacy.checkbox());
+                    ));
                 if self.agent_available {
                     page = page
                         .checkbox(self.agent_forwarding.checkbox())
@@ -1070,6 +1477,31 @@ impl Body {
                     "Which vendor's command line this device speaks. The command warning and Session Guard use it.",
                 ))
                 .checkbox(self.osc52.checkbox()),
+            CONSOLE_PAGE => {
+                let telnet = self.console_protocol.read(cx).selected() == "telnet";
+                let page = body
+                    .field(Field::new("Protocol", self.console_protocol.clone()).help(
+                        "How the console reaches its terminal server.",
+                    ))
+                    .field(text(CONSOLE_HOST, &self.console_host))
+                    .field(text(CONSOLE_PORT, &self.console_port))
+                    .field(
+                        Field::new("Login profile", self.console_auth.clone()).help(if telnet {
+                            "Optional login sent at the terminal server's prompts."
+                        } else {
+                            "The terminal server login; its default jump applies."
+                        }),
+                    )
+                    .field(text(CONSOLE_WAKE, &self.console_wake).help(
+                        "How long to wait after connecting before sending the carriage return that wakes the console.",
+                    ));
+                if telnet {
+                    page
+                } else {
+                    page.checkbox(self.console_legacy.checkbox())
+                }
+                .custom(self.clear_console_button())
+            }
             _ => self.render_forwards(body, cx),
         }
     }
@@ -1203,6 +1635,32 @@ impl Body {
             ),
         ));
         body.section(Some("Add port forward"), add)
+    }
+
+    /// Empty the console fields; the equivalent of the old "Clear console access".
+    fn clear_console_button(&self) -> Button {
+        let dialog = self.dialog.clone();
+        Button::new("session-console-clear", "Clear console access", self.theme).on_click(
+            move |_event, window, cx| {
+                let _ = dialog.update(cx, |dialog, dialog_cx| {
+                    dialog.clear_console_fields(window, dialog_cx);
+                });
+            },
+        )
+    }
+}
+
+impl SessionDialog {
+    /// Clear the console fields: host, port, wake delay, login profile and the
+    /// legacy-algorithms switch.
+    fn clear_console_fields(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.console_host.update(cx, TextField::clear);
+        self.console_port.update(cx, TextField::clear);
+        self.console_wake.update(cx, TextField::clear);
+        self.console_auth
+            .update(cx, |picker, picker_cx| picker.choose("", picker_cx));
+        self.console_legacy.set(false);
+        self.redraw(cx);
     }
 }
 

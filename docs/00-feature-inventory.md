@@ -532,7 +532,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Reconnect overlay: Reconnect Now / Connect | Immediate reconnect (Connect on restored tab) | Keep | M1-done | `components/ReconnectOverlay.tsx:78` |
 | Reconnect overlay: Cancel | Stops the countdown | Keep | M2 | `components/ReconnectOverlay.tsx:83` |
 | Reconnect overlay: Don't auto-reconnect this session | Turns auto-reconnect off for the session | Keep | M2 | `components/ReconnectOverlay.tsx:97` |
-| Terminal badges | LOG, REC, via (controller), console (terminal server), via (jump host) pills over the terminal | Keep | M2 | `components/Terminal.tsx:3949` |
+| Terminal badges | LOG, REC, via (controller), console (terminal server), via (jump host) pills over the terminal | Keep | M2-done (T6) | `components/Terminal.tsx:3949` |
 | Snippets (status bar menu) | Inserts saved snippet text into active terminal | Keep (owner: simple) | M1.5-done | `components/SnippetsMenu.tsx:91` |
 | Quick Prompts (status bar menu) | Sends saved prompt to AI | Change (assistant popover quick prompts) | M3 | `components/QuickPromptsMenu.tsx:72` |
 | Quick Calls (status bar menu) | Runs saved API quick actions | Drop (API client dropped) | Dropped | `components/QuickCallsMenu.tsx:69` |
@@ -565,7 +565,7 @@ Tab strip is a div row in `App.tsx` (no TabStrip component). Overflow is a hidde
 | Tab context menu: Split Right | Splits with active terminal tab or a new local shell, horizontal | Keep | M1.5-done | `components/TabContextMenu.tsx:256` |
 | Tab context menu: Split Down | Same, vertical | Keep | M1.5-done | `components/TabContextMenu.tsx:257` |
 | Tab context menu: Session Settings | Only for saved sessions; opens settings dialog | Change (Edit session modal; **Edit Session…** after Duplicate Tab, only on a saved session's tab, M1.5-T8) | M1.5-done | `components/TabContextMenu.tsx:259` |
-| Tab context menu: Open Console | Saved session, not already console; opens out-of-band console | Keep | M2 | `components/TabContextMenu.tsx:260` |
+| Tab context menu: Open Console | Saved session, not already console; opens out-of-band console | Keep | M2-done (T6) | `components/TabContextMenu.tsx:260` |
 | Tab context menu: Device Details | Opens device details tab | Change (Session details popover) | M1-done | `components/TabContextMenu.tsx:261` |
 | Tab context menu: Share Session | Enterprise saved sessions only | Change (cap terminal.share) | M5 | `components/TabContextMenu.tsx:262` |
 | Tab context menu: Open / Close File Browser | Saved sessions with SFTP; toggles SFTP for session | Keep | M2-done (T10) | `components/TabContextMenu.tsx:264` |
@@ -754,7 +754,7 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 | Session row: hover reveals host:port | Second line with host:port expands on hover; tooltip shows host:port. | Keep | M1.5-done | `components/SessionPanel.tsx:1395` |
 | Session row: Connect button (hover) | Small text button on the row; connects without changing selection. | Keep | M1.5-done | `components/SessionPanel.tsx:1385` |
 | Session row: favorite star (hover) | Toggles favorite; persisted in localStorage, synced across windows. | Keep | M1.5-done | `components/SessionPanel.tsx:1372` |
-| Session row: console icon | Shown when console host/port is configured; tooltip host:port. | Keep | M2 | `components/SessionPanel.tsx:1380` |
+| Session row: console icon | Shown when console host/port is configured; tooltip host:port. | Keep | M2-done (T6) | `components/SessionPanel.tsx:1380` |
 | Folder row: click | Selects folder only (Cmd/Ctrl toggles, Shift range). Does not expand. | Keep | M1.5-done | `components/SessionPanel.tsx:1434` |
 | Folder row: double-click | Toggles expand/collapse. | Keep | M1-done | `components/SessionPanel.tsx:1448` |
 | Folder row: chevron or icon click | Toggles expand/collapse. | Keep | M1-done | `components/SessionPanel.tsx:1453` |
@@ -779,7 +779,7 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 | Session menu: Delete Selected (N) | Only with multi-selection; confirms, deletes, then removes folders it emptied. | Keep | M1.5-done | `components/SessionPanel.tsx:1585` |
 | Session menu: Connect | Connects, reusing a disconnected tab for the session. | Keep | M1-done | `components/SessionPanel.tsx:1590` |
 | Session menu: Connect in New Tab | Always opens a fresh tab. | Keep | M1.5-done | `components/SessionPanel.tsx:1591` |
-| Session menu: Open Console / Open Console... | Opens the OOB console tab; if none configured, opens Settings on the Console tab with Save and Open Console. | Keep | M2 | `components/SessionPanel.tsx:1594` |
+| Session menu: Open Console / Open Console... | Opens the OOB console tab; if none configured, opens Settings on the Console tab with Save and Open Console. | Keep | M2-done (T6) | `components/SessionPanel.tsx:1594` |
 | Session menu: Disconnect | Only while the session has a connected tab; closes those tabs. | Keep | M1.5-done | `components/SessionPanel.tsx:1597` |
 | Session menu: Add to / Remove from Favorites | Toggles favorite. | Keep | M1.5-done | `components/SessionPanel.tsx:1601` |
 | Session menu: Open Remote Window | Only for SSH Linux/auto-flavour sessions; deploys the remote agent and opens a window. | Drop | Dropped | `components/SessionPanel.tsx:1606` |
@@ -867,7 +867,7 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | General: Session Name (text) | AI-assist capable; placeholder "My Server". | Keep | M1-done | `components/SessionSettingsDialog.tsx:643` |
-| General: Protocol (select) | SSH or Telnet. | Keep | M2 | `components/SessionSettingsDialog.tsx:659` |
+| General: Protocol (select) | SSH or Telnet. | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:659` |
 | General: Host (text), Port (number) | Host placeholder "192.168.1.1 or hostname". | Keep | M1-done | `components/SessionSettingsDialog.tsx:675` |
 | General: Folder (select) | "No folder" or any folder. | Keep | M1-done | `components/SessionSettingsDialog.tsx:698` |
 | SSH: Credential Profile (select, required) | Profile supplies auth; hint shows user@:port and auth type; "New profile" link opens the profile editor and auto-selects the result. | Keep | M1-done | `components/SessionSettingsDialog.tsx:721` |
@@ -876,11 +876,11 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | SSH: Add forward (type select, local port, remote host, remote port, + button) | Types Local -L, Remote -R, Dynamic -D (SOCKS). | Keep | M2-done (T9) | `components/SessionSettingsDialog.tsx:882` |
 | SSH: Legacy SSH Algorithms (switch) | Enables old ciphers/KEX for old devices. | Keep | M2-done (T5) | `components/SessionSettingsDialog.tsx:949` |
 | SSH: SFTP Starting Directory (text) | Optional, e.g. /var/log or disk0:/; else CLI-flavour default (flash:/, bootflash:/, /var/). | Keep | M2-done (T10): Connection page; schema v8 | `components/SessionSettingsDialog.tsx:961` |
-| Console: Protocol (select) | SSH or Telnet to the terminal server. | Keep | M2 | `components/SessionSettingsDialog.tsx:989` |
-| Console: Terminal Server (text), Port (number) | Host and port mapped to the serial line (placeholders 3001 SSH, 2001 Telnet). | Keep | M2 | `components/SessionSettingsDialog.tsx:1004` |
-| Console: Login profile (select) | Required for SSH, optional for Telnet ("None (no login prompt)"). | Keep | M2 | `components/SessionSettingsDialog.tsx:1034` |
-| Console: Legacy SSH Algorithms (switch) | For old terminal servers. | Keep | M2 | `components/SessionSettingsDialog.tsx:1070` |
-| Console: Clear console access (button) | Empties console fields. | Keep | M2 | `components/SessionSettingsDialog.tsx:1090` |
+| Console: Protocol (select) | SSH or Telnet to the terminal server. | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:989` |
+| Console: Terminal Server (text), Port (number) | Host and port mapped to the serial line (placeholders 3001 SSH, 2001 Telnet). | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1004` |
+| Console: Login profile (select) | Required for SSH, optional for Telnet ("None (no login prompt)"). | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1034` |
+| Console: Legacy SSH Algorithms (switch) | For old terminal servers. | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1070` |
+| Console: Clear console access (button) | Empties console fields. | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1090` |
 | Terminal: Auto-Reconnect (switch), Reconnect Delay (number 1-60 s) | Delay field shown when on. | Keep | M2 | `components/SessionSettingsDialog.tsx:1104` |
 | Terminal: Scrollback Lines (number 100-100000) | History lines. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1126` |
 | Terminal: Local Echo (switch) | Echo typed characters locally. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1141` |

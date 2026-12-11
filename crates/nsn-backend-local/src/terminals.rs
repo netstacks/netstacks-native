@@ -9,9 +9,9 @@ use nsn_backend::{
     HopLabel, SessionCloseReason, SessionEvent, TerminalHandle, TerminalService, WakeHub,
 };
 use nsn_core::{
-    BackendError, BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialProfile,
-    CredentialRef, HostKeyEndpoint, Osc52Policy as CorePolicy, ProfileSettings, SavedSession,
-    SessionId, SessionProtocol, TermSize,
+    BackendError, BackendIdentity, ConnectError, ConnectTarget, ConsoleTransport, CredentialKind,
+    CredentialProfile, CredentialRef, HostKeyEndpoint, Osc52Policy as CorePolicy, ProfileSettings,
+    SavedSession, SessionId, SessionProtocol, TermSize,
 };
 use nsn_log::{Instrument, warn};
 use nsn_ssh::{AgentLocation, AuthMethod, ConnectConfig, Keepalive};
@@ -27,6 +27,7 @@ use crate::jump::{JumpRef, resolve_chain};
 use crate::local_shell;
 use crate::session::{DEFAULT_SCROLLBACK, SessionTask};
 use crate::ssh::{self, PreparedHop, SshPlan};
+use crate::telnet;
 use crate::tunnels::LocalTunnels;
 
 /// Unanswered keepalives tolerated before an SSH session is closed.
@@ -115,6 +116,36 @@ struct SshTarget {
     defaults: Defaults,
     /// Session Guard for this session, when it is on and the CLI flavour is one it knows.
     guard: Option<GuardMode>,
+    /// Send a wake carriage return this many milliseconds after the shell opens.
+    wake_cr_ms: Option<u64>,
+}
+
+/// A Telnet target with every default applied.
+struct TelnetTarget {
+    host: String,
+    port: u16,
+    credential: Option<CredentialRef>,
+    /// Whether to log in at the device's prompts.
+    auto_login: bool,
+    connect_timeout: Duration,
+    scrollback: usize,
+    osc52: CorePolicy,
+    /// Send a wake carriage return this many milliseconds after connect.
+    wake_cr_ms: Option<u64>,
+}
+
+/// A console target through a terminal server, resolved from a saved session
+/// or a direct open.
+struct ConsoleTarget {
+    transport: ConsoleTransport,
+    host: String,
+    port: u16,
+    credential: Option<CredentialRef>,
+    legacy_algorithms: bool,
+    connect_timeout: Duration,
+    scrollback: usize,
+    osc52: CorePolicy,
+    wake_delay_ms: u64,
 }
 
 /// What a session names for itself; each `None` falls to its credential profile,
@@ -228,6 +259,104 @@ impl LocalTerminals {
             }
         })?;
         Ok(handle)
+    }
+
+    fn open_telnet(
+        &self,
+        target: TelnetTarget,
+        size: TermSize,
+    ) -> Result<TerminalHandle, ConnectError> {
+        let label = format!("{}:{}", target.host.to_lowercase(), target.port);
+        if target.host.trim().is_empty() || target.port == 0 {
+            return Err(ConnectError::InvalidTarget { target: label });
+        }
+        let (task, handle) = SessionTask::new(
+            self.next_session(),
+            size,
+            target.scrollback,
+            Arc::clone(&self.wake),
+        );
+        task.set_osc52(term_policy(target.osc52));
+        let events = task.events.clone();
+        let span = nsn_log::span!(session = %task.id, endpoint = %label, "telnet_session");
+        let db = self.db.clone();
+        let credentials = self.credentials.clone();
+        // The profile's user name and password (if any) are resolved inside the
+        // session task: they may wait on the vault, and a locked vault is
+        // reported through `completion`.
+        let session = async move {
+            let mut task = task;
+            match telnet_plan(&db, &credentials, target, &label).await {
+                Ok(plan) => telnet::run(task, plan, size).await,
+                Err(error) => task.complete(Err(error)),
+            }
+        };
+        let running = tokio::spawn(session.instrument(span));
+        tokio::spawn(async move {
+            if let Err(error) = running.await
+                && error.is_panic()
+            {
+                let correlation_id = correlation_id();
+                warn!(correlation_id = %correlation_id, "a Telnet session task panicked");
+                let _ = events.send(SessionEvent::Closed(SessionCloseReason::Internal {
+                    correlation_id,
+                }));
+            }
+        });
+        Ok(handle)
+    }
+
+    fn open_console(
+        &self,
+        target: ConsoleTarget,
+        size: TermSize,
+    ) -> Result<TerminalHandle, ConnectError> {
+        match target.transport {
+            ConsoleTransport::Ssh => {
+                let ssh = SshTarget {
+                    name: format!("{} console", target.host),
+                    host: target.host,
+                    port: target.port,
+                    user: None,
+                    credential: target.credential,
+                    legacy_algorithms: target.legacy_algorithms,
+                    keepalive: None,
+                    connect_timeout: target.connect_timeout,
+                    scrollback: target.scrollback,
+                    osc52: target.osc52,
+                    agent_forwarding: false,
+                    // The console login profile's default jump applies; the
+                    // session's own jump never does (`docs/11` M2-T6).
+                    jump_start: None,
+                    origin_session_id: None,
+                    defaults: Defaults {
+                        scrollback: i64::try_from(target.scrollback).unwrap_or(10_000),
+                        keepalive_seconds: 0,
+                        connect_timeout_seconds: i64::try_from(target.connect_timeout.as_secs())
+                            .unwrap_or(30),
+                    },
+                    guard: None,
+                    wake_cr_ms: Some(target.wake_delay_ms),
+                };
+                self.open_ssh(ssh, size)
+            }
+            ConsoleTransport::Telnet => {
+                // A login profile on a Telnet console means the device prompts
+                // for it, like any Telnet login.
+                let auto_login = target.credential.is_some();
+                let telnet = TelnetTarget {
+                    host: target.host,
+                    port: target.port,
+                    credential: target.credential,
+                    auto_login,
+                    connect_timeout: target.connect_timeout,
+                    scrollback: target.scrollback,
+                    osc52: target.osc52,
+                    wake_cr_ms: Some(target.wake_delay_ms),
+                };
+                self.open_telnet(telnet, size)
+            }
+        }
     }
 
     fn open_ssh(&self, target: SshTarget, size: TermSize) -> Result<TerminalHandle, ConnectError> {
@@ -386,6 +515,92 @@ impl LocalTerminals {
             origin_session_id,
             defaults,
             guard,
+            wake_cr_ms: None,
+        })
+    }
+
+    /// Build a Telnet target with the session's values resolved to the profile
+    /// and application settings.
+    #[allow(clippy::too_many_arguments)]
+    async fn telnet_target(
+        &self,
+        host: String,
+        port: Option<i64>,
+        credential: Option<String>,
+        auto_login: bool,
+        osc52: CorePolicy,
+        scrollback_lines: Option<i64>,
+        wake_cr_ms: Option<u64>,
+    ) -> Result<TelnetTarget, ConnectError> {
+        let defaults = self
+            .db
+            .run("reading the connection settings", |store| {
+                Defaults::read(store)
+            })
+            .await
+            .map_err(|error| internal(&error))?;
+        let port = u16::try_from(port.unwrap_or(23)).map_err(|_| ConnectError::InvalidTarget {
+            target: "the Telnet port".to_owned(),
+        })?;
+        Ok(TelnetTarget {
+            host,
+            port,
+            credential: credential.map(CredentialRef::from),
+            auto_login,
+            connect_timeout: Duration::from_secs(
+                u64::try_from(defaults.connect_timeout_seconds)
+                    .unwrap_or(1)
+                    .max(1),
+            ),
+            scrollback: usize::try_from(scrollback_lines.unwrap_or(defaults.scrollback))
+                .ok()
+                .filter(|lines| *lines > 0)
+                .unwrap_or(DEFAULT_SCROLLBACK),
+            osc52,
+            wake_cr_ms,
+        })
+    }
+
+    /// Build a console target with the terminal-server settings resolved.
+    #[allow(clippy::too_many_arguments)]
+    async fn console_target(
+        &self,
+        host: String,
+        port: i64,
+        transport: ConsoleTransport,
+        credential: Option<String>,
+        legacy_algorithms: bool,
+        osc52: CorePolicy,
+        scrollback_lines: Option<i64>,
+        wake_delay_ms: u64,
+    ) -> Result<ConsoleTarget, ConnectError> {
+        let defaults = self
+            .db
+            .run("reading the connection settings", |store| {
+                Defaults::read(store)
+            })
+            .await
+            .map_err(|error| internal(&error))?;
+        let port = u16::try_from(port).map_err(|_| ConnectError::InvalidTarget {
+            target: "the console port".to_owned(),
+        })?;
+        Ok(ConsoleTarget {
+            transport,
+            host,
+            port,
+            credential: credential.map(CredentialRef::from),
+            legacy_algorithms,
+            connect_timeout: Duration::from_secs(
+                u64::try_from(defaults.connect_timeout_seconds)
+                    .unwrap_or(1)
+                    .max(1),
+            ),
+            scrollback: usize::try_from(scrollback_lines.unwrap_or(defaults.scrollback))
+                .ok()
+                .filter(|lines| *lines > 0)
+                .unwrap_or(DEFAULT_SCROLLBACK),
+            osc52,
+            wake_delay_ms,
         })
     }
 
@@ -419,9 +634,48 @@ impl LocalTerminals {
                     self.saved_ssh_target(saved, guard).await?,
                 )))
             }
-            SessionProtocol::Telnet | SessionProtocol::Serial | SessionProtocol::Console => {
-                Err(unsupported(saved.protocol))
+            SessionProtocol::Telnet => Ok(Resolved::Telnet(Box::new(
+                self.telnet_target(
+                    saved.host.clone().unwrap_or_default(),
+                    saved.port,
+                    saved.credential_profile_id.clone(),
+                    saved.telnet_auto_login,
+                    saved.osc52_policy,
+                    saved.scrollback_lines,
+                    None,
+                )
+                .await?,
+            ))),
+            SessionProtocol::Console => {
+                let (host, port) = match (saved.console_host.as_deref(), saved.console_port) {
+                    (Some(host), Some(port)) if !host.trim().is_empty() && port > 0 => {
+                        (host.trim().to_owned(), port)
+                    }
+                    _ => {
+                        return Err(ConnectError::InvalidTarget {
+                            target: "no console access is configured".to_owned(),
+                        });
+                    }
+                };
+                let transport = match saved.console_protocol {
+                    Some(SessionProtocol::Telnet) => ConsoleTransport::Telnet,
+                    _ => ConsoleTransport::Ssh,
+                };
+                Ok(Resolved::Console(Box::new(
+                    self.console_target(
+                        host,
+                        port,
+                        transport,
+                        saved.console_profile_id.clone(),
+                        saved.console_legacy_algorithms,
+                        saved.osc52_policy,
+                        saved.scrollback_lines,
+                        console_wake(saved.console_wake_delay_ms),
+                    )
+                    .await?,
+                )))
             }
+            SessionProtocol::Serial => Err(unsupported(saved.protocol)),
         }
     }
 
@@ -552,6 +806,19 @@ pub(crate) fn unsupported_for_files(protocol: SessionProtocol) -> ConnectError {
 enum Resolved {
     LocalShell(CorePolicy),
     Ssh(Box<SshTarget>),
+    Telnet(Box<TelnetTarget>),
+    Console(Box<ConsoleTarget>),
+}
+
+/// The default console wake delay, matching the old app's constant.
+const DEFAULT_CONSOLE_WAKE_MS: u64 = 300;
+
+/// The wake delay a saved session names, or the default.
+fn console_wake(stored: Option<i64>) -> u64 {
+    stored
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_CONSOLE_WAKE_MS)
 }
 
 /// The terminal model's spelling of a saved OSC 52 policy.
@@ -776,6 +1043,59 @@ async fn prepare(
         tunnels,
         guard: target.guard,
         share: None,
+        wake_cr_ms: target.wake_cr_ms,
+    })
+}
+
+/// Resolve the login a Telnet plan may send at the device's prompts.
+async fn telnet_plan(
+    _db: &Db,
+    credentials: &LocalCredentials,
+    target: TelnetTarget,
+    label: &str,
+) -> Result<crate::telnet::TelnetPlan, ConnectError> {
+    let profile = match target.credential.as_ref() {
+        Some(reference) => Some(
+            credentials
+                .profile(reference.as_str())
+                .await
+                .map_err(|error| credential_error(&error, label))?
+                .ok_or_else(|| ConnectError::InvalidTarget {
+                    target: "credential profile".to_owned(),
+                })?,
+        ),
+        None => None,
+    };
+    let username = profile
+        .as_ref()
+        .and_then(|profile| profile.username.clone());
+    let password = match &profile {
+        Some(profile)
+            if profile.kind == CredentialKind::Password && profile.vault_record_id.is_some() =>
+        {
+            Some(
+                credentials
+                    .secret_text(profile)
+                    .await
+                    .map_err(|error| credential_error(&error, label))?,
+            )
+        }
+        _ => None,
+    };
+    let host = target.host.clone();
+    let port = target.port;
+    let connect_timeout = target.connect_timeout;
+    let wake_cr_ms = target.wake_cr_ms;
+    Ok(crate::telnet::TelnetPlan {
+        host,
+        port,
+        connect_timeout,
+        // Prompt login needs a profile to answer with; without one the switch does nothing.
+        auto_login: target.auto_login && profile.is_some(),
+        username,
+        password,
+        wake_cr_ms,
+        console_label: None,
     })
 }
 
@@ -838,6 +1158,7 @@ fn credential_error(error: &BackendError, label: &str) -> ConnectError {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 #[async_trait]
 impl TerminalService for LocalTerminals {
     async fn open(
@@ -897,10 +1218,66 @@ impl TerminalService for LocalTerminals {
             ConnectTarget::Saved { id, .. } => match self.resolve_saved(&id).await? {
                 Resolved::LocalShell(osc52) => self.open_local_shell(size, osc52),
                 Resolved::Ssh(ssh) => self.open_ssh(*ssh, size),
+                Resolved::Telnet(telnet) => self.open_telnet(*telnet, size),
+                Resolved::Console(console) => self.open_console(*console, size),
             },
-            ConnectTarget::Telnet { .. } => Err(unsupported(SessionProtocol::Telnet)),
+            ConnectTarget::Telnet {
+                host,
+                port,
+                credential,
+                auto_login,
+                ..
+            } => {
+                let credential_id = credential.map(|credential| credential.as_str().to_owned());
+                let target = self
+                    .telnet_target(
+                        host.clone(),
+                        Some(i64::from(port)),
+                        credential_id.clone(),
+                        auto_login,
+                        CorePolicy::Disabled,
+                        None,
+                        None,
+                    )
+                    .await?;
+                let handle = self.open_telnet(target, size)?;
+                if let Err(error) = self
+                    .catalog
+                    .record_recent_direct(&host, port, None, credential_id.as_deref())
+                    .await
+                {
+                    warn!(
+                        code = nsn_core::UserFacing::code(&error),
+                        "the recent connection could not be recorded"
+                    );
+                }
+                Ok(handle)
+            }
+            ConnectTarget::Console {
+                host,
+                port,
+                transport,
+                credential,
+                legacy_algorithms,
+                wake_delay_ms,
+                ..
+            } => {
+                let credential_id = credential.map(|credential| credential.as_str().to_owned());
+                let target = self
+                    .console_target(
+                        host.clone(),
+                        i64::from(port),
+                        transport,
+                        credential_id,
+                        legacy_algorithms,
+                        CorePolicy::Disabled,
+                        None,
+                        wake_delay_ms.max(1),
+                    )
+                    .await?;
+                self.open_console(target, size)
+            }
             ConnectTarget::Serial { .. } => Err(unsupported(SessionProtocol::Serial)),
-            ConnectTarget::Console { .. } => Err(unsupported(SessionProtocol::Console)),
         }
     }
 }

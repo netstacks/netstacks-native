@@ -311,6 +311,7 @@ mod tests {
                 host: "h".to_owned(),
                 port: 23,
                 credential: None,
+                auto_login: false,
             }),
             None
         );

@@ -18,9 +18,12 @@ use gpui::{
     WindowControlArea, WindowHandle, div, point, prelude::*, px, size,
 };
 use nsn_backend::{
-    ClipCopy, ClipOrigin, GuardPrompt, HostKeyPromptKind, SessionPrompt, SessionStats, VaultFailure,
+    ClipCopy, ClipOrigin, GuardPrompt, HostKeyPromptKind, SessionPrompt, SessionStats, TermSignal,
+    VaultFailure,
 };
-use nsn_core::{BackendIdentity, ConnectTarget, NextAction, UserFacing};
+use nsn_core::{
+    BackendIdentity, ConnectTarget, ConsoleTransport, CredentialRef, NextAction, UserFacing,
+};
 use nsn_term::{
     FairMutex, Link, PasteHygiene, Shell, TerminalModel, TerminalTheme, WindowSize,
     paste_line_count, paste_needs_review,
@@ -305,7 +308,7 @@ const FALLBACK_MENU: [ChromeAction; 4] = [
 /// The terminal's context menu, in sections. The link actions join it, after
 /// the first section, when the right-click was over a link; Edit Session… is
 /// there only for a saved session's tab (`ShellView::tab_menu_state`).
-const TERMINAL_MENU: [&[ChromeAction]; 4] = [
+const TERMINAL_MENU: [&[ChromeAction]; 5] = [
     &[
         ChromeAction::Copy,
         ChromeAction::Paste,
@@ -321,6 +324,7 @@ const TERMINAL_MENU: [&[ChromeAction]; 4] = [
     ],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
     &[ChromeAction::EditSession],
+    &[ChromeAction::SendBreak],
 ];
 
 /// The tab context menu, in sections (`docs/00` §16.5). Choosing the tab's
@@ -331,6 +335,7 @@ const TAB_MENU: [&[ChromeAction]; 6] = [
     &[
         ChromeAction::OpenFileBrowser,
         ChromeAction::CloseFileBrowser,
+        ChromeAction::OpenConsole,
     ],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
     &[ChromeAction::PopOutTab],
@@ -358,6 +363,37 @@ const INITIAL_SIZE: WindowSize = WindowSize {
     cell_width: 8,
     cell_height: 16,
 };
+
+/// The console target a saved session opens, or none when no console access is
+/// set: its host and port go together (`docs/11` M2-T6).
+fn console_target_for(session: &nsn_core::SavedSession) -> Option<ConnectTarget> {
+    let host = session.console_host.as_deref()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = u16::try_from(session.console_port?).ok()?;
+    if port == 0 {
+        return None;
+    }
+    let transport = match session.console_protocol {
+        Some(nsn_core::SessionProtocol::Telnet) => ConsoleTransport::Telnet,
+        _ => ConsoleTransport::Ssh,
+    };
+    let wake_delay_ms = session
+        .console_wake_delay_ms
+        .and_then(|ms| u64::try_from(ms).ok())
+        .unwrap_or(300)
+        .clamp(1, 60_000);
+    Some(ConnectTarget::Console {
+        backend: BackendIdentity::Local,
+        host: host.to_owned(),
+        port,
+        transport,
+        credential: session.console_profile_id.clone().map(CredentialRef::from),
+        legacy_algorithms: session.console_legacy_algorithms,
+        wake_delay_ms,
+    })
+}
 
 fn new_model(scrollback: usize) -> Arc<FairMutex<TerminalModel>> {
     Arc::new(FairMutex::new(TerminalModel::new(80, 24, scrollback)))
@@ -399,6 +435,8 @@ pub enum TabCommand {
     Write(Vec<u8>),
     /// The terminal grid changed size.
     Resize(WindowSize),
+    /// An out-of-band signal: interrupt, suspend, quit, or break.
+    Signal(TermSignal),
 }
 
 /// A report from a tab's I/O source, delivered on the GPUI foreground.
@@ -1485,6 +1523,8 @@ impl ShellView {
             ChromeAction::EditSession => self.edit_tab_session(window, cx),
             ChromeAction::OpenFileBrowser => self.open_active_files(window, cx),
             ChromeAction::CloseFileBrowser => self.close_active_files(cx),
+            ChromeAction::SendBreak => self.send_break(window, cx),
+            ChromeAction::OpenConsole => self.open_console_for_selection(window, cx),
             ChromeAction::NextTab => {
                 self.tab_strip.update(cx, TabStrip::next);
             }
@@ -1952,7 +1992,9 @@ impl ShellView {
             | ChromeAction::SaveRecent
             | ChromeAction::RemoveRecent
             | ChromeAction::SortSessions
-            | ChromeAction::RefreshSessions => self.sessions.is_some(),
+            | ChromeAction::RefreshSessions
+            | ChromeAction::SendBreak
+            | ChromeAction::OpenConsole => self.sessions.is_some(),
             // Create is offered until a vault exists; Unlock and Lock after that.
             ChromeAction::CreateVault => vault.is_some_and(|info| !info.state.exists),
             ChromeAction::UnlockVault | ChromeAction::LockVault => {
@@ -1971,6 +2013,9 @@ impl ShellView {
     /// Whether `action`, which exists, does something now, wherever the keyboard is.
     fn action_works(&self, action: ChromeAction, cx: &App) -> bool {
         if let Some(works) = self.tree_action_works(action, cx) {
+            return works;
+        }
+        if let Some(works) = self.terminal_action_works(action, cx) {
             return works;
         }
         let strip = self.tab_strip.read(cx);
@@ -2001,28 +2046,6 @@ impl ShellView {
                 self.neighbor_slot(Direction::Down, cx).is_some()
             }
             ChromeAction::PopOutTab => self.can_pop_out(cx),
-            ChromeAction::Copy => self
-                .active_terminal(cx)
-                .is_some_and(|terminal| terminal.read(cx).has_selection()),
-            ChromeAction::ZoomIn => self
-                .active_terminal(cx)
-                .is_some_and(|terminal| terminal.read(cx).can_zoom_in()),
-            ChromeAction::ZoomOut => self
-                .active_terminal(cx)
-                .is_some_and(|terminal| terminal.read(cx).can_zoom_out()),
-            ChromeAction::ActualSize => self
-                .active_terminal(cx)
-                .is_some_and(|terminal| terminal.read(cx).is_zoomed()),
-            ChromeAction::ClearScrollback => self
-                .active_terminal(cx)
-                .is_some_and(|terminal| terminal.read(cx).scrollback().1 > 0),
-            ChromeAction::ScrollToTop => self.active_terminal(cx).is_some_and(|terminal| {
-                let (offset, history) = terminal.read(cx).scrollback();
-                offset < history
-            }),
-            ChromeAction::ScrollToBottom => self
-                .active_terminal(cx)
-                .is_some_and(|terminal| terminal.read(cx).scrollback().0 > 0),
             ChromeAction::CopyLink | ChromeAction::OpenLink => self.context_link.is_some(),
             ChromeAction::Snippets
             | ChromeAction::ShowSessionDetails
@@ -2043,6 +2066,13 @@ impl ShellView {
                     TabConnectionState::Closed | TabConnectionState::Failed
                 )
             }),
+            // A tab can send a break when its session is Telnet: a direct
+            // Telnet target, a saved Telnet session, or a Telnet console. The
+            // SSH break request is not supported (`docs/11` M2-T6).
+            ChromeAction::SendBreak => self
+                .active_pane_id(cx)
+                .is_some_and(|pane| self.pane_can_break(pane)),
+            ChromeAction::OpenConsole => self.active_session_any(cx).is_some(),
             ChromeAction::UnlockVault | ChromeAction::LockVault => {
                 let unlocked = self
                     .vault
@@ -2067,6 +2097,26 @@ impl ShellView {
                 .is_some_and(|closed| !closed.0.is_empty()),
             _ => true,
         }
+    }
+
+    /// Whether an action on the active terminal's view (copy, zoom, scrollback)
+    /// does something now, or `None` when `action` is not one of them.
+    fn terminal_action_works(&self, action: ChromeAction, cx: &App) -> Option<bool> {
+        let terminal = self.active_terminal(cx);
+        let view = || terminal.as_ref().map(|terminal| terminal.read(cx));
+        Some(match action {
+            ChromeAction::Copy => view().is_some_and(TerminalView::has_selection),
+            ChromeAction::ZoomIn => view().is_some_and(TerminalView::can_zoom_in),
+            ChromeAction::ZoomOut => view().is_some_and(TerminalView::can_zoom_out),
+            ChromeAction::ActualSize => view().is_some_and(TerminalView::is_zoomed),
+            ChromeAction::ClearScrollback => view().is_some_and(|view| view.scrollback().1 > 0),
+            ChromeAction::ScrollToTop => view().is_some_and(|view| {
+                let (offset, history) = view.scrollback();
+                offset < history
+            }),
+            ChromeAction::ScrollToBottom => view().is_some_and(|view| view.scrollback().0 > 0),
+            _ => return None,
+        })
     }
 
     /// Whether the sidebar's selected row is one Edit can open.
@@ -2116,15 +2166,19 @@ impl ShellView {
     /// Session… is there only when the selected tab was opened from a saved
     /// session, as in the old app (`docs/00` §16.4, §16.5).
     fn tab_menu_state(&self, target: EditTarget, window: &Window, cx: &App) -> ActionState {
-        let mut state = self.action_state(target, window, cx);
-        for hidden in self.files_menu_hides(cx) {
-            state = state.hiding(hidden);
+        let state = self.action_state(target, window, cx);
+        // The file browser items show only where they apply (`docs/11` M2-T10).
+        // Edit Session… and Open Console live here only for a tab opened from a
+        // saved session: a console tab has no saved session of its own, and a
+        // direct target cannot name one.
+        let mut hidden = self.files_menu_hides(cx);
+        if self.active_saved_session(cx).is_none() {
+            hidden.push(ChromeAction::EditSession);
         }
-        if self.active_saved_session(cx).is_some() {
-            state
-        } else {
-            state.hiding(ChromeAction::EditSession)
+        if self.active_session_any(cx).is_none() {
+            hidden.push(ChromeAction::OpenConsole);
         }
+        hidden.into_iter().fold(state, ActionState::hiding)
     }
 
     fn action_state(&self, target: EditTarget, window: &Window, cx: &App) -> ActionState {
@@ -2541,10 +2595,16 @@ impl ShellView {
                 self.perform(*action, window, cx);
             }
             (
-                DialogKind::QuickConnect(_) | DialogKind::Palette(_) | DialogKind::SaveSession(_),
+                DialogKind::QuickConnect(_)
+                | DialogKind::Palette(_)
+                | DialogKind::SaveSession(_)
+                | DialogKind::Session(_),
                 DialogEvent::Connect { target, title },
             ) => {
-                if matches!(finished.kind, DialogKind::SaveSession(_)) {
+                if matches!(
+                    finished.kind,
+                    DialogKind::SaveSession(_) | DialogKind::Session(_)
+                ) {
                     self.reload_sessions(window, cx);
                 }
                 self.open_target(target.clone(), title.clone(), window, cx);
@@ -3237,6 +3297,161 @@ impl ShellView {
             dialog.open(&opener, window, dialog_cx);
         });
         self.present(DialogKind::Session(dialog), subscription, window, cx);
+    }
+
+    /// Show the session form in **Open Console…** mode: it opens on its Console
+    /// page and its confirm saves and opens the console.
+    fn open_session_form_console(
+        &mut self,
+        editing: Option<&nsn_core::SavedSession>,
+        folder: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_open_dialog(cx) {
+            return;
+        }
+        let (Some(data), Some(sessions)) = (self.catalog().cloned(), &self.sessions) else {
+            return;
+        };
+        let settings = self.current.clone();
+        let (source, theme) = (Rc::clone(&sessions.source), self.theme);
+        let opener = self.dialog_opener(window, cx);
+        let dialog = cx.new(|dialog_cx| {
+            SessionDialog::for_open_console(
+                editing, folder, &data, &settings, source, theme, window, dialog_cx,
+            )
+        });
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(DialogKind::Session(dialog), subscription, window, cx);
+    }
+
+    /// The saved session the active pane was opened from, whatever its protocol.
+    fn active_session_any(&self, cx: &App) -> Option<nsn_core::SavedSession> {
+        let pane = self.active_pane_id(cx)?;
+        let tab = self.tabs.iter().find(|tab| tab.id == pane)?;
+        let ConnectTarget::Saved { id, .. } = &tab.target else {
+            return None;
+        };
+        self.session(id).cloned()
+    }
+
+    /// Open the saved session's out-of-band console. Without console access
+    /// configured, the session form opens on its Console page instead.
+    fn open_console_for_session(
+        &mut self,
+        session: &nsn_core::SavedSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = console_target_for(session) else {
+            let editing =
+                (session.protocol != nsn_core::SessionProtocol::Console).then_some(session.clone());
+            self.open_session_form_console(editing.as_ref(), None, window, cx);
+            return;
+        };
+        self.open_console_tab(target, &session.name, window, cx);
+    }
+
+    /// Open a console tab, reusing a disconnected console tab of the same
+    /// terminal server and never the SSH tab (`docs/00` §16.5).
+    fn open_console_tab(
+        &mut self,
+        target: ConnectTarget,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ends_same = |tab: &LocalTab| match (&tab.target, &target) {
+            (
+                ConnectTarget::Console {
+                    host: a, port: pa, ..
+                },
+                ConnectTarget::Console {
+                    host: b, port: pb, ..
+                },
+            ) => a == b && pa == pb,
+            _ => false,
+        };
+        let ended = self
+            .tabs
+            .iter()
+            .find(|tab| {
+                ends_same(tab)
+                    && matches!(
+                        tab.state,
+                        TabConnectionState::Closed | TabConnectionState::Failed
+                    )
+            })
+            .map(|tab| tab.id);
+        if let Some(pane) = ended
+            && let Some(group) = self
+                .group_index_of_pane(pane)
+                .map(|index| self.groups[index].id)
+        {
+            self.tab_strip
+                .update(cx, |strip, strip_cx| strip.select(group, strip_cx));
+            self.reconnect(pane, window, cx);
+        } else {
+            self.open_target(target, format!("{name} — console"), window, cx);
+        }
+        self.focus_active_terminal_unchecked(window, cx);
+    }
+
+    /// The Open Console action: the active pane's saved session when it has
+    /// one, else the sidebar's selected session.
+    fn open_console_for_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.active_session_any(cx) {
+            self.open_console_for_session(&session, window, cx);
+            return;
+        }
+        let selected = self.selected_row(cx);
+        let Some(session) = selected
+            .as_deref()
+            .and_then(RowRef::parse)
+            .and_then(|row| self.catalog().and_then(|data| row.saved_session(data)))
+            .and_then(|id| self.session(id))
+            .cloned()
+        else {
+            return;
+        };
+        self.open_console_for_session(&session, window, cx);
+    }
+
+    /// Send a break to the active pane's remote line, when its session can.
+    fn send_break(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.active_pane_id(cx) else {
+            return;
+        };
+        if !self.pane_can_break(pane) {
+            return;
+        }
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.id == pane) {
+            let _ = tab.input.send(TabCommand::Signal(TermSignal::Break));
+        }
+    }
+
+    /// Whether the pane's session can assert a break: Telnet (IAC BRK) or a
+    /// Telnet console. The SSH break request is not supported (`docs/11`
+    /// M2-T6), so those sessions do not offer it.
+    fn pane_can_break(&self, pane: u64) -> bool {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == pane) else {
+            return false;
+        };
+        match &tab.target {
+            ConnectTarget::Telnet { .. }
+            | ConnectTarget::Console {
+                transport: ConsoleTransport::Telnet,
+                ..
+            } => true,
+            ConnectTarget::Saved { id, .. } => self
+                .session(id)
+                .is_some_and(|session| session.protocol == nsn_core::SessionProtocol::Telnet),
+            _ => false,
+        }
     }
 
     fn open_folder_dialog(&mut self, edit: bool, window: &mut Window, cx: &mut Context<Self>) {

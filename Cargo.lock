@@ -4098,6 +4098,7 @@ dependencies = [
  "nsn-log",
  "nsn-ssh",
  "nsn-store",
+ "nsn-telnet",
  "nsn-term",
  "nsn-vault",
  "rand 0.10.4",
@@ -4158,6 +4159,9 @@ dependencies = [
 [[package]]
 name = "nsn-telnet"
 version = "0.0.0"
+dependencies = [
+ "nsn-core",
+]
 
 [[package]]
 name = "nsn-term"

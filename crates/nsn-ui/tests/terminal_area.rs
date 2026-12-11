@@ -646,7 +646,7 @@ impl FakeSource {
             .into_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-                TabCommand::Resize(_) => None,
+                TabCommand::Resize(_) | TabCommand::Signal(_) => None,
             })
             .collect()
     }
@@ -1036,7 +1036,7 @@ fn zoom_actions_follow_the_focused_tab_and_resize_its_pty(cx: &mut TestAppContex
         .into_iter()
         .filter_map(|command| match command {
             TabCommand::Resize(size) => Some(size),
-            TabCommand::Write(_) => None,
+            TabCommand::Write(_) | TabCommand::Signal(_) => None,
         })
         .next_back()
         .expect("the PTY was resized");
