@@ -15,6 +15,17 @@
 
 If a task cannot be done as specified, merge what is done, record here what is blocked and why, and stop (`CLAUDE.md`).
 
+## Handoff, 2026-12-11
+
+**For a new server.** This handoff is the tip of `main`; the code baseline is `6532ebe`, holding M2-T1 to T6, T9 and T10. T11 to T18 are not started. The two tasks in flight are on the remote as `m2-t7` (`4a3710a`) and `m2-t8` (`e206464`): one "agents stopped, unverified" snapshot each, based on `d8fdec6` (before T6, T9 and T10). Fetch the branches; the worktrees that produced them were `/home/cwdavis/.paseo/worktrees/3uv42b2r/{m2-t7,m2-t8}` on the old host and are disposable. The per-task status notes are in the T7 and T8 sections below.
+
+- **Finish order:** T8 first, then T7. One Send Break action covers Telnet and serial tabs; T6 has the Telnet half, and T7 was built with a serial-only one.
+- **What each needs:** rebase onto `main`; resolve the session-dialog conflicts (both) and the canary (T8); renumber each branch's schema migration from 7 to 10 (`main` is at 9); then the four gates. T7 also needs the five-page session dialog's focus lists.
+- **Blocked:** the SSH half of Send Break. RFC 4335's `break` channel request is not exposed by russh 0.65 or `nsn-ssh`; Telnet and serial only (recorded in T6).
+- **Last green baseline:** `6215f1a`, local Linux: fmt, clippy, 1090 tests and deny all passed; CI not run (Actions budget). The `m2-t7` and `m2-t8` pushes may have started runs; check `gh run list`.
+- **Build environment:** the old host used `CARGO_TARGET_DIR=/home/cwdavis/nsn-build/targets/integrate` and `TMPDIR=/home/cwdavis/nsn-build/tmp/integrate`. Both are host-local; build cold on the new server with the packet's own `~/.cache/nsn-targets/<task>`.
+- **Superseded work:** five earlier snapshots from 2026-12-02 on the old Peter host (M2-T3 base) are tagged `archive/peter-*` there only; they are not needed for the handoff.
+
 ## Ground rules
 
 Everything in the ground rules of `docs/09` and `docs/10` applies. In short, with what M2 adds:
