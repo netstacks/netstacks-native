@@ -268,7 +268,7 @@ impl ShellView {
     }
 
     /// A tab id that no tab or pane of this window has.
-    fn fresh_id(&mut self) -> u64 {
+    pub(super) fn fresh_id(&mut self) -> u64 {
         let id = self.next_tab_id;
         self.next_tab_id = self.next_tab_id.saturating_add(1);
         id
@@ -280,6 +280,7 @@ impl ShellView {
             return;
         };
         let index = index.min(self.groups.len());
+        let strip_index = self.strip_index_after(index, cx);
         self.groups.insert(
             index,
             TabGroup {
@@ -290,7 +291,7 @@ impl ShellView {
             },
         );
         self.tab_strip
-            .update(cx, |strip, cx| strip.insert(data, index, cx));
+            .update(cx, |strip, cx| strip.insert(data, strip_index, cx));
     }
 
     /// Add a tab for already-made panes and select it.
@@ -487,12 +488,8 @@ impl ShellView {
     }
 
     /// The strip moved a tab: put its panes in the same place.
-    pub(super) fn on_group_moved(&mut self, id: u64, index: usize, cx: &mut Context<Self>) {
-        let Some(from) = self.groups.iter().position(|group| group.id == id) else {
-            return;
-        };
-        let group = self.groups.remove(from);
-        self.groups.insert(index.min(self.groups.len()), group);
+    pub(super) fn on_group_moved(&mut self, cx: &mut Context<Self>) {
+        self.follow_strip_order(cx);
         cx.emit(ShellEvent::LayoutChanged);
         cx.notify();
     }
@@ -506,9 +503,10 @@ impl ShellView {
         let Some(recipe) = self.recipe_of(&self.groups[index]) else {
             return;
         };
+        let next = self.strip_index_after(index + 1, cx);
         if let Some(id) = self.open_recipe(recipe, window, cx) {
             self.tab_strip
-                .update(cx, |strip, cx| strip.move_to(id, index + 1, cx));
+                .update(cx, |strip, cx| strip.move_to(id, next, cx));
         }
     }
 

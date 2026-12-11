@@ -75,6 +75,21 @@ impl CliFlavour {
         }
     }
 
+    /// The folder the file browser opens in when the session names none
+    /// (`docs/11` M2-T10, the old `sftpStartPaths.ts:7-15`). `None` falls
+    /// through to the login's home folder.
+    #[must_use]
+    pub const fn sftp_start_path(self) -> Option<&'static str> {
+        match self {
+            Self::CiscoIos | Self::Arista => Some("flash:/"),
+            Self::CiscoIosXr => Some("harddisk:/"),
+            Self::CiscoNxos => Some("bootflash:/"),
+            Self::Juniper => Some("/var/"),
+            Self::PaloAlto | Self::Fortinet => Some("/"),
+            Self::Auto | Self::Linux => None,
+        }
+    }
+
     /// The flavour a stored value names. A missing or unknown value is [`CliFlavour::Auto`].
     #[must_use]
     pub fn from_id(id: Option<&str>) -> Self {
@@ -93,6 +108,19 @@ mod tests {
             assert_eq!(CliFlavour::from_id(Some(flavour.id())), flavour);
             assert_ne!(flavour.label(), "");
         }
+    }
+
+    #[test]
+    fn sftp_start_paths_follow_the_old_table() {
+        assert_eq!(CliFlavour::CiscoIos.sftp_start_path(), Some("flash:/"));
+        assert_eq!(CliFlavour::Arista.sftp_start_path(), Some("flash:/"));
+        assert_eq!(CliFlavour::CiscoIosXr.sftp_start_path(), Some("harddisk:/"));
+        assert_eq!(CliFlavour::CiscoNxos.sftp_start_path(), Some("bootflash:/"));
+        assert_eq!(CliFlavour::Juniper.sftp_start_path(), Some("/var/"));
+        assert_eq!(CliFlavour::PaloAlto.sftp_start_path(), Some("/"));
+        assert_eq!(CliFlavour::Fortinet.sftp_start_path(), Some("/"));
+        assert_eq!(CliFlavour::Linux.sftp_start_path(), None);
+        assert_eq!(CliFlavour::Auto.sftp_start_path(), None);
     }
 
     #[test]

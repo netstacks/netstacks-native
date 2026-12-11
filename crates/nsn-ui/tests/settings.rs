@@ -803,6 +803,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             settings: Some(settings.clone()),
             enrichment: None,
             tunnels: None,
+            files: None,
         },
         |_| WindowOptions::default(),
     );
@@ -985,6 +986,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             settings: Some(settings),
             enrichment: None,
             tunnels: None,
+            files: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1191,6 +1193,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             settings: Some(source),
             enrichment: None,
             tunnels: None,
+            files: None,
         },
         |_| WindowOptions::default(),
     );

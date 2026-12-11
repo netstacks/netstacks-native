@@ -176,6 +176,8 @@ pub struct SavedSession {
     pub jump_direct: bool,
     /// Optional device CLI flavour used by terminal features.
     pub cli_flavour: Option<String>,
+    /// Optional remote folder the file browser opens in (`docs/11` M2-T10).
+    pub sftp_start_path: Option<String>,
     /// Optional terminal colour theme.
     pub terminal_theme_id: Option<String>,
     /// Optional font-family override.
@@ -255,6 +257,8 @@ pub struct NewSavedSession {
     pub jump_direct: bool,
     /// Optional CLI flavour.
     pub cli_flavour: Option<String>,
+    /// Optional remote folder the file browser opens in.
+    pub sftp_start_path: Option<String>,
     /// Optional terminal theme reference.
     pub terminal_theme_id: Option<String>,
     /// Optional font-family override.
@@ -328,6 +332,8 @@ pub struct SavedSessionPatch {
     pub jump_direct: RequiredPatch<bool>,
     /// Set, clear, or retain the CLI flavour.
     pub cli_flavour: Patch<String>,
+    /// Set, clear, or retain the file browser's start folder.
+    pub sftp_start_path: Patch<String>,
     /// Set, clear, or retain the terminal theme reference.
     pub terminal_theme_id: Patch<String>,
     /// Set, clear, or retain the font family.

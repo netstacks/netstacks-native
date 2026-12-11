@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -20,6 +21,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+
+mod sftp_server;
+
+pub use sftp_server::{HOME, TempDir};
 
 /// The only user name the server accepts.
 pub const USER: &str = "tester";
@@ -51,6 +56,8 @@ pub struct Spec {
     pub refuse_shell: bool,
     pub allow_direct_tcpip: bool,
     pub allow_remote_forward: bool,
+    /// Serve the `sftp` subsystem over this directory.
+    pub sftp_root: Option<PathBuf>,
 }
 
 impl Spec {
@@ -64,6 +71,7 @@ impl Spec {
             refuse_shell: false,
             allow_direct_tcpip: false,
             allow_remote_forward: false,
+            sftp_root: None,
         }
     }
 
@@ -101,6 +109,8 @@ pub struct TestServer {
     pub attempts: Arc<AtomicUsize>,
     /// Currently open SSH sessions on this server.
     pub active_connections: Arc<AtomicUsize>,
+    /// Bytes SFTP clients wrote into files.
+    pub sftp_written: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -129,9 +139,11 @@ impl TestServer {
         let (events_tx, events) = mpsc::unbounded_channel();
         let attempts = Arc::new(AtomicUsize::new(0));
         let active_connections = Arc::new(AtomicUsize::new(0));
+        let sftp_written = Arc::new(AtomicUsize::new(0));
         let task = tokio::spawn({
             let attempts = Arc::clone(&attempts);
             let active_connections = Arc::clone(&active_connections);
+            let sftp_written = Arc::clone(&sftp_written);
             async move {
                 while let Ok((socket, _)) = listener.accept().await {
                     let handler = ServerHandler {
@@ -139,6 +151,8 @@ impl TestServer {
                         events: events_tx.clone(),
                         attempts: Arc::clone(&attempts),
                         shell_channels: HashSet::new(),
+                        unclaimed: HashMap::new(),
+                        sftp_written: Arc::clone(&sftp_written),
                         remote_listeners: HashMap::new(),
                     };
                     let config = Arc::clone(&config);
@@ -159,6 +173,7 @@ impl TestServer {
             events,
             attempts,
             active_connections,
+            sftp_written,
             task,
         }
     }
@@ -185,6 +200,10 @@ struct ServerHandler {
     events: mpsc::UnboundedSender<ServerEvent>,
     attempts: Arc<AtomicUsize>,
     shell_channels: HashSet<ChannelId>,
+    /// Session channels whose first request has not come yet; a subsystem
+    /// request takes its channel's stream, anything else lets it go.
+    unclaimed: HashMap<ChannelId, Channel<Msg>>,
+    sftp_written: Arc<AtomicUsize>,
     remote_listeners: HashMap<(String, u32), JoinHandle<()>>,
 }
 
@@ -259,8 +278,29 @@ impl server::Handler for ServerHandler {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.shell_channels.insert(channel.id());
+        self.unclaimed.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shell_channels.remove(&channel);
+        let claimed = self.unclaimed.remove(&channel);
+        match (name, claimed, &self.spec.sftp_root) {
+            ("sftp", Some(claimed), Some(root)) => {
+                session.channel_success(channel)?;
+                let server =
+                    sftp_server::SftpServer::new(root.clone(), Arc::clone(&self.sftp_written));
+                russh_sftp::server::run(claimed.into_stream(), server).await;
+                Ok(())
+            }
+            _ => session.channel_failure(channel),
+        }
     }
 
     async fn pty_request(
@@ -274,6 +314,7 @@ impl server::Handler for ServerHandler {
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.unclaimed.remove(&channel);
         let _ = self.events.send(ServerEvent::Pty {
             term: term.to_owned(),
             columns: col_width,
@@ -287,6 +328,7 @@ impl server::Handler for ServerHandler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.unclaimed.remove(&channel);
         if self.spec.refuse_shell {
             session.channel_failure(channel)
         } else {
@@ -349,6 +391,7 @@ impl server::Handler for ServerHandler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<bool, Self::Error> {
+        self.unclaimed.remove(&channel);
         let _ = self.events.send(ServerEvent::AgentForwardRequested);
         session.channel_success(channel)?;
         Ok(true)

@@ -24,7 +24,7 @@ use nsn_vault::{KdfParams, Keychain, KeychainError, RecordKind, SharedStore, Vau
 use tokio::sync::broadcast;
 use tokio::time::timeout;
 
-use fixture::{PASSWORD, ServerEvent, TestServer, USER};
+use fixture::{HOME, PASSWORD, ServerEvent, TempDir, TestServer, USER};
 
 const MASTER: &str = "correct horse battery staple 7";
 const WAIT: Duration = Duration::from_secs(20);
@@ -56,6 +56,8 @@ impl Keychain for NoKeychain {
 
 struct Harness {
     backend: LocalBackend,
+    /// Where the file browser keeps edit copies.
+    edit: TempDir,
     store: SharedStore,
     #[cfg(unix)]
     wake: Arc<WakeHub>,
@@ -73,9 +75,17 @@ fn harness_with_shell(shell: Option<Shell>) -> Harness {
         },
     );
     let wake = Arc::new(WakeHub::new());
-    let backend = LocalBackend::with_local_shell(store.clone(), vault, wake.clone(), shell);
+    let edit = TempDir::new();
+    let backend = LocalBackend::with_local_shell(
+        store.clone(),
+        vault,
+        wake.clone(),
+        edit.path().to_path_buf(),
+        shell,
+    );
     Harness {
         backend,
+        edit,
         store,
         #[cfg(unix)]
         wake,
@@ -600,6 +610,7 @@ fn saved_session(
         jump_session_id: None,
         jump_direct: false,
         cli_flavour: None,
+        sftp_start_path: None,
         terminal_theme_id: None,
         font_family: None,
         font_size: None,
@@ -759,19 +770,23 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
     let h = harness();
     assert_eq!(
         capabilities_for(false),
-        Capabilities::LOCAL_SHELL | Capabilities::HOST_KEY_PIN | Capabilities::TUNNELS
+        Capabilities::LOCAL_SHELL
+            | Capabilities::HOST_KEY_PIN
+            | Capabilities::TUNNELS
+            | Capabilities::SFTP
     );
     assert_eq!(
         capabilities_for(true),
         Capabilities::LOCAL_SHELL
             | Capabilities::HOST_KEY_PIN
             | Capabilities::TUNNELS
+            | Capabilities::SFTP
             | Capabilities::CREDENTIAL_REVEAL
     );
     assert_eq!(h.backend.identity(), BackendIdentity::Local);
     assert_eq!(h.backend.capabilities(), capabilities_for(false));
     assert!(h.backend.tunnels().is_some());
-    assert!(h.backend.files().is_none());
+    assert!(h.backend.files().is_some());
     assert!(h.backend.topology().is_none());
     assert!(h.backend.assistant().is_none());
     assert!(h.backend.recordings().is_none());
@@ -2427,4 +2442,587 @@ async fn per_session_forward_starts_with_session_and_stops_on_disconnect() {
     .await
     .expect("session forward unregistered");
     echo_task.abort();
+}
+
+/// The file browser against the fixture's SFTP subsystem (`docs/11` M2-T10).
+mod files {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+
+    use nsn_backend::{
+        ConflictAnswer, ConflictPolicy, FileEvent, FileService, SftpHandle, TransferDirection,
+        TransferId, TransferOutcome, TransferRequest,
+    };
+    use nsn_core::{FileKind, SessionId, TreeCount};
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    fn service(h: &Harness) -> &dyn FileService {
+        h.backend.files().expect("the local backend serves files")
+    }
+
+    /// Trust every host key and give the password to every secret prompt.
+    fn answer_prompts(mut events: broadcast::Receiver<SessionEvent>) {
+        tokio::spawn(async move {
+            while let Ok(event) = events.recv().await {
+                match event {
+                    SessionEvent::Prompt(SessionPrompt::HostKey(prompt)) => {
+                        let _ = prompt.respond.send(HostKeyAnswer::Trust).await;
+                    }
+                    SessionEvent::Prompt(SessionPrompt::Secret(prompt)) => {
+                        let _ = prompt.respond.send(Secret::new(PASSWORD.to_owned())).await;
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    async fn open(
+        h: &Harness,
+        target: ConnectTarget,
+    ) -> (SessionId, mpsc::UnboundedReceiver<FileEvent>) {
+        let SftpHandle {
+            id,
+            events,
+            session_events,
+            completion,
+        } = service(h).open(target).await.expect("open");
+        answer_prompts(session_events);
+        timeout(WAIT, completion)
+            .await
+            .expect("completion in time")
+            .expect("completion sent")
+            .expect("SFTP open");
+        (id, events)
+    }
+
+    fn saved(id: &str) -> ConnectTarget {
+        ConnectTarget::Saved {
+            backend: BackendIdentity::Local,
+            id: id.to_owned(),
+        }
+    }
+
+    async fn create(
+        h: &Harness,
+        server: &TestServer,
+        id: &str,
+        start: Option<&str>,
+        flavour: Option<&str>,
+    ) {
+        let mut session = saved_session(id, SessionProtocol::Ssh, Some(&server.addr), Some("pw"));
+        session.sftp_start_path = start.map(str::to_owned);
+        session.cli_flavour = flavour.map(str::to_owned);
+        h.backend
+            .sessions()
+            .create_session(session)
+            .await
+            .expect("create saved session");
+    }
+
+    async fn next(events: &mut mpsc::UnboundedReceiver<FileEvent>) -> FileEvent {
+        timeout(WAIT, events.recv())
+            .await
+            .expect("file event in time")
+            .expect("file events open")
+    }
+
+    /// Events up to and including the transfer's `Finished`, ignoring progress.
+    async fn until_finished(
+        events: &mut mpsc::UnboundedReceiver<FileEvent>,
+        transfer: TransferId,
+    ) -> (Vec<FileEvent>, TransferOutcome) {
+        let mut seen = Vec::new();
+        loop {
+            let event = next(events).await;
+            if let FileEvent::Finished {
+                transfer: finished,
+                outcome,
+            } = &event
+                && *finished == transfer
+            {
+                return (seen, outcome.clone());
+            }
+            seen.push(event);
+        }
+    }
+
+    fn request(
+        direction: TransferDirection,
+        local: &Path,
+        remote: &str,
+        conflict: ConflictPolicy,
+    ) -> TransferRequest {
+        TransferRequest {
+            direction,
+            local: local.to_path_buf(),
+            remote: remote.to_owned(),
+            conflict,
+        }
+    }
+
+    fn put(root: &Path, remote: &str, bytes: &[u8]) {
+        let path = root.join(remote.trim_start_matches('/'));
+        fs::create_dir_all(path.parent().expect("parent")).expect("folders");
+        fs::write(path, bytes).expect("write");
+    }
+
+    fn pattern(length: usize) -> Vec<u8> {
+        (0..length)
+            .map(|index| u8::try_from(index % 251).expect("below 251"))
+            .collect()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_browser_logs_in_lists_streams_and_cleans_up_its_edit_copies() {
+        let root = TempDir::new();
+        let local = TempDir::new();
+        put(root.path(), "/data/notes.txt", b"remote notes");
+        let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
+        let h = harness();
+        h.insert_profile("pw", CredentialKind::Password, None);
+        create(&h, &server, "box", None, None).await;
+        let (id, mut events) = open(&h, saved("box")).await;
+        let files = service(&h);
+
+        assert_eq!(files.start_directory(&id).await.unwrap(), HOME);
+        let listed = files.list(&id, "/data").await.expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (
+                listed[0].name.as_str(),
+                listed[0].kind,
+                listed[0].size_bytes
+            ),
+            ("notes.txt", FileKind::File, Some(12))
+        );
+        assert_eq!(
+            files.stat(&id, "/data").await.unwrap().kind,
+            FileKind::Directory
+        );
+        assert!(matches!(
+            files.list(&id, "/missing").await,
+            Err(BackendError::NotFound { .. })
+        ));
+
+        // Upload with progress, in the documented order.
+        let body = pattern(200 * 1024 + 3);
+        let source = local.path().join("upload.bin");
+        fs::write(&source, &body).unwrap();
+        let up = files
+            .transfer(
+                &id,
+                request(
+                    TransferDirection::Upload,
+                    &source,
+                    "/data/upload.bin",
+                    ConflictPolicy::Ask,
+                ),
+            )
+            .await
+            .expect("queued");
+        let (seen, outcome) = until_finished(&mut events, up).await;
+        assert_eq!(outcome, TransferOutcome::Completed);
+        assert!(matches!(
+            &seen[0],
+            FileEvent::Queued { transfer, direction: TransferDirection::Upload, name, .. }
+                if *transfer == up && name == "upload.bin"
+        ));
+        assert!(matches!(
+            seen[1],
+            FileEvent::Started { transfer, total_bytes: Some(total) } if transfer == up && total == body.len() as u64
+        ));
+        let progress: Vec<u64> = seen
+            .iter()
+            .filter_map(|event| match event {
+                FileEvent::Progress {
+                    bytes_transferred, ..
+                } => Some(*bytes_transferred),
+                _ => None,
+            })
+            .collect();
+        assert!(progress.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(progress.last().copied(), Some(body.len() as u64));
+        assert_eq!(fs::read(root.path().join("data/upload.bin")).unwrap(), body);
+        assert!(server.sftp_written.load(Ordering::SeqCst) >= body.len());
+
+        // The edit copy of a remote file lives under the browser's own folder.
+        let copy = files
+            .edit_path(&id, "/data/notes.txt")
+            .await
+            .expect("edit path");
+        assert!(copy.starts_with(h.edit.path().join(id.as_str())));
+        assert!(copy.ends_with("data/notes.txt"));
+        let down = files
+            .transfer(
+                &id,
+                request(
+                    TransferDirection::Download,
+                    &copy,
+                    "/data/notes.txt",
+                    ConflictPolicy::Replace,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            until_finished(&mut events, down).await.1,
+            TransferOutcome::Completed
+        );
+        assert_eq!(fs::read(&copy).unwrap(), b"remote notes");
+        assert!(matches!(
+            files.edit_path(&id, "/data/../etc/passwd").await,
+            Err(BackendError::InvalidInput { .. })
+        ));
+        let device = files.edit_path(&id, "flash:/startup-config").await.unwrap();
+        assert!(device.ends_with("flash_/startup-config"));
+
+        // Folders, rename and recursive delete through the service.
+        files.create_dir(&id, "/data/sub").await.expect("mkdir");
+        files
+            .rename(&id, "/data/upload.bin", "/data/sub/moved.bin")
+            .await
+            .expect("move");
+        assert!(matches!(
+            files
+                .rename(&id, "/data/notes.txt", "/data/sub/moved.bin")
+                .await,
+            Err(BackendError::FileRefused { .. })
+        ));
+        assert_eq!(
+            files.measure(&id, vec!["/data".into()]).await.unwrap(),
+            TreeCount {
+                files: 2,
+                folders: 2
+            }
+        );
+        files.remove(&id, "/data").await.expect("recursive delete");
+        assert!(!root.path().join("data").exists());
+
+        files.close(&id).await.expect("close");
+        assert!(
+            !h.edit.path().join(id.as_str()).exists(),
+            "edit copies removed"
+        );
+        assert!(files.list(&id, "/").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_start_folder_is_the_session_s_then_the_flavour_s_then_home() {
+        let root = TempDir::new();
+        let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
+        let h = harness();
+        h.insert_profile("pw", CredentialKind::Password, None);
+        create(&h, &server, "own", Some("/srv/configs"), Some("cisco-ios")).await;
+        create(&h, &server, "ios", None, Some("cisco-ios")).await;
+        create(&h, &server, "xr", None, Some("cisco-ios-xr")).await;
+        create(&h, &server, "nxos", None, Some("cisco-nxos")).await;
+        create(&h, &server, "junos", None, Some("juniper")).await;
+        create(&h, &server, "linux", None, Some("linux")).await;
+        let files = service(&h);
+        for (session, expected) in [
+            ("own", "/srv/configs"),
+            ("ios", "flash:/"),
+            ("xr", "harddisk:/"),
+            ("nxos", "bootflash:/"),
+            ("junos", "/var/"),
+            ("linux", HOME),
+        ] {
+            let (id, _events) = open(&h, saved(session)).await;
+            assert_eq!(
+                files.start_directory(&id).await.unwrap(),
+                expected,
+                "{session}"
+            );
+            files.close(&id).await.unwrap();
+        }
+        // A typed target has no flavour: home.
+        let (id, _events) = open(&h, ssh_target(server.addr, "pw")).await;
+        assert_eq!(files.start_directory(&id).await.unwrap(), HOME);
+
+        assert!(matches!(
+            files
+                .open(ConnectTarget::LocalShell {
+                    backend: BackendIdentity::Local
+                })
+                .await,
+            Err(ConnectError::InvalidTarget { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_connected_tab_shares_its_login_and_its_loss_closes_the_browser() {
+        let root = TempDir::new();
+        put(root.path(), "/shared.txt", b"one login");
+        let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
+        let h = harness();
+        h.insert_profile("pw", CredentialKind::Password, None);
+        create(&h, &server, "core", None, None).await;
+
+        let mut terminal = h
+            .backend
+            .terminals()
+            .open(saved("core"), SIZE)
+            .await
+            .unwrap();
+        next_host_key_prompt(&mut terminal)
+            .await
+            .respond
+            .send(HostKeyAnswer::Trust)
+            .await
+            .unwrap();
+        next_secret_prompt(&mut terminal)
+            .await
+            .respond
+            .send(Secret::new(PASSWORD.to_owned()))
+            .await
+            .unwrap();
+        completion(&mut terminal).await.expect("terminal connected");
+        assert_eq!(server.logins(), 1);
+
+        let SftpHandle {
+            id,
+            mut events,
+            session_events,
+            completion: opened,
+        } = service(&h).open(saved("core")).await.unwrap();
+        timeout(WAIT, opened)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("SFTP on the tab's connection");
+        assert!(session_events.is_empty(), "no prompt: no second login");
+        assert_eq!(server.logins(), 1, "one login");
+        let names: Vec<_> = service(&h)
+            .list(&id, "/")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert!(names.contains(&"shared.txt".to_owned()));
+
+        // The tab's connection goes away: the browser hears it.
+        drop(terminal);
+        loop {
+            if let FileEvent::Closed(reason) = next(&mut events).await {
+                assert_eq!(reason, SessionCloseReason::ConnectionLost);
+                break;
+            }
+        }
+        assert!(matches!(
+            service(&h).list(&id, "/").await,
+            Err(BackendError::Unavailable { .. })
+        ));
+        service(&h).close(&id).await.unwrap();
+
+        // With no tab connected, the browser logs in on its own.
+        let (id, _events) = open(&h, saved("core")).await;
+        assert_eq!(server.logins(), 2);
+        service(&h).close(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn conflicts_replace_skip_or_ask() {
+        let root = TempDir::new();
+        let local = TempDir::new();
+        put(root.path(), "/up/a.txt", b"old remote");
+        let source = local.path().join("a.txt");
+        fs::write(&source, b"new local").unwrap();
+        let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
+        let h = harness();
+        h.insert_profile("pw", CredentialKind::Password, None);
+        create(&h, &server, "box", None, None).await;
+        let (id, mut events) = open(&h, saved("box")).await;
+        let files = service(&h);
+        let remote = root.path().join("up/a.txt");
+        let upload = |policy| request(TransferDirection::Upload, &source, "/up/a.txt", policy);
+
+        let skip = files
+            .transfer(&id, upload(ConflictPolicy::Skip))
+            .await
+            .unwrap();
+        assert_eq!(
+            until_finished(&mut events, skip).await.1,
+            TransferOutcome::Skipped
+        );
+        assert_eq!(fs::read(&remote).unwrap(), b"old remote");
+
+        for (answer, expected, content) in [
+            (
+                ConflictAnswer::Skip,
+                TransferOutcome::Skipped,
+                &b"old remote"[..],
+            ),
+            (
+                ConflictAnswer::Replace,
+                TransferOutcome::Completed,
+                &b"new local"[..],
+            ),
+        ] {
+            let ask = files
+                .transfer(&id, upload(ConflictPolicy::Ask))
+                .await
+                .unwrap();
+            let prompt = loop {
+                if let FileEvent::Conflict(prompt) = next(&mut events).await {
+                    break prompt;
+                }
+            };
+            assert_eq!(
+                (
+                    prompt.transfer,
+                    prompt.direction,
+                    prompt.destination.as_str()
+                ),
+                (ask, TransferDirection::Upload, "/up/a.txt")
+            );
+            prompt.answer.send(answer).await.unwrap();
+            assert_eq!(until_finished(&mut events, ask).await.1, expected);
+            assert_eq!(fs::read(&remote).unwrap(), content);
+        }
+
+        // A download onto an existing local file asks too; dropping the prompt skips.
+        let target = local.path().join("existing.txt");
+        fs::write(&target, b"local copy").unwrap();
+        let down = files
+            .transfer(
+                &id,
+                request(
+                    TransferDirection::Download,
+                    &target,
+                    "/up/a.txt",
+                    ConflictPolicy::Ask,
+                ),
+            )
+            .await
+            .unwrap();
+        let prompt = loop {
+            if let FileEvent::Conflict(prompt) = next(&mut events).await {
+                break prompt;
+            }
+        };
+        assert_eq!(prompt.destination, target.display().to_string());
+        drop(prompt);
+        assert_eq!(
+            until_finished(&mut events, down).await.1,
+            TransferOutcome::Skipped
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"local copy");
+        let replace = files
+            .transfer(
+                &id,
+                request(
+                    TransferDirection::Download,
+                    &target,
+                    "/up/a.txt",
+                    ConflictPolicy::Replace,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            until_finished(&mut events, replace).await.1,
+            TransferOutcome::Completed
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"new local");
+    }
+
+    #[tokio::test]
+    async fn transfers_queue_one_at_a_time_and_cancel_removes_the_partial_file() {
+        let root = TempDir::new();
+        let local = TempDir::new();
+        put(root.path(), "/big.bin", &pattern(32 * 1024 * 1024));
+        let tree = local.path().join("tree");
+        put(&tree, "/one.txt", b"1");
+        put(&tree, "/nested/two.txt", b"22");
+        let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
+        let h = harness();
+        h.insert_profile("pw", CredentialKind::Password, None);
+        create(&h, &server, "box", None, None).await;
+        let (id, mut events) = open(&h, saved("box")).await;
+        let files = service(&h);
+        let partial: PathBuf = local.path().join("big.bin");
+
+        let big = files
+            .transfer(
+                &id,
+                request(
+                    TransferDirection::Download,
+                    &partial,
+                    "/big.bin",
+                    ConflictPolicy::Ask,
+                ),
+            )
+            .await
+            .unwrap();
+        let folder = files
+            .transfer(
+                &id,
+                request(
+                    TransferDirection::Upload,
+                    &tree,
+                    "/tree",
+                    ConflictPolicy::Ask,
+                ),
+            )
+            .await
+            .unwrap();
+        let dropped = files
+            .transfer(
+                &id,
+                request(
+                    TransferDirection::Upload,
+                    &tree,
+                    "/never",
+                    ConflictPolicy::Ask,
+                ),
+            )
+            .await
+            .unwrap();
+        // Cancel the third while it waits, and the first once bytes flow.
+        files.cancel(&id, dropped).await.unwrap();
+        let mut order = Vec::new();
+        let mut finished = Vec::new();
+        while finished.len() < 3 {
+            match next(&mut events).await {
+                FileEvent::Started { transfer, .. } => order.push(("started", transfer)),
+                FileEvent::Progress { transfer, .. } if transfer == big => {
+                    files.cancel(&id, big).await.unwrap();
+                }
+                FileEvent::Finished { transfer, outcome } => {
+                    order.push(("finished", transfer));
+                    finished.push((transfer, outcome));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            order,
+            [
+                ("started", big),
+                ("finished", big),
+                ("started", folder),
+                ("finished", folder),
+                ("finished", dropped),
+            ],
+            "one transfer at a time, in order"
+        );
+        assert_eq!(finished[0].1, TransferOutcome::Cancelled);
+        assert!(!partial.exists(), "the partial download is removed");
+        assert_eq!(finished[1].1, TransferOutcome::Completed);
+        assert_eq!(fs::read(root.path().join("tree/one.txt")).unwrap(), b"1");
+        assert_eq!(
+            fs::read(root.path().join("tree/nested/two.txt")).unwrap(),
+            b"22"
+        );
+        assert_eq!(finished[2].1, TransferOutcome::Cancelled);
+        assert!(!root.path().join("never").exists());
+        // Cancelling what already finished does nothing.
+        files.cancel(&id, big).await.unwrap();
+    }
 }

@@ -149,23 +149,28 @@ pub enum SessionEvent {
 #[async_trait]
 pub trait FileService: Send + Sync {
     async fn open(&self, target: ConnectTarget) -> Result<SftpHandle, ConnectError>;
-    async fn list(&self, session: &SftpHandle, path: &str)
+    async fn start_directory(&self, session: &SessionId) -> Result<String, BackendError>;
+    async fn list(&self, session: &SessionId, path: &str)
         -> Result<Vec<FileEntry>, BackendError>;
-    async fn stat(&self, session: &SftpHandle, path: &str) -> Result<FileEntry, BackendError>;
-    async fn download(&self, session: &SftpHandle, remote: &str, local: PathBuf)
+    async fn stat(&self, session: &SessionId, path: &str) -> Result<FileEntry, BackendError>;
+    async fn create_dir(&self, session: &SessionId, path: &str) -> Result<(), BackendError>;
+    async fn measure(&self, session: &SessionId, paths: Vec<String>)
+        -> Result<TreeCount, BackendError>;
+    async fn remove(&self, session: &SessionId, path: &str) -> Result<(), BackendError>;
+    async fn rename(&self, session: &SessionId, from: &str, to: &str)
         -> Result<(), BackendError>;
-    async fn upload(&self, session: &SftpHandle, local: PathBuf, remote: &str)
+    async fn transfer(&self, session: &SessionId, request: TransferRequest)
+        -> Result<TransferId, BackendError>; // queued; events follow on the handle
+    async fn cancel(&self, session: &SessionId, transfer: TransferId)
         -> Result<(), BackendError>;
-    async fn create_dir(&self, session: &SftpHandle, path: &str) -> Result<(), BackendError>;
-    async fn remove(&self, session: &SftpHandle, path: &str) -> Result<(), BackendError>;
-    async fn rename(&self, session: &SftpHandle, from: &str, to: &str)
-        -> Result<(), BackendError>;
-    async fn close(&self, session: SftpHandle) -> Result<(), BackendError>;
+    async fn edit_path(&self, session: &SessionId, remote: &str)
+        -> Result<PathBuf, BackendError>; // <data dir>/sftp-edit/<session>/<remote path>
+    async fn close(&self, session: &SessionId) -> Result<(), BackendError>;
 }
 
 pub struct SftpHandle {
     pub id: SessionId,
-    pub events: broadcast::Receiver<FileEvent>, // transfer progress and closure
+    pub events: mpsc::UnboundedReceiver<FileEvent>, // transfers, conflicts, closure; one owner
     pub session_events: broadcast::Receiver<SessionEvent>, // host-key/auth prompts
     pub completion: oneshot::Receiver<Result<(), ConnectError>>,
 }
@@ -275,6 +280,20 @@ M2-T4 decisions (`nsn-term`, `nsn-backend`, `nsn-backend-local`, `nsn-ui`):
 - **Local sources** (`nsn-backend-local/src/enrich`): the bundled IEEE table (`data/oui.tsv`, `OUI-PROVENANCE.md` beside it; longest prefix across MA-S, MA-M and MA-L), the MAC type from its own bits and well-known prefixes, DNS through a `Resolver` trait (`SystemResolver` over `hickory-resolver`; a fake in every test), Team Cymru TXT answers parsed, and subnet maths for both families. Each source has a 5 s limit; answers are cached for 300 s by source and value (a failure is not cached), on `tokio::time` so paused time tests it.
 - **The UI's face** is `nsn_ui::enrichment_source::EnrichmentSource` (`lookup(request) -> receiver`), made by `BackendEnrichmentSource::local(core)` only when the backend serves enrichment; `Services::enrichment` and `SettingsServices::enrichment` carry it. `ShellView::set_enrichment_source` gives the window its `EnrichCard`; without it the terminals detect nothing (`ShellView::served_terminal_settings`) and the Enrichment page is not listed.
 
+M2-T10 decisions (`nsn-ssh`, `nsn-backend`, `nsn-backend-local`, `nsn-store`):
+
+- **SFTP in `nsn-ssh`** is `russh-sftp`'s client over a session channel's stream (`subsystem sftp`). `SshConnection::sftp_opener()` returns an `SftpOpener`, a cheap clone of the connection's handle that opens SFTP channels later, even after `open_shell` has consumed the `SshConnection`; `SshConnection::open_sftp()` is the browser's own connection, which it owns and disconnects (with its jump hops) on `SftpClient::close`. A server that refuses the subsystem is `SshError::SftpUnavailable` (`ssh.sftp.unavailable`, a `ConnectError::Unreachable`). Requests time out after 30 s. `SftpClient` errors are `SftpFailure` (not found, permission denied, exists, unsupported, connection lost, cancelled, local, failed), never a server's raw text.
+- **Transfers stream** in 64 KiB chunks between a remote file and a local one (`SftpClient::download`, `upload`), reporting cumulative bytes through `TransferControl { progress, cancel }`; cancel is a `watch` flag checked between chunks. Cancel or failure removes the partial destination on either side, so nothing half-written is left under the real name. No file is held in memory whole.
+- **Rename refuses to replace.** `rename` returns `Exists` when the destination is there, then uses `posix-rename@openssh.com` when the server offers it and the plain v3 rename otherwise; a move is a rename into another folder. Recursive delete (`remove_recursive`) and `measure` use `lstat` and never follow a link, so a link to `/` removes the link.
+- **`FileService` is served by the local backend** for `Ssh` targets and `Saved` SSH sessions (`Capability::SFTP`); a Telnet, serial or local-shell target is `ConnectError::InvalidTarget` at once. `open` returns the handle immediately (`sftp-N` ids) and connects in a task under an `sftp_browser` span; host-key and secret prompts come on `session_events`, built with the same `SessionHostKeys`/`SessionSecrets` adapters as a terminal, and a saved session's jump chain and credential resolve as its terminal's do (`LocalTerminals::files_plan_saved`, `files_plan_direct`, without port forwards).
+- **Connection sharing.** A connected SSH terminal tab registers its `SftpOpener` under its saved session id in `SftpRegistry` (shared by `LocalTerminals` and `LocalFiles`) and removes it when the session ends. Opening Files for that saved session uses the registered connection, so there is no second login or prompt; closing the browser closes only its channel. A watcher polls every 500 ms: when the connection is gone (the tab closed or dropped), queued transfers fail and the handle gets `FileEvent::Closed(ConnectionLost)`. Without a connected tab the browser logs in on its own connection.
+- **Start folder**: the session's `sftp_start_path`, else `CliFlavour::sftp_start_path()` (the old table: `flash:/`, `harddisk:/`, `bootflash:/`, `/var/`, `/`), else the server's `realpath .` (the login's home), else `/`. The folder is not checked; a listing that fails shows the error and the user moves on.
+- **The queue** is one task per handle running one transfer at a time in FIFO order. Each transfer's events are `Queued`, `Started { total_bytes }`, then `Conflict` if its destination exists and the policy is Ask (the job waits for the one answer; dropping the prompt skips), then `Progress` (throttled to 64 KiB or 100 ms, and once at the end), then `Finished`. A folder upload walks the local tree (sorted, folders first), creates the top folder unless it is merging into an existing one, and removes a top folder it created if it fails or is cancelled. A download names a file; a folder download is `Failed` (unsupported) rather than a guess.
+- **Errors.** A refused operation is the new `BackendError::FileRefused { operation, path, reason }` (`backend.file_refused`); a missing path is `NotFound`; a lost connection is `Unavailable`.
+- **Edit copies** live under `DataDir::sftp_edit_dir()` (`<data dir>/sftp-edit`, created 0700 with the other folders), one folder per handle. `edit_path` maps the remote path below it, refusing `..` and replacing characters Windows cannot hold in a name (`: \ * ? " < > |` and control characters) with `_`. `close` cancels the queue, waits up to 5 s for the running transfer to stop, closes SFTP and removes the handle's edit folder. `LocalBackend::new` and `with_local_shell` take the edit root as a parameter.
+- **Schema (migration 8).** `saved_sessions.sftp_start_path TEXT` (nullable, no rebuild), carried by `SavedSession`, `NewSavedSession` and `SessionPatch`.
+- **Canary.** The canary opens a standalone browser whose vault password is a marker, lists and closes, and scans the browser's events with the logs and the database files.
+
 
 ### 3.1 What the UI may hold
 
@@ -359,6 +378,8 @@ Not captured: the wheel in mouse mode. The view now sends wheel reports (up to f
 `russh` 0.65.4 (2026-11-21), Apache-2.0, warp-tech, MSRV 1.89: publickey, password, keyboard-interactive, certificates; `direct-tcpip` (jump hosts and local forwards), remote forwards, agent forwarding channels, keepalive, strict kex, `mlkem768x25519-sha256` hybrid post-quantum kex, chacha20-poly1305 and AES-GCM, ed25519, ECDSA and RSA-SHA2 host keys, legacy algorithms behind opt-in. It needs one crypto backend; we pick `ring` (smaller build than `aws-lc-rs`, no CMake). Neither is pure Rust; both are dependencies, so the `forbid(unsafe_code)` rule is met and the native-code review applies (D-010).
 
 `russh-sftp` 4.0.0 (2026-11-21), Apache-2.0: SFTP v3 with the OpenSSH extensions we need (`posix-rename`, `limits`, `fsync`, `expand-path`). Jump chains are `direct-tcpip` channels wrapped as `AsyncRead + AsyncWrite` and handed to the next `russh::client::connect_stream`. Host-key verification is the `check_server_key` handler, which calls our `HostKeyStore`. `ssh2` (libssh2 bindings) was rejected: C library plus OpenSSL, blocking API.
+
+M2-T10 decisions (`nsn-ssh`): `russh-sftp` 4.0.0 is a workspace dependency with `default-features = false` (no `async-trait` feature; the server `Handler` is native `async fn`, used only by the test fixture). It has no `russh` dependency: it runs over any `AsyncRead + AsyncWrite`, here `russh::Channel::into_stream()`, so it cannot drift from the `russh` 0.65 pin. New in the lockfile with it: `dashmap` 6 (MIT), `jiff` 1 with `jiff-core` and `jiff-static` (Unlicense OR MIT, for SFTP timestamps), `tokio-util` 0.7 (MIT); `gloo-timers` and `wasm-bindgen-futures` are `wasm32`-only and never built. All pass `cargo deny check`. The test fixture's SFTP server (`crates/nsn-ssh/tests/fixture/sftp_server.rs`, shared by `nsn-backend-local`'s fixture and canary through `#[path]`) is `russh-sftp`'s server over a temporary folder, so the client is exercised against a real SFTP v3 peer in-process.
 
 M1-T2 decisions (`nsn-ssh`): `russh` is built with `default-features = false, features = ["ring", "rsa", "flate2"]` (resolved 0.65.1; `aws-lc-rs` is off). `russh` pins `ssh-key =0.7.0-rc.11` and re-exports it as `russh::keys`, so `nsn-ssh` uses that re-export for key parsing (OpenSSH, PEM and PuTTY formats through `decode_secret_key`) and fingerprints, and takes no separate `ssh-key` dependency that could drift from the pin. The host-key hook is `nsn_ssh::HostKeyHook::decide(endpoint, presented)`, the `HostKeyStore::decide` shape without the event sender; the backend adapter closes over its session's `SessionEvent` sender. The 120 s bound (`HOST_KEY_PROMPT_TIMEOUT`) is enforced in `check_server_key` around the answer receiver. The TCP connect has its own timeout, and the whole handshake is bounded by that timeout plus 120 s so a peer that never speaks cannot hang a connect. The auth chain treats a connection that closes after a rejected method as `ssh.auth.rejected` (a server with no method left ends the connection right after its failure reply). Errors are `SshError` with `UserFacing` codes (`ssh.connect.refused`, `ssh.connect.unreachable`, `ssh.timeout`, `ssh.algorithms.mismatch`, `ssh.protocol`, `ssh.host_key.declined`, `ssh.host_key.unanswered`, `ssh.host_key.unavailable`, `ssh.auth.rejected`, `ssh.auth.cancelled`, `ssh.channel.refused`, `ssh.session.closed`), with `From<SshError> for ConnectError` for `TerminalService::open`. The host-key and auth codes match the existing `ConnectError` codes. Keepalive is 30 s with a close after 3 unanswered requests, per profile through `Keepalive`; modern defaults drop the SHA-1 `ssh-rsa` host key that `russh` still offers, and the per-session legacy switch adds group1/group14-sha1, CBC, HMAC-SHA1 and `ssh-rsa`.
 

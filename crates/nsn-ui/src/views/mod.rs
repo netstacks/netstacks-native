@@ -1,7 +1,8 @@
-//! Virtualized terminal and data-table views.
+//! Virtualized terminal and data-table views, and the feature views built on them.
 
 pub mod clip_history;
 pub mod enrich;
+pub mod files;
 pub mod find_bar;
 pub mod snippets;
 pub mod table;
@@ -14,6 +15,10 @@ use gpui::{SharedString, TextSystem};
 
 pub use clip_history::ClipHistoryView;
 pub use enrich::{CardContent, CardSection, EnrichCard, SectionState};
+pub use files::{
+    EDIT_POLL, FilesKey, FilesRequest, FilesState, FilesView, FilesViewEvent, TransferRow,
+    TransferStatus, files_chord, files_key, is_text_file,
+};
 pub use find_bar::{FindBar, FindBarEvent, FindState};
 pub use snippets::{SnippetsView, snippet_menu_items};
 pub use table::{

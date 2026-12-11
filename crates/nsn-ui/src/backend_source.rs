@@ -195,7 +195,7 @@ fn term_input(command: TabCommand) -> TermInput {
     }
 }
 
-fn close_text(reason: &SessionCloseReason) -> String {
+pub(crate) fn close_text(reason: &SessionCloseReason) -> String {
     match reason {
         SessionCloseReason::UserClosed => "Closed".to_owned(),
         SessionCloseReason::RemoteClosed => "The session ended".to_owned(),

@@ -110,6 +110,12 @@ pub enum SshError {
         /// Endpoint label.
         target: String,
     },
+    /// The server refused the SFTP channel or its `sftp` subsystem.
+    #[error("{target} has no SFTP service")]
+    SftpUnavailable {
+        /// Endpoint label.
+        target: String,
+    },
     /// A local or dynamic port forward refused a non-loopback or unavailable bind address.
     #[error("cannot bind port forward on {address}")]
     ForwardBindRefused {
@@ -197,6 +203,9 @@ impl UserFacing for SshError {
             Self::CertificateRejected { target } => format!(
                 "{target} rejected the OpenSSH certificate. Review the credential profile and server CA trust."
             ),
+            Self::SftpUnavailable { target } => format!(
+                "{target} accepted authentication but refused the SFTP subsystem. Check that SFTP is enabled on the server."
+            ),
             Self::ForwardBindRefused { address } => format!(
                 "Could not bind the port forward on {address}. Local and dynamic forwards must bind to a loopback address (127.0.0.1 or ::1) and an unused port."
             ),
@@ -242,6 +251,7 @@ impl UserFacing for SshError {
             Self::CertificateInvalid { .. } => "ssh.auth.certificate_invalid",
             Self::CertificateExpired { .. } => "ssh.auth.certificate_expired",
             Self::CertificateRejected { .. } => "ssh.auth.certificate_rejected",
+            Self::SftpUnavailable { .. } => "ssh.sftp.unavailable",
             Self::ForwardBindRefused { .. } => "ssh.forward.bind_refused",
             Self::ForwardRefused { .. } => "ssh.forward.refused",
         }
@@ -270,6 +280,7 @@ impl From<SshError> for ConnectError {
             | SshError::Protocol { target }
             | SshError::HostKeyUnavailable { target }
             | SshError::ChannelRefused { target }
+            | SshError::SftpUnavailable { target }
             | SshError::SessionClosed { target } => Self::Unreachable { target },
         }
     }

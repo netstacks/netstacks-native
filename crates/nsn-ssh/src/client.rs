@@ -20,6 +20,7 @@ use crate::forward::{
 };
 use crate::handler::{Handler, HandlerError, SharedNegotiated};
 use crate::hooks::{HostKeyHook, SecretSource};
+use crate::sftp::{SftpClient, SftpOpener, start as start_sftp};
 use crate::shell::ShellSession;
 
 /// One hop in an SSH connection chain (`docs/11` M2-T5).
@@ -148,7 +149,10 @@ pub async fn connect_chain(hops: Vec<Hop>) -> Result<SshConnection, SshError> {
     Ok(current)
 }
 
-async fn disconnect_all(active: Arc<Handle<Handler>>, mut earlier: Vec<Arc<Handle<Handler>>>) {
+pub(crate) async fn disconnect_all(
+    active: Arc<Handle<Handler>>,
+    mut earlier: Vec<Arc<Handle<Handler>>>,
+) {
     earlier.push(active);
     disconnect_handles(earlier).await;
 }
@@ -358,6 +362,36 @@ impl SshConnection {
         start_dynamic(Arc::clone(&self.handle), bind_address, local_port, counters).await
     }
 
+    /// Something that opens SFTP channels on this connection while another
+    /// owner (the terminal's shell) keeps it (`docs/11` M2-T10).
+    #[must_use]
+    pub fn sftp_opener(&self) -> SftpOpener {
+        SftpOpener::new(Arc::clone(&self.handle), self.target.clone())
+    }
+
+    /// Start SFTP on this connection and hand the connection to the client:
+    /// closing the client disconnects it and its jump hops.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SshError::SftpUnavailable`] when the server refuses the
+    /// channel or the `sftp` subsystem.
+    pub async fn open_sftp(self) -> Result<SftpClient, SshError> {
+        let Self {
+            handle,
+            jump_handles,
+            target,
+            ..
+        } = self;
+        match start_sftp(Arc::clone(&handle), Some(jump_handles.clone()), target).await {
+            Ok(client) => Ok(client),
+            Err(error) => {
+                disconnect_all(handle, jump_handles).await;
+                Err(error)
+            }
+        }
+    }
+
     /// Politely disconnect this connection and any intermediate jump hops.
     pub async fn disconnect(self) {
         disconnect_all(self.handle, self.jump_handles).await;
@@ -433,7 +467,7 @@ impl SshConnection {
 }
 
 /// Wait for the success or failure reply to a channel request.
-async fn await_reply(channel: &mut Channel<Msg>) -> Option<()> {
+pub(crate) async fn await_reply(channel: &mut Channel<Msg>) -> Option<()> {
     loop {
         match channel.wait().await? {
             ChannelMsg::Success => return Some(()),

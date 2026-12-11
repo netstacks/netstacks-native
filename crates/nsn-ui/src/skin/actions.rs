@@ -154,6 +154,12 @@ actions!(
         ShowHostKey,
         /// Edit the saved session the active tab was opened from.
         EditSession,
+        /// Open the Files tab of the active SSH tab's session.
+        OpenFileBrowser,
+        /// Close the Files tab of the active tab's session.
+        CloseFileBrowser,
+        /// Open the Files tab of the saved session selected in the sidebar.
+        OpenSessionFiles,
         // Terminal area (M1.5-T3).
         /// Repaint the focused terminal.
         Redraw,
@@ -353,6 +359,13 @@ pub enum ChromeAction {
     ShowHostKey,
     /// Edit the saved session the active tab was opened from.
     EditSession,
+    /// Open the Files tab of the active SSH tab's session, or select it when
+    /// it is open (`docs/11` M2-T10).
+    OpenFileBrowser,
+    /// Close the Files tab of the active tab's session.
+    CloseFileBrowser,
+    /// Open the Files tab of the saved SSH session selected in the sidebar.
+    OpenSessionFiles,
     /// Repaint the active terminal.
     Redraw,
     /// Make the active terminal's font larger.
@@ -487,6 +500,8 @@ impl ChromeAction {
             Self::ShowSessionDetails => "Session Details",
             Self::ShowHostKey => "Host Key",
             Self::EditSession => "Edit Session…",
+            Self::OpenFileBrowser | Self::OpenSessionFiles => "Open File Browser",
+            Self::CloseFileBrowser => "Close File Browser",
             Self::Redraw => "Redraw Terminal",
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
@@ -587,6 +602,9 @@ impl ChromeAction {
             Self::ShowSessionDetails,
             Self::ShowHostKey,
             Self::EditSession,
+            Self::OpenFileBrowser,
+            Self::CloseFileBrowser,
+            Self::OpenSessionFiles,
             Self::Redraw,
             Self::ZoomIn,
             Self::ZoomOut,
@@ -761,6 +779,9 @@ impl ChromeAction {
             Self::ShowSessionDetails => Box::new(ShowSessionDetails),
             Self::ShowHostKey => Box::new(ShowHostKey),
             Self::EditSession => Box::new(EditSession),
+            Self::OpenFileBrowser => Box::new(OpenFileBrowser),
+            Self::CloseFileBrowser => Box::new(CloseFileBrowser),
+            Self::OpenSessionFiles => Box::new(OpenSessionFiles),
             Self::Redraw => Box::new(Redraw),
             Self::ZoomIn => Box::new(ZoomIn),
             Self::ZoomOut => Box::new(ZoomOut),
@@ -957,6 +978,17 @@ impl ActionSet {
     pub fn with_windows(mut self) -> Self {
         self.actions
             .extend([ChromeAction::NewWindow, ChromeAction::PopOutTab]);
+        self
+    }
+
+    /// Add the file browser actions, for a backend that serves SFTP.
+    #[must_use]
+    pub fn with_files(mut self) -> Self {
+        self.actions.extend([
+            ChromeAction::OpenFileBrowser,
+            ChromeAction::CloseFileBrowser,
+            ChromeAction::OpenSessionFiles,
+        ]);
         self
     }
 
@@ -1284,6 +1316,71 @@ pub fn shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
     }
 }
 
+/// What a key does in the browser, by the skin's convention.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FilesKey {
+    /// Open the selection: a folder opens, a file opens with the system's app.
+    Open,
+    /// Rename the selected row in place.
+    Rename,
+    /// Go to the folder that holds this one.
+    Parent,
+    /// Delete the selection, after the confirmation.
+    Delete,
+    /// Select every row.
+    SelectAll,
+    /// Show or hide the files whose names start with a dot.
+    ToggleHidden,
+    /// Type a path into the path bar.
+    EnterPath,
+}
+
+/// The chord of `key` on `skin`, as the platform's file manager has it, in
+/// GPUI's notation and as the menus print it (`docs/06` §4, `docs/11` M2-T10).
+#[must_use]
+pub const fn files_chord(key: FilesKey, skin: Skin) -> (&'static str, &'static str) {
+    match (key, skin) {
+        (FilesKey::Open, Skin::MacOs) => ("cmd-down", "⌘↓"),
+        (FilesKey::Open, _) => ("enter", "Enter"),
+        (FilesKey::Rename, Skin::MacOs) => ("enter", "↩"),
+        (FilesKey::Rename, _) => ("f2", "F2"),
+        (FilesKey::Parent, Skin::MacOs) => ("cmd-up", "⌘↑"),
+        (FilesKey::Parent, Skin::Windows11) => ("alt-up", "Alt+↑"),
+        (FilesKey::Parent, Skin::Gnome) => ("backspace", "Backspace"),
+        (FilesKey::Delete, Skin::MacOs) => ("cmd-backspace", "⌘⌫"),
+        (FilesKey::Delete, _) => ("delete", "Delete"),
+        (FilesKey::SelectAll, Skin::MacOs) => ("cmd-a", "⌘A"),
+        (FilesKey::SelectAll, _) => ("ctrl-a", "Ctrl+A"),
+        (FilesKey::ToggleHidden, Skin::MacOs) => ("cmd-shift-.", "⇧⌘."),
+        (FilesKey::ToggleHidden, _) => ("ctrl-h", "Ctrl+H"),
+        (FilesKey::EnterPath, Skin::MacOs) => ("cmd-l", "⌘L"),
+        (FilesKey::EnterPath, _) => ("ctrl-l", "Ctrl+L"),
+    }
+}
+
+/// What `keystroke` does in the browser on `skin`, if anything.
+#[must_use]
+pub fn files_key(keystroke: &Keystroke, skin: Skin) -> Option<FilesKey> {
+    const KEYS: [FilesKey; 7] = [
+        FilesKey::Open,
+        FilesKey::Rename,
+        FilesKey::Parent,
+        FilesKey::Delete,
+        FilesKey::SelectAll,
+        FilesKey::ToggleHidden,
+        FilesKey::EnterPath,
+    ];
+    KEYS.into_iter().find(|key| {
+        let Ok(chord) = Keystroke::parse(files_chord(*key, skin).0) else {
+            return false;
+        };
+        // Shift+. arrives as `>` on some keyboards.
+        let same_key = chord.key == keystroke.key
+            || (chord.key == "." && chord.modifiers.shift && keystroke.key == ">");
+        same_key && chord.modifiers == keystroke.modifiers
+    })
+}
+
 /// The chords of the Edit menu's clipboard actions.
 ///
 /// Windows and GNOME follow their terminals (`Ctrl+Shift+C`, `V`, `A`), so the
@@ -1505,7 +1602,11 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::QuickConnect,
                     ChromeAction::NewSession,
                 ],
-                vec![ChromeAction::Reconnect, ChromeAction::DuplicateTab],
+                vec![
+                    ChromeAction::Reconnect,
+                    ChromeAction::DuplicateTab,
+                    ChromeAction::OpenFileBrowser,
+                ],
                 vec![ChromeAction::CloseTab],
             ],
         ),

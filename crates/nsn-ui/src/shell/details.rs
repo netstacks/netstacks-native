@@ -19,7 +19,7 @@ use crate::widgets::{InfoContent, InfoRow, PopoverItem};
 const REFRESH: Duration = Duration::from_secs(1);
 
 /// Where a pane's session goes, as far as the details can tell.
-enum Endpoint {
+pub(super) enum Endpoint {
     /// A shell on this computer.
     Local,
     /// An SSH server.
@@ -87,6 +87,13 @@ impl ShellView {
     /// "SSH · admin@core-rtr-01:2200", "Local shell · ~/src", and the state
     /// when the session is not connected.
     pub(super) fn active_subtitle(&self, cx: &App) -> SharedString {
+        if let Some(view) = self.active_files_view(cx) {
+            let view = view.read(cx);
+            return SharedString::from(match view.cwd() {
+                "" => format!("SFTP \u{b7} {}", view.host()),
+                cwd => format!("SFTP \u{b7} {} \u{b7} {cwd}", view.host()),
+            });
+        }
         let Some(pane) = self.active_pane(cx) else {
             return self.status_text(cx);
         };
@@ -130,7 +137,7 @@ impl ShellView {
         SharedString::from(parts.join(" \u{b7} "))
     }
 
-    fn endpoint_of(&self, target: &ConnectTarget) -> Endpoint {
+    pub(super) fn endpoint_of(&self, target: &ConnectTarget) -> Endpoint {
         match target {
             ConnectTarget::LocalShell { .. } => Endpoint::Local,
             ConnectTarget::Ssh {

@@ -10,8 +10,8 @@ use nsn_backend::{
 };
 use nsn_core::{
     BackendError, BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialProfile,
-    CredentialRef, HostKeyEndpoint, Osc52Policy as CorePolicy, ProfileSettings, SessionId,
-    SessionProtocol, TermSize,
+    CredentialRef, HostKeyEndpoint, Osc52Policy as CorePolicy, ProfileSettings, SavedSession,
+    SessionId, SessionProtocol, TermSize,
 };
 use nsn_log::{Instrument, warn};
 use nsn_ssh::{AgentLocation, AuthMethod, ConnectConfig, Keepalive};
@@ -21,6 +21,7 @@ use nsn_term::{CliFlavour, LocalShellOptions, Osc52Policy, Shell};
 use crate::catalog::LocalCatalog;
 use crate::credentials::LocalCredentials;
 use crate::db::{Db, correlation_id};
+use crate::files::SftpRegistry;
 use crate::host_keys::LocalHostKeys;
 use crate::jump::{JumpRef, resolve_chain};
 use crate::local_shell;
@@ -165,18 +166,22 @@ pub(crate) struct LocalTerminals {
     credentials: LocalCredentials,
     host_keys: LocalHostKeys,
     tunnels: LocalTunnels,
+    /// Where connected saved sessions offer their connection to the file browser.
+    sftp: SftpRegistry,
     wake: Arc<WakeHub>,
     local_shell: Option<Shell>,
     next_id: AtomicU64,
 }
 
 impl LocalTerminals {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         db: Db,
         catalog: LocalCatalog,
         credentials: LocalCredentials,
         host_keys: LocalHostKeys,
         tunnels: LocalTunnels,
+        sftp: SftpRegistry,
         wake: Arc<WakeHub>,
         local_shell: Option<Shell>,
     ) -> Self {
@@ -186,6 +191,7 @@ impl LocalTerminals {
             credentials,
             host_keys,
             tunnels,
+            sftp,
             wake,
             local_shell,
             next_id: AtomicU64::new(1),
@@ -242,13 +248,20 @@ impl LocalTerminals {
         let credentials = self.credentials.clone();
         let host_keys = self.host_keys.clone();
         let tunnels = self.tunnels.clone();
+        let share = target
+            .origin_session_id
+            .clone()
+            .map(|saved| (saved, self.sftp.clone()));
         // Resolving the jump chain and credentials happens inside the session task:
         // it may wait on the vault, and a locked vault or missing hop is reported
         // through `completion`.
         let session = async move {
             let mut task = task;
-            match prepare(&db, &credentials, host_keys, tunnels, target, &label).await {
-                Ok(plan) => ssh::run(task, plan, size).await,
+            match prepare(&db, &credentials, host_keys, tunnels, target, &label, true).await {
+                Ok(mut plan) => {
+                    plan.share = share;
+                    ssh::run(task, plan, size).await;
+                }
                 Err(error) => task.complete(Err(error)),
             }
         };
@@ -399,41 +412,140 @@ impl LocalTerminals {
         match saved.protocol {
             SessionProtocol::Local => Ok(Resolved::LocalShell(saved.osc52_policy)),
             SessionProtocol::Ssh => {
-                let jump_override = if saved.jump_direct {
-                    JumpOverride::Direct
-                } else if let Some(jh) = saved.jump_host_id {
-                    JumpOverride::To(JumpRef::JumpHost(jh))
-                } else if let Some(js) = saved.jump_session_id {
-                    JumpOverride::To(JumpRef::Session(js))
-                } else {
-                    JumpOverride::Inherit
-                };
+                let guard = self
+                    .guard_mode(CliFlavour::from_id(saved.cli_flavour.as_deref()))
+                    .await;
                 Ok(Resolved::Ssh(Box::new(
-                    self.ssh_target(
-                        saved.name,
-                        (saved.host.unwrap_or_default(), saved.credential_profile_id),
-                        None,
-                        saved.legacy_algorithms,
-                        saved.agent_forwarding,
-                        Own {
-                            port: saved.port,
-                            keepalive_seconds: saved.keepalive_seconds,
-                            connect_timeout_seconds: None,
-                            scrollback_lines: saved.scrollback_lines,
-                        },
-                        saved.osc52_policy,
-                        jump_override,
-                        Some(saved.id),
-                        self.guard_mode(CliFlavour::from_id(saved.cli_flavour.as_deref()))
-                            .await,
-                    )
-                    .await?,
+                    self.saved_ssh_target(saved, guard).await?,
                 )))
             }
             SessionProtocol::Telnet | SessionProtocol::Serial | SessionProtocol::Console => {
                 Err(unsupported(saved.protocol))
             }
         }
+    }
+
+    /// The SSH target of a saved SSH session, with every default applied.
+    async fn saved_ssh_target(
+        &self,
+        saved: SavedSession,
+        guard: Option<GuardMode>,
+    ) -> Result<SshTarget, ConnectError> {
+        let jump_override = if saved.jump_direct {
+            JumpOverride::Direct
+        } else if let Some(jh) = saved.jump_host_id {
+            JumpOverride::To(JumpRef::JumpHost(jh))
+        } else if let Some(js) = saved.jump_session_id {
+            JumpOverride::To(JumpRef::Session(js))
+        } else {
+            JumpOverride::Inherit
+        };
+        self.ssh_target(
+            saved.name,
+            (saved.host.unwrap_or_default(), saved.credential_profile_id),
+            None,
+            saved.legacy_algorithms,
+            saved.agent_forwarding,
+            Own {
+                port: saved.port,
+                keepalive_seconds: saved.keepalive_seconds,
+                connect_timeout_seconds: None,
+                scrollback_lines: saved.scrollback_lines,
+            },
+            saved.osc52_policy,
+            jump_override,
+            Some(saved.id),
+            guard,
+        )
+        .await
+    }
+
+    /// The saved session `id`, read for the file browser.
+    pub(crate) async fn saved_session(&self, id: &str) -> Result<SavedSession, ConnectError> {
+        let session_id = id.to_owned();
+        self.db
+            .run("loading the saved session", move |store| {
+                store.saved_sessions().get(&session_id)
+            })
+            .await
+            .map_err(|error| internal(&error))?
+            .ok_or_else(|| ConnectError::InvalidTarget {
+                target: "saved session".to_owned(),
+            })
+    }
+
+    /// A live connection of a terminal tab to the saved session `id`, offered
+    /// to the file browser so it needs no second login (`docs/11` M2-T10).
+    pub(crate) fn shared_connection(&self, id: &str) -> Option<nsn_ssh::SftpOpener> {
+        self.sftp.find(id)
+    }
+
+    /// How the file browser logs in on its own for the saved SSH session
+    /// `saved`: the jump chain, credentials and prompts a terminal would use,
+    /// without recording a recent, Session Guard or port forwards.
+    pub(crate) async fn files_plan_saved(
+        &self,
+        saved: SavedSession,
+    ) -> Result<SshPlan, ConnectError> {
+        if saved.protocol != SessionProtocol::Ssh {
+            return Err(unsupported_for_files(saved.protocol));
+        }
+        let target = self.saved_ssh_target(saved, None).await?;
+        self.files_plan(target).await
+    }
+
+    /// How the file browser logs in on its own for a typed SSH target.
+    pub(crate) async fn files_plan_direct(
+        &self,
+        host: String,
+        port: u16,
+        user: Option<String>,
+        credential: Option<String>,
+    ) -> Result<SshPlan, ConnectError> {
+        let target = self
+            .ssh_target(
+                host.clone(),
+                (host, credential),
+                user,
+                false,
+                false,
+                Own {
+                    port: Some(i64::from(port)),
+                    keepalive_seconds: None,
+                    connect_timeout_seconds: None,
+                    scrollback_lines: None,
+                },
+                CorePolicy::Disabled,
+                JumpOverride::Inherit,
+                None,
+                None,
+            )
+            .await?;
+        self.files_plan(target).await
+    }
+
+    async fn files_plan(&self, target: SshTarget) -> Result<SshPlan, ConnectError> {
+        let label = format!("{}:{}", target.host.to_lowercase(), target.port);
+        if target.host.trim().is_empty() || target.port == 0 {
+            return Err(ConnectError::InvalidTarget { target: label });
+        }
+        prepare(
+            &self.db,
+            &self.credentials,
+            self.host_keys.clone(),
+            self.tunnels.clone(),
+            target,
+            &label,
+            false,
+        )
+        .await
+    }
+}
+
+/// A protocol the file browser does not serve.
+pub(crate) fn unsupported_for_files(protocol: SessionProtocol) -> ConnectError {
+    ConnectError::InvalidTarget {
+        target: format!("{protocol:?} sessions have no file browser").to_lowercase(),
     }
 }
 
@@ -538,6 +650,7 @@ pub(crate) async fn prepare_hop(
 }
 
 /// Resolve the jump chain and credentials for every hop, and build the connection plan.
+/// `with_forwards` loads the saved session's port forwards (a terminal's, not a file browser's).
 #[allow(clippy::too_many_lines)]
 async fn prepare(
     db: &Db,
@@ -546,11 +659,12 @@ async fn prepare(
     tunnels: LocalTunnels,
     target: SshTarget,
     label: &str,
+    with_forwards: bool,
 ) -> Result<SshPlan, ConnectError> {
     let jump_start = target.jump_start;
     let origin_session_id = target.origin_session_id;
     let label_owned = label.to_owned();
-    let forwards = match origin_session_id.clone() {
+    let forwards = match origin_session_id.clone().filter(|_| with_forwards) {
         Some(sid) => db
             .run("loading session port forwards", move |store| {
                 Ok(store
@@ -661,6 +775,7 @@ async fn prepare(
         forwards,
         tunnels,
         guard: target.guard,
+        share: None,
     })
 }
 

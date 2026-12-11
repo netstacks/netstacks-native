@@ -110,6 +110,20 @@ pub enum IconName {
     Refresh,
     /// Connect a session.
     Connect,
+    /// A folder.
+    Folder,
+    /// A file.
+    File,
+    /// Send files to the remote side.
+    Upload,
+    /// Fetch a file from the remote side.
+    Download,
+    /// Go to the folder that holds this one.
+    ParentFolder,
+    /// Show or hide hidden files.
+    Eye,
+    /// Make a new folder.
+    FolderPlus,
 }
 
 macro_rules! icon_files {
@@ -184,6 +198,13 @@ icon_files! {
     Sort => "sort",
     Refresh => "refresh",
     Connect => "connect",
+    Folder => "folder",
+    File => "file",
+    Upload => "upload",
+    Download => "download",
+    ParentFolder => "parent-folder",
+    Eye => "eye",
+    FolderPlus => "folder-plus",
 }
 
 /// The application's assets: the icon set, compiled in.

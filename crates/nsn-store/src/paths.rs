@@ -131,6 +131,13 @@ impl DataDir {
         self.root.join("logs")
     }
 
+    /// The directory holding local copies of remote files being edited with the
+    /// system's app, one folder per file browser (`docs/11` M2-T10).
+    #[must_use]
+    pub fn sftp_edit_dir(&self) -> PathBuf {
+        self.root.join("sftp-edit")
+    }
+
     /// The directory containing per-controller-profile public certificates.
     #[must_use]
     pub fn profiles_dir(&self) -> PathBuf {
@@ -159,6 +166,7 @@ impl DataDir {
             &self.recordings_dir(),
             &self.logs_dir(),
             &self.profiles_dir(),
+            &self.sftp_edit_dir(),
         ] {
             std::fs::create_dir_all(path).map_err(|error| io(path, error))?;
             #[cfg(unix)]
@@ -250,6 +258,7 @@ mod tests {
         assert_eq!(directory.database_path(), Path::new("/data/store.db"));
         assert_eq!(directory.recordings_dir(), Path::new("/data/recordings"));
         assert_eq!(directory.logs_dir(), Path::new("/data/logs"));
+        assert_eq!(directory.sftp_edit_dir(), Path::new("/data/sftp-edit"));
         assert_eq!(directory.profiles_dir(), Path::new("/data/profiles"));
         assert_eq!(
             directory.profile_dir("work"),

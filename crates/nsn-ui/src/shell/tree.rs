@@ -195,6 +195,9 @@ impl ShellView {
                 .is_some_and(|found| found.saved_session_id.is_none())),
             ChromeAction::RemoveRecent => matches!(row, Some(RowRef::Recent(_))),
             ChromeAction::SortSessions | ChromeAction::RefreshSessions => true,
+            ChromeAction::OpenSessionFiles => session
+                .as_deref()
+                .is_some_and(|id| self.session_has_files(id)),
             ChromeAction::EditSelection => self.selection_is_editable(cx),
             ChromeAction::DeleteSelection => self.selected_ids(cx).iter().any(|id| {
                 matches!(
@@ -756,6 +759,7 @@ impl ShellView {
                     if self.session_is_open(id) {
                         open.push(A::DisconnectSession);
                     }
+                    open.push(A::OpenSessionFiles);
                     vec![
                         open,
                         vec![
@@ -895,6 +899,11 @@ impl ShellView {
             }
             ChromeAction::SortSessions => self.cycle_sort(cx),
             ChromeAction::RefreshSessions => self.reload_sessions(window, cx),
+            ChromeAction::OpenSessionFiles => {
+                if let Some(id) = self.only_session(cx) {
+                    self.open_session_files(&id, window, cx);
+                }
+            }
             _ => {}
         }
     }

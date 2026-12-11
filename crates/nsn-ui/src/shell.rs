@@ -30,11 +30,12 @@ use crate::catalog_tree::{RowRef, SortOrder, folder_row};
 use crate::clip_source::ClipSource;
 use crate::command_safety::CommandWatch;
 use crate::dialogs::{
-    CommandWarningDialog, DeleteDialog, DialogEvent, FolderDialog, GuardHoldDialog, HostKeyDialog,
-    PaletteDialog, PreviewTarget, ProfileDialog, QuickConnectDialog, SaveSessionDialog,
-    SecretDialog, SessionDialog, SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog,
-    VaultDialogKind,
+    CommandWarningDialog, DeleteDialog, DialogEvent, FilesDialog, FilesQuestion, FolderDialog,
+    GuardHoldDialog, HostKeyDialog, PaletteDialog, PreviewTarget, ProfileDialog,
+    QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog, SnippetDialog,
+    TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
 };
+use crate::files_source::FilesSource;
 use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
 use crate::palette;
@@ -70,6 +71,7 @@ use nsn_core::HostKeyRecord;
 mod arrange;
 mod details;
 mod enrich;
+mod files;
 mod groups;
 mod highlights;
 mod safety;
@@ -77,7 +79,7 @@ mod snippets;
 mod tree;
 
 pub use arrange::PaneHeaderAccessibility;
-pub(crate) use details::{format_date, format_uptime};
+pub(crate) use details::{format_bytes, format_date, format_uptime};
 pub use groups::{MovedTab, WindowSeed, WindowSpawner};
 
 /// Events emitted by the application shell.
@@ -115,6 +117,9 @@ struct LocalTab {
     device_title: Option<String>,
     /// Where a local shell is, from its OSC 7 report, as a person reads it.
     place: Option<String>,
+    /// The folder the session last reported with OSC 7, as the server names
+    /// it: where files dropped on an SSH terminal go.
+    remote_dir: Option<String>,
     /// The name the pane shows, before any number that tells it from another
     /// tab (see [`titles`]).
     title: SharedString,
@@ -172,6 +177,8 @@ enum PromptKind {
     Session(SessionPrompt),
     /// Session Guard held a line.
     Guard(GuardPrompt),
+    /// A Files tab asks: a new folder's name, a delete, a conflict.
+    Files(FilesQuestion),
 }
 
 enum DialogKind {
@@ -191,6 +198,8 @@ enum DialogKind {
     Warning(Entity<CommandWarningDialog>),
     /// Session Guard held a line.
     Hold(Entity<GuardHoldDialog>),
+    /// A Files tab's question, or the upload of files dropped on a terminal.
+    Files(Entity<FilesDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -317,8 +326,12 @@ const TERMINAL_MENU: [&[ChromeAction]; 4] = [
 /// The tab context menu, in sections (`docs/00` §16.5). Choosing the tab's
 /// right-click selects it first, so every item acts on it. Edit Session… is
 /// there only for a tab opened from a saved session (`ShellView::tab_menu_state`).
-const TAB_MENU: [&[ChromeAction]; 5] = [
+const TAB_MENU: [&[ChromeAction]; 6] = [
     &[ChromeAction::DuplicateTab, ChromeAction::EditSession],
+    &[
+        ChromeAction::OpenFileBrowser,
+        ChromeAction::CloseFileBrowser,
+    ],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
     &[ChromeAction::PopOutTab],
     &[
@@ -573,6 +586,12 @@ pub struct ShellView {
     highlights: Option<highlights::HighlightState>,
     /// Standalone tunnels and active per-session forwards, when the backend serves them.
     tunnels: Option<(Rc<dyn TunnelsSource>, Entity<TunnelsView>)>,
+    /// SFTP, when the backend serves it.
+    files: Option<Rc<dyn FilesSource>>,
+    /// The window's Files tabs, which the strip shows beside the terminal tabs.
+    files_tabs: Vec<files::FilesTab>,
+    /// Files dropped on an SSH terminal, waiting for the upload question.
+    files_drop: Option<files::FilesDrop>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
     prompts: VecDeque<PendingPrompt>,
@@ -645,6 +664,7 @@ impl ShellView {
     /// with tabs restored from the last run (see [`ShellView::restore`]) or with
     /// a tab moved from another window (see [`ShellView::adopt`]).
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn new_empty(
         skin: Skin,
         theme: Theme,
@@ -720,6 +740,9 @@ impl ShellView {
             enrich: None,
             highlights: None,
             tunnels: None,
+            files: None,
+            files_tabs: Vec::new(),
+            files_drop: None,
             paste_modal,
             paste_review,
             prompts: VecDeque::new(),
@@ -961,6 +984,7 @@ impl ShellView {
         if let Some((_, tunnels)) = &self.tunnels {
             tunnels.update(cx, |tunnels, cx| tunnels.set_theme(theme, cx));
         }
+        self.theme_files(cx);
         self.paste_modal
             .update(cx, |modal, cx| modal.set_theme(theme, cx));
         self.context_menu
@@ -1165,6 +1189,7 @@ impl ShellView {
             default_title: title.clone(),
             device_title: None,
             place: None,
+            remote_dir: None,
             title: SharedString::from(title),
             state: TabConnectionState::Connecting,
             detail: None,
@@ -1337,7 +1362,7 @@ impl ShellView {
     }
 
     fn focus_active_terminal(&self, window: &mut Window, cx: &mut App) {
-        if self.terminal_focus_is_allowed(window, cx) {
+        if self.terminal_focus_is_allowed(window, cx) || self.files_own_focus(window, cx) {
             self.focus_active_terminal_unchecked(window, cx);
         }
     }
@@ -1355,6 +1380,9 @@ impl ShellView {
     }
 
     fn focus_active_terminal_unchecked(&self, window: &mut Window, cx: &mut App) {
+        if self.focus_active_files(window, cx) {
+            return;
+        }
         if let Some(terminal) = self.active_terminal(cx) {
             let focus = terminal.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
@@ -1434,7 +1462,8 @@ impl ShellView {
             | ChromeAction::SaveRecent
             | ChromeAction::RemoveRecent
             | ChromeAction::SortSessions
-            | ChromeAction::RefreshSessions => self.perform_tree(action, window, cx),
+            | ChromeAction::RefreshSessions
+            | ChromeAction::OpenSessionFiles => self.perform_tree(action, window, cx),
             ChromeAction::CloseTab | ChromeAction::CloseAllAndExit => {
                 if let Some(active) = self.tab_strip.read(cx).active_id() {
                     self.tab_strip
@@ -1454,6 +1483,8 @@ impl ShellView {
             ChromeAction::ShowSessionDetails => self.show_session_details(window, cx),
             ChromeAction::ShowHostKey => self.show_host_keys(window, cx),
             ChromeAction::EditSession => self.edit_tab_session(window, cx),
+            ChromeAction::OpenFileBrowser => self.open_active_files(window, cx),
+            ChromeAction::CloseFileBrowser => self.close_active_files(cx),
             ChromeAction::NextTab => {
                 self.tab_strip.update(cx, TabStrip::next);
             }
@@ -1576,6 +1607,9 @@ impl ShellView {
             ChromeAction::Quit => cx.quit(),
             ChromeAction::Reconnect => {
                 self.note = None;
+                if self.reconnect_active_files(window, cx) {
+                    return;
+                }
                 if let Some(active) = self.active_pane_id(cx) {
                     self.reconnect(active, window, cx);
                 }
@@ -1639,10 +1673,14 @@ impl ShellView {
         .detach();
     }
 
+    /// Whether events of `generation` of tab `id` still count. A Files tab's
+    /// browser drops the events of a connection it has closed itself.
     fn tab_is_current(&self, id: u64, generation: u64) -> bool {
-        self.tabs
-            .iter()
-            .any(|tab| tab.id == id && tab.generation == generation)
+        self.is_files_tab(id)
+            || self
+                .tabs
+                .iter()
+                .any(|tab| tab.id == id && tab.generation == generation)
     }
 
     fn tab_state(&self, id: u64) -> Option<TabConnectionState> {
@@ -1770,6 +1808,7 @@ impl ShellView {
                     && let Some(path) = titles::path_from_osc7(&url)
                 {
                     tab.place = Some(titles::display_path(&path, home.as_deref()));
+                    tab.remote_dir = Some(path);
                 }
                 self.refresh_pane_title(id, cx);
             }
@@ -1854,6 +1893,7 @@ impl ShellView {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.device_title = None;
             tab.place = None;
+            tab.remote_dir = None;
         }
         self.refresh_pane_title(id, cx);
         self.set_connection_state(id, TabConnectionState::Connecting, None, cx);
@@ -1921,6 +1961,9 @@ impl ShellView {
             ChromeAction::PopOutTab | ChromeAction::NewWindow | ChromeAction::Settings => {
                 self.spawner.is_some()
             }
+            ChromeAction::OpenFileBrowser
+            | ChromeAction::CloseFileBrowser
+            | ChromeAction::OpenSessionFiles => self.files.is_some(),
             _ => true,
         }
     }
@@ -1991,6 +2034,9 @@ impl ShellView {
             | ChromeAction::Find => panes > 0,
             ChromeAction::ShowHostKey => self.active_host_key_endpoint(cx).is_some(),
             ChromeAction::EditSession => self.active_saved_session(cx).is_some(),
+            ChromeAction::OpenFileBrowser => self.can_open_files(cx),
+            ChromeAction::CloseFileBrowser => self.can_close_files(cx),
+            ChromeAction::DuplicateTab => self.active_group(cx).is_some(),
             ChromeAction::Reconnect => strip.active_tab().is_some_and(|tab| {
                 matches!(
                     tab.state,
@@ -2009,10 +2055,9 @@ impl ShellView {
                 tabs > 1
             }
             ChromeAction::GoToTab(number) => usize::from(number) <= tabs,
-            ChromeAction::CloseTab
-            | ChromeAction::CloseAllTabs
-            | ChromeAction::DuplicateTab
-            | ChromeAction::GoToLastTab => tabs > 0,
+            ChromeAction::CloseTab | ChromeAction::CloseAllTabs | ChromeAction::GoToLastTab => {
+                tabs > 0
+            }
             ChromeAction::CloseTabsToRight | ChromeAction::MoveTabRight => {
                 active_index.is_some_and(|index| index + 1 < tabs)
             }
@@ -2071,7 +2116,10 @@ impl ShellView {
     /// Session… is there only when the selected tab was opened from a saved
     /// session, as in the old app (`docs/00` §16.4, §16.5).
     fn tab_menu_state(&self, target: EditTarget, window: &Window, cx: &App) -> ActionState {
-        let state = self.action_state(target, window, cx);
+        let mut state = self.action_state(target, window, cx);
+        for hidden in self.files_menu_hides(cx) {
+            state = state.hiding(hidden);
+        }
         if self.active_saved_session(cx).is_some() {
             state
         } else {
@@ -2356,6 +2404,9 @@ impl ShellView {
     }
 
     fn opener_for(&self, tab: u64, cx: &App) -> FocusHandle {
+        if let Some(opener) = self.files_opener(tab, cx) {
+            return opener;
+        }
         self.terminal(tab).map_or_else(
             || self.root_focus.clone(),
             |terminal| terminal.read(cx).focus_handle(cx),
@@ -2366,6 +2417,13 @@ impl ShellView {
         let theme = self.theme;
         let opener = self.opener_for(pending.tab, cx);
         let (kind, subscription) = match pending.prompt {
+            PromptKind::Files(question) => {
+                let Some(shown) = self.show_files_question(pending.tab, question, window, cx)
+                else {
+                    return;
+                };
+                shown
+            }
             PromptKind::Guard(prompt) => {
                 let dialog =
                     cx.new(|dialog_cx| GuardHoldDialog::new(&prompt, theme, window, dialog_cx));
@@ -2425,6 +2483,7 @@ impl ShellView {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn on_dialog_event(
         &mut self,
         event: &DialogEvent,
@@ -2514,6 +2573,15 @@ impl ShellView {
                 self.note = note.clone().map(SharedString::from);
                 self.snippets_changed(window, cx);
             }
+            (DialogKind::Files(dialog), event) => {
+                if matches!(dialog.read(cx).question(), FilesQuestion::UploadDrop { .. }) {
+                    let confirmed = matches!(event, DialogEvent::Answered { .. });
+                    self.finish_files_drop(confirmed, window, cx);
+                    keyboard_returned = confirmed;
+                } else if let DialogEvent::Answered { note: Some(note) } = event {
+                    self.note = Some(SharedString::from(note.clone()));
+                }
+            }
             _ => {}
         }
         if matches!(finished.kind, DialogKind::Vault(_))
@@ -2570,6 +2638,10 @@ impl ShellView {
                 DialogKind::Hold(dialog) => {
                     dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
                 }
+                DialogKind::Files(dialog) => {
+                    let modal = dialog.read(cx).modal();
+                    modal.update(cx, |modal, modal_cx| modal.close(window, modal_cx));
+                }
                 _ => {}
             }
         }
@@ -2592,6 +2664,7 @@ impl ShellView {
             Some(DialogKind::SaveSession(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Warning(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Hold(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Files(dialog)) => dialog.read(cx).modal(),
             None => self.paste_modal.clone(),
         }
     }
@@ -2613,6 +2686,7 @@ impl ShellView {
             Some(DialogKind::SaveSession(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Warning(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Hold(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Files(dialog)) => dialog.clone().into_any_element(),
             None => gpui::Empty.into_any_element(),
         }
     }
@@ -3349,6 +3423,9 @@ impl ShellView {
                 cx.emit(ShellEvent::LayoutChanged);
                 cx.notify();
             }
+            TabStripEvent::Closed(id) if self.is_files_tab(id) => {
+                self.close_files_tab(id, window, cx);
+            }
             TabStripEvent::Closed(id) => {
                 let Some(position) = self.groups.iter().position(|group| group.id == id) else {
                     return;
@@ -3370,7 +3447,7 @@ impl ShellView {
                 cx.emit(ShellEvent::LayoutChanged);
                 cx.notify();
             }
-            TabStripEvent::Moved { id, index } => self.on_group_moved(id, index, cx),
+            TabStripEvent::Moved { .. } => self.on_group_moved(cx),
             TabStripEvent::ContextMenu { position, .. } => {
                 self.open_tab_menu(position, window, cx);
             }
@@ -3818,6 +3895,10 @@ impl ShellView {
         let Some(tab) = self.tab_strip.read(cx).active_tab() else {
             return Vec::new();
         };
+        // A Files tab shows its own banner, with its own Reconnect.
+        if self.is_files_tab(tab.id) {
+            return Vec::new();
+        }
         if !matches!(
             tab.state,
             TabConnectionState::Closed | TabConnectionState::Failed
@@ -3843,6 +3924,9 @@ impl ShellView {
     /// The message under a closed or failed tab, with the buttons its next action allows.
     fn tab_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.tab_strip.read(cx).active_tab()?.clone();
+        if self.is_files_tab(tab.id) {
+            return None;
+        }
         if !matches!(
             tab.state,
             TabConnectionState::Closed | TabConnectionState::Failed
@@ -3908,6 +3992,7 @@ impl ShellView {
         let palette = self.status_palette_button(cx);
         let fwd_dots = self.status_forward_dots(cx);
         let tunnels_button = self.status_tunnels_button(cx);
+        let files_button = self.status_files_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -3930,6 +4015,7 @@ impl ShellView {
             )
             .children(fwd_dots)
             .children(tunnels_button)
+            .children(files_button)
             .children(size.map(|size| {
                 text(
                     TextRole::Caption,
@@ -4008,6 +4094,7 @@ impl ShellView {
         let palette = self.status_palette_button(cx);
         let fwd_dots = self.status_forward_dots(cx);
         let tunnels_button = self.status_tunnels_button(cx);
+        let files_button = self.status_files_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -4025,6 +4112,7 @@ impl ShellView {
             .px(px(f32::from(self.theme.spacing.space_3)))
             .children(fwd_dots)
             .children(tunnels_button)
+            .children(files_button)
             .children(size.map(|size| {
                 text(
                     TextRole::Caption,
@@ -4038,6 +4126,17 @@ impl ShellView {
     }
 
     fn terminal_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(view) = self.active_files_view(cx) {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .size_full()
+                .child(view)
+                .into_any_element();
+        }
         let Some(group) = self
             .tab_strip
             .read(cx)

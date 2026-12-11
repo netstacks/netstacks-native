@@ -528,6 +528,17 @@ pub enum BackendError {
     /// A stored secret is needed and the local vault is locked.
     #[error("the vault is locked")]
     VaultLocked,
+    /// A remote file server refused an operation (`docs/11` M2-T10). `reason` is
+    /// one of the backend's fixed phrases, never text the server sent.
+    #[error("{operation} {path} was refused: {reason}")]
+    FileRefused {
+        /// UI-safe operation name, such as "Rename".
+        operation: String,
+        /// The remote path the operation named.
+        path: String,
+        /// Why, in the backend's words.
+        reason: String,
+    },
     /// A controller API failure.
     #[error(transparent)]
     Controller(#[from] ControllerError),
@@ -542,6 +553,7 @@ impl UserFacing for BackendError {
             Self::OperationFailed { .. } => "Operation failed",
             Self::VaultLocked => "Vault locked",
             Self::InUse { .. } => "Still in use",
+            Self::FileRefused { .. } => "File operation refused",
             Self::Controller(error) => error.title(),
         }
     }
@@ -584,6 +596,11 @@ impl UserFacing for BackendError {
                 "{resource} cannot be deleted because it is used by: {}. Remove those references first.",
                 users.join(", ")
             ),
+            Self::FileRefused {
+                operation,
+                path,
+                reason,
+            } => format!("{operation} {path} was refused: {reason}."),
             Self::Controller(error) => error.detail(),
         }
     }
@@ -604,7 +621,10 @@ impl UserFacing for BackendError {
                 acted: Acted::Nothing,
                 ..
             } => Some(NextAction::Retry),
-            Self::OperationFailed { .. } | Self::InvalidInput { .. } | Self::InUse { .. } => None,
+            Self::OperationFailed { .. }
+            | Self::InvalidInput { .. }
+            | Self::InUse { .. }
+            | Self::FileRefused { .. } => None,
             Self::VaultLocked => Some(NextAction::UnlockVault),
             Self::Controller(error) => error.next(),
         }
@@ -617,6 +637,7 @@ impl UserFacing for BackendError {
             Self::Unavailable { .. } => "backend.unavailable",
             Self::OperationFailed { .. } => "backend.operation_failed",
             Self::InUse { .. } => "backend.in_use",
+            Self::FileRefused { .. } => "backend.file_refused",
             Self::VaultLocked => "vault.locked",
             Self::Controller(error) => error.code(),
         }

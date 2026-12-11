@@ -53,7 +53,12 @@ fn start() -> Result<(), String> {
     nsn_log::info!(version = env!("CARGO_PKG_VERSION"), "NetStacks started");
     let vault = Vault::new(store.clone(), Arc::new(OsKeychain::new()));
     let wake = Arc::new(WakeHub::new());
-    let local: Arc<dyn Backend> = Arc::new(LocalBackend::new(store, vault, wake.clone()));
+    let local: Arc<dyn Backend> = Arc::new(LocalBackend::new(
+        store,
+        vault,
+        wake.clone(),
+        data.sftp_edit_dir(),
+    ));
     let core = AppCore::new(vec![local], runtime.handle().clone(), wake);
     nsn_ui::run(&core);
     // Keep the runtime alive for as long as the UI runs.

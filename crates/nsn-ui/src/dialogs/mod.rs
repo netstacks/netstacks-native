@@ -1,6 +1,6 @@
 //! The modals of the connect flow and of the saved sessions: host keys, secret
 //! prompts, the vault, Quick connect, the session, folder and profile forms and
-//! the delete confirmation.
+//! the delete confirmation, and the Files tab's modals.
 //!
 //! Each dialog is a GPUI entity that owns its [`Modal`](crate::widgets::Modal),
 //! its fields and the channel that carries the answer runtime-ward. The shell
@@ -9,6 +9,7 @@
 
 mod change_password;
 mod delete;
+mod files;
 mod folder;
 mod form;
 mod highlight;
@@ -31,6 +32,7 @@ mod vault;
 
 pub use change_password::ChangePasswordDialog;
 pub use delete::{DeleteDialog, DeleteTarget};
+pub use files::{FilesDialog, FilesQuestion, count_text};
 pub use folder::FolderDialog;
 pub use highlight::HighlightDialog;
 pub use highlight_import::{HighlightImportDialog, ImportGroup};

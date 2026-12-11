@@ -16,13 +16,14 @@ nsn-ssh = { path = "../nsn-ssh" }
 nsn-store = { path = "../nsn-store" }
 nsn-term = { path = "../nsn-term" }
 nsn-vault = { path = "../nsn-vault" }
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 nsn-log = { path = "../nsn-log" }
 zeroize.workspace = true
 
 [dev-dependencies]
 rand = { version = "0.10", features = ["thread_rng"] }
 russh.workspace = true
+russh-sftp.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [lints]

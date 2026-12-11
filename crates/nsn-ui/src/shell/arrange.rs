@@ -275,6 +275,12 @@ impl ShellView {
                 this.swap_panes(dragged.pane, pane, window, cx);
             }
         }))
+        // Local files dropped on an SSH terminal upload, after a question.
+        .on_drop(
+            cx.listener(move |this, paths: &gpui::ExternalPaths, window, cx| {
+                this.drop_paths_on_pane(pane, paths.paths().to_vec(), window, cx);
+            }),
+        )
     }
 
     /// What dropping tab `dragged` at `position` over the pane `pane` (whose

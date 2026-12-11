@@ -72,7 +72,8 @@ Everything here needs objc, AppKit, Win32 or GTK calls from our crates, a platfo
 | Single-instance and "open with" URL handling | needs a named pipe, Unix socket or Apple event | a platform IPC primitive |
 | Window materials where the toolkit has no option (Mica on Windows, vibrancy on macOS, per `docs/02` §5) | `DwmSetWindowAttribute`, `NSVisualEffectView` | platform calls |
 | macOS native tabs and the traffic-light offset where the toolkit lacks the option | AppKit | platform calls |
-| Quick Look of SFTP files, Finder reveal, Explorer "show in folder" | platform calls | `open` crate covers "open with default app" in v1 |
+| Quick Look of SFTP files, Finder reveal, Explorer "show in folder" | platform calls | GPUI's `open_with_system` covers "open with default app" in v1 (M2-T10) |
+| Dragging remote SFTP rows out to the OS (Finder, Explorer, Files) | GPUI's `start_external_drag` exists only on macOS and Wayland, needs local files that exist when the drag starts, and has no promised-file API (`docs/02` §7, M2-T10); Download… serves v1 | a GPUI promised-file drag API, or `NSFilePromiseProvider` and `IDataObject` with `CFSTR_FILECONTENTS` through platform calls |
 | Touch Bar, Windows jump lists, GNOME search provider | platform | — |
 | Flatpak and RPM packaging | cargo-packager does not emit them; Flatpak needs portals | packaging work, not product code |
 | 3D topology | scope | a scene renderer |

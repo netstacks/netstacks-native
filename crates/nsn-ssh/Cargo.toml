@@ -11,8 +11,9 @@ async-trait.workspace = true
 nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }
 russh.workspace = true
+russh-sftp.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 nsn-log = { path = "../nsn-log" }
 
 [dev-dependencies]

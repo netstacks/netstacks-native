@@ -19,8 +19,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 
 use fixture::{
-    HostKeyBehaviour, Proxy, ScriptedHostKeys, ScriptedSecrets, ServerEvent, Spec, TestServer,
-    USER, capture_logs, log_lines, new_key,
+    HOME, HostKeyBehaviour, Proxy, ScriptedHostKeys, ScriptedSecrets, ServerEvent, Spec, TempDir,
+    TestServer, USER, capture_logs, log_lines, new_key,
 };
 
 fn config(addr: SocketAddr, auth: Vec<AuthMethod>) -> ConnectConfig {
@@ -789,6 +789,7 @@ fn every_error_has_a_distinct_dotted_code_and_a_connect_error_mapping() {
         SshError::CertificateRejected { target: target() },
         SshError::ForwardBindRefused { address: target() },
         SshError::ForwardRefused { target: target() },
+        SshError::SftpUnavailable { target: target() },
     ];
     let mut codes: Vec<_> = errors.iter().map(UserFacing::code).collect();
     assert!(
@@ -1421,4 +1422,343 @@ async fn per_session_forward_rides_on_shell_connection_and_stops_on_close() {
     .await;
     assert!(stopped.is_ok(), "per-session forward stopped on disconnect");
     echo_task.abort();
+}
+
+mod sftp {
+    use std::fs;
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    use nsn_core::{FileKind, TreeCount};
+    use nsn_ssh::{SftpClient, SftpFailure, TransferControl};
+    use tokio::sync::watch;
+
+    use super::*;
+
+    async fn sftp_server(root: &Path) -> TestServer {
+        TestServer::start(Spec {
+            password: Some("correct horse".to_owned()),
+            sftp_root: Some(root.to_path_buf()),
+            ..Spec::new()
+        })
+        .await
+    }
+
+    async fn own_client(server: &TestServer) -> SftpClient {
+        let secrets = ScriptedSecrets::new().password("correct horse");
+        connect(
+            config(server.addr, vec![AuthMethod::Password]),
+            trust(),
+            secrets.into_arc(),
+        )
+        .await
+        .expect("connect")
+        .open_sftp()
+        .await
+        .expect("sftp")
+    }
+
+    fn put(root: &Path, remote: &str, bytes: &[u8]) {
+        let path = root.join(remote.trim_start_matches('/'));
+        fs::create_dir_all(path.parent().expect("parent")).expect("folders");
+        fs::write(path, bytes).expect("write");
+    }
+
+    fn pattern(length: usize) -> Vec<u8> {
+        (0..length)
+            .map(|index| u8::try_from(index % 251).expect("below 251"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn lists_kinds_links_and_permissions_and_resolves_home() {
+        let root = TempDir::new();
+        put(root.path(), "/data/a.txt", b"hello");
+        put(root.path(), "/data/.hidden", b"");
+        fs::create_dir_all(root.path().join("data/sub")).unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join("data/sub"),
+            root.path().join("data/to-sub"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join("data/none"),
+            root.path().join("data/broken"),
+        )
+        .unwrap();
+        let server = sftp_server(root.path()).await;
+        let client = own_client(&server).await;
+
+        assert_eq!(client.realpath(".").await.unwrap(), HOME);
+        let mut entries = client.list("/data").await.expect("list");
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, [".hidden", "a.txt", "broken", "sub", "to-sub"]);
+        let by_name = |name: &str| entries.iter().find(|entry| entry.name == name).unwrap();
+        let file = by_name("a.txt");
+        assert_eq!(
+            (file.kind, file.size_bytes, file.path.as_str(), file.symlink),
+            (FileKind::File, Some(5), "/data/a.txt", false)
+        );
+        assert!(file.permissions.is_some_and(|mode| mode <= 0o7777));
+        assert!(file.modified_at.is_some());
+        assert_eq!(by_name("sub").kind, FileKind::Directory);
+        assert_eq!(
+            (by_name("to-sub").kind, by_name("to-sub").symlink),
+            (FileKind::Directory, true)
+        );
+        assert_eq!(
+            (by_name("broken").kind, by_name("broken").symlink),
+            (FileKind::Symlink, true)
+        );
+        assert_eq!(
+            client.stat("/data/to-sub").await.unwrap().kind,
+            FileKind::Directory
+        );
+        assert_eq!(
+            client.list("/missing").await.err(),
+            Some(SftpFailure::NotFound)
+        );
+        assert!(client.exists("/data/a.txt").await.unwrap());
+        assert!(!client.exists("/data/nope").await.unwrap());
+        client.close().await;
+    }
+
+    #[tokio::test]
+    async fn download_and_upload_stream_with_progress() {
+        let root = TempDir::new();
+        let local = TempDir::new();
+        let body = pattern(300 * 1024 + 17);
+        put(root.path(), "/big.bin", &body);
+        let server = sftp_server(root.path()).await;
+        let client = own_client(&server).await;
+
+        let (_cancel, cancel_rx) = watch::channel(false);
+        let mut seen = Vec::new();
+        let mut progress = |bytes| seen.push(bytes);
+        let target = local.path().join("big.bin");
+        let moved = client
+            .download(
+                "/big.bin",
+                &target,
+                TransferControl {
+                    progress: &mut progress,
+                    cancel: cancel_rx.clone(),
+                },
+            )
+            .await
+            .expect("download");
+        assert_eq!(moved, body.len() as u64);
+        assert_eq!(fs::read(&target).unwrap(), body);
+        assert!(seen.len() > 1, "more than one progress report");
+        assert!(seen.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(seen.last().copied(), Some(body.len() as u64));
+
+        let mut uploaded = Vec::new();
+        let mut progress = |bytes| uploaded.push(bytes);
+        client
+            .upload(
+                &target,
+                "/copy.bin",
+                TransferControl {
+                    progress: &mut progress,
+                    cancel: cancel_rx,
+                },
+            )
+            .await
+            .expect("upload");
+        assert_eq!(fs::read(root.path().join("copy.bin")).unwrap(), body);
+        assert_eq!(uploaded.last().copied(), Some(body.len() as u64));
+        assert!(server.sftp_written.load(Ordering::SeqCst) >= body.len());
+    }
+
+    #[tokio::test]
+    async fn cancel_removes_the_partial_file_on_either_side() {
+        let root = TempDir::new();
+        let local = TempDir::new();
+        let body = pattern(1024 * 1024);
+        put(root.path(), "/big.bin", &body);
+        let source = local.path().join("source.bin");
+        fs::write(&source, &body).unwrap();
+        let server = sftp_server(root.path()).await;
+        let client = own_client(&server).await;
+
+        // Cancel from inside the first progress report: the next chunk never moves.
+        let (cancel, cancel_rx) = watch::channel(false);
+        let mut progress = |_| {
+            let _ = cancel.send(true);
+        };
+        let partial = local.path().join("partial.bin");
+        let outcome = client
+            .download(
+                "/big.bin",
+                &partial,
+                TransferControl {
+                    progress: &mut progress,
+                    cancel: cancel_rx,
+                },
+            )
+            .await;
+        assert_eq!(outcome, Err(SftpFailure::Cancelled));
+        assert!(!partial.exists(), "the partial download is removed");
+
+        let (cancel, cancel_rx) = watch::channel(false);
+        let mut progress = |_| {
+            let _ = cancel.send(true);
+        };
+        let outcome = client
+            .upload(
+                &source,
+                "/partial.bin",
+                TransferControl {
+                    progress: &mut progress,
+                    cancel: cancel_rx,
+                },
+            )
+            .await;
+        assert_eq!(outcome, Err(SftpFailure::Cancelled));
+        assert!(
+            !root.path().join("partial.bin").exists(),
+            "the partial upload is removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn recursive_delete_removes_everything_it_measured() {
+        let root = TempDir::new();
+        put(root.path(), "/tree/a.txt", b"a");
+        put(root.path(), "/tree/sub/b.txt", b"b");
+        put(root.path(), "/tree/sub/deeper/c.txt", b"c");
+        put(root.path(), "/keep/target.txt", b"kept");
+        fs::create_dir_all(root.path().join("tree/empty")).unwrap();
+        // A link into another folder is removed, never followed.
+        std::os::unix::fs::symlink(root.path().join("keep"), root.path().join("tree/link"))
+            .unwrap();
+        let server = sftp_server(root.path()).await;
+        let client = own_client(&server).await;
+
+        assert_eq!(
+            client.measure(&["/tree".to_owned()]).await.unwrap(),
+            TreeCount {
+                files: 4,
+                folders: 4
+            }
+        );
+        assert_eq!(
+            client
+                .measure(&["/tree/a.txt".to_owned(), "/tree/sub".to_owned()])
+                .await
+                .unwrap(),
+            TreeCount {
+                files: 3,
+                folders: 2
+            }
+        );
+        client.remove_recursive("/tree").await.expect("remove");
+        assert!(!root.path().join("tree").exists());
+        assert_eq!(
+            fs::read(root.path().join("keep/target.txt")).unwrap(),
+            b"kept"
+        );
+        put(root.path(), "/single.txt", b"x");
+        client.remove_recursive("/single.txt").await.expect("file");
+        assert!(!root.path().join("single.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn rename_and_move_refuse_to_replace() {
+        let root = TempDir::new();
+        put(root.path(), "/a.txt", b"a");
+        put(root.path(), "/b.txt", b"b");
+        fs::create_dir_all(root.path().join("dest")).unwrap();
+        let server = sftp_server(root.path()).await;
+        let client = own_client(&server).await;
+
+        client
+            .rename("/a.txt", "/renamed.txt")
+            .await
+            .expect("rename");
+        assert_eq!(fs::read(root.path().join("renamed.txt")).unwrap(), b"a");
+        client
+            .rename("/renamed.txt", "/dest/renamed.txt")
+            .await
+            .expect("move");
+        assert!(root.path().join("dest/renamed.txt").exists());
+        assert_eq!(
+            client.rename("/b.txt", "/dest/renamed.txt").await,
+            Err(SftpFailure::Exists)
+        );
+        assert_eq!(fs::read(root.path().join("b.txt")).unwrap(), b"b");
+        client.mkdir("/made").await.expect("mkdir");
+        assert!(root.path().join("made").is_dir());
+        assert_eq!(client.mkdir("/made").await, Err(SftpFailure::Failed));
+    }
+
+    #[tokio::test]
+    async fn sftp_rides_on_the_shell_connection_with_one_login() {
+        let root = TempDir::new();
+        put(root.path(), "/shared.txt", b"shared");
+        let mut server = sftp_server(root.path()).await;
+        let secrets = ScriptedSecrets::new().password("correct horse");
+        let connection = connect(
+            config(server.addr, vec![AuthMethod::Password]),
+            trust(),
+            secrets.into_arc(),
+        )
+        .await
+        .expect("connect");
+        let opener = connection.sftp_opener();
+        let mut shell = connection.open_shell(pty()).await.expect("shell");
+        assert!(matches!(server.next_event().await, ServerEvent::Pty { .. }));
+
+        let client = opener.open().await.expect("sftp on the shell's connection");
+        let names: Vec<_> = client
+            .list("/")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert!(names.contains(&"shared.txt".to_owned()));
+        assert_eq!(server.attempts(), 1, "one login");
+        assert_eq!(server.active_connections(), 1, "one connection");
+
+        // Closing the browser leaves the terminal working.
+        client.close().await;
+        shell.write(b"still here\n".to_vec()).await.expect("write");
+        assert_eq!(
+            next_event(&mut shell).await,
+            ShellEvent::Output(b"still here\n".to_vec())
+        );
+        assert!(!opener.is_closed());
+        shell.close().await;
+        while shell.recv().await.is_some() {}
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !opener.is_closed() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the connection closes with the shell");
+        assert!(opener.open().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_server_without_sftp_is_unavailable() {
+        let server = TestServer::start(Spec {
+            password: Some("correct horse".to_owned()),
+            ..Spec::new()
+        })
+        .await;
+        let secrets = ScriptedSecrets::new().password("correct horse");
+        let connection = connect(
+            config(server.addr, vec![AuthMethod::Password]),
+            trust(),
+            secrets.into_arc(),
+        )
+        .await
+        .expect("connect");
+        let outcome = connection.open_sftp().await;
+        assert_eq!(code(outcome), "ssh.sftp.unavailable");
+    }
 }

@@ -5,7 +5,7 @@
 //! user name of its own: the login comes from its credential profile, or else
 //! from the OS login (`docs/01` §3). A field left empty inherits from the
 //! credential profile the session names, then from Settings, and says so.
-//! Jump hosts, console and SFTP fields arrive with the tasks that serve them.
+//! Console fields arrive with the task that serves them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -44,6 +44,7 @@ const NAME: &str = "Name";
 const HOST: &str = "Host";
 const PORT: &str = "Port";
 const KEEPALIVE: &str = "Keepalive seconds";
+const SFTP_START: &str = "SFTP starting directory";
 
 fn fresh_forward_id() -> String {
     let mut bytes = [0_u8; 16];
@@ -81,6 +82,7 @@ pub struct SessionDialog {
     agent_forwarding: CheckRow,
     agent_available: bool,
     keepalive: Entity<TextField>,
+    sftp_start: Entity<TextField>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
@@ -108,6 +110,7 @@ struct Fields {
     legacy: CheckRow,
     agent_forwarding: CheckRow,
     keepalive: Entity<TextField>,
+    sftp_start: Entity<TextField>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
@@ -163,6 +166,7 @@ impl Fields {
             theme,
             cx,
         );
+        let sftp_start = field("session-sftp-start", SFTP_START, "flash:/", theme, cx);
         let start_folder = edit
             .and_then(|session| session.folder_id.as_deref())
             .or(folder)
@@ -240,6 +244,9 @@ impl Fields {
                     field.set_text(&seconds.to_string(), field_cx);
                 });
             }
+            if let Some(start) = &session.sftp_start_path {
+                sftp_start.update(cx, |field, field_cx| field.set_text(start, field_cx));
+            }
         }
         Self {
             name,
@@ -263,6 +270,7 @@ impl Fields {
             )
             .with_hook(hook),
             keepalive,
+            sftp_start,
             terminal,
             flavour,
             osc52: CheckRow::new(
@@ -304,6 +312,7 @@ impl Fields {
             self.auth.read(cx).focus_handle(cx),
             self.jump.read(cx).focus_handle(cx),
             self.keepalive.read(cx).focus_handle(cx),
+            self.sftp_start.read(cx).focus_handle(cx),
             self.legacy.focus(),
         ];
         if agent_available {
@@ -395,6 +404,7 @@ impl SessionDialog {
             agent_forwarding: fields.agent_forwarding.clone(),
             agent_available,
             keepalive: fields.keepalive.clone(),
+            sftp_start: fields.sftp_start.clone(),
             terminal: Rc::clone(&fields.terminal),
             flavour: fields.flavour.clone(),
             osc52: fields.osc52.clone(),
@@ -442,6 +452,7 @@ impl SessionDialog {
             agent_forwarding: fields.agent_forwarding,
             agent_available,
             keepalive: fields.keepalive,
+            sftp_start: fields.sftp_start,
             terminal: fields.terminal,
             flavour: fields.flavour,
             osc52: fields.osc52,
@@ -541,7 +552,13 @@ impl SessionDialog {
                 },
             ));
         }
-        for text in [&fields.name, &fields.host, &fields.port, &fields.keepalive] {
+        for text in [
+            &fields.name,
+            &fields.host,
+            &fields.port,
+            &fields.keepalive,
+            &fields.sftp_start,
+        ] {
             subscriptions.push(cx.subscribe_in(
                 text,
                 window,
@@ -888,6 +905,8 @@ impl SessionDialog {
             keepalive_seconds,
             terminal_theme_id: terminal.theme_id,
             cli_flavour: optional(&self.flavour),
+            sftp_start_path: Some(self.sftp_start.read(cx).text().trim().to_owned())
+                .filter(|start| !start.is_empty()),
             scrollback_lines: terminal.scrollback_lines,
             font_family: terminal.font_family,
             font_size: terminal.font_size,
@@ -988,6 +1007,7 @@ struct Body {
     agent_forwarding: CheckRow,
     agent_available: bool,
     keepalive: Entity<TextField>,
+    sftp_start: Entity<TextField>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
@@ -1032,6 +1052,9 @@ impl Body {
                         ),
                     )
                     .field(text(KEEPALIVE, &self.keepalive))
+                    .field(text(SFTP_START, &self.sftp_start).help(
+                        "The folder the file browser opens in. Empty: the CLI flavour's own (flash:/ for Cisco IOS), else your home folder.",
+                    ))
                     .checkbox(self.legacy.checkbox());
                 if self.agent_available {
                     page = page

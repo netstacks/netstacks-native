@@ -20,7 +20,7 @@ const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
      console_host, console_port, console_wake_delay_ms, serial_device, \
      serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
-     created_at, updated_at, local_echo, jump_session_id, jump_direct";
+     created_at, updated_at, local_echo, jump_session_id, jump_direct, sftp_start_path";
 
 /// The columns a row is read with: the written ones, then those a new row defaults.
 const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
@@ -29,7 +29,7 @@ const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, por
      console_host, console_port, console_wake_delay_ms, serial_device, \
      serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
-     created_at, updated_at, favorite, local_echo, jump_session_id, jump_direct";
+     created_at, updated_at, favorite, local_echo, jump_session_id, jump_direct, sftp_start_path";
 
 impl<'connection> SavedSessionRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
@@ -43,7 +43,7 @@ impl<'connection> SavedSessionRepository<'connection> {
         let sql = format!(
             "INSERT INTO saved_sessions ({COLUMNS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-              ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)"
+              ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)"
         );
         self.connection.execute(
             &sql,
@@ -82,7 +82,8 @@ impl<'connection> SavedSessionRepository<'connection> {
                 new.updated_at,
                 new.local_echo,
                 new.jump_session_id,
-                new.jump_direct
+                new.jump_direct,
+                new.sftp_start_path
             ],
         )?;
         Ok(())
@@ -170,6 +171,7 @@ impl<'connection> SavedSessionRepository<'connection> {
         nullable!(jump_session_id);
         required!(jump_direct);
         nullable!(cli_flavour);
+        nullable!(sftp_start_path);
         nullable!(terminal_theme_id);
         nullable!(font_family);
         nullable!(font_size);
@@ -252,6 +254,7 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         local_echo: row.get(33)?,
         jump_session_id: row.get(34)?,
         jump_direct: row.get(35)?,
+        sftp_start_path: row.get(36)?,
     })
 }
 
@@ -346,6 +349,7 @@ mod tests {
             jump_session_id: None,
             jump_direct: false,
             cli_flavour: Some("ios-xe".into()),
+            sftp_start_path: Some("flash:/".into()),
             terminal_theme_id: Some("theme".into()),
             font_family: Some("Monospace".into()),
             font_size: Some(14),
@@ -394,6 +398,7 @@ mod tests {
                 jump_session_id: original.jump_session_id.clone(),
                 jump_direct: original.jump_direct,
                 cli_flavour: original.cli_flavour.clone(),
+                sftp_start_path: original.sftp_start_path.clone(),
                 terminal_theme_id: original.terminal_theme_id.clone(),
                 font_family: original.font_family.clone(),
                 font_size: original.font_size,
@@ -449,6 +454,7 @@ mod tests {
                     jump_session_id: Patch::Clear,
                     jump_direct: RequiredPatch::Set(true),
                     cli_flavour: Patch::Clear,
+                    sftp_start_path: Patch::Clear,
                     terminal_theme_id: Patch::Clear,
                     font_family: Patch::Clear,
                     font_size: Patch::Clear,
@@ -489,6 +495,7 @@ mod tests {
                 jump_session_id: None,
                 jump_direct: true,
                 cli_flavour: None,
+                sftp_start_path: None,
                 terminal_theme_id: None,
                 font_family: None,
                 font_size: None,
@@ -531,6 +538,7 @@ mod tests {
                     jump_session_id: Patch::Keep,
                     jump_direct: RequiredPatch::Set(false),
                     cli_flavour: Patch::Set("juniper".into()),
+                    sftp_start_path: Patch::Set("/var/tmp".into()),
                     terminal_theme_id: Patch::Set("theme".into()),
                     font_family: Patch::Set("Mono".into()),
                     font_size: Patch::Set(16),
@@ -571,6 +579,7 @@ mod tests {
                 jump_session_id: None,
                 jump_direct: false,
                 cli_flavour: Some("juniper".into()),
+                sftp_start_path: Some("/var/tmp".into()),
                 terminal_theme_id: Some("theme".into()),
                 font_family: Some("Mono".into()),
                 font_size: Some(16),

@@ -1,5 +1,5 @@
 //! The shared widget set: buttons, icons, forms, modals, popovers, context
-//! menus and surfaces.
+//! menus, surfaces, progress bars, path bars and tree tables.
 
 pub mod badge;
 pub mod bar;
@@ -12,13 +12,16 @@ pub mod form;
 pub mod icon;
 pub mod info_popover;
 pub mod modal;
+pub mod path_bar;
 pub mod picker;
 pub mod popover;
+pub mod progress;
 pub mod resize;
 pub mod surface;
 pub mod text_area;
 pub mod text_field;
 pub mod tooltip;
+pub mod tree_table;
 
 use std::rc::Rc;
 
@@ -41,13 +44,18 @@ pub use form::{Checkbox, Code, Control, Field, Form, ListBox, ListRow, Pages, To
 pub use icon::{Assets, Icon, IconName};
 pub use info_popover::{InfoContent, InfoPopover, InfoRow, InfoSpec};
 pub use modal::{Modal, ModalAccessibility, ModalEvent, ModalLayout, ModalSize};
+pub use path_bar::{PathBar, PathBarEvent};
 pub use picker::{Picker, PickerEvent, PickerOption};
 pub use popover::{Popover, PopoverAccessibility, PopoverItem, PopoverKind};
+pub use progress::{ProgressBar, ProgressTone};
 pub use resize::{ResizeDrag, ResizeGhost, resize_handle};
 pub use surface::{Surface, TextRole, pane_header, surface, text, title_block, wrapped_text};
 pub use text_area::{TextArea, TextAreaEvent};
 pub use text_field::{TextField, TextFieldEvent};
 pub use tooltip::Tooltip;
+pub use tree_table::{
+    DropHover, RowDrag, SortDirection, TreeColumn, TreeRow, TreeTable, TreeTableEvent,
+};
 
 use crate::tokens::{Color, Shadow, Theme};
 

@@ -71,9 +71,9 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 
 | Feature | Old implementation | Verdict | Standalone | Enterprise | Notes |
 |---|---|---|---|---|---|
-| Browser: ls, download, upload, mkdir, rm, rename, stat | `sftp.rs`, `SftpPanel.tsx` | Keep | Local (russh-sftp 4) | cap `terminal.sftp` (gap G-03) | Native drag and drop in and out; inline rename; copy path. |
-| Open remote file in Monaco | `SftpEditorTab.tsx` | Change | Local | cap | Open with the system editor and re-upload on save; no embedded code editor. |
-| Streaming upload with no body limit | `sftp.rs` | Keep | Local | Controller | No HTTP in the way any more. |
+| Browser: ls, download, upload, mkdir, rm, rename, stat | `sftp.rs`, `SftpPanel.tsx` | Keep | Local (russh-sftp 4) | cap `terminal.sftp` (gap G-03) | Native drag and drop in and out; inline rename; copy path. M2-done (T10): drag in onto a folder or the list, rows onto a folder move them, inline rename, Copy Path, recursive delete. Drag out is not possible at the GPUI pin (`docs/02` §7); Download… instead (`docs/05` §5). |
+| Open remote file in Monaco | `SftpEditorTab.tsx` | Change | Local | cap | Open with the system editor and re-upload on save; no embedded code editor. M2-done (T10): Edit in Default App; saves are polled every 2 s and uploaded, asking first when the remote file changed. |
+| Streaming upload with no body limit | `sftp.rs` | Keep | Local | Controller | No HTTP in the way any more. M2-done (T10): both directions stream with progress; cancel removes the partial file. |
 
 ## 7. Credentials and vault
 
@@ -494,7 +494,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Paste chord (Cmd/Ctrl+V, Shift+Insert) | Rebindable; smart paste with multi-line review dialog | Keep | M1-done | `components/Terminal.tsx:2531` |
 | Paste Passthrough (Cmd/Ctrl+Shift+V) | Raw clipboard, no dialog, no preset | Keep (Paste raw) | M1-done | `components/Terminal.tsx:2529` |
 | Paste image | Image on clipboard or dropped: saved as numbered PNG, path typed at prompt (remote: base64 over stty -echo) | Drop (shell-injection style upload; SFTP covers it) | Dropped | `components/Terminal.tsx:1128` |
-| Drop files on terminal | Tauri native drop routes image files to the paste-image handler | Change (SFTP drag and drop) | M2 | `components/Terminal.tsx:1189` |
+| Drop files on terminal | Tauri native drop routes image files to the paste-image handler | Change (SFTP drag and drop) | M2-done (T10): on an SSH tab, "Upload N items to host:folder?", into the OSC 7 folder, else the start folder | `components/Terminal.tsx:1189` |
 | Link detection: URLs | xterm WebLinksAddon; click opens in default browser, toast on failure | Keep | M1.5-done | `components/Terminal.tsx:2432` |
 | Link detection: OSC 8 hyperlinks | No custom handler; xterm default | Keep (alacritty OSC 8, docs/00 section 3) | M1.5-done | `components/Terminal.tsx:2418` |
 | Link detection: IPs, hostnames, MACs, CIDR, VLAN, interface, ASN | useDetection recognises these for the right-click menu only; not underlined or clickable | Keep (context menu), and the identifier under the pointer is underlined (merges section 16.15.11). Built into `nsn-term` as nine matchers, found on demand for the cell under the pointer, never while the device tracks the mouse or a selection is dragged. The interface forms are two matchers, Cisco and Junos, each with its own switch, and gated by the saved session's CLI flavour (an undeclared flavour allows both; the old app, with no flavour, skipped them) | M2-done (T4) | `hooks/useDetection.ts` |
@@ -568,7 +568,7 @@ Tab strip is a div row in `App.tsx` (no TabStrip component). Overflow is a hidde
 | Tab context menu: Open Console | Saved session, not already console; opens out-of-band console | Keep | M2 | `components/TabContextMenu.tsx:260` |
 | Tab context menu: Device Details | Opens device details tab | Change (Session details popover) | M1-done | `components/TabContextMenu.tsx:261` |
 | Tab context menu: Share Session | Enterprise saved sessions only | Change (cap terminal.share) | M5 | `components/TabContextMenu.tsx:262` |
-| Tab context menu: Open / Close File Browser | Saved sessions with SFTP; toggles SFTP for session | Keep | M2 | `components/TabContextMenu.tsx:264` |
+| Tab context menu: Open / Close File Browser | Saved sessions with SFTP; toggles SFTP for session | Keep | M2-done (T10) | `components/TabContextMenu.tsx:264` |
 | Tab context menu: Deploy Remote Agent | SSH linux/auto flavour only | Drop (remote agent dropped) | Dropped | `components/TabContextMenu.tsx:266` |
 | Tab context menu: Enable / Disable Multi-Send | After divider; check icon when on | Keep | M2 | `components/TabContextMenu.tsx:270` |
 | Tab context menu: Select All Tabs | Selects every tab for group or multi-send | Drop (tab groups dropped) | Dropped | `components/TabContextMenu.tsx:271` |
@@ -630,7 +630,7 @@ Bottom bar `StatusBar.tsx` (left, empty centre, right). Whole bar: right-click s
 | MCP N/M button and popover | Lists MCP servers with transport, tools, Connect, MCP Settings | Drop (MCP client is v2) | Dropped | `components/StatusBar.tsx:658` |
 | Active session (name as profile) | Shows active tab session | Keep (status line) | M1-done | `components/StatusBar.tsx:702` |
 | Session tunnel dots (fwd) | Dots per session forward with status tooltip | Keep | M2-done (T9) | `components/StatusBar.tsx:710` |
-| SFTP button (count) | Terminal focused and SFTP allowed; toggles file browser | Keep | M2 | `components/StatusBar.tsx:726` |
+| SFTP button (count) | Terminal focused and SFTP allowed; toggles file browser | Keep | M2-done (T10): "SFTP (N)" while an SSH or Files tab is selected; switches between the two | `components/StatusBar.tsx:726` |
 | Troubleshoot button (Cmd/Ctrl+Shift+K) | Starts troubleshooting session (recording of commands and AI) | Change (recordings, session logs) | M2 | `components/StatusBar.tsx:741` |
 | Troubleshooting indicator and popover | Active session: Recording Session, duration, commands, AI messages, terminals; Attach Topology; End and Generate Report | Drop (report generation and AI session capture) | Dropped | `components/TroubleshootingIndicator.tsx:98` |
 | Quick Look: Notes, Templates, Outputs (Cmd/Ctrl+Shift+E, L, U) | Three icon buttons for docs categories | Drop (documents dropped) | Dropped | `components/StatusBar.tsx:772` |
@@ -875,7 +875,7 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | SSH: Port Forwarding list | Rows with enable switch, type, spec, delete button. | Keep | M2-done (T9) | `components/SessionSettingsDialog.tsx:850` |
 | SSH: Add forward (type select, local port, remote host, remote port, + button) | Types Local -L, Remote -R, Dynamic -D (SOCKS). | Keep | M2-done (T9) | `components/SessionSettingsDialog.tsx:882` |
 | SSH: Legacy SSH Algorithms (switch) | Enables old ciphers/KEX for old devices. | Keep | M2-done (T5) | `components/SessionSettingsDialog.tsx:949` |
-| SSH: SFTP Starting Directory (text) | Optional, e.g. /var/log or disk0:/; else CLI-flavour default (flash:/, bootflash:/, /var/). | Keep | M2 | `components/SessionSettingsDialog.tsx:961` |
+| SSH: SFTP Starting Directory (text) | Optional, e.g. /var/log or disk0:/; else CLI-flavour default (flash:/, bootflash:/, /var/). | Keep | M2-done (T10): Connection page; schema v8 | `components/SessionSettingsDialog.tsx:961` |
 | Console: Protocol (select) | SSH or Telnet to the terminal server. | Keep | M2 | `components/SessionSettingsDialog.tsx:989` |
 | Console: Terminal Server (text), Port (number) | Host and port mapped to the serial line (placeholders 3001 SSH, 2001 Telnet). | Keep | M2 | `components/SessionSettingsDialog.tsx:1004` |
 | Console: Login profile (select) | Required for SSH, optional for Telnet ("None (no login prompt)"). | Keep | M2 | `components/SessionSettingsDialog.tsx:1034` |
@@ -923,49 +923,49 @@ The old SFTP panel is a sidebar file tree (one tree, dirs first then name, no co
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Empty state | "No SFTP connections open. Right-click a session tab and select Open SFTP." | Change | M2 | `components/SftpPanel.tsx:836` |
-| Connection select | Dropdown of open SFTP connections by device name. | Change | M2 | `components/SftpPanel.tsx:854` |
-| Disconnect SFTP button | Closes the active connection. | Keep | M2 | `components/SftpPanel.tsx:866` |
-| Path bar (text) | Editable absolute path; Enter loads that directory as root. No breadcrumb. | Change | M2 | `components/SftpPanel.tsx:879` |
-| Refresh button | Reloads root; disabled while loading. | Keep | M2 | `components/SftpPanel.tsx:887` |
-| Start directory | Session override, else CLI-flavour default (flash:/, bootflash:/, harddisk:/, /var/), else home. | Keep | M2 | `lib/sftpStartPaths.ts:20` |
-| Toolbar: Upload button | Opens a file picker (multiple) for the current root. | Keep | M2 | `components/SftpPanel.tsx:936` |
-| Toolbar: New Folder button | Opens a name dialog (Create, Cancel, Enter) under the root. | Keep | M2 | `components/SftpPanel.tsx:946` |
-| Toolbar: active-transfer chip | "N transfers" with dot; click restores the transfer list. | Keep | M2 | `components/SftpPanel.tsx:960` |
-| Tree: expand and collapse | Chevron click or double-click on a directory; lazy load with "Loading..." and "Empty directory". | Keep | M2 | `components/SftpPanel.tsx:752` |
-| Tree: sort | Directories first, then name, case-insensitive. No user sort control. | Change | M2 | `components/SftpPanel.tsx:122` |
-| Tree: hidden files | Dotfiles always shown; no toggle. | Change | M2 | `components/SftpPanel.tsx:122` |
-| Tree: columns | Name and size (files); no date, mode or owner. | Change | M2 | `components/SftpPanel.tsx:794` |
-| Row click | Selects one row (single selection only). | Change | M2 | `components/SftpPanel.tsx:746` |
-| Row double-click: directory | Expands or collapses. | Keep | M2 | `components/SftpPanel.tsx:380` |
-| Row double-click: text file | Opens in the editor tab (known text extensions, or small extensionless files up to 64 KB). New app: open with the system editor and re-upload on save. | Change | M2 | `components/SftpPanel.tsx:382` |
-| Row double-click: other file | Downloads it. | Keep | M2 | `components/SftpPanel.tsx:384` |
-| Inline rename | Input; Enter commits, Esc cancels, blur commits; same name is a no-op. | Keep | M2 | `components/SftpPanel.tsx:773` |
-| File menu: Download | Downloads with real byte progress. | Keep | M2 | `components/SftpPanel.tsx:688` |
-| File menu: Open in Editor | Only for text files; opens SftpEditorTab. | Change | M2 | `components/SftpPanel.tsx:690` |
-| Folder menu: New Folder | Name dialog under that folder. | Keep | M2 | `components/SftpPanel.tsx:694` |
-| Folder menu: Upload Here | File picker (native dialog under Tauri) targeting that folder. | Keep | M2 | `components/SftpPanel.tsx:695` |
-| Row menu: Rename | Inline rename (files and folders). | Keep | M2 | `components/SftpPanel.tsx:700` |
-| Row menu: Copy Path | Copies the full remote path. | Keep | M2 | `components/SftpPanel.tsx:701` |
-| Row menu: Delete | Confirm modal; folders delete recursively with a warning. | Keep | M2 | `components/SftpPanel.tsx:703` |
-| Empty-area menu: Upload Files | File picker into the current root. | Keep | M2 | `components/SftpPanel.tsx:680` |
-| Empty-area menu: New Folder | Name dialog in the root. | Keep | M2 | `components/SftpPanel.tsx:681` |
-| Empty-area menu: Refresh | Reloads the root. | Keep | M2 | `components/SftpPanel.tsx:683` |
-| Drag: OS files onto the panel | Drop zone overlay "Drop files to upload"; uploads to the root (Tauri bridge reads paths). Not onto a specific subfolder. | Keep | M2 | `components/SftpPanel.tsx:652` |
-| Drag: remote rows to OS | Not supported (download is by menu or double-click). New app: native drag out. | Change | M2 | `components/SftpPanel.tsx:846` |
-| Drag: remote row onto folder (move) | Not supported; rename to a new path is the only move. | Change | M2 | `components/SftpPanel.tsx:700` |
-| Local pane / local-remote dual pane | None in the old app (single remote tree). | Change | M2 | `components/SftpPanel.tsx:845` |
-| Keyboard | Only Enter/Esc in path, rename and new-folder inputs. No arrow nav, Delete, F2. | Change | M2 | `components/SftpPanel.tsx:883` |
-| Multi-select | None. | Change | M2 | `components/SftpPanel.tsx:746` |
-| Multi-file upload | Files upload one after another; first active, rest pending; directory refreshes at the end. | Keep | M2 | `components/SftpPanel.tsx:393` |
-| Transfers list: row | Filename, direction, size, percent bar, speed, ETA ("Xs left"), status (pending, active, completed, error text, cancelled). | Keep | M2 | `components/TransferProgress.tsx:100` |
-| Transfers: Cancel transfer button | Active or pending rows. | Keep | M2 | `components/TransferProgress.tsx:155` |
-| Transfers: Remove from list button | Finished rows. | Keep | M2 | `components/TransferProgress.tsx:167` |
-| Transfers: Clear completed button | Removes completed and failed rows. | Keep | M2 | `components/TransferProgress.tsx:234` |
-| Transfers: Minimize | Collapses to a bar "N transfers in progress" / "Transfers complete"; click expands. | Keep | M2 | `components/TransferProgress.tsx:209` |
-| Transfers: overall progress footer | Aggregate bar with text while any transfer is active. | Keep | M2 | `components/TransferProgress.tsx:270` |
-| Error banner | Dismissable error line (rename, delete, mkdir failures); connection error line. | Keep | M2 | `components/SftpPanel.tsx:900` |
-| SFTP editor tab (open action only) | "Open in Editor" opens a tab with the remote file text (Monaco). | Change | M2 | `components/SftpEditorTab.tsx:8` |
+| Empty state | "No SFTP connections open. Right-click a session tab and select Open SFTP." | Change | M2-done (T10): a Files tab opens per session, so there is no panel without a connection; it shows "Opening files on <host>…" until SFTP is ready | `components/SftpPanel.tsx:836` |
+| Connection select | Dropdown of open SFTP connections by device name. | Change | M2-done (T10): gone, one Files tab per session | `components/SftpPanel.tsx:854` |
+| Disconnect SFTP button | Closes the active connection. | Keep | M2-done (T10): Close File Browser, or closing the tab | `components/SftpPanel.tsx:866` |
+| Path bar (text) | Editable absolute path; Enter loads that directory as root. No breadcrumb. | Change | M2-done (T10): breadcrumb; ⌘L or Ctrl+L types a path | `components/SftpPanel.tsx:879` |
+| Refresh button | Reloads root; disabled while loading. | Keep | M2-done (T10) | `components/SftpPanel.tsx:887` |
+| Start directory | Session override, else CLI-flavour default (flash:/, bootflash:/, harddisk:/, /var/), else home. | Keep | M2-done (T10) | `lib/sftpStartPaths.ts:20` |
+| Toolbar: Upload button | Opens a file picker (multiple) for the current root. | Keep | M2-done (T10) | `components/SftpPanel.tsx:936` |
+| Toolbar: New Folder button | Opens a name dialog (Create, Cancel, Enter) under the root. | Keep | M2-done (T10) | `components/SftpPanel.tsx:946` |
+| Toolbar: active-transfer chip | "N transfers" with dot; click restores the transfer list. | Keep | M2-done (T10) | `components/SftpPanel.tsx:960` |
+| Tree: expand and collapse | Chevron click or double-click on a directory; lazy load with "Loading..." and "Empty directory". | Keep | M2-done (T10) | `components/SftpPanel.tsx:752` |
+| Tree: sort | Directories first, then name, case-insensitive. No user sort control. | Change | M2-done (T10) | `components/SftpPanel.tsx:122` |
+| Tree: hidden files | Dotfiles always shown; no toggle. | Change | M2-done (T10) | `components/SftpPanel.tsx:122` |
+| Tree: columns | Name and size (files); no date, mode or owner. | Change | M2-done (T10) | `components/SftpPanel.tsx:794` |
+| Row click | Selects one row (single selection only). | Change | M2-done (T10) | `components/SftpPanel.tsx:746` |
+| Row double-click: directory | Expands or collapses. | Keep | M2-done (T10) | `components/SftpPanel.tsx:380` |
+| Row double-click: text file | Opens in the editor tab (known text extensions, or small extensionless files up to 64 KB). New app: open with the system editor and re-upload on save. | Change | M2-done (T10) | `components/SftpPanel.tsx:382` |
+| Row double-click: other file | Downloads it. | Keep | M2-done (T10) | `components/SftpPanel.tsx:384` |
+| Inline rename | Input; Enter commits, Esc cancels, blur commits; same name is a no-op. | Keep | M2-done (T10) | `components/SftpPanel.tsx:773` |
+| File menu: Download | Downloads with real byte progress. | Keep | M2-done (T10) | `components/SftpPanel.tsx:688` |
+| File menu: Open in Editor | Only for text files; opens SftpEditorTab. | Change | M2-done (T10): Edit in Default App (GPUI cannot name the default app) | `components/SftpPanel.tsx:690` |
+| Folder menu: New Folder | Name dialog under that folder. | Keep | M2-done (T10) | `components/SftpPanel.tsx:694` |
+| Folder menu: Upload Here | File picker (native dialog under Tauri) targeting that folder. | Keep | M2-done (T10) | `components/SftpPanel.tsx:695` |
+| Row menu: Rename | Inline rename (files and folders). | Keep | M2-done (T10) | `components/SftpPanel.tsx:700` |
+| Row menu: Copy Path | Copies the full remote path. | Keep | M2-done (T10) | `components/SftpPanel.tsx:701` |
+| Row menu: Delete | Confirm modal; folders delete recursively with a warning. | Keep | M2-done (T10) | `components/SftpPanel.tsx:703` |
+| Empty-area menu: Upload Files | File picker into the current root. | Keep | M2-done (T10) | `components/SftpPanel.tsx:680` |
+| Empty-area menu: New Folder | Name dialog in the root. | Keep | M2-done (T10) | `components/SftpPanel.tsx:681` |
+| Empty-area menu: Refresh | Reloads the root. | Keep | M2-done (T10) | `components/SftpPanel.tsx:683` |
+| Drag: OS files onto the panel | Drop zone overlay "Drop files to upload"; uploads to the root (Tauri bridge reads paths). Not onto a specific subfolder. | Keep | M2-done (T10) | `components/SftpPanel.tsx:652` |
+| Drag: remote rows to OS | Not supported (download is by menu or double-click). New app: native drag out. | Change | M2-done (T10): not possible at the GPUI pin (`docs/02` §7); Download… instead; drag out is a v2 item (`docs/05` §5) | `components/SftpPanel.tsx:846` |
+| Drag: remote row onto folder (move) | Not supported; rename to a new path is the only move. | Change | M2-done (T10) | `components/SftpPanel.tsx:700` |
+| Local pane / local-remote dual pane | None in the old app (single remote tree). | Change | M2-done (T10): one remote pane, as before; a dual pane is open question 19 | `components/SftpPanel.tsx:845` |
+| Keyboard | Only Enter/Esc in path, rename and new-folder inputs. No arrow nav, Delete, F2. | Change | M2-done (T10) | `components/SftpPanel.tsx:883` |
+| Multi-select | None. | Change | M2-done (T10) | `components/SftpPanel.tsx:746` |
+| Multi-file upload | Files upload one after another; first active, rest pending; directory refreshes at the end. | Keep | M2-done (T10) | `components/SftpPanel.tsx:393` |
+| Transfers list: row | Filename, direction, size, percent bar, speed, ETA ("Xs left"), status (pending, active, completed, error text, cancelled). | Keep | M2-done (T10) | `components/TransferProgress.tsx:100` |
+| Transfers: Cancel transfer button | Active or pending rows. | Keep | M2-done (T10) | `components/TransferProgress.tsx:155` |
+| Transfers: Remove from list button | Finished rows. | Keep | M2-done (T10) | `components/TransferProgress.tsx:167` |
+| Transfers: Clear completed button | Removes completed and failed rows. | Keep | M2-done (T10) | `components/TransferProgress.tsx:234` |
+| Transfers: Minimize | Collapses to a bar "N transfers in progress" / "Transfers complete"; click expands. | Keep | M2-done (T10) | `components/TransferProgress.tsx:209` |
+| Transfers: overall progress footer | Aggregate bar with text while any transfer is active. | Keep | M2-done (T10) | `components/TransferProgress.tsx:270` |
+| Error banner | Dismissable error line (rename, delete, mkdir failures); connection error line. | Keep | M2-done (T10) | `components/SftpPanel.tsx:900` |
+| SFTP editor tab (open action only) | "Open in Editor" opens a tab with the remote file text (Monaco). | Change | M2-done (T10): Edit in Default App, through the system's app | `components/SftpEditorTab.tsx:8` |
 | Enterprise SFTP | Same panel over the controller relay. | Keep | M6 | `components/SftpPanel.tsx:845` |
 
 ### 16.11 Enterprise

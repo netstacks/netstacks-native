@@ -9,6 +9,7 @@ pub mod clip_source;
 mod command_safety;
 pub mod dialogs;
 pub mod enrichment_source;
+pub mod files_source;
 pub mod highlights_source;
 pub mod host_key_source;
 pub mod idle;
@@ -40,6 +41,7 @@ use gpui::App;
 use backend_source::BackendTabSource;
 use clip_source::{BackendClipSource, ClipSource};
 use enrichment_source::{BackendEnrichmentSource, EnrichmentSource};
+use files_source::{BackendFilesSource, FilesSource};
 use highlights_source::{BackendHighlightsSource, HighlightsSource};
 use host_key_source::{BackendHostKeySource, HostKeySource};
 use layout_source::{BackendLayoutSource, LayoutSource};
@@ -95,6 +97,8 @@ pub fn run(core: &AppCore) {
     // Standalone tunnels and per-session port forwards exist when the backend serves them.
     let tunnels =
         BackendTunnelsSource::local(core).map(|tunnels| Rc::new(tunnels) as Rc<dyn TunnelsSource>);
+    // The Files tabs exist when the backend serves SFTP.
+    let files = BackendFilesSource::local(core).map(|files| Rc::new(files) as Rc<dyn FilesSource>);
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -119,6 +123,9 @@ pub fn run(core: &AppCore) {
             if settings.is_some() {
                 actions = actions.with_settings();
             }
+            if files.is_some() {
+                actions = actions.with_files();
+            }
             if let Err(error) = install_chrome(cx, skin, &actions) {
                 eprintln!("failed to install NetStacks chrome: {error}");
                 std::process::exit(1);
@@ -139,6 +146,7 @@ pub fn run(core: &AppCore) {
                     enrichment,
                     settings,
                     tunnels,
+                    files,
                 },
                 window_options,
             );

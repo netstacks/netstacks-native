@@ -26,6 +26,7 @@ use nsn_term::guard::GuardMode;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::{MissedTickBehavior, interval};
 
+use crate::files::SftpRegistry;
 use crate::guard::{Guarded, Outcome};
 use crate::host_keys::LocalHostKeys;
 use crate::local_shell::signal_byte;
@@ -130,6 +131,9 @@ pub(crate) struct SshPlan {
     pub(crate) tunnels: LocalTunnels,
     /// Session Guard for this session, when it is on and the flavour is one it knows.
     pub(crate) guard: Option<GuardMode>,
+    /// The saved session this opens and where its connection is offered to the
+    /// file browser while it is up (`docs/11` M2-T10).
+    pub(crate) share: Option<(String, SftpRegistry)>,
 }
 
 /// Connect, open a shell, and run it until it closes or the tab goes away.
@@ -150,6 +154,7 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let jump_chain = plan.jump_chain;
     let forwards_spec = plan.forwards;
     let tunnels = plan.tunnels;
+    let share = plan.share;
     let session_key = task.id.as_str().to_owned();
     let stats = Arc::clone(&task.stats);
     let hops: Vec<Hop> = plan
@@ -176,6 +181,7 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
     let opened = {
         let connecting = async {
             let connection = connect_chain(hops).await?;
+            let sftp = connection.sftp_opener();
             if let Some(algorithms) = connection.algorithms() {
                 stats.set_connection(SessionConnection {
                     user: user.clone(),
@@ -220,7 +226,7 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
                 .await?;
             stats.set_forwards(active_stats);
             tunnels.register_session_forwards(session_key.clone(), active_tunnels);
-            Ok::<_, SshError>((shell, size))
+            Ok::<_, SshError>((shell, size, sftp))
         };
         tokio::pin!(connecting);
         loop {
@@ -236,7 +242,7 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
             }
         }
     };
-    let (mut shell, requested) = match opened {
+    let (mut shell, requested, sftp) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             tunnels.unregister_session_forwards(&session_key);
@@ -252,9 +258,13 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
         // The tab was resized while connecting; tell the device.
         let _ = shell.resize(size).await;
     }
+    let shared = share.map(|(saved, registry)| (registry.register(saved, sftp), registry));
     task.complete(Ok(()));
     task.publish(SessionEvent::Connected);
     let reason = pump(&mut task, &mut shell, size, guard).await;
+    if let Some((token, registry)) = shared {
+        registry.unregister(token);
+    }
     tunnels.unregister_session_forwards(&session_key);
     stats.set_forwards(Vec::new());
     task.publish(SessionEvent::Closed(reason));

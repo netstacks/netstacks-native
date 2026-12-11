@@ -1,16 +1,20 @@
-//! The canary test (`docs/03` §3, §8): unique markers go into an SSH password, a
-//! key passphrase, the vault master password and device output; sessions run
-//! through `LocalBackend` against an in-process `russh` server; then the log
+//! The canary test (`docs/03` §3, §8): unique markers go into SSH passwords (a
+//! session, a jump hop, a tunnel, an SFTP browser), a key passphrase, the vault
+//! master password and device output; sessions run through `LocalBackend`
+//! against in-process `russh` servers; then the log
 //! files, the `clips` rows, the vault rows and every byte of the SQLite files
 //! (database, `-wal`, `-shm`) are scanned. A marker may appear nowhere, except
 //! that the vault's ciphertext hides it.
 //!
 //! This is a plain tokio test over real sockets: no GPUI, no paused clock.
 
-use std::collections::HashSet;
+#[path = "../../nsn-ssh/tests/fixture/sftp_server.rs"]
+mod sftp_server;
+
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -71,6 +75,8 @@ struct Markers {
     jump_password: String,
     /// Password used for a standalone SSH tunnel profile (`docs/11` M2-T9).
     tunnel_password: String,
+    /// Password used for a standalone SFTP browser (`docs/11` M2-T10).
+    sftp_password: String,
 }
 
 impl Markers {
@@ -83,10 +89,11 @@ impl Markers {
             device: marker("DEVICE"),
             jump_password: marker("JUMPPW"),
             tunnel_password: marker("TUNNELPW"),
+            sftp_password: marker("SFTPPW"),
         }
     }
 
-    fn all(&self) -> [(&'static str, &str); 7] {
+    fn all(&self) -> [(&'static str, &str); 8] {
         [
             ("ssh password", &self.password),
             ("wrong ssh password", &self.wrong_password),
@@ -95,6 +102,7 @@ impl Markers {
             ("device output", &self.device),
             ("jump hop password", &self.jump_password),
             ("tunnel profile password", &self.tunnel_password),
+            ("sftp browser password", &self.sftp_password),
         ]
     }
 }
@@ -138,6 +146,7 @@ impl Keychain for NoKeychain {
 
 /// An SSH server that takes one password or one public key, and whose shell
 /// prints a configuration line with a credential in it, then echoes input.
+/// With an SFTP root it also serves the `sftp` subsystem over that folder.
 struct Server {
     addr: SocketAddr,
     task: JoinHandle<()>,
@@ -154,6 +163,7 @@ struct Accepts {
     password: String,
     key: PublicKey,
     greeting: Vec<u8>,
+    sftp_root: Option<PathBuf>,
 }
 
 impl Server {
@@ -174,6 +184,7 @@ impl Server {
                 let handler = Handler {
                     accepts: accepts.clone(),
                     shell_channels: HashSet::new(),
+                    unclaimed: HashMap::new(),
                 };
                 let config = Arc::clone(&config);
                 tokio::spawn(async move {
@@ -190,6 +201,9 @@ impl Server {
 struct Handler {
     accepts: Accepts,
     shell_channels: HashSet<ChannelId>,
+    /// Session channels held until their first request: an `sftp` subsystem
+    /// takes its channel as a stream; a shell lets it go.
+    unclaimed: HashMap<ChannelId, Channel<Msg>>,
 }
 
 // The `russh` trait fixes these signatures as `async`; the handler never awaits.
@@ -224,8 +238,29 @@ impl server::Handler for Handler {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.shell_channels.insert(channel.id());
+        self.unclaimed.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shell_channels.remove(&channel);
+        let claimed = self.unclaimed.remove(&channel);
+        match (name, claimed, &self.accepts.sftp_root) {
+            ("sftp", Some(claimed), Some(root)) => {
+                session.channel_success(channel)?;
+                let server =
+                    sftp_server::SftpServer::new(root.clone(), Arc::new(AtomicUsize::new(0)));
+                russh_sftp::server::run(claimed.into_stream(), server).await;
+                Ok(())
+            }
+            _ => session.channel_failure(channel),
+        }
     }
 
     async fn channel_open_direct_tcpip(
@@ -265,6 +300,7 @@ impl server::Handler for Handler {
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.unclaimed.remove(&channel);
         session.channel_success(channel)
     }
 
@@ -273,6 +309,7 @@ impl server::Handler for Handler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.unclaimed.remove(&channel);
         session.channel_success(channel)?;
         session.data(channel, self.accepts.greeting.clone())
     }
@@ -455,9 +492,12 @@ struct Rig {
     server: Server,
     _jump_server: Server,
     tunnel_server: Server,
+    sftp_server: Server,
     log: Option<nsn_log::LogGuard>,
     /// Held so the directory outlives the run.
     _directory: TempDir,
+    /// The folder the SFTP server serves as its `/`.
+    _sftp_root: sftp_server::TempDir,
 }
 
 impl Rig {
@@ -484,12 +524,14 @@ impl Rig {
             password: markers.jump_password.clone(),
             key: key.public_key().clone(),
             greeting: Vec::new(),
+            sftp_root: None,
         })
         .await;
         let tunnel_server = Server::start(Accepts {
             password: markers.tunnel_password.clone(),
             key: key.public_key().clone(),
             greeting: Vec::new(),
+            sftp_root: None,
         })
         .await;
         let server = Server::start(Accepts {
@@ -501,6 +543,21 @@ impl Rig {
                 markers.device
             )
             .into_bytes(),
+            sftp_root: None,
+        })
+        .await;
+        // A file server whose password is a marker: the SFTP browser logs in with it.
+        let sftp_root = sftp_server::TempDir::new();
+        let home = sftp_root
+            .path()
+            .join(sftp_server::HOME.trim_start_matches('/'));
+        std::fs::create_dir_all(&home).expect("sftp home");
+        std::fs::write(home.join("startup-config"), b"hostname lab-rtr\n").expect("sftp file");
+        let sftp_server = Server::start(Accepts {
+            password: markers.sftp_password.clone(),
+            key: key.public_key().clone(),
+            greeting: Vec::new(),
+            sftp_root: Some(sftp_root.path().to_path_buf()),
         })
         .await;
 
@@ -543,6 +600,14 @@ impl Rig {
             .await
             .expect("store the tunnel password");
         vault
+            .put(
+                RecordKind::CredentialProfile,
+                "rec-sftp-password",
+                &Secret::new(markers.sftp_password.clone().into_bytes()),
+            )
+            .await
+            .expect("store the sftp password");
+        vault
             .put(RecordKind::SshKey, "rec-key", &Secret::new(encrypted_pem))
             .await
             .expect("store the key");
@@ -561,6 +626,11 @@ impl Rig {
                 "tunnel-password",
                 CredentialKind::Password,
                 Some("rec-tunnel-password"),
+            ),
+            (
+                "sftp-password",
+                CredentialKind::Password,
+                Some("rec-sftp-password"),
             ),
             ("typed-password", CredentialKind::Password, None),
             ("vault-key", CredentialKind::Key, Some("rec-key")),
@@ -587,7 +657,12 @@ impl Rig {
                 })
                 .expect("credential profile");
         }
-        let backend = LocalBackend::new(store.clone(), vault.clone(), Arc::new(WakeHub::new()));
+        let backend = LocalBackend::new(
+            store.clone(),
+            vault.clone(),
+            Arc::new(WakeHub::new()),
+            data.sftp_edit_dir(),
+        );
         backend
             .sessions()
             .create_jump_host(nsn_core::NewJumpHost {
@@ -619,6 +694,7 @@ impl Rig {
                 jump_session_id: None,
                 jump_direct: false,
                 cli_flavour: None,
+                sftp_start_path: None,
                 terminal_theme_id: None,
                 font_family: None,
                 font_size: None,
@@ -653,8 +729,65 @@ impl Rig {
             server,
             _jump_server: jump_server,
             tunnel_server,
+            sftp_server,
             log: Some(log),
             _directory: directory,
+            _sftp_root: sftp_root,
+        }
+    }
+
+    /// Open a standalone SFTP browser with the marker password from the vault,
+    /// list the home folder and close. Every file event the browser emits is checked
+    /// for the marker, as the logs and the files are later.
+    async fn browse_files(&self) {
+        let files = self.backend.files().expect("files service");
+        let mut handle = files
+            .open(ssh_target(self.sftp_server.addr, "sftp-password"))
+            .await
+            .expect("open returns before authentication");
+        let mut emitted = Vec::new();
+        let mut completion = handle.completion;
+        timeout(WAIT, async {
+            loop {
+                tokio::select! {
+                    outcome = &mut completion => {
+                        outcome.expect("completion").expect("the browser connected");
+                        break;
+                    }
+                    event = handle.session_events.recv() => match event {
+                        Ok(SessionEvent::Prompt(SessionPrompt::HostKey(prompt))) => {
+                            prompt.respond.send(HostKeyAnswer::Trust).await.expect("trust");
+                        }
+                        Ok(SessionEvent::Prompt(SessionPrompt::Secret(_))) => {
+                            panic!("the stored password needs no prompt");
+                        }
+                        _ => {}
+                    },
+                }
+            }
+        })
+        .await
+        .expect("the browser connects");
+        assert_eq!(
+            files.start_directory(&handle.id).await.expect("start"),
+            sftp_server::HOME
+        );
+        let listed = files
+            .list(&handle.id, sftp_server::HOME)
+            .await
+            .expect("list");
+        assert!(listed.iter().any(|entry| entry.name == "startup-config"));
+        files.close(&handle.id).await.expect("close");
+        while let Ok(event) = handle.events.try_recv() {
+            emitted.push(format!("{event:?}"));
+        }
+        for (index, text) in emitted.iter().enumerate() {
+            let leaked = leaks(
+                &self.markers,
+                &format!("browser event {index}"),
+                text.as_bytes(),
+            );
+            assert!(leaked.is_empty(), "markers leaked: {leaked:#?}");
         }
     }
 
@@ -878,6 +1011,10 @@ impl Rig {
             log_text.contains("ssh_session"),
             "spans carry the session id"
         );
+        assert!(
+            log_text.contains("SFTP browser open") && log_text.contains("sftp_browser"),
+            "the log recorded the SFTP browser"
+        );
     }
 
     /// Flush the log, then scan every file and row while the database is open
@@ -914,7 +1051,7 @@ impl Rig {
     fn scan_rows(&self, found: &mut Vec<String>) {
         let store = self.store.lock().expect("store");
         let records = store.vault_records().list().expect("vault records");
-        assert_eq!(records.len(), 4);
+        assert_eq!(records.len(), 5);
         for record in &records {
             found.extend(leaks(
                 &self.markers,
@@ -940,6 +1077,7 @@ async fn no_marker_reaches_a_log_a_clip_or_the_sqlite_files() {
     let rig = Rig::new().await;
     rig.fail_a_login().await;
     rig.run_sessions().await;
+    rig.browse_files().await;
     rig.check_the_controls().await;
     let found = rig.scan_everything();
     assert!(found.is_empty(), "markers leaked: {found:#?}");

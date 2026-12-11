@@ -969,6 +969,7 @@ fn saved(id: &str, flavour: Option<&str>) -> SavedSession {
         jump_session_id: None,
         jump_direct: false,
         cli_flavour: flavour.map(str::to_owned),
+        sftp_start_path: None,
         terminal_theme_id: None,
         font_family: None,
         font_size: None,

@@ -2,9 +2,11 @@
 //!
 //! Adapted from `crates/nsn-ssh/tests/fixture`, reduced to what the backend tests use.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use russh::keys::{Algorithm, PrivateKey};
@@ -13,6 +15,11 @@ use russh::{Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Pty};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+
+#[path = "../../../nsn-ssh/tests/fixture/sftp_server.rs"]
+mod sftp_server;
+
+pub use sftp_server::{HOME, TempDir};
 
 /// The only user name the server accepts.
 pub const USER: &str = "tester";
@@ -30,6 +37,10 @@ pub enum ServerEvent {
 pub struct TestServer {
     pub addr: SocketAddr,
     pub events: mpsc::UnboundedReceiver<ServerEvent>,
+    /// Logins the server accepted.
+    logins: Arc<AtomicUsize>,
+    /// Bytes SFTP clients wrote into files.
+    pub sftp_written: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -45,6 +56,19 @@ impl TestServer {
     }
 
     pub async fn start_with_options(password: String, allow_direct_tcpip: bool) -> Self {
+        Self::start_full(password, allow_direct_tcpip, None).await
+    }
+
+    /// A server that also serves the `sftp` subsystem over `root`.
+    pub async fn start_with_sftp(root: PathBuf) -> Self {
+        Self::start_full(PASSWORD.to_owned(), false, Some(root)).await
+    }
+
+    async fn start_full(
+        password: String,
+        allow_direct_tcpip: bool,
+        sftp_root: Option<PathBuf>,
+    ) -> Self {
         let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let config = Arc::new(server::Config {
             methods: MethodSet::from(
@@ -60,6 +84,10 @@ impl TestServer {
         let addr = listener.local_addr().expect("addr");
         let (events_tx, events) = mpsc::unbounded_channel();
         let password = Arc::new(password);
+        let logins = Arc::new(AtomicUsize::new(0));
+        let sftp_written = Arc::new(AtomicUsize::new(0));
+        let sftp_root = sftp_root.map(Arc::new);
+        let (counted, written) = (Arc::clone(&logins), Arc::clone(&sftp_written));
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let handler = ServerHandler {
@@ -67,6 +95,10 @@ impl TestServer {
                     allow_direct_tcpip,
                     events: events_tx.clone(),
                     shell_channels: HashSet::new(),
+                    unclaimed: HashMap::new(),
+                    logins: Arc::clone(&counted),
+                    sftp_root: sftp_root.clone(),
+                    sftp_written: Arc::clone(&written),
                 };
                 let config = Arc::clone(&config);
                 tokio::spawn(async move {
@@ -76,7 +108,18 @@ impl TestServer {
                 });
             }
         });
-        Self { addr, events, task }
+        Self {
+            addr,
+            events,
+            logins,
+            sftp_written,
+            task,
+        }
+    }
+
+    /// Logins the server accepted so far.
+    pub fn logins(&self) -> usize {
+        self.logins.load(Ordering::SeqCst)
     }
 
     /// Wait for the next event the server recorded.
@@ -93,6 +136,11 @@ struct ServerHandler {
     allow_direct_tcpip: bool,
     events: mpsc::UnboundedSender<ServerEvent>,
     shell_channels: HashSet<ChannelId>,
+    /// Session channels whose first request has not come yet.
+    unclaimed: HashMap<ChannelId, Channel<Msg>>,
+    logins: Arc<AtomicUsize>,
+    sftp_root: Option<Arc<PathBuf>>,
+    sftp_written: Arc<AtomicUsize>,
 }
 
 // The `russh` trait fixes these signatures as `async`; the fixture never awaits.
@@ -102,6 +150,7 @@ impl server::Handler for ServerHandler {
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         Ok(if user == USER && password == self.password.as_str() {
+            self.logins.fetch_add(1, Ordering::SeqCst);
             Auth::Accept
         } else {
             Auth::reject()
@@ -115,8 +164,31 @@ impl server::Handler for ServerHandler {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.shell_channels.insert(channel.id());
+        self.unclaimed.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shell_channels.remove(&channel);
+        let claimed = self.unclaimed.remove(&channel);
+        match (name, claimed, &self.sftp_root) {
+            ("sftp", Some(claimed), Some(root)) => {
+                session.channel_success(channel)?;
+                let server = sftp_server::SftpServer::new(
+                    root.as_ref().clone(),
+                    Arc::clone(&self.sftp_written),
+                );
+                russh_sftp::server::run(claimed.into_stream(), server).await;
+                Ok(())
+            }
+            _ => session.channel_failure(channel),
+        }
     }
 
     async fn channel_open_direct_tcpip(
@@ -162,6 +234,7 @@ impl server::Handler for ServerHandler {
         _modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.unclaimed.remove(&channel);
         let _ = self.events.send(ServerEvent::Pty {
             columns: col_width,
             rows: row_height,
@@ -174,6 +247,7 @@ impl server::Handler for ServerHandler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.unclaimed.remove(&channel);
         session.channel_success(channel)
     }
 

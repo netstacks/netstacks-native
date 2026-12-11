@@ -1,5 +1,6 @@
 //! `LocalBackend`: the services composed into one `Backend`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -18,6 +19,7 @@ use crate::clips::LocalClips;
 use crate::credentials::LocalCredentials;
 use crate::db::Db;
 use crate::enrich::LocalEnrichment;
+use crate::files::{LocalFiles, SftpRegistry};
 use crate::highlights::LocalHighlights;
 use crate::host_keys::LocalHostKeys;
 use crate::layouts::LocalLayouts;
@@ -32,12 +34,14 @@ const EVENT_BUFFER: usize = 32;
 
 /// The capabilities the local backend serves.
 ///
-/// A local shell, host-key pinning, and tunnels always work. Credential reveal
+/// A local shell, host-key pinning, tunnels and SFTP always work. Credential reveal
 /// needs the vault to be unlocked. Everything else is absent until its milestone.
 #[must_use]
 pub fn capabilities_for(vault_unlocked: bool) -> Capabilities {
-    let mut capabilities =
-        Capabilities::LOCAL_SHELL | Capabilities::HOST_KEY_PIN | Capabilities::TUNNELS;
+    let mut capabilities = Capabilities::LOCAL_SHELL
+        | Capabilities::HOST_KEY_PIN
+        | Capabilities::TUNNELS
+        | Capabilities::SFTP;
     if vault_unlocked {
         capabilities |= Capabilities::CREDENTIAL_REVEAL;
     }
@@ -56,18 +60,21 @@ pub struct LocalBackend {
     settings: LocalSettings,
     highlights: LocalHighlights,
     snippets: LocalSnippets,
-    terminals: LocalTerminals,
+    terminals: Arc<LocalTerminals>,
+    files: LocalFiles,
     tunnels: LocalTunnels,
     events: broadcast::Sender<BackendEvent>,
 }
 
 impl LocalBackend {
     /// A backend over `store` and `vault`, whose sessions wake the UI through `wake`.
+    /// The file browser keeps the local copies of files being edited under
+    /// `edit_root` (`DataDir::sftp_edit_dir`).
     ///
     /// `vault` must have been built over the same `store`.
     #[must_use]
-    pub fn new(store: SharedStore, vault: Vault, wake: Arc<WakeHub>) -> Self {
-        Self::with_local_shell(store, vault, wake, None)
+    pub fn new(store: SharedStore, vault: Vault, wake: Arc<WakeHub>, edit_root: PathBuf) -> Self {
+        Self::with_local_shell(store, vault, wake, edit_root, None)
     }
 
     /// Like [`LocalBackend::new`], with a specific program for local-shell tabs
@@ -77,6 +84,7 @@ impl LocalBackend {
         store: SharedStore,
         vault: Vault,
         wake: Arc<WakeHub>,
+        edit_root: PathBuf,
         shell: Option<Shell>,
     ) -> Self {
         let db = Db::new(store);
@@ -95,15 +103,17 @@ impl LocalBackend {
             host_keys.clone(),
             events.subscribe(),
         );
-        let terminals = LocalTerminals::new(
+        let terminals = Arc::new(LocalTerminals::new(
             db,
             catalog.clone(),
             credentials.clone(),
             host_keys.clone(),
             tunnels.clone(),
+            SftpRegistry::default(),
             wake,
             shell,
-        );
+        ));
+        let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
         Self {
             vault: LocalVault::new(vault, events.clone()),
             catalog,
@@ -116,6 +126,7 @@ impl LocalBackend {
             snippets,
             highlights,
             terminals,
+            files,
             tunnels,
             events,
         }
@@ -145,11 +156,11 @@ impl Backend for LocalBackend {
     }
 
     fn terminals(&self) -> &dyn TerminalService {
-        &self.terminals
+        &*self.terminals
     }
 
     fn files(&self) -> Option<&dyn FileService> {
-        None
+        Some(&self.files)
     }
 
     fn topology(&self) -> Option<&dyn TopologyService> {

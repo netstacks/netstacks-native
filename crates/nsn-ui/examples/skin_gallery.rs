@@ -41,7 +41,11 @@
 //! its live preview), `highlight-colour` (the colour palette open in it),
 //! `highlight-import` (Import Preset), `terminal-highlight` (the Network and
 //! Cisco presets over the recorded output) and `highlight-tooltip` (the pointer
-//! over a highlighted word).
+//! over a highlighted word), `files-tab` (a Files tab with a folder open),
+//! `files-menu` (a file's context menu), `files-path-entry` (the path bar as a
+//! field), `files-transfers` (the transfers panel mid-transfer), `files-conflict`
+//! (Replace or Skip), `files-drop` (local files dragged over a folder row) and
+//! `terminal-drop-upload` (the question after files are dropped on an SSH tab).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -51,8 +55,12 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PlatformInput, WindowBounds, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, ExternalPaths, FileDropEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, WindowBounds, px, size,
+};
+use nsn_backend::{
+    ConflictAnswer, ConflictPrompt, FileEvent, TransferDirection, TransferId, TransferOutcome,
+    TransferRequest,
 };
 use nsn_backend::{
     DeviceKeyAvailability, EnrichRequest, EnrichSource, Fact, GuardAnswer, GuardPrompt,
@@ -60,17 +68,19 @@ use nsn_backend::{
     SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft, SourceAnswer, VaultFailure,
     VaultState,
 };
-use nsn_core::{BackendIdentity, ConnectTarget};
+use nsn_core::{BackendIdentity, ConnectTarget, FileEntry, FileKind, TreeCount};
 use nsn_core::{
     CredentialKind, CredentialProfile, Folder, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource, Osc52Policy, PresentedHostKey, SavedSession, Secret, SessionProtocol,
 };
 use nsn_term::{Matchers, SelectionSide, TokenKind};
 use nsn_ui::enrichment_source::EnrichmentSource;
+use nsn_ui::files_source::{FilesEvent, FilesSource};
 use nsn_ui::host_key_source::HostKeySource as TrustStore;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::sessions_source::{
-    CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceReply,
+    CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceFailure,
+    SourceReply,
 };
 use nsn_ui::settings::{Registry, Section, SettingsModel, SettingsServices, SettingsWindow, keys};
 use nsn_ui::settings_source::SettingsSource;
@@ -84,7 +94,7 @@ use nsn_ui::skin::{
 use nsn_ui::snippets_source::SnippetsSource;
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
-use nsn_ui::views::TerminalViewEvent;
+use nsn_ui::views::{FilesKey, TerminalViewEvent};
 use nsn_ui::widgets::{Assets, ContextMenuItem, MenuPlacement};
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
@@ -188,6 +198,20 @@ enum Scene {
     TerminalHighlight,
     /// The same, with the pointer over a highlighted word.
     HighlightTooltip,
+    /// A Files tab with a folder open and a file selected.
+    FilesTab,
+    /// A file's context menu in the Files tab.
+    FilesMenu,
+    /// The path bar turned into a field.
+    FilesPathEntry,
+    /// The transfers panel with a finished, a running and a queued transfer.
+    FilesTransfers,
+    /// An upload onto an existing name: Replace or Skip.
+    FilesConflict,
+    /// Local files dragged over a folder row.
+    FilesDrop,
+    /// Files dropped on an SSH terminal: the upload question.
+    TerminalDropUpload,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -296,6 +320,13 @@ fn options() -> Options {
             "highlight-editor" => scene = Scene::Settings(SettingsScene::HighlightEditor),
             "highlight-colour" => scene = Scene::Settings(SettingsScene::HighlightColour),
             "highlight-import" => scene = Scene::Settings(SettingsScene::HighlightImport),
+            "files-tab" => scene = Scene::FilesTab,
+            "files-menu" => scene = Scene::FilesMenu,
+            "files-path-entry" => scene = Scene::FilesPathEntry,
+            "files-transfers" => scene = Scene::FilesTransfers,
+            "files-conflict" => scene = Scene::FilesConflict,
+            "files-drop" => scene = Scene::FilesDrop,
+            "terminal-drop-upload" => scene = Scene::TerminalDropUpload,
             "--light" => light = true,
             "--relight" => relight = true,
             "--empty" => empty = true,
@@ -405,6 +436,12 @@ impl TabSource for FakeTabs {
             request.model.lock().feed(OUTPUT.as_bytes());
             // A device's own title never renames a saved session's tab.
             events.send(TabEvent::Title("RP/0/RP0/CPU0:core-rtr-01".to_owned()));
+            if self.scene == Scene::TerminalDropUpload {
+                // Where the device's shell says it is: dropped files go there.
+                events.send(TabEvent::WorkingDirectory(
+                    "file://core-rtr-01/home/admin/configs".to_owned(),
+                ));
+            }
         }
         events.send(TabEvent::Running);
         events.send(TabEvent::Output);
@@ -525,6 +562,7 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
         jump_session_id: None,
         jump_direct: false,
         cli_flavour: None,
+        sftp_start_path: None,
         terminal_theme_id: None,
         font_family: None,
         font_size: None,
@@ -907,7 +945,14 @@ fn act(
             split_panes(shell, window, cx);
             open_pane_menu(shell, window, cx);
         }
+        Scene::FilesTab
+        | Scene::FilesMenu
+        | Scene::FilesPathEntry
+        | Scene::FilesTransfers
+        | Scene::FilesConflict
+        | Scene::FilesDrop => shell.perform(ChromeAction::OpenFileBrowser, window, cx),
         Scene::None
+        | Scene::TerminalDropUpload
         | Scene::BadgeVia
         | Scene::StatusFwdDots
         | Scene::TerminalHighlight
@@ -1280,7 +1325,14 @@ fn main() {
                 .with_windows()
                 .with_vault()
                 .with_sessions()
-                .with_snippets();
+                .with_snippets()
+                .with_files();
+            let files = Rc::new(FakeFiles {
+                scene,
+                events: RefCell::default(),
+                conflicts: RefCell::default(),
+            });
+            let shell_files = Rc::clone(&files);
             install_chrome(cx, skin, &actions).expect("chrome installs");
             let mut options = window_options(skin);
             options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
@@ -1309,6 +1361,7 @@ fn main() {
                         shell.set_sessions_source(Rc::new(FakeCatalog { empty }), window, cx);
                         shell.set_snippets_source(Rc::new(FakeSnippets), window, cx);
                         shell.set_enrichment_source(Rc::new(FakeEnrichment), cx);
+                        shell.set_files_source(shell_files, cx);
                         if matches!(scene, Scene::TerminalHighlight | Scene::HighlightTooltip) {
                             shell.set_highlights_source(
                                 Rc::new(FakeHighlights::sample()),
@@ -1406,6 +1459,30 @@ fn main() {
                     let _ = any.update(cx, |_root, window, cx| {
                         drag_tab(skin, scene == Scene::Drop, window, cx);
                     });
+                }
+                if matches!(
+                    scene,
+                    Scene::FilesTab
+                        | Scene::FilesMenu
+                        | Scene::FilesPathEntry
+                        | Scene::FilesTransfers
+                        | Scene::FilesDrop
+                        | Scene::TerminalDropUpload
+                ) {
+                    // The listing has arrived; act on the browser, or drop on the terminal.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    files.progress();
+                    let _ = window.update(cx, |shell, window, cx| {
+                        files_scene(scene, skin, shell, window, cx);
+                    });
+                    if matches!(scene, Scene::FilesDrop | Scene::TerminalDropUpload) {
+                        let any: AnyWindowHandle = window.into();
+                        let _ = any.update(cx, |_root, window, cx| {
+                            drop_files(scene, skin, window, cx);
+                        });
+                    }
                 }
                 if scene == Scene::SnippetForm {
                     // Choose Edit on the first row, as the keyboard does: Tab
@@ -1809,5 +1886,278 @@ fn highlight_point(skin: Skin) -> gpui::Point<gpui::Pixels> {
         Skin::MacOs => gpui::point(px(903.), px(395.)),
         Skin::Windows11 => gpui::point(px(844.), px(428.)),
         Skin::Gnome => gpui::point(px(905.), px(427.)),
+    }
+}
+
+/// A device's home folder held in memory, for the Files scenes.
+struct FakeFiles {
+    scene: Scene,
+    events: RefCell<Option<EventSender<FilesEvent>>>,
+    /// The answer ends of conflicts, kept so the question stays open.
+    conflicts: RefCell<Vec<tokio_mpsc::Receiver<ConflictAnswer>>>,
+}
+
+const FILES_HOME: &str = "/home/admin";
+
+fn file_entry(path: &str, kind: FileKind, size: Option<u64>, minutes_ago: i64) -> FileEntry {
+    FileEntry {
+        name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+        path: path.to_owned(),
+        kind,
+        symlink: false,
+        size_bytes: size,
+        modified_at: Some(1_765_400_000 - minutes_ago * 60),
+        permissions: Some(if kind == FileKind::Directory {
+            0o755
+        } else {
+            0o644
+        }),
+    }
+}
+
+fn files_listing(path: &str) -> Vec<FileEntry> {
+    use FileKind::{Directory, File};
+    match path {
+        FILES_HOME => vec![
+            file_entry("/home/admin/backups", Directory, None, 2_880),
+            file_entry("/home/admin/configs", Directory, None, 45),
+            file_entry("/home/admin/logs", Directory, None, 3),
+            file_entry("/home/admin/.ssh", Directory, None, 90_000),
+            file_entry("/home/admin/running-config.cfg", File, Some(14_872), 45),
+            file_entry("/home/admin/startup-config.cfg", File, Some(14_310), 4_320),
+            file_entry("/home/admin/show-tech.txt", File, Some(2_457_600), 1_200),
+            file_entry(
+                "/home/admin/iosxrv9k-24.1.1.iso",
+                File,
+                Some(1_288_490_188),
+                20_000,
+            ),
+        ],
+        "/home/admin/configs" => vec![
+            file_entry("/home/admin/configs/acl-edge.cfg", File, Some(3_412), 45),
+            file_entry("/home/admin/configs/bgp-peers.cfg", File, Some(8_190), 300),
+            file_entry(
+                "/home/admin/configs/qos-policy.cfg",
+                File,
+                Some(2_048),
+                9_000,
+            ),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+impl FakeFiles {
+    fn send(&self, event: FilesEvent) {
+        if let Some(events) = self.events.borrow().as_ref() {
+            events.send(event);
+        }
+    }
+
+    fn file(&self, event: FileEvent) {
+        self.send(FilesEvent::File(event));
+    }
+
+    fn queue(&self, id: u64, direction: TransferDirection, name: &str) {
+        self.file(FileEvent::Queued {
+            transfer: TransferId(id),
+            direction,
+            name: name.to_owned(),
+            local: std::path::PathBuf::from(format!("/Users/admin/Downloads/{name}")),
+            remote: format!("{FILES_HOME}/{name}"),
+        });
+    }
+
+    /// The scene's transfers once the listing is shown: one done, one under
+    /// way, one waiting; or an upload that meets an existing file.
+    fn start_transfers(&self) {
+        match self.scene {
+            Scene::FilesTransfers => {
+                self.queue(1, TransferDirection::Download, "running-config.cfg");
+                self.queue(2, TransferDirection::Download, "iosxrv9k-24.1.1.iso");
+                self.queue(3, TransferDirection::Upload, "acl-edge.cfg");
+                self.file(FileEvent::Started {
+                    transfer: TransferId(1),
+                    total_bytes: Some(14_872),
+                });
+                self.file(FileEvent::Finished {
+                    transfer: TransferId(1),
+                    outcome: TransferOutcome::Completed,
+                });
+                self.file(FileEvent::Started {
+                    transfer: TransferId(2),
+                    total_bytes: Some(1_288_490_188),
+                });
+            }
+            Scene::FilesConflict => {
+                self.queue(1, TransferDirection::Upload, "running-config.cfg");
+                self.file(FileEvent::Started {
+                    transfer: TransferId(1),
+                    total_bytes: Some(14_872),
+                });
+                let (answer, receiver) = tokio_mpsc::channel(1);
+                self.conflicts.borrow_mut().push(receiver);
+                self.file(FileEvent::Conflict(ConflictPrompt {
+                    transfer: TransferId(1),
+                    direction: TransferDirection::Upload,
+                    destination: format!("{FILES_HOME}/running-config.cfg"),
+                    answer,
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    /// Half a second into the scene: the large download has moved on.
+    fn progress(&self) {
+        if self.scene == Scene::FilesTransfers {
+            self.file(FileEvent::Progress {
+                transfer: TransferId(2),
+                bytes_transferred: 412_316_860,
+            });
+        }
+    }
+}
+
+impl FilesSource for FakeFiles {
+    fn open(&self, _target: ConnectTarget, events: EventSender<FilesEvent>) -> SourceReply<String> {
+        events.send(FilesEvent::Ready {
+            start: FILES_HOME.to_owned(),
+        });
+        *self.events.borrow_mut() = Some(events);
+        self.start_transfers();
+        reply(Ok("sftp-1".to_owned()))
+    }
+
+    fn list(&self, _session: &str, path: &str) -> SourceReply<Vec<FileEntry>> {
+        reply(Ok(files_listing(path)))
+    }
+
+    fn stat(&self, _session: &str, path: &str) -> SourceReply<FileEntry> {
+        let parent = path
+            .rsplit_once('/')
+            .map_or(FILES_HOME, |(parent, _)| parent);
+        reply(
+            files_listing(parent)
+                .into_iter()
+                .find(|entry| entry.path == path)
+                .ok_or_else(|| SourceFailure::other("No such file")),
+        )
+    }
+
+    fn create_dir(&self, _session: &str, _path: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn measure(&self, _session: &str, paths: Vec<String>) -> SourceReply<TreeCount> {
+        reply(Ok(TreeCount {
+            files: paths.len() as u64,
+            folders: 0,
+        }))
+    }
+
+    fn remove(&self, _session: &str, _paths: Vec<String>) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn rename(&self, _session: &str, _from: &str, _to: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn transfer(&self, _session: &str, _request: TransferRequest) -> SourceReply<TransferId> {
+        reply(Ok(TransferId(9)))
+    }
+
+    fn cancel(&self, _session: &str, _transfer: TransferId) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn edit_path(&self, _session: &str, remote: &str) -> SourceReply<std::path::PathBuf> {
+        reply(Ok(
+            std::path::Path::new("/tmp/sftp-edit").join(remote.trim_start_matches('/'))
+        ))
+    }
+
+    fn local_modified(&self, paths: Vec<std::path::PathBuf>) -> SourceReply<Vec<Option<i64>>> {
+        reply(Ok(vec![None; paths.len()]))
+    }
+
+    fn close(&self, _session: &str) {}
+}
+
+/// Put the Files tab in the scene's state.
+fn files_scene(
+    scene: Scene,
+    skin: Skin,
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    let Some(view) = shell.active_files_view(cx) else {
+        return;
+    };
+    view.update(cx, |view, cx| match scene {
+        Scene::FilesTab => {
+            view.toggle("/home/admin/configs", cx);
+            let table = view.table();
+            table.update(cx, |table, cx| {
+                table.select_only(&"/home/admin/running-config.cfg".into(), cx);
+            });
+        }
+        Scene::FilesMenu => {
+            let file = "/home/admin/running-config.cfg";
+            let table = view.table();
+            table.update(cx, |table, cx| table.select_only(&file.into(), cx));
+            let (x, y) = files_row_point(skin, 4.);
+            view.open_menu(Some(file), gpui::point(px(x + 60.), px(y)), window, cx);
+        }
+        Scene::FilesPathEntry => {
+            view.run_key(FilesKey::EnterPath, window, cx);
+            let field = view.path_bar().read(cx).field();
+            field.update(cx, |field, cx| field.set_text("/var/log/", cx));
+        }
+        _ => {}
+    });
+}
+
+/// Where row `row` of the Files list is in the gallery's window, as the skin
+/// lays it out.
+fn files_row_point(skin: Skin, row: f32) -> (f32, f32) {
+    let (x, top, height): (f32, f32, f32) = match skin {
+        Skin::MacOs => (520., 132., 24.),
+        Skin::Windows11 => (560., 182., 32.),
+        Skin::Gnome => (560., 187., 34.),
+    };
+    (x, height.mul_add(row, top))
+}
+
+/// Drag two local files into the window and hold them: over the "backups"
+/// folder row of the Files tab, or drop them on the SSH terminal.
+fn drop_files(scene: Scene, skin: Skin, window: &mut gpui::Window, cx: &mut App) {
+    let viewport = window.viewport_size();
+    let position = if scene == Scene::FilesDrop {
+        let (x, y) = files_row_point(skin, 0.);
+        gpui::point(px(x), px(y))
+    } else {
+        gpui::point(viewport.width * 0.6, viewport.height * 0.5)
+    };
+    let paths = ExternalPaths(
+        [
+            "/Users/admin/Desktop/acl-edge.cfg",
+            "/Users/admin/Desktop/banner.txt",
+        ]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect(),
+    );
+    let mut events = vec![
+        PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+        PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+    ];
+    if scene == Scene::TerminalDropUpload {
+        events.push(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
+    }
+    for event in events {
+        window.dispatch_event(event, cx);
     }
 }

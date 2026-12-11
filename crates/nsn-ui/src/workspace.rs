@@ -17,6 +17,7 @@ use gpui::{
 
 use crate::clip_source::ClipSource;
 use crate::enrichment_source::EnrichmentSource;
+use crate::files_source::FilesSource;
 use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
 use crate::layout::{SavedBounds, SavedLayout};
@@ -64,6 +65,8 @@ pub struct Services {
     pub settings: Option<Rc<dyn SettingsSource>>,
     /// Standalone SSH tunnels and per-session port forwards.
     pub tunnels: Option<Rc<dyn TunnelsSource>>,
+    /// SFTP: the Files tabs.
+    pub files: Option<Rc<dyn FilesSource>>,
 }
 
 /// The windows of the application and the layout they are saved as.
@@ -505,6 +508,9 @@ impl Workspace {
                 }
                 if let Some(tunnels) = &services.tunnels {
                     shell.set_tunnels_source(Rc::clone(tunnels), window, cx);
+                }
+                if let Some(files) = &services.files {
+                    shell.set_files_source(Rc::clone(files), cx);
                 }
                 shell.set_settings(settings.clone(), cx);
                 shell.set_window_spawner(Rc::clone(&workspace) as Rc<dyn WindowSpawner>);

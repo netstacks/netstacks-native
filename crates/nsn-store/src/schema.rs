@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 struct Migration {
     version: u32,
@@ -381,6 +381,14 @@ FROM tunnels;
 DROP TABLE tunnels;
 ALTER TABLE tunnels_rebuilt RENAME TO tunnels;
 CREATE INDEX tunnels_session ON tunnels(session_id);
+",
+    },
+    Migration {
+        version: 8,
+        // The file browser's start folder per saved session (M2-T10).
+        rebuilds_tables: false,
+        sql: r"
+ALTER TABLE saved_sessions ADD COLUMN sftp_start_path TEXT;
 ",
     },
 ];
