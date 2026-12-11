@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use nsn_backend::{
@@ -36,10 +37,11 @@ const EVENT_BUFFER: usize = 32;
 /// The capabilities the local backend serves.
 ///
 /// A local shell, host-key pinning, tunnels, SFTP and recordings always work.
-/// Credential reveal needs the vault to be unlocked. Everything else is absent
-/// until its milestone.
+/// Credential reveal needs the vault to be unlocked. Serial sessions appear
+/// when the platform reports a port or a saved serial session exists.
+/// Everything else is absent until its milestone.
 #[must_use]
-pub fn capabilities_for(vault_unlocked: bool) -> Capabilities {
+pub fn capabilities_for(vault_unlocked: bool, serial_available: bool) -> Capabilities {
     let mut capabilities = Capabilities::LOCAL_SHELL
         | Capabilities::HOST_KEY_PIN
         | Capabilities::TUNNELS
@@ -47,6 +49,9 @@ pub fn capabilities_for(vault_unlocked: bool) -> Capabilities {
         | Capabilities::RECORDINGS;
     if vault_unlocked {
         capabilities |= Capabilities::CREDENTIAL_REVEAL;
+    }
+    if serial_available {
+        capabilities |= Capabilities::SERIAL;
     }
     capabilities
 }
@@ -67,6 +72,7 @@ pub struct LocalBackend {
     terminals: Arc<LocalTerminals>,
     files: LocalFiles,
     tunnels: LocalTunnels,
+    serial_available: Arc<AtomicBool>,
     events: broadcast::Sender<BackendEvent>,
 }
 
@@ -92,12 +98,13 @@ impl LocalBackend {
         shell: Option<Shell>,
     ) -> Self {
         let db = Db::new(Arc::clone(store));
+        let serial_available = Arc::new(AtomicBool::new(crate::serial::has_ports()));
         let clips = LocalClips::new(db.clone());
         let layouts = LocalLayouts::new(db.clone());
         let settings = LocalSettings::new(db.clone());
         let snippets = LocalSnippets::new(db.clone());
         let highlights = LocalHighlights::new(db.clone());
-        let catalog = LocalCatalog::new(db.clone());
+        let catalog = LocalCatalog::new(db.clone(), Arc::clone(&serial_available));
         let credentials = LocalCredentials::new(db.clone(), vault.clone());
         let host_keys = LocalHostKeys::new(db.clone());
         let (events, _) = broadcast::channel(EVENT_BUFFER);
@@ -136,8 +143,10 @@ impl LocalBackend {
         ));
         let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
         let recordings = LocalRecordings::new(db, recordings, directory);
+        let serial_available_clone = Arc::clone(&serial_available);
         Self {
-            vault: LocalVault::new(vault, events.clone()),
+            serial_available,
+            vault: LocalVault::new(vault, events.clone(), serial_available_clone),
             catalog,
             clips,
             credentials,
@@ -163,7 +172,10 @@ impl Backend for LocalBackend {
     }
 
     fn capabilities(&self) -> Capabilities {
-        capabilities_for(self.vault.is_unlocked())
+        capabilities_for(
+            self.vault.is_unlocked(),
+            self.serial_available.load(Ordering::Relaxed),
+        )
     }
 
     fn sessions(&self) -> &dyn SessionCatalog {

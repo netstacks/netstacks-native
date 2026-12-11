@@ -196,6 +196,7 @@ fn term_input(command: TabCommand) -> TermInput {
             rows: size.num_lines,
         }),
         TabCommand::Signal(signal) => TermInput::Signal(signal),
+        TabCommand::Break => TermInput::Break,
     }
 }
 
@@ -237,6 +238,7 @@ mod tests {
                 rows: 30
             })
         ));
+        assert!(matches!(term_input(TabCommand::Break), TermInput::Break));
     }
 
     #[test]

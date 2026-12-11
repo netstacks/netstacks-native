@@ -232,8 +232,12 @@ pub enum ConnectTarget {
         device: String,
         /// Serial baud rate.
         baud_rate: u32,
+        /// Serial data bits (5 to 8).
+        data_bits: u8,
         /// Serial parity mode.
         parity: SerialParity,
+        /// Serial stop bits (1 or 2).
+        stop_bits: u8,
         /// Serial flow-control mode.
         flow_control: SerialFlowControl,
     },

@@ -195,8 +195,13 @@ fn saved(id: &str, name: &str, host: &str) -> SavedSession {
         telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
+        serial_data_bits: None,
+
         serial_parity: None,
+
+        serial_stop_bits: None,
         serial_flow_control: None,
+
         legacy_algorithms: false,
         keepalive_seconds: None,
         auto_commands: None,

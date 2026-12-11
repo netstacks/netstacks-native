@@ -37,6 +37,10 @@ pub enum TermInput {
     Resize(TermSize),
     /// Send an out-of-band session signal.
     Signal(TermSignal),
+    /// Hold the serial break line for its configured duration (`docs/11` M2-T7).
+    ///
+    /// A transport that has no break line (SSH, the local shell) ignores it.
+    Break,
 }
 
 /// Kind of a secret-bearing authentication prompt.

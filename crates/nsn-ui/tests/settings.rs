@@ -888,6 +888,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             tunnels: None,
             files: None,
             recordings: None,
+            serial: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1072,6 +1073,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             tunnels: None,
             files: None,
             recordings: None,
+            serial: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1280,6 +1282,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             tunnels: None,
             files: None,
             recordings: None,
+            serial: None,
         },
         |_| WindowOptions::default(),
     );

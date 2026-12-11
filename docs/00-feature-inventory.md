@@ -65,7 +65,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 |---|---|---|---|---|---|
 | Telnet with ECHO, SGA, TTYPE, NAWS negotiation | `telnet.rs` | Keep | Local | Controller policy (gap G-02) | Own ~300-line negotiator (decision in `docs/01` §6). Prompt-detected credential injection stays opt-in. |
 | Out-of-band console through a terminal server (SSH or Telnet to a port, wake CR) | `console-access-design.md`, `type=console` | Keep | Local | Controller | Console pill in the tab. |
-| Physical serial port | none | Change (add) | Local | n/a | `serialport` crate; baud, parity, flow control; port picker. The old product had no real serial. |
+| Physical serial port | none | Change (add) | Local | n/a | `serialport` crate 4.10; a port picker with refresh, baud 300–921600 plus custom, data bits 5–8, parity, stop bits 1–2 and flow control; the default 9600 8N1; Send Break holds the line 300 ms. The old product had no real serial. (M2-done (T7)) |
 
 ## 6. SFTP
 

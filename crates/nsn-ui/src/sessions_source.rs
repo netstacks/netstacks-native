@@ -15,7 +15,8 @@ use nsn_backend::{AppCore, Backend, CredentialDraft, SecretChange, SessionCatalo
 use nsn_core::{
     BackendError, BackendIdentity, CredentialKind, CredentialProfile, FolderPatch, JumpHostPatch,
     NewFolder, NewJumpHost, NewSavedSession, Osc52Policy, Patch, Placement, ProfileSettings,
-    RequiredPatch, SavedSession, SavedSessionPatch, SessionProtocol, TreeNode, UserFacing,
+    RequiredPatch, SavedSession, SavedSessionPatch, SerialFlowControl, SerialParity,
+    SessionProtocol, TreeNode, UserFacing,
 };
 use tokio::runtime::Handle;
 
@@ -85,10 +86,24 @@ pub struct SessionDraft {
     pub name: String,
     /// Containing folder.
     pub folder_id: Option<String>,
-    /// Host name or address.
+    /// Target protocol: SSH (default), Telnet, console, local shell or serial.
+    pub protocol: SessionProtocol,
+    /// Host name or address, for SSH.
     pub host: String,
     /// TCP port, or none for the profile's default and then 22.
     pub port: Option<u16>,
+    /// Serial device path or name.
+    pub serial_device: String,
+    /// Serial baud rate.
+    pub serial_baud_rate: Option<u32>,
+    /// Serial data bits (5 to 8).
+    pub serial_data_bits: u8,
+    /// Serial parity.
+    pub serial_parity: SerialParity,
+    /// Serial stop bits (1 or 2).
+    pub serial_stop_bits: u8,
+    /// Serial flow control.
+    pub serial_flow_control: SerialFlowControl,
     /// Credential profile, or none for the default authentication.
     pub credential_profile_id: Option<String>,
     /// Dedicated jump host id, or none. Mutually exclusive with `jump_session_id` and `jump_direct`.
@@ -121,8 +136,6 @@ pub struct SessionDraft {
     pub auto_commands: Vec<String>,
     /// Whether the device may write to the clipboard.
     pub osc52_policy: Osc52Policy,
-    /// The protocol the session connects with.
-    pub protocol: SessionProtocol,
     /// Whether a Telnet session logs in at the device's prompts.
     pub telnet_auto_login: bool,
     /// Optional terminal-server host for an out-of-band console.
@@ -153,8 +166,15 @@ impl SessionDraft {
         Self {
             name: String::new(),
             folder_id: None,
+            protocol: SessionProtocol::Ssh,
             host,
             port,
+            serial_device: String::new(),
+            serial_baud_rate: None,
+            serial_data_bits: 8,
+            serial_parity: SerialParity::None,
+            serial_stop_bits: 1,
+            serial_flow_control: SerialFlowControl::None,
             credential_profile_id,
             jump_host_id: None,
             jump_session_id: None,
@@ -171,7 +191,6 @@ impl SessionDraft {
             local_echo: false,
             auto_commands: Vec::new(),
             osc52_policy: Osc52Policy::Disabled,
-            protocol: SessionProtocol::Ssh,
             telnet_auto_login: false,
             console_host: None,
             console_port: None,
@@ -359,12 +378,21 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         folder_id: draft.folder_id.clone(),
         position,
         protocol: draft.protocol,
-        host: Some(draft.host.clone()),
+        host: match draft.protocol {
+            SessionProtocol::Ssh => Some(draft.host.clone()),
+            _ => None,
+        },
         port: draft.port.map(i64::from),
-        credential_profile_id: draft.credential_profile_id.clone(),
+        credential_profile_id: (draft.protocol == SessionProtocol::Ssh)
+            .then(|| draft.credential_profile_id.clone())
+            .flatten(),
         credential_override_id: None,
-        jump_host_id: draft.jump_host_id.clone(),
-        jump_session_id: draft.jump_session_id.clone(),
+        jump_host_id: (draft.protocol == SessionProtocol::Ssh)
+            .then_some(())
+            .and(draft.jump_host_id.clone()),
+        jump_session_id: (draft.protocol == SessionProtocol::Ssh)
+            .then_some(())
+            .and(draft.jump_session_id.clone()),
         jump_direct: draft.jump_direct,
         cli_flavour: draft.cli_flavour.clone(),
         sftp_start_path: draft.sftp_start_path.clone(),
@@ -381,10 +409,20 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         console_profile_id: draft.console_profile_id.clone(),
         console_legacy_algorithms: draft.console_legacy_algorithms,
         telnet_auto_login: draft.telnet_auto_login,
-        serial_device: None,
-        serial_baud_rate: None,
-        serial_parity: None,
-        serial_flow_control: None,
+        serial_device: match draft.protocol {
+            SessionProtocol::Serial => Some(draft.serial_device.clone()),
+            _ => None,
+        },
+        serial_baud_rate: (draft.protocol == SessionProtocol::Serial)
+            .then_some(())
+            .and(draft.serial_baud_rate.map(i64::from)),
+        serial_data_bits: (draft.protocol == SessionProtocol::Serial)
+            .then_some(i64::from(draft.serial_data_bits)),
+        serial_parity: (draft.protocol == SessionProtocol::Serial).then_some(draft.serial_parity),
+        serial_stop_bits: (draft.protocol == SessionProtocol::Serial)
+            .then_some(i64::from(draft.serial_stop_bits)),
+        serial_flow_control: (draft.protocol == SessionProtocol::Serial)
+            .then_some(draft.serial_flow_control),
         legacy_algorithms: draft.legacy_algorithms,
         keepalive_seconds: draft.keepalive_seconds,
         auto_commands: encode_auto_commands(&draft.auto_commands),
@@ -441,7 +479,9 @@ fn copy_session(original: &SavedSession, id: String, position: i64) -> NewSavedS
         telnet_auto_login: original.telnet_auto_login,
         serial_device: original.serial_device.clone(),
         serial_baud_rate: original.serial_baud_rate,
+        serial_data_bits: original.serial_data_bits,
         serial_parity: original.serial_parity,
+        serial_stop_bits: original.serial_stop_bits,
         serial_flow_control: original.serial_flow_control,
         legacy_algorithms: original.legacy_algorithms,
         keepalive_seconds: original.keepalive_seconds,
@@ -459,10 +499,19 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
     SavedSessionPatch {
         name: RequiredPatch::Set(draft.name),
         folder_id: draft.folder_id.map_or(Patch::Clear, Patch::Set),
+        protocol: RequiredPatch::Set(draft.protocol),
         host: Patch::Set(draft.host),
         port: draft
             .port
             .map_or(Patch::Clear, |port| Patch::Set(i64::from(port))),
+        serial_device: Patch::Set(draft.serial_device),
+        serial_baud_rate: draft
+            .serial_baud_rate
+            .map_or(Patch::Clear, |baud| Patch::Set(i64::from(baud))),
+        serial_data_bits: Patch::Set(i64::from(draft.serial_data_bits)),
+        serial_parity: Patch::Set(draft.serial_parity),
+        serial_stop_bits: Patch::Set(i64::from(draft.serial_stop_bits)),
+        serial_flow_control: Patch::Set(draft.serial_flow_control),
         credential_profile_id: draft.credential_profile_id.map_or(Patch::Clear, Patch::Set),
         jump_host_id: draft.jump_host_id.map_or(Patch::Clear, Patch::Set),
         jump_session_id: draft.jump_session_id.map_or(Patch::Clear, Patch::Set),
@@ -479,7 +528,6 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
         local_echo: RequiredPatch::Set(draft.local_echo),
         auto_commands: encode_auto_commands(&draft.auto_commands).map_or(Patch::Clear, Patch::Set),
         osc52_policy: RequiredPatch::Set(draft.osc52_policy),
-        protocol: RequiredPatch::Set(draft.protocol),
         console_host: draft.console_host.map_or(Patch::Clear, Patch::Set),
         console_port: draft
             .console_port

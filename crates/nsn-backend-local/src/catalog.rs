@@ -5,7 +5,7 @@ use nsn_backend::{RecentConnection, SessionCatalog, SessionCatalogSnapshot};
 use nsn_core::{
     BackendError, CredentialProfile, Folder, FolderPatch, JumpHost, JumpHostPatch, NewFolder,
     NewJumpHost, NewSavedSession, Patch, Placement, RequiredPatch, SavedSession, SavedSessionPatch,
-    limits, out_of_range_field,
+    SessionProtocol, limits, out_of_range_field,
 };
 use nsn_store::{NewSetting, NewTerminalTheme, SettingPatch, Store, StoreError};
 use nsn_term::TerminalTheme;
@@ -97,11 +97,38 @@ impl StoredRecent {
 #[derive(Clone)]
 pub(crate) struct LocalCatalog {
     db: Db,
+    /// Set when a serial port is present or a serial session exists; the Serial
+    /// capability follows it (`docs/11` M2-T7).
+    serial_available: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LocalCatalog {
-    pub(crate) fn new(db: Db) -> Self {
-        Self { db }
+    pub(crate) fn new(
+        db: Db,
+        serial_available: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            db,
+            serial_available,
+        }
+    }
+
+    /// Refresh the serial-availability flag from the stored catalogue: on once
+    /// a saved serial session exists.
+    pub(crate) async fn refresh_serial_availability(&self) {
+        let has_serial = self
+            .db
+            .run("checking for a saved serial session", |store| {
+                Ok(store
+                    .saved_sessions()
+                    .list()?
+                    .into_iter()
+                    .any(|session| session.protocol == SessionProtocol::Serial))
+            })
+            .await
+            .unwrap_or(false);
+        self.serial_available
+            .store(has_serial, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Move a saved session to the front of the recents. Called when one opens.
@@ -328,14 +355,17 @@ impl SessionCatalog for LocalCatalog {
                 .map_or_else(|e| Ok(Err(e)), |()| Ok(Ok(())))
             })
             .await??;
-        self.db
+        let created = self
+            .db
             .run("creating a saved session", move |store| {
                 ensure_theme(store, theme.as_ref())?;
                 store.saved_sessions().create(&new)?;
                 store.saved_sessions().get(&id)
             })
             .await?
-            .ok_or_else(|| vanished("creating a saved session"))
+            .ok_or_else(|| vanished("creating a saved session"))?;
+        self.refresh_serial_availability().await;
+        Ok(created)
     }
 
     async fn update_session(
@@ -399,7 +429,8 @@ impl SessionCatalog for LocalCatalog {
                 })
                 .await??;
         }
-        self.db
+        let updated = self
+            .db
             .run("updating a saved session", move |store| {
                 ensure_theme(store, theme.as_ref())?;
                 if store.saved_sessions().update(&id, patch, updated_at)? {
@@ -409,7 +440,9 @@ impl SessionCatalog for LocalCatalog {
                 }
             })
             .await?
-            .ok_or_else(|| not_found("saved session"))
+            .ok_or_else(|| not_found("saved session"))?;
+        self.refresh_serial_availability().await;
+        Ok(updated)
     }
 
     async fn delete_session(&self, id: &str) -> Result<bool, BackendError> {
@@ -434,11 +467,14 @@ impl SessionCatalog for LocalCatalog {
                 users: in_use.1,
             });
         }
-        self.db
+        let deleted = self
+            .db
             .run("deleting a saved session", move |store| {
                 store.saved_sessions().delete(&id)
             })
-            .await
+            .await?;
+        self.refresh_serial_availability().await;
+        Ok(deleted)
     }
 
     async fn create_folder(&self, new: NewFolder) -> Result<Folder, BackendError> {

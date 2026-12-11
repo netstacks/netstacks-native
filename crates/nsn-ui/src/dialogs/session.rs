@@ -1,7 +1,8 @@
 //! The New session and Edit session modal.
 //!
-//! A paged form (`docs/06` §10): General holds where and how to connect, and
-//! Terminal holds what the tab looks like and sends. A saved session has no
+//! A paged form (`docs/06` §10): General holds where and how to connect,
+//! Terminal holds what the tab looks like and sends, and the Serial page holds
+//! a physical console's port and line settings (`docs/11` M2-T7). A saved session has no
 //! user name of its own: the login comes from its credential profile, or else
 //! from the OS login (`docs/01` §3). A field left empty inherits from the
 //! credential profile the session names, then from Settings, and says so.
@@ -16,7 +17,7 @@ use gpui::{
 };
 use nsn_core::{
     BackendIdentity, ConnectTarget, ConsoleTransport, CredentialProfile, CredentialRef, JumpHost,
-    Osc52Policy, SavedSession, SessionProtocol, Tunnel, TunnelDirection, limits,
+    Osc52Policy, SavedSession, SerialPortInfo, SessionProtocol, Tunnel, TunnelDirection, limits,
 };
 use nsn_term::CliFlavour;
 
@@ -24,10 +25,12 @@ use super::form::{
     CheckRow, DirtyHook, FormState, Saving, SharedForm, auth_options, await_save,
     console_auth_options, console_transport_options, decode_session_jump, encode_session_jump,
     field, flavour_options, folder_options, parse_host, parse_inherited, parse_optional_host,
-    parse_port, profile_jump_label, protocol_options, session_jump_options, ssh_agent_reachable,
+    parse_port, profile_jump_label, session_jump_options, ssh_agent_reachable,
 };
+use super::serial_page::{BAUD, DEVICE, SerialFields, SerialValues};
 use super::terminal_page::{TerminalFields, TerminalValues};
 use super::{DialogEvent, PreviewTarget, TerminalPreview};
+use crate::serial_source::{FakeSerialPortSource, SerialPortSource};
 use crate::session_settings::{Application, Labels, labels, parse_auto_commands};
 use crate::sessions_source::{CatalogData, SessionDraft, SessionsSource};
 use crate::settings::Settings;
@@ -41,9 +44,18 @@ use crate::widgets::{
 /// The choice for a session that names no profile.
 const DEFAULT_AUTH: &str = "Default: agent, then ask for a password";
 /// The pages of the form, in order.
-const PAGES: [&str; 5] = ["General", "Connection", "Terminal", "Console", "Forwards"];
+const PAGES: [&str; 6] = [
+    "General",
+    "Connection",
+    "Terminal",
+    "Console",
+    "Serial",
+    "Forwards",
+];
 /// The Console page, which "Open Console" opens on when no console is set.
 const CONSOLE_PAGE: usize = 3;
+/// The Serial page: a physical console's port and line settings (`docs/11` M2-T7).
+const SERIAL_PAGE: usize = 4;
 const NAME: &str = "Name";
 const HOST: &str = "Host";
 const PORT: &str = "Port";
@@ -71,6 +83,7 @@ fn direction_from_str(value: &str) -> TunnelDirection {
 const CONSOLE_HOST: &str = "Console terminal server";
 const CONSOLE_PORT: &str = "Console port";
 const CONSOLE_WAKE: &str = "Console wake delay ms";
+const PROTOCOL: &str = "Protocol";
 
 /// The modal that creates a saved session or edits one.
 ///
@@ -92,6 +105,7 @@ pub struct SessionDialog {
     agent_available: bool,
     keepalive: Entity<TextField>,
     sftp_start: Entity<TextField>,
+    serial: Rc<SerialFields>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
@@ -105,10 +119,16 @@ pub struct SessionDialog {
     console_legacy: CheckRow,
     console_wake: Entity<TextField>,
     record: CheckRow,
+    fwd_direction: Entity<Picker>,
+    fwd_local_port: Entity<TextField>,
+    fwd_remote_host: Entity<TextField>,
+    fwd_remote_port: Entity<TextField>,
     pages: Pages,
     profiles: Vec<CredentialProfile>,
     jump_hosts: Vec<JumpHost>,
     sessions: Vec<SavedSession>,
+    serial_source: Rc<dyn SerialPortSource>,
+    serial_ports: Vec<SerialPortInfo>,
     application: Application,
     form: SharedForm,
     source: Rc<dyn SessionsSource>,
@@ -132,6 +152,7 @@ struct Fields {
     agent_forwarding: CheckRow,
     keepalive: Entity<TextField>,
     sftp_start: Entity<TextField>,
+    serial: Rc<SerialFields>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
@@ -147,6 +168,20 @@ struct Fields {
     console_legacy: CheckRow,
     console_wake: Entity<TextField>,
     record: CheckRow,
+}
+
+/// The choices of the Protocol picker: SSH and Telnet always, plus Serial
+/// when the platform reports a port or a saved serial session exists
+/// (`docs/11` M2-T7).
+fn protocol_options(serial_available: bool) -> Vec<PickerOption> {
+    let mut options = vec![
+        PickerOption::new("ssh", "SSH"),
+        PickerOption::new("telnet", "Telnet"),
+    ];
+    if serial_available {
+        options.push(PickerOption::new("serial", "Serial"));
+    }
+    options
 }
 
 /// The CLI flavour picker, on the flavour `edit` declares.
@@ -171,11 +206,12 @@ fn flavour_picker(
 
 impl Fields {
     /// Fields for a new session starting in `folder`, or filled from `edit`.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn new(
         edit: Option<&SavedSession>,
         folder: Option<&str>,
         catalog: &CatalogData,
+        serial_ports: &[SerialPortInfo],
         application: &Application,
         hook: &DirtyHook,
         theme: Theme,
@@ -196,19 +232,6 @@ impl Fields {
             cx,
         );
         let sftp_start = field("session-sftp-start", SFTP_START, "flash:/", theme, cx);
-        let protocol = cx.new(|picker_cx| {
-            Picker::new(
-                "session-protocol",
-                "Protocol",
-                protocol_options(),
-                match edit.map(|session| session.protocol) {
-                    Some(SessionProtocol::Telnet) => "telnet",
-                    _ => "ssh",
-                },
-                theme,
-                picker_cx,
-            )
-        });
         let telnet_auto_login = CheckRow::new(
             "session-telnet-auto-login",
             "Log in at the device's prompts",
@@ -316,6 +339,53 @@ impl Fields {
             &values, &inherited, "session", hook, theme, cx,
         ));
         let flavour = flavour_picker(edit, theme, cx);
+        // Serial is a choice when a port exists now or a saved serial session
+        // does; set_serial_source adds it once the shell reports the ports.
+        let serial_available = !serial_ports.is_empty()
+            || catalog
+                .snapshot
+                .sessions
+                .iter()
+                .any(|session| session.protocol == SessionProtocol::Serial);
+        let protocol = cx.new(|picker_cx| {
+            let mut picker = Picker::new(
+                "session-protocol",
+                PROTOCOL,
+                protocol_options(serial_available),
+                "",
+                theme,
+                picker_cx,
+            );
+            if let Some(session) = edit {
+                let selected = match session.protocol {
+                    SessionProtocol::Serial => "serial",
+                    SessionProtocol::Telnet => "telnet",
+                    _ => "ssh",
+                };
+                picker.choose(selected, picker_cx);
+            }
+            picker
+        });
+        let serial_values = edit.map_or_else(SerialValues::default, |session| SerialValues {
+            device: session.serial_device.clone().unwrap_or_default(),
+            baud_rate: u32::try_from(session.serial_baud_rate.unwrap_or(9_600)).unwrap_or(9_600),
+            data_bits: u8::try_from(session.serial_data_bits.unwrap_or(8)).unwrap_or(8),
+            parity: session
+                .serial_parity
+                .unwrap_or(nsn_core::SerialParity::None),
+            stop_bits: u8::try_from(session.serial_stop_bits.unwrap_or(1)).unwrap_or(1),
+            flow_control: session
+                .serial_flow_control
+                .unwrap_or(nsn_core::SerialFlowControl::None),
+        });
+        let serial = Rc::new(SerialFields::new(
+            &serial_values,
+            serial_ports,
+            "session",
+            hook,
+            theme,
+            cx,
+        ));
         if let Some(session) = edit {
             name.update(cx, |field, field_cx| {
                 field.set_text(&session.name, field_cx);
@@ -353,10 +423,10 @@ impl Fields {
             }
         }
         Self {
-            protocol,
             telnet_auto_login,
             name,
             folder: folder_picker,
+            protocol,
             host,
             port,
             auth,
@@ -377,6 +447,7 @@ impl Fields {
             .with_hook(hook),
             keepalive,
             sftp_start,
+            serial,
             terminal,
             flavour,
             osc52: CheckRow::new(
@@ -423,49 +494,6 @@ impl Fields {
             )
             .with_hook(hook),
         }
-    }
-
-    /// The controls of each page, in Tab order.
-    fn focus(&self, agent_available: bool, cx: &gpui::App) -> [Vec<FocusHandle>; 5] {
-        let mut connection = vec![
-            self.auth.read(cx).focus_handle(cx),
-            self.jump.read(cx).focus_handle(cx),
-            self.keepalive.read(cx).focus_handle(cx),
-            self.sftp_start.read(cx).focus_handle(cx),
-            self.legacy.focus(),
-        ];
-        if agent_available {
-            connection.push(self.agent_forwarding.focus());
-        }
-        let mut terminal = self.terminal.controls(cx);
-        terminal.push(self.flavour.read(cx).focus_handle(cx));
-        terminal.push(self.osc52.focus());
-        terminal.push(self.record.focus());
-        [
-            vec![
-                self.name.read(cx).focus_handle(cx),
-                self.folder.read(cx).focus_handle(cx),
-                self.protocol.read(cx).focus_handle(cx),
-                self.host.read(cx).focus_handle(cx),
-                self.port.read(cx).focus_handle(cx),
-            ],
-            connection,
-            terminal,
-            vec![
-                self.console_protocol.read(cx).focus_handle(cx),
-                self.console_host.read(cx).focus_handle(cx),
-                self.console_port.read(cx).focus_handle(cx),
-                self.console_auth.read(cx).focus_handle(cx),
-                self.console_wake.read(cx).focus_handle(cx),
-                self.console_legacy.focus(),
-            ],
-            vec![
-                self.fwd_direction.read(cx).focus_handle(cx),
-                self.fwd_local_port.read(cx).focus_handle(cx),
-                self.fwd_remote_host.read(cx).focus_handle(cx),
-                self.fwd_remote_port.read(cx).focus_handle(cx),
-            ],
-        ]
     }
 }
 
@@ -545,11 +573,18 @@ impl SessionDialog {
         let form: SharedForm = Rc::new(std::cell::RefCell::new(FormState::default()));
         let hook = DirtyHook::default();
         let application = Application::from_settings(settings);
-        let fields = Fields::new(edit, folder, catalog, &application, &hook, theme, cx);
+        let serial_ports = Vec::new();
+        let fields = Fields::new(
+            edit,
+            folder,
+            catalog,
+            &serial_ports,
+            &application,
+            &hook,
+            theme,
+            cx,
+        );
         let pages = Pages::new("session", &PAGES, theme.layout.page_keys());
-        for (index, handles) in fields.focus(agent_available, cx).into_iter().enumerate() {
-            pages.set_focus(index, handles);
-        }
         let forwards: Rc<RefCell<Vec<Tunnel>>> = Rc::new(RefCell::new(Vec::new()));
         let body = Body {
             form: Rc::clone(&form),
@@ -566,6 +601,7 @@ impl SessionDialog {
             agent_available,
             keepalive: fields.keepalive.clone(),
             sftp_start: fields.sftp_start.clone(),
+            serial: Rc::clone(&fields.serial),
             terminal: Rc::clone(&fields.terminal),
             flavour: fields.flavour.clone(),
             osc52: fields.osc52.clone(),
@@ -617,7 +653,7 @@ impl SessionDialog {
         if open_console {
             let _ = pages.select(CONSOLE_PAGE);
         }
-        Self {
+        let mut dialog = Self {
             modal,
             id: edit.map(|session| session.id.clone()),
             name: fields.name,
@@ -632,6 +668,7 @@ impl SessionDialog {
             agent_available,
             keepalive: fields.keepalive,
             sftp_start: fields.sftp_start,
+            serial: fields.serial,
             terminal: fields.terminal,
             flavour: fields.flavour,
             osc52: fields.osc52,
@@ -645,17 +682,25 @@ impl SessionDialog {
             console_legacy: fields.console_legacy,
             console_wake: fields.console_wake,
             record: fields.record,
+            fwd_direction: fields.fwd_direction,
+            fwd_local_port: fields.fwd_local_port,
+            fwd_remote_host: fields.fwd_remote_host,
+            fwd_remote_port: fields.fwd_remote_port,
             pages,
             profiles: catalog.profiles.clone(),
             jump_hosts: catalog.snapshot.jump_hosts.clone(),
             sessions: catalog.snapshot.sessions.clone(),
+            serial_source: Rc::new(FakeSerialPortSource::new(Vec::new())),
+            serial_ports,
             application,
             form,
             source,
             outcome: None,
             then_connect: None,
             _subscriptions: subscriptions,
-        }
+        };
+        dialog.apply_page_focus(cx);
+        dialog
     }
 
     /// Attach a [`TunnelsSource`] so existing per-session forwards load and
@@ -685,6 +730,104 @@ impl SessionDialog {
     #[must_use]
     pub fn forwards(&self) -> Vec<Tunnel> {
         self.forwards.borrow().clone()
+    }
+
+    /// Replace the serial port source and its current ports, as the shell does
+    /// before showing the form and when the user refreshes the picker. A
+    /// reported port makes Serial a choice of the protocol picker.
+    pub fn set_serial_source(
+        &mut self,
+        source: Rc<dyn SerialPortSource>,
+        ports: Vec<SerialPortInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.serial_source = source;
+        self.serial_ports = ports;
+        self.serial.refresh(&self.serial_ports, window, cx);
+        if !self.serial_ports.is_empty() {
+            self.protocol.update(cx, |picker, picker_cx| {
+                picker.set_options(protocol_options(true), window, picker_cx);
+            });
+        }
+    }
+
+    /// The serial port source, for tests.
+    #[must_use]
+    pub fn serial_source(&self) -> Rc<dyn SerialPortSource> {
+        Rc::clone(&self.serial_source)
+    }
+
+    /// Re-enumerate the serial ports into the picker (the **Refresh** button
+    /// on the Serial page), as Quick connect does.
+    pub fn refresh_ports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = self.serial_source.list();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(ports)) = receiver.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |dialog, window, cx| {
+                dialog.set_serial_source(Rc::clone(&dialog.serial_source), ports, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Each page's tab order under the current protocol: Serial hides the
+    /// General page's Host and Port and quiets the Connection page, whose
+    /// fields describe an SSH or Telnet session only.
+    fn apply_page_focus(&mut self, cx: &gpui::App) {
+        let serial = self.is_serial_session(cx);
+        let mut general = vec![
+            self.name.read(cx).focus_handle(cx),
+            self.folder.read(cx).focus_handle(cx),
+            self.protocol.read(cx).focus_handle(cx),
+        ];
+        if !serial {
+            general.push(self.host.read(cx).focus_handle(cx));
+            general.push(self.port.read(cx).focus_handle(cx));
+        }
+        let mut connection = if serial {
+            Vec::new()
+        } else {
+            vec![
+                self.auth.read(cx).focus_handle(cx),
+                self.jump.read(cx).focus_handle(cx),
+                self.keepalive.read(cx).focus_handle(cx),
+                self.sftp_start.read(cx).focus_handle(cx),
+                self.legacy.focus(),
+            ]
+        };
+        if self.agent_available && !serial {
+            connection.push(self.agent_forwarding.focus());
+        }
+        let mut terminal = self.terminal.controls(cx);
+        terminal.push(self.flavour.read(cx).focus_handle(cx));
+        terminal.push(self.osc52.focus());
+        terminal.push(self.record.focus());
+        let pages = [
+            general,
+            connection,
+            terminal,
+            vec![
+                self.console_protocol.read(cx).focus_handle(cx),
+                self.console_host.read(cx).focus_handle(cx),
+                self.console_port.read(cx).focus_handle(cx),
+                self.console_auth.read(cx).focus_handle(cx),
+                self.console_wake.read(cx).focus_handle(cx),
+                self.console_legacy.focus(),
+            ],
+            self.serial.focus(cx),
+            vec![
+                self.fwd_direction.read(cx).focus_handle(cx),
+                self.fwd_local_port.read(cx).focus_handle(cx),
+                self.fwd_remote_host.read(cx).focus_handle(cx),
+                self.fwd_remote_port.read(cx).focus_handle(cx),
+            ],
+        ];
+        for (page, handles) in pages.into_iter().enumerate() {
+            self.pages.set_focus(page, handles);
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -735,7 +878,11 @@ impl SessionDialog {
             &fields.protocol,
             window,
             |this, _picker, _event: &PickerEvent, window, cx| {
+                // Switching to or from Serial redraws the pages whose fields
+                // come and go: General loses Host and Port, Connection goes
+                // quiet, and the Serial page takes their place in Tab order.
                 this.relabel_port(window, cx);
+                this.apply_page_focus(cx);
                 this.edited(cx);
             },
         ));
@@ -752,6 +899,24 @@ impl SessionDialog {
             window,
             |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
         ));
+        for picker in fields.serial.pickers() {
+            subscriptions.push(cx.subscribe_in(
+                picker,
+                window,
+                |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
+            ));
+        }
+        for text in fields.serial.text_fields() {
+            subscriptions.push(cx.subscribe_in(
+                text,
+                window,
+                |this, _field, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Submit => this.submit(window, cx),
+                    TextFieldEvent::Changed => this.edited(cx),
+                    TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
+                },
+            ));
+        }
         for picker in fields.terminal.pickers() {
             subscriptions.push(cx.subscribe_in(
                 picker,
@@ -963,6 +1128,32 @@ impl SessionDialog {
         self.flavour.clone()
     }
 
+    /// Whether the form currently holds a Serial session.
+    #[must_use]
+    pub fn is_serial_session(&self, cx: &gpui::App) -> bool {
+        self.protocol.read(cx).selected() == "serial"
+    }
+
+    /// The serial device picker, for tests.
+    #[must_use]
+    pub fn serial_device_picker(&self) -> Entity<Picker> {
+        self.serial.device_entity()
+    }
+
+    /// Choose a serial device as a user would.
+    pub fn choose_serial_device(
+        &mut self,
+        device: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.serial.device_entity().update(cx, |picker, picker_cx| {
+            picker.choose(device, picker_cx);
+        });
+        self.edited(cx);
+        let _ = window;
+    }
+
     /// The scrollback field.
     #[must_use]
     pub fn scrollback_field(&self) -> Entity<TextField> {
@@ -1170,25 +1361,53 @@ impl SessionDialog {
     }
 
     /// The values typed, or the page and row to flag and why they were refused.
+    #[allow(clippy::too_many_lines)]
     fn draft(&self, cx: &Context<Self>) -> Result<SessionDraft, (usize, &'static str, String)> {
         let name = self.name.read(cx).text().trim().to_owned();
         if name.is_empty() {
             return Err((0, NAME, "Give the session a name.".to_owned()));
         }
-        let protocol = match self.protocol.read(cx).selected() {
-            "telnet" => SessionProtocol::Telnet,
-            _ => SessionProtocol::Ssh,
+        let serial_uses = self.is_serial_session(cx);
+        let protocol = if serial_uses {
+            SessionProtocol::Serial
+        } else {
+            match self.protocol.read(cx).selected() {
+                "telnet" => SessionProtocol::Telnet,
+                _ => SessionProtocol::Ssh,
+            }
         };
-        let host =
-            parse_host(self.host.read(cx).text()).map_err(|text| (0, HOST, text.to_owned()))?;
-        let port =
-            parse_port(self.port.read(cx).text()).map_err(|text| (0, PORT, text.to_owned()))?;
-        let keepalive_seconds = parse_inherited(
-            self.keepalive.read(cx).text(),
-            &limits::KEEPALIVE_SECONDS,
-            "The keepalive",
-        )
-        .map_err(|text| (1, KEEPALIVE, text))?;
+        let host = if serial_uses {
+            String::new()
+        } else {
+            parse_host(self.host.read(cx).text()).map_err(|text| (0, HOST, text.to_owned()))?
+        };
+        let port = if serial_uses {
+            None
+        } else {
+            parse_port(self.port.read(cx).text()).map_err(|text| (0, PORT, text.to_owned()))?
+        };
+        let serial_values = if serial_uses {
+            let values = self.serial.read(cx);
+            if values.device.is_empty() {
+                return Err((SERIAL_PAGE, DEVICE, "Choose a serial port.".to_owned()));
+            }
+            self.serial
+                .baud(cx)
+                .map_err(|text| (SERIAL_PAGE, BAUD, text.to_owned()))?;
+            Some(values)
+        } else {
+            None
+        };
+        let keepalive_seconds = if serial_uses {
+            None
+        } else {
+            parse_inherited(
+                self.keepalive.read(cx).text(),
+                &limits::KEEPALIVE_SECONDS,
+                "The keepalive",
+            )
+            .map_err(|text| (1, KEEPALIVE, text))?
+        };
         let terminal = self
             .terminal
             .read(cx)
@@ -1197,8 +1416,11 @@ impl SessionDialog {
             let value = picker.read(cx).selected();
             (!value.is_empty()).then(|| value.to_owned())
         };
-        let (jump_host_id, jump_session_id, jump_direct) =
-            decode_session_jump(self.jump.read(cx).selected());
+        let (jump_host_id, jump_session_id, jump_direct) = if serial_uses {
+            (None, None, false)
+        } else {
+            decode_session_jump(self.jump.read(cx).selected())
+        };
         let console_host = parse_optional_host(self.console_host.read(cx).text())
             .map_err(|text| (3, CONSOLE_HOST, text.to_owned()))?;
         let console_port = parse_port(self.console_port.read(cx).text())
@@ -1236,6 +1458,20 @@ impl SessionDialog {
             folder_id: optional(&self.folder),
             host,
             port,
+            serial_device: serial_values
+                .as_ref()
+                .map_or_else(String::new, |values| values.device.clone()),
+            serial_baud_rate: serial_values.as_ref().map(|values| values.baud_rate),
+            serial_data_bits: serial_values.as_ref().map_or(8, |values| values.data_bits),
+            serial_parity: serial_values
+                .as_ref()
+                .map_or(nsn_core::SerialParity::None, |values| values.parity),
+            serial_stop_bits: serial_values.as_ref().map_or(1, |values| values.stop_bits),
+            serial_flow_control: serial_values
+                .as_ref()
+                .map_or(nsn_core::SerialFlowControl::None, |values| {
+                    values.flow_control
+                }),
             credential_profile_id: optional(&self.auth),
             jump_host_id,
             jump_session_id,
@@ -1279,6 +1515,17 @@ impl SessionDialog {
         cx: &mut Context<Self>,
     ) {
         let _ = self.pages.select(page);
+        if page == SERIAL_PAGE {
+            if label == BAUD {
+                let field = self.serial.baud_field(cx);
+                field.update(cx, |field, field_cx| field.set_invalid(true, field_cx));
+                let handle = field.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+            self.form.borrow_mut().refuse_field(label, text);
+            self.redraw(cx);
+            return;
+        }
         let entity = match label {
             NAME => Some(self.name.clone()),
             HOST => Some(self.host.clone()),
@@ -1311,6 +1558,7 @@ impl SessionDialog {
                 self.console_host.clone(),
                 self.console_port.clone(),
                 self.console_wake.clone(),
+                self.serial.baud_field(cx),
                 self.terminal.scrollback_field(),
                 self.terminal.font_size_field(),
             ] {
@@ -1377,6 +1625,7 @@ struct Body {
     agent_available: bool,
     keepalive: Entity<TextField>,
     sftp_start: Entity<TextField>,
+    serial: Rc<SerialFields>,
     terminal: Rc<TerminalFields>,
     flavour: Entity<Picker>,
     osc52: CheckRow,
@@ -1422,6 +1671,7 @@ fn connection_to_save(draft: &SessionDraft) -> Option<(ConnectTarget, String)> {
 }
 
 impl Body {
+    #[allow(clippy::too_many_lines)]
     fn render(&self, _window: &Window, cx: &gpui::App) -> Form {
         let form = self.form.borrow();
         // The body scrolls in a short window, so a refusal goes first, where it is seen.
@@ -1435,9 +1685,12 @@ impl Body {
                 let mut page = body
                     .field(text(NAME, &self.name))
                     .field(Field::new("Folder", self.folder.clone()))
-                    .field(Field::new("Protocol", self.protocol.clone()))
-                    .field(text(HOST, &self.host))
-                    .field(text(PORT, &self.port));
+                    .field(Field::new(PROTOCOL, self.protocol.clone()));
+                if !self.is_serial(cx) {
+                    page = page
+                        .field(text(HOST, &self.host))
+                        .field(text(PORT, &self.port));
+                }
                 if telnet {
                     page = page
                         .checkbox(self.telnet_auto_login.checkbox())
@@ -1517,6 +1770,17 @@ impl Body {
                     page.checkbox(self.console_legacy.checkbox())
                 }
                 .custom(self.clear_console_button())
+            }
+            SERIAL_PAGE => {
+                let dialog = self.dialog.clone();
+                let refresh = Button::new("session-serial-refresh", "Refresh", self.theme)
+                    .variant(ButtonVariant::Quiet)
+                    .on_click(move |_event, window, cx| {
+                        let _ = dialog.update(cx, |dialog, dialog_cx| {
+                            dialog.refresh_ports(window, dialog_cx);
+                        });
+                    });
+                self.serial.render_into(body, &form, Some(refresh))
             }
             _ => self.render_forwards(body, cx),
         }
@@ -1663,6 +1927,11 @@ impl Body {
                 });
             },
         )
+    }
+
+    /// Whether the form currently holds a Serial session.
+    fn is_serial(&self, cx: &gpui::App) -> bool {
+        self.protocol.read(cx).selected() == "serial"
     }
 }
 

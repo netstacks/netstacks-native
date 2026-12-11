@@ -18,7 +18,8 @@ const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
      credential_profile_id, credential_override_id, jump_host_id, cli_flavour, \
      terminal_theme_id, font_family, font_size, scrollback_lines, auto_reconnect, \
      console_host, console_port, console_wake_delay_ms, serial_device, \
-     serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
+     serial_baud_rate, serial_data_bits, serial_parity, serial_stop_bits, \
+     serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
      created_at, updated_at, local_echo, jump_session_id, jump_direct, sftp_start_path, \
      console_protocol, console_profile_id, console_legacy_algorithms, telnet_auto_login";
@@ -28,7 +29,8 @@ const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, por
      credential_profile_id, credential_override_id, jump_host_id, cli_flavour, \
      terminal_theme_id, font_family, font_size, scrollback_lines, auto_reconnect, \
      console_host, console_port, console_wake_delay_ms, serial_device, \
-     serial_baud_rate, serial_parity, serial_flow_control, legacy_algorithms, \
+     serial_baud_rate, serial_data_bits, serial_parity, serial_stop_bits, \
+     serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
      created_at, updated_at, favorite, local_echo, jump_session_id, jump_direct, sftp_start_path, \
      console_protocol, console_profile_id, console_legacy_algorithms, telnet_auto_login";
@@ -46,7 +48,7 @@ impl<'connection> SavedSessionRepository<'connection> {
             "INSERT INTO saved_sessions ({COLUMNS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
               ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, \
-              ?36, ?37, ?38, ?39, ?40)"
+              ?36, ?37, ?38, ?39, ?40, ?41, ?42)"
         );
         self.connection.execute(
             &sql,
@@ -72,7 +74,9 @@ impl<'connection> SavedSessionRepository<'connection> {
                 new.console_wake_delay_ms,
                 new.serial_device,
                 new.serial_baud_rate,
+                new.serial_data_bits,
                 new.serial_parity.map(SerialParity::as_str),
+                new.serial_stop_bits,
                 new.serial_flow_control.map(SerialFlowControl::as_str),
                 new.legacy_algorithms,
                 new.keepalive_seconds,
@@ -189,7 +193,9 @@ impl<'connection> SavedSessionRepository<'connection> {
         nullable!(console_wake_delay_ms);
         nullable!(serial_device);
         nullable!(serial_baud_rate);
+        nullable!(serial_data_bits);
         nullable_text!(serial_parity);
+        nullable!(serial_stop_bits);
         nullable_text!(serial_flow_control);
         required!(legacy_algorithms);
         nullable!(keepalive_seconds);
@@ -245,36 +251,38 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         console_wake_delay_ms: row.get(18)?,
         serial_device: row.get(19)?,
         serial_baud_rate: row.get(20)?,
-        serial_parity: optional_text_enum(row, 21, "serial parity", SerialParity::from_persisted)?,
+        serial_data_bits: row.get(21)?,
+        serial_parity: optional_text_enum(row, 22, "serial parity", SerialParity::from_persisted)?,
+        serial_stop_bits: row.get(23)?,
         serial_flow_control: optional_text_enum(
             row,
-            22,
+            24,
             "serial flow control",
             SerialFlowControl::from_persisted,
         )?,
-        legacy_algorithms: row.get(23)?,
-        keepalive_seconds: row.get(24)?,
-        auto_commands: row.get(25)?,
-        osc52_policy: text_enum(row, 26, "OSC 52 policy", Osc52Policy::from_persisted)?,
-        log_to_file: row.get(27)?,
-        record: row.get(28)?,
-        agent_forwarding: row.get(29)?,
-        created_at: row.get(30)?,
-        updated_at: row.get(31)?,
-        favorite: row.get(32)?,
-        local_echo: row.get(33)?,
-        jump_session_id: row.get(34)?,
-        jump_direct: row.get(35)?,
-        sftp_start_path: row.get(36)?,
+        legacy_algorithms: row.get(25)?,
+        keepalive_seconds: row.get(26)?,
+        auto_commands: row.get(27)?,
+        osc52_policy: text_enum(row, 28, "OSC 52 policy", Osc52Policy::from_persisted)?,
+        log_to_file: row.get(29)?,
+        record: row.get(30)?,
+        agent_forwarding: row.get(31)?,
+        created_at: row.get(32)?,
+        updated_at: row.get(33)?,
+        favorite: row.get(34)?,
+        local_echo: row.get(35)?,
+        jump_session_id: row.get(36)?,
+        jump_direct: row.get(37)?,
+        sftp_start_path: row.get(38)?,
         console_protocol: optional_text_enum(
             row,
-            37,
+            39,
             "console transport",
             SessionProtocol::from_persisted,
         )?,
-        console_profile_id: row.get(38)?,
-        console_legacy_algorithms: row.get(39)?,
-        telnet_auto_login: row.get(40)?,
+        console_profile_id: row.get(40)?,
+        console_legacy_algorithms: row.get(41)?,
+        telnet_auto_login: row.get(42)?,
     })
 }
 
@@ -385,7 +393,9 @@ mod tests {
             telnet_auto_login: true,
             serial_device: Some("/dev/ttyUSB0".into()),
             serial_baud_rate: Some(9_600),
+            serial_data_bits: Some(8),
             serial_parity: Some(SerialParity::None),
+            serial_stop_bits: Some(1),
             serial_flow_control: Some(SerialFlowControl::None),
             legacy_algorithms: true,
             keepalive_seconds: Some(30),
@@ -438,7 +448,9 @@ mod tests {
                 telnet_auto_login: original.telnet_auto_login,
                 serial_device: original.serial_device.clone(),
                 serial_baud_rate: original.serial_baud_rate,
+                serial_data_bits: original.serial_data_bits,
                 serial_parity: original.serial_parity,
+                serial_stop_bits: original.serial_stop_bits,
                 serial_flow_control: original.serial_flow_control,
                 legacy_algorithms: original.legacy_algorithms,
                 keepalive_seconds: original.keepalive_seconds,
@@ -498,7 +510,9 @@ mod tests {
                     telnet_auto_login: RequiredPatch::Keep,
                     serial_device: Patch::Set("/dev/ttyUSB1".into()),
                     serial_baud_rate: Patch::Set(115_200),
+                    serial_data_bits: Patch::Set(7),
                     serial_parity: Patch::Set(SerialParity::Even),
+                    serial_stop_bits: Patch::Set(2),
                     serial_flow_control: Patch::Set(SerialFlowControl::Hardware),
                     legacy_algorithms: RequiredPatch::Set(false),
                     keepalive_seconds: Patch::Clear,
@@ -539,7 +553,9 @@ mod tests {
                 console_wake_delay_ms: None,
                 serial_device: Some("/dev/ttyUSB1".into()),
                 serial_baud_rate: Some(115_200),
+                serial_data_bits: Some(7),
                 serial_parity: Some(SerialParity::Even),
+                serial_stop_bits: Some(2),
                 serial_flow_control: Some(SerialFlowControl::Hardware),
                 legacy_algorithms: false,
                 keepalive_seconds: None,
@@ -586,7 +602,9 @@ mod tests {
                     telnet_auto_login: RequiredPatch::Keep,
                     serial_device: Patch::Clear,
                     serial_baud_rate: Patch::Clear,
+                    serial_data_bits: Patch::Clear,
                     serial_parity: Patch::Clear,
+                    serial_stop_bits: Patch::Clear,
                     serial_flow_control: Patch::Clear,
                     legacy_algorithms: RequiredPatch::Set(true),
                     keepalive_seconds: Patch::Set(60),
@@ -627,7 +645,9 @@ mod tests {
                 console_wake_delay_ms: Some(100),
                 serial_device: None,
                 serial_baud_rate: None,
+                serial_data_bits: None,
                 serial_parity: None,
+                serial_stop_bits: None,
                 serial_flow_control: None,
                 legacy_algorithms: true,
                 keepalive_seconds: Some(60),

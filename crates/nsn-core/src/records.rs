@@ -112,6 +112,47 @@ impl SerialFlowControl {
     }
 }
 
+/// USB identifiers the platform reported for a serial port.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsbPortInfo {
+    /// USB vendor identifier, when reported.
+    pub vendor_id: Option<u16>,
+    /// USB product identifier, when reported.
+    pub product_id: Option<u16>,
+    /// Manufacturer name, when reported.
+    pub manufacturer: Option<String>,
+    /// Product name, when reported.
+    pub product: Option<String>,
+    /// Device serial number, when reported.
+    pub serial_number: Option<String>,
+}
+
+/// One available serial port, as the pickers show it (`docs/11` M2-T7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SerialPortInfo {
+    /// The device path or name to open.
+    pub port_name: String,
+    /// USB identifiers, when the platform reports the port as a USB device.
+    pub usb: Option<UsbPortInfo>,
+}
+
+impl SerialPortInfo {
+    /// A one-line description: the product or manufacturer when known, else the
+    /// port name alone.
+    #[must_use]
+    pub fn description(&self) -> String {
+        if let Some(usb) = &self.usb {
+            if let Some(product) = &usb.product {
+                return format!("{} — {product}", self.port_name);
+            }
+            if let Some(manufacturer) = &usb.manufacturer {
+                return format!("{} — {manufacturer}", self.port_name);
+            }
+        }
+        self.port_name.clone()
+    }
+}
+
 /// A saved session's OSC 52 clipboard-write policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Osc52Policy {
@@ -209,8 +250,12 @@ pub struct SavedSession {
     pub serial_device: Option<String>,
     /// Optional serial baud rate.
     pub serial_baud_rate: Option<i64>,
+    /// Optional serial data bits (5 to 8).
+    pub serial_data_bits: Option<i64>,
     /// Optional serial parity setting.
     pub serial_parity: Option<SerialParity>,
+    /// Optional serial stop bits (1 or 2).
+    pub serial_stop_bits: Option<i64>,
     /// Optional serial flow-control setting.
     pub serial_flow_control: Option<SerialFlowControl>,
     /// Whether legacy SSH algorithms are explicitly enabled.
@@ -297,8 +342,12 @@ pub struct NewSavedSession {
     pub serial_device: Option<String>,
     /// Optional serial baud rate.
     pub serial_baud_rate: Option<i64>,
+    /// Optional serial data bits (5 to 8).
+    pub serial_data_bits: Option<i64>,
     /// Optional serial parity setting.
     pub serial_parity: Option<SerialParity>,
+    /// Optional serial stop bits (1 or 2).
+    pub serial_stop_bits: Option<i64>,
     /// Optional serial flow-control setting.
     pub serial_flow_control: Option<SerialFlowControl>,
     /// Legacy SSH algorithm preference.
@@ -380,8 +429,12 @@ pub struct SavedSessionPatch {
     pub serial_device: Patch<String>,
     /// Set, clear, or retain the serial baud rate.
     pub serial_baud_rate: Patch<i64>,
+    /// Set, clear, or retain serial data bits.
+    pub serial_data_bits: Patch<i64>,
     /// Set, clear, or retain serial parity.
     pub serial_parity: Patch<SerialParity>,
+    /// Set, clear, or retain serial stop bits.
+    pub serial_stop_bits: Patch<i64>,
     /// Set, clear, or retain serial flow control.
     pub serial_flow_control: Patch<SerialFlowControl>,
     /// Replace or retain the legacy SSH algorithm preference.
@@ -946,6 +999,8 @@ pub mod limits {
     pub const CONNECT_TIMEOUT_SECONDS: RangeInclusive<i64> = 1..=300;
     /// A TCP port.
     pub const PORT: RangeInclusive<i64> = 1..=65_535;
+    /// Serial baud rate, 300 to 921 600 (`docs/11` M2-T7).
+    pub const BAUD: RangeInclusive<i64> = 300..=921_600;
 }
 
 /// The name of the first field of a session or profile whose value is outside

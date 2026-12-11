@@ -24,6 +24,7 @@ mod jump;
 mod layouts;
 mod local_shell;
 mod recordings;
+mod serial;
 mod session;
 mod settings;
 mod snippets;

@@ -171,8 +171,15 @@ impl SessionsSource for FakeSessions {
         };
         session.name = draft.name;
         session.folder_id = draft.folder_id;
+        session.protocol = draft.protocol;
         session.host = Some(draft.host);
         session.port = draft.port.map(i64::from);
+        session.serial_device = Some(draft.serial_device);
+        session.serial_baud_rate = draft.serial_baud_rate.map(i64::from);
+        session.serial_data_bits = Some(i64::from(draft.serial_data_bits));
+        session.serial_parity = Some(draft.serial_parity);
+        session.serial_stop_bits = Some(i64::from(draft.serial_stop_bits));
+        session.serial_flow_control = Some(draft.serial_flow_control);
         session.credential_profile_id = draft.credential_profile_id;
         session.legacy_algorithms = draft.legacy_algorithms;
         session.keepalive_seconds = draft.keepalive_seconds;
@@ -475,8 +482,13 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str, port: i64) -> S
         telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
+        serial_data_bits: None,
+
         serial_parity: None,
+
+        serial_stop_bits: None,
         serial_flow_control: None,
+
         legacy_algorithms: false,
         keepalive_seconds: None,
         auto_commands: None,
@@ -973,6 +985,49 @@ fn quick_connect_opens_the_ad_hoc_target_with_its_user(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn quick_connect_opens_a_serial_target_when_serial_is_chosen(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    let serial = Rc::new(nsn_ui::serial_source::FakeSerialPortSource::seeded());
+    let ports = nsn_ui::serial_source::FakeSerialPortSource::seeded_list();
+    h.shell.update_in(cx, |shell, _window, _cx| {
+        shell.set_serial_source(serial, ports);
+    });
+    h.perform(ChromeAction::QuickConnect, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.quick_connect_dialog())
+        .expect("open");
+    let protocol = dialog.read_with(cx, |d, _| d.protocol_picker());
+    protocol.update(cx, |picker, cx| picker.choose("serial", cx));
+    let device = dialog.read_with(cx, |d, _| d.serial_device_picker());
+    assert_eq!(
+        device.read_with(cx, |picker, _| picker.selected().to_owned()),
+        "/dev/ttyUSB0"
+    );
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    confirm(&modal, cx);
+    assert_eq!(
+        h.tabs.targets().last(),
+        Some(&ConnectTarget::Serial {
+            backend: BackendIdentity::Local,
+            device: "/dev/ttyUSB0".to_owned(),
+            baud_rate: 9_600,
+            data_bits: 8,
+            parity: nsn_core::SerialParity::None,
+            stop_bits: 1,
+            flow_control: nsn_core::SerialFlowControl::None,
+        })
+    );
+    let title = h
+        .shell
+        .read_with(cx, |shell, _| shell.tab_strip())
+        .read_with(cx, |strip, _| {
+            strip.active_tab().map(|tab| tab.title.to_string())
+        });
+    assert_eq!(title.as_deref(), Some("/dev/ttyUSB0"));
+}
+
+#[gpui::test]
 fn quick_connect_can_use_a_key_profile_and_defaults_the_port(cx: &mut TestAppContext) {
     let (h, cx) = harness(seeded(), cx);
     h.perform(ChromeAction::QuickConnect, cx);
@@ -1150,6 +1205,64 @@ fn a_new_session_is_saved_through_the_catalogue_and_shows_in_the_tree(cx: &mut T
     );
     let status = h.shell.read_with(cx, ShellView::status_text);
     assert!(status.contains("Saved session dist-sw-02"), "{status}");
+}
+
+#[gpui::test]
+fn a_serial_session_is_saved_with_its_settings_and_refuses_a_missing_device(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(CatalogData::default(), cx);
+    // Seed the serial source the window keeps for the forms.
+    let serial = Rc::new(nsn_ui::serial_source::FakeSerialPortSource::seeded());
+    let ports = nsn_ui::serial_source::FakeSerialPortSource::seeded_list();
+    h.shell.update_in(cx, |shell, _window, _cx| {
+        shell.set_serial_source(serial, ports.clone());
+    });
+    h.perform(ChromeAction::NewSession, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("open");
+    // Choose Serial: the General page drops Host and Port, and the Serial
+    // page holds the line settings.
+    let protocol = dialog.read_with(cx, |d, _| d.protocol_picker());
+    protocol.update(cx, |picker, cx| picker.choose("serial", cx));
+    assert!(dialog.read_with(cx, SessionDialog::is_serial_session));
+    let device = dialog.read_with(cx, |d, _| d.serial_device_picker());
+    assert_eq!(
+        device.read_with(cx, |picker, _| picker.selected().to_owned()),
+        "/dev/ttyUSB0",
+        "the first seeded port is chosen"
+    );
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    let name = dialog.read_with(cx, |d, _| d.name_field());
+    set_text(&name, "console-01", cx);
+    confirm(&modal, cx);
+    assert!(
+        h.shell
+            .read_with(cx, |shell, _| shell.session_dialog().is_none()),
+        "a valid serial session saves"
+    );
+    let created = h
+        .sessions
+        .data
+        .borrow()
+        .snapshot
+        .sessions
+        .iter()
+        .find(|session| session.name == "console-01")
+        .cloned()
+        .expect("saved");
+    assert_eq!(created.protocol, SessionProtocol::Serial);
+    assert_eq!(created.serial_device.as_deref(), Some("/dev/ttyUSB0"));
+    assert_eq!(created.serial_baud_rate, Some(9_600));
+    assert_eq!(created.serial_data_bits, Some(8));
+    assert_eq!(created.serial_parity, Some(nsn_core::SerialParity::None));
+    assert_eq!(created.serial_stop_bits, Some(1));
+    assert_eq!(
+        created.serial_flow_control,
+        Some(nsn_core::SerialFlowControl::None)
+    );
 }
 
 #[gpui::test]
@@ -2035,12 +2148,13 @@ fn the_session_form_has_general_connection_and_terminal_pages_and_the_platform_c
     let (h, cx) = harness(seeded(), cx);
     let dialog = open_session_form(&h, cx);
     let pages = dialog.read_with(cx, |d, _| d.pages());
-    assert_eq!((pages.len(), pages.current()), (5, 0));
+    assert_eq!((pages.len(), pages.current()), (6, 0));
     assert_eq!(pages.label(0), Some("General"));
     assert_eq!(pages.label(1), Some("Connection"));
     assert_eq!(pages.label(2), Some("Terminal"));
     assert_eq!(pages.label(3), Some("Console"));
-    assert_eq!(pages.label(4), Some("Forwards"));
+    assert_eq!(pages.label(4), Some("Serial"));
+    assert_eq!(pages.label(5), Some("Forwards"));
     // GNOME's tab views: Ctrl+Page Down and Ctrl+Page Up, wrapping.
     press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 1);
@@ -2055,12 +2169,14 @@ fn the_session_form_has_general_connection_and_terminal_pages_and_the_platform_c
     press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 4);
     press("ctrl-pagedown", cx);
+    assert_eq!(pages.current(), 5);
+    press("ctrl-pagedown", cx);
     assert_eq!(pages.current(), 0, "the last page wraps to the first");
     press("ctrl-pageup", cx);
-    assert_eq!(pages.current(), 4);
+    assert_eq!(pages.current(), 5);
     // Ctrl+Tab is not GNOME's chord, so it only moves focus.
     press("ctrl-tab", cx);
-    assert_eq!(pages.current(), 4);
+    assert_eq!(pages.current(), 5);
 }
 
 #[gpui::test]
@@ -2452,7 +2568,7 @@ fn sent(h: &Harness) -> Vec<String> {
         .try_iter()
         .filter_map(|command| match command {
             TabCommand::Write(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-            TabCommand::Resize(_) | TabCommand::Signal(_) => None,
+            TabCommand::Resize(_) | TabCommand::Signal(_) | TabCommand::Break => None,
         })
         .collect()
 }

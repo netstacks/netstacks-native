@@ -1,4 +1,5 @@
-//! The Quick connect modal (`docs/00` §2): host, port, user and authentication.
+//! The Quick connect modal (`docs/00` §2): host, port, user and authentication,
+//! or a physical serial console (`docs/11` M2-T7).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,15 +9,17 @@ use gpui::{
     ScrollHandle, Subscription, Window,
 };
 use nsn_backend::RecentConnection;
-use nsn_core::{BackendIdentity, ConnectTarget, CredentialProfile, CredentialRef};
+use nsn_core::{BackendIdentity, ConnectTarget, CredentialProfile, CredentialRef, SerialPortInfo};
 
 use super::DialogEvent;
 use super::form::{
     CheckRow, FormState, SharedForm, auth_options, field, parse_host, parse_port, parse_user,
-    protocol_options,
+    protocol_options, protocol_options_with_serial,
 };
+use super::serial_page::{BAUD, DEVICE, SerialFields, SerialValues};
 use crate::ago::{ago, unix_now};
 use crate::catalog_tree::direct_label;
+use crate::serial_source::SerialPortSource;
 use crate::tokens::Theme;
 use crate::widgets::{
     Button, ButtonVariant, Field, Form, IconName, ListBox, ListRow, Modal, ModalEvent, ModalSize,
@@ -31,13 +34,14 @@ const HOST: &str = "Host";
 /// The label of the port field, which a refusal names.
 const PORT: &str = "Port";
 
-/// A modal that opens an SSH tab for a host typed by the user.
+/// A modal that opens an SSH or physical serial tab.
 ///
-/// Authentication is the default (the SSH agent, then keyboard-interactive, then
-/// a password prompt) or one of the saved credential profiles: a key from the
-/// vault, the agent, or a stored password. A profile's own user name wins over
-/// the one typed here (`docs/01` §3). Nothing is saved: the dialog ends with
-/// [`DialogEvent::Connect`] and the shell opens the tab.
+/// For SSH, authentication is the default (the SSH agent, then
+/// keyboard-interactive, then a password prompt) or one of the saved credential
+/// profiles: a key from the vault, the agent, or a stored password. A profile's
+/// own user name wins over the one typed here (`docs/01` §3). For serial, a port
+/// picker and its settings serve the connection. Nothing is saved: the dialog
+/// ends with [`DialogEvent::Connect`] and the shell opens the tab.
 pub struct QuickConnectDialog {
     modal: Entity<Modal>,
     host: Entity<TextField>,
@@ -46,8 +50,11 @@ pub struct QuickConnectDialog {
     auth: Entity<Picker>,
     protocol: Entity<Picker>,
     auto_login: CheckRow,
+    serial: Rc<SerialFields>,
     form: SharedForm,
     profiles: Vec<CredentialProfile>,
+    serial_source: Rc<dyn SerialPortSource>,
+    serial_ports: Vec<SerialPortInfo>,
     outcome: Option<DialogEvent>,
     _subscriptions: Vec<Subscription>,
 }
@@ -98,6 +105,16 @@ impl QuickConnectDialog {
             false,
             cx,
         );
+        let serial = Rc::new(SerialFields::new(
+            &SerialValues::default(),
+            &[],
+            "quick-connect",
+            &crate::dialogs::form::DirtyHook::default(),
+            theme,
+            cx,
+        ));
+        let serial_source: Rc<dyn SerialPortSource> =
+            Rc::new(crate::serial_source::FakeSerialPortSource::new(Vec::new()));
         let body = Body {
             form: Rc::clone(&form),
             host: host.clone(),
@@ -106,6 +123,7 @@ impl QuickConnectDialog {
             auth: auth.clone(),
             protocol: protocol.clone(),
             auto_login: auto_login.clone(),
+            serial: Rc::clone(&serial),
             profiles: profiles.to_vec(),
             recents: recents.to_vec(),
             scroll: ScrollHandle::new(),
@@ -167,6 +185,24 @@ impl QuickConnectDialog {
                 },
             ));
         }
+        for picker in serial.pickers() {
+            subscriptions.push(cx.subscribe_in(
+                picker,
+                window,
+                |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
+            ));
+        }
+        for text in serial.text_fields() {
+            subscriptions.push(cx.subscribe_in(
+                text,
+                window,
+                |this, _field, event: &TextFieldEvent, window, cx| match event {
+                    TextFieldEvent::Submit => this.submit(window, cx),
+                    TextFieldEvent::Changed => this.edited(cx),
+                    TextFieldEvent::SubmitBackward | TextFieldEvent::Cancelled => {}
+                },
+            ));
+        }
         Self {
             modal,
             host,
@@ -175,8 +211,11 @@ impl QuickConnectDialog {
             auth,
             protocol,
             auto_login,
+            serial,
             form,
             profiles: profiles.to_vec(),
+            serial_source,
+            serial_ports: Vec::new(),
             outcome: None,
             _subscriptions: subscriptions,
         }
@@ -195,6 +234,44 @@ impl QuickConnectDialog {
         self.modal.update(cx, |_modal, modal_cx| modal_cx.notify());
     }
 
+    /// Replace the serial port source and its current ports. A reported port
+    /// makes Serial a choice of the protocol picker.
+    pub fn set_serial_source(
+        &mut self,
+        source: Rc<dyn SerialPortSource>,
+        ports: Vec<SerialPortInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.serial_source = source;
+        self.serial_ports = ports;
+        self.serial.refresh(&self.serial_ports, window, cx);
+        if !self.serial_ports.is_empty() {
+            self.protocol.update(cx, |picker, picker_cx| {
+                picker.set_options(protocol_options_with_serial(), window, picker_cx);
+            });
+        }
+    }
+
+    /// The serial device picker, for tests.
+    #[must_use]
+    pub fn serial_device_picker(&self) -> Entity<Picker> {
+        self.serial.device_entity()
+    }
+
+    /// Re-enumerate the serial ports into the picker (the **Refresh** button).
+    pub fn refresh_ports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = self.serial_source.list();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(ports)) = receiver.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |dialog, window, cx| {
+                dialog.set_serial_source(Rc::clone(&dialog.serial_source), ports, window, cx);
+            });
+        })
+        .detach();
+    }
     /// Show the dialog with the host field focused. `opener` gets focus back afterwards.
     pub fn open(&self, opener: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
         self.modal
@@ -282,6 +359,9 @@ impl QuickConnectDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(ConnectTarget, String)> {
+        if self.protocol.read(cx).selected() == "serial" {
+            return self.serial_target(window, cx);
+        }
         let telnet = self.protocol.read(cx).selected() == "telnet";
         let host_text = self.host.read(cx).text().to_owned();
         let host_handle = self.host.clone();
@@ -330,6 +410,53 @@ impl QuickConnectDialog {
             }
         };
         Some((target, title))
+    }
+
+    /// The serial target: the chosen device and its settings.
+    fn serial_target(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(ConnectTarget, String)> {
+        let values = self.serial.read(cx);
+        if values.device.is_empty() {
+            self.refuse(DEVICE, "Choose a serial port.", window, cx);
+            return None;
+        }
+        let baud = match self.serial.baud(cx) {
+            Ok(baud) => baud,
+            Err(text) => {
+                self.refuse(BAUD, text, window, cx);
+                return None;
+            }
+        };
+        let device = values.device.clone();
+        let title = device.clone();
+        Some((
+            ConnectTarget::Serial {
+                backend: BackendIdentity::Local,
+                device,
+                baud_rate: baud,
+                data_bits: values.data_bits,
+                parity: values.parity,
+                stop_bits: values.stop_bits,
+                flow_control: values.flow_control,
+            },
+            title,
+        ))
+    }
+
+    fn refuse(
+        &mut self,
+        label: &'static str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form.borrow_mut().refuse_field(label, text.to_owned());
+        // Focus the offending control where it lives in the serial group.
+        self.redraw(cx);
+        let _ = window;
     }
 
     fn fail(
@@ -382,6 +509,7 @@ struct Body {
     auth: Entity<Picker>,
     protocol: Entity<Picker>,
     auto_login: CheckRow,
+    serial: Rc<SerialFields>,
     profiles: Vec<CredentialProfile>,
     recents: Vec<RecentConnection>,
     scroll: ScrollHandle,
@@ -391,7 +519,9 @@ struct Body {
 
 impl Body {
     fn render(&self, cx: &gpui::App) -> Form {
-        let telnet = self.protocol.read(cx).selected() == "telnet";
+        let selected_protocol = self.protocol.read(cx).selected().to_owned();
+        let telnet = selected_protocol == "telnet";
+        let serial = selected_protocol == "serial";
         let selected = self.auth.read(cx).selected().to_owned();
         let profile_user = self
             .profiles
@@ -411,14 +541,33 @@ impl Body {
             "The profile supplies the credential.".to_owned()
         };
         let form = self.form.borrow();
-        let mut page = Form::new()
-            .error(form.form_error())
+        let mut page = Form::new().error(form.form_error()).field(
+            Field::new("Protocol", self.protocol.clone()).help(if serial {
+                "A physical console on a port of this machine."
+            } else {
+                "SSH, or Telnet for a device that predates SSH."
+            }),
+        );
+        if serial {
+            let serial_form = Form::new()
+                .error(form.form_error())
+                .field(
+                    Field::new(DEVICE, self.serial.device_picker().clone())
+                        .error(form.field_error(DEVICE))
+                        .accessory(self.refresh_button()),
+                )
+                .field(Field::new(BAUD, self.baud_field(cx)).error(form.field_error(BAUD)))
+                .field(Field::new("Data bits", self.data_bits_field(cx)))
+                .field(Field::new("Parity", self.parity_field(cx)))
+                .field(Field::new("Stop bits", self.stop_bits_field(cx)))
+                .field(Field::new("Flow control", self.flow_control_field(cx)));
+            return page
+                .section(Some("Serial port"), serial_form)
+                .custom(self.save_button());
+        }
+        page = page
             .field(Field::new(HOST, self.host.clone()).error(form.field_error(HOST)))
             .field(Field::new(PORT, self.port.clone()).error(form.field_error(PORT)))
-            .field(
-                Field::new("Protocol", self.protocol.clone())
-                    .help("SSH, or Telnet for a device that predates SSH."),
-            )
             .field(Field::new("Authentication", self.auth.clone()).help(explanation));
         if telnet {
             page = page.checkbox(self.auto_login.checkbox());
@@ -430,6 +579,35 @@ impl Body {
             Form::new().list(self.recent_list()),
         )
         .custom(self.save_button())
+    }
+
+    /// A refresh button that re-enumerates the ports, named for tests.
+    fn refresh_button(&self) -> Button {
+        let dialog = self.dialog.clone();
+        Button::new("quick-connect-serial-refresh", "Refresh", self.theme)
+            .variant(ButtonVariant::Quiet)
+            .on_click(move |_event, window, cx| {
+                let _ = dialog.update(cx, |dialog, dialog_cx| {
+                    dialog.refresh_ports(window, dialog_cx);
+                });
+            })
+    }
+
+    /// The serial control entities exposed for rendering.
+    fn baud_field(&self, cx: &gpui::App) -> Entity<TextField> {
+        self.serial.baud_field(cx)
+    }
+    fn data_bits_field(&self, cx: &gpui::App) -> Entity<Picker> {
+        self.serial.data_bits_field(cx)
+    }
+    fn parity_field(&self, cx: &gpui::App) -> Entity<Picker> {
+        self.serial.parity_field(cx)
+    }
+    fn stop_bits_field(&self, cx: &gpui::App) -> Entity<Picker> {
+        self.serial.stop_bits_field(cx)
+    }
+    fn flow_control_field(&self, cx: &gpui::App) -> Entity<Picker> {
+        self.serial.flow_control_field(cx)
     }
 
     /// The button that connects and also saves the host as a session.

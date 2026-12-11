@@ -241,7 +241,7 @@ async fn pump(
                         break SessionCloseReason::ConnectionLost;
                     }
                 }
-                Some(TermInput::Signal(TermSignal::Break)) => {
+                Some(TermInput::Signal(TermSignal::Break) | TermInput::Break) => {
                     if !send(task, writer, &TelnetCodec::break_signal()).await {
                         break SessionCloseReason::ConnectionLost;
                     }

@@ -340,6 +340,14 @@ pub(crate) fn protocol_options() -> Vec<PickerOption> {
     ]
 }
 
+/// The protocols plus Serial, once the platform reports a port or a saved
+/// serial session exists (`docs/11` M2-T7).
+pub(crate) fn protocol_options_with_serial() -> Vec<PickerOption> {
+    let mut options = protocol_options();
+    options.push(PickerOption::new("serial", "Serial"));
+    options
+}
+
 /// The transports a console may use to reach a terminal server.
 pub(crate) fn console_transport_options() -> Vec<PickerOption> {
     vec![
@@ -696,6 +704,24 @@ pub(crate) fn parse_inherited(
             group_digits(*range.start()),
             group_digits(*range.end())
         )),
+    }
+}
+
+/// A number typed in a form; the field must not be empty.
+pub(crate) fn parse_defined(
+    text: &str,
+    range: &RangeInclusive<i64>,
+    what: &str,
+) -> Result<i64, &'static str> {
+    let text = text.trim();
+    let Ok(number) = text.parse::<i64>() else {
+        return Err("Enter a whole number.");
+    };
+    if range.contains(&number) {
+        Ok(number)
+    } else {
+        let _ = what;
+        Err("The value is out of range.")
     }
 }
 

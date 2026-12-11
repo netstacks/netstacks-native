@@ -659,6 +659,7 @@ fn workspace(
             tunnels: None,
             files: None,
             recordings: None,
+            serial: None,
         },
         |_| WindowOptions::default(),
     )

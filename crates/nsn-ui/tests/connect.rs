@@ -19,8 +19,8 @@ use nsn_backend::{
     SecretPromptKind, SessionPrompt, VaultFailure, VaultFailureKind, VaultState, WeakPassword,
 };
 use nsn_core::{
-    Acted, ConnectTarget, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord, HostKeySource,
-    NextAction, PresentedHostKey, Secret,
+    Acted, BackendIdentity, ConnectTarget, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
+    HostKeySource, NextAction, PresentedHostKey, Secret,
 };
 use nsn_ui::dialogs::{DialogEvent, VaultDialogKind};
 use nsn_ui::inbox::EventSender;
@@ -97,9 +97,18 @@ impl FakeSource {
             .try_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(bytes),
-                TabCommand::Resize(_) | TabCommand::Signal(_) => None,
+                TabCommand::Resize(_) | TabCommand::Signal(_) | TabCommand::Break => None,
             })
             .collect()
+    }
+
+    /// How many serial breaks the tab requested, after its writes.
+    fn breaks(&self, index: usize) -> usize {
+        self.tabs.borrow()[index]
+            .commands
+            .try_iter()
+            .filter(|command| matches!(command, TabCommand::Break))
+            .count()
     }
 }
 
@@ -628,6 +637,38 @@ fn tab_states_and_the_status_line_follow_the_session_events(cx: &mut TestAppCont
     flush(cx);
     assert_eq!(tab_state(&shell, 1, cx), TabConnectionState::Closed);
     assert_eq!(status(cx), "Closed · The connection was lost");
+}
+
+#[gpui::test]
+fn send_break_works_only_on_a_serial_tab(cx: &mut TestAppContext) {
+    let (shell, source, cx) = fake_shell(cx);
+    let serial = ConnectTarget::Serial {
+        backend: BackendIdentity::Local,
+        device: "/dev/ttyUSB0".to_owned(),
+        baud_rate: 9_600,
+        data_bits: 8,
+        parity: nsn_core::SerialParity::None,
+        stop_bits: 1,
+        flow_control: nsn_core::SerialFlowControl::None,
+    };
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_target(serial, "console", window, cx);
+    });
+    // Tab 0 is the initial local shell; the serial tab is index 1.
+    source.send(1, TabEvent::Running);
+    flush(cx);
+
+    // Send Break is offered and works on the serial tab.
+    assert!(
+        shell
+            .read_with(cx, ShellView::available_actions)
+            .contains(ChromeAction::SendBreak)
+    );
+    shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::SendBreak, window, cx);
+    });
+    flush(cx);
+    assert_eq!(source.breaks(1), 1, "a serial tab sends a break");
 }
 
 #[gpui::test]

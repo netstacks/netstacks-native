@@ -26,10 +26,13 @@ use crate::host_keys::LocalHostKeys;
 use crate::jump::{JumpRef, resolve_chain};
 use crate::local_shell;
 use crate::recordings::RecordingHub;
+use crate::serial;
 use crate::session::{DEFAULT_SCROLLBACK, SessionTask};
 use crate::ssh::{self, PreparedHop, SshPlan};
 use crate::telnet;
 use crate::tunnels::LocalTunnels;
+
+use nsn_serial::SerialSettings;
 
 /// Unanswered keepalives tolerated before an SSH session is closed.
 const KEEPALIVE_MISSES: usize = 3;
@@ -418,6 +421,35 @@ impl LocalTerminals {
         Ok(handle)
     }
 
+    fn open_serial(
+        &self,
+        settings: SerialSettings,
+        scrollback: usize,
+        osc52: CorePolicy,
+        size: TermSize,
+    ) -> Result<TerminalHandle, ConnectError> {
+        let label = format!("serial {}", settings.device);
+        if settings.device.trim().is_empty() {
+            return Err(ConnectError::InvalidTarget { target: label });
+        }
+        let (task, handle) = SessionTask::new(
+            self.next_session(),
+            size,
+            scrollback.max(1),
+            Arc::clone(&self.wake),
+        );
+        task.set_osc52(term_policy(osc52));
+        serial::start(task, settings, size).map_err(|error| {
+            let correlation_id = correlation_id();
+            warn!(correlation_id = %correlation_id, error = %error, "the serial worker thread could not start");
+            ConnectError::Internal {
+                target: "serial port".to_owned(),
+                correlation_id,
+            }
+        })?;
+        Ok(handle)
+    }
+
     /// Whether Session Guard runs for a new session, and how: the settings `guard.enabled`
     /// and `guard.mode`, read when the session opens (so a change applies to new sessions),
     /// and only for the one flavour the predicate understands (`docs/11` M2-T2).
@@ -684,7 +716,28 @@ impl LocalTerminals {
                     .await?,
                 )))
             }
-            SessionProtocol::Serial => Err(unsupported(saved.protocol)),
+            SessionProtocol::Serial => {
+                let Some(device) = saved.serial_device.clone() else {
+                    return Err(ConnectError::InvalidTarget {
+                        target: "saved serial session (no device)".to_owned(),
+                    });
+                };
+                Ok(Resolved::Serial(SerialSettings {
+                    device,
+                    baud_rate: u32::try_from(saved.serial_baud_rate.unwrap_or(9_600)).map_err(
+                        |_| ConnectError::InvalidTarget {
+                            target: "saved serial baud rate".to_owned(),
+                        },
+                    )?,
+                    data_bits: u8::try_from(saved.serial_data_bits.unwrap_or(8)).unwrap_or(8),
+                    parity: saved.serial_parity.unwrap_or(nsn_core::SerialParity::None),
+                    stop_bits: u8::try_from(saved.serial_stop_bits.unwrap_or(1)).unwrap_or(1),
+                    flow_control: saved
+                        .serial_flow_control
+                        .unwrap_or(nsn_core::SerialFlowControl::None),
+                    read_timeout: std::time::Duration::from_millis(50),
+                }))
+            }
         }
     }
 
@@ -817,6 +870,7 @@ enum Resolved {
     Ssh(Box<SshTarget>),
     Telnet(Box<TelnetTarget>),
     Console(Box<ConsoleTarget>),
+    Serial(SerialSettings),
 }
 
 /// The default console wake delay, matching the old app's constant.
@@ -835,12 +889,6 @@ const fn term_policy(policy: CorePolicy) -> Osc52Policy {
     match policy {
         CorePolicy::Disabled => Osc52Policy::Disabled,
         CorePolicy::OnlyCopy => Osc52Policy::OnlyCopy,
-    }
-}
-
-fn unsupported(protocol: SessionProtocol) -> ConnectError {
-    ConnectError::InvalidTarget {
-        target: format!("{protocol:?} sessions are not available yet").to_lowercase(),
     }
 }
 
@@ -1229,6 +1277,9 @@ impl TerminalService for LocalTerminals {
                 Resolved::Ssh(ssh) => self.open_ssh(*ssh, size),
                 Resolved::Telnet(telnet) => self.open_telnet(*telnet, size),
                 Resolved::Console(console) => self.open_console(*console, size),
+                Resolved::Serial(settings) => {
+                    self.open_serial(settings, DEFAULT_SCROLLBACK, CorePolicy::Disabled, size)
+                }
             },
             ConnectTarget::Telnet {
                 host,
@@ -1286,7 +1337,26 @@ impl TerminalService for LocalTerminals {
                     .await?;
                 self.open_console(target, size)
             }
-            ConnectTarget::Serial { .. } => Err(unsupported(SessionProtocol::Serial)),
+            ConnectTarget::Serial {
+                device,
+                baud_rate,
+                data_bits,
+                parity,
+                stop_bits,
+                flow_control,
+                ..
+            } => {
+                let settings = SerialSettings {
+                    device,
+                    baud_rate,
+                    data_bits,
+                    parity,
+                    stop_bits,
+                    flow_control,
+                    read_timeout: std::time::Duration::from_millis(50),
+                };
+                self.open_serial(settings, DEFAULT_SCROLLBACK, CorePolicy::Disabled, size)
+            }
         }
     }
 }

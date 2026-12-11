@@ -177,6 +177,34 @@ impl Picker {
         self.popover.clone()
     }
 
+    /// Replace the whole option list, as a serial port picker refreshing does.
+    /// The selection is kept when the value survives, else it resets to the
+    /// first option.
+    pub fn set_options(
+        &mut self,
+        options: Vec<PickerOption>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.options = options;
+        let items = Self::items(&self.options, cx);
+        self.popover.update(cx, |popover, popover_cx| {
+            popover.set_items(items, window, popover_cx);
+        });
+        if !self
+            .options
+            .iter()
+            .any(|option| option.value == self.selected)
+        {
+            if let Some(first) = self.options.first() {
+                first.value.clone_into(&mut self.selected);
+            } else {
+                self.selected.clear();
+            }
+        }
+        self.refresh(cx);
+    }
+
     /// The anchor's focus handle, for the owner's tab order.
     #[must_use]
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {

@@ -20,6 +20,7 @@ pub mod palette;
 pub mod panes;
 pub mod playback;
 pub mod recordings_source;
+pub mod serial_source;
 pub mod session_settings;
 pub mod sessions_source;
 pub mod settings;
@@ -49,6 +50,7 @@ use host_key_source::{BackendHostKeySource, HostKeySource};
 use layout_source::{BackendLayoutSource, LayoutSource};
 use nsn_backend::AppCore;
 use recordings_source::{BackendRecordingSource, RecordingSource};
+use serial_source::{BackendSerialPortSource, SerialPortSource};
 use sessions_source::{BackendSessionsSource, SessionsSource};
 use settings_source::{BackendSettingsSource, SettingsSource};
 use skin::{ActionSet, install_chrome, window_options};
@@ -105,6 +107,9 @@ pub fn run(core: &AppCore) {
         BackendTunnelsSource::local(core).map(|tunnels| Rc::new(tunnels) as Rc<dyn TunnelsSource>);
     // The Files tabs exist when the backend serves SFTP.
     let files = BackendFilesSource::local(core).map(|files| Rc::new(files) as Rc<dyn FilesSource>);
+    // The serial forms enumerate the platform's ports when there is a local backend.
+    let serial = BackendSerialPortSource::local(core)
+        .map(|serial| Rc::new(serial) as Rc<dyn SerialPortSource>);
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -157,6 +162,7 @@ pub fn run(core: &AppCore) {
                     settings,
                     tunnels,
                     files,
+                    serial,
                 },
                 window_options,
             );

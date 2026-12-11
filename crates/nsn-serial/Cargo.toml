@@ -8,3 +8,8 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+nsn-core = { path = "../nsn-core" }
+serialport = "4.10"
+thiserror = { workspace = true }

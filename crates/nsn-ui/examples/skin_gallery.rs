@@ -158,12 +158,14 @@ enum Scene {
     SessionFormForwards,
     SessionFormTelnet,
     SessionFormConsole,
+    SessionFormSerial,
     FolderForm,
     ProfileForm,
     ProfileFormConnection,
     ProfileFormTerminal,
     QuickConnect,
     QuickConnectTelnet,
+    QuickConnectSerial,
     Password,
     Delete,
     Details,
@@ -285,6 +287,7 @@ fn options() -> Options {
             "session-form-telnet" => scene = Scene::SessionFormTelnet,
             "session-form-console" => scene = Scene::SessionFormConsole,
             "quick-connect-telnet" => scene = Scene::QuickConnectTelnet,
+            "session-form-serial" => scene = Scene::SessionFormSerial,
             "jump-host-form" => scene = Scene::Settings(SettingsScene::JumpHostForm),
             "tunnel-form" => scene = Scene::Settings(SettingsScene::TunnelForm),
             "tunnels-popover" => scene = Scene::TunnelsPopover,
@@ -293,6 +296,7 @@ fn options() -> Options {
             "session-details-chain" => scene = Scene::SessionDetailsChain,
             "badge-via" => scene = Scene::BadgeVia,
             "quick-connect" => scene = Scene::QuickConnect,
+            "quick-connect-serial" => scene = Scene::QuickConnectSerial,
             "password" => scene = Scene::Password,
             "delete" => scene = Scene::Delete,
             "popover" => scene = Scene::Details,
@@ -521,6 +525,20 @@ fn reply<T: Send + 'static>(value: T) -> oneshot::Receiver<T> {
     receiver
 }
 
+/// A serial port source with two representative console adapters, for the
+/// serial-form gallery scenes (`docs/11` M2-T7).
+struct FakeSerialPortSource;
+
+impl nsn_ui::serial_source::SerialPortSource for FakeSerialPortSource {
+    fn list(&self) -> nsn_ui::sessions_source::SourceReply<Vec<nsn_core::SerialPortInfo>> {
+        let (sender, receiver) = oneshot::channel();
+        let _ = sender.send(Ok(
+            nsn_ui::serial_source::FakeSerialPortSource::seeded_list(),
+        ));
+        receiver
+    }
+}
+
 /// An unlocked vault that accepts anything, or no vault yet.
 struct FakeVault {
     exists: bool,
@@ -611,8 +629,13 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
         telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
+        serial_data_bits: None,
+
         serial_parity: None,
+
+        serial_stop_bits: None,
         serial_flow_control: None,
+
         legacy_algorithms: false,
         keepalive_seconds: Some(30),
         auto_commands: None,
@@ -1035,6 +1058,21 @@ fn act(
                 });
             }
         }
+        Scene::SessionFormSerial => {
+            select(shell, "session:s1", cx);
+            shell.perform(ChromeAction::EditSelection, window, cx);
+            if let Some(dialog) = shell.session_dialog() {
+                dialog.update(cx, |dialog, dialog_cx| {
+                    dialog
+                        .protocol_picker()
+                        .update(dialog_cx, |picker, picker_cx| {
+                            picker.choose("serial", picker_cx);
+                        });
+                    // Show the Serial page, where the line settings live.
+                    let _ = dialog.pages().select(4);
+                });
+            }
+        }
         Scene::ProfileForm | Scene::ProfileFormConnection | Scene::ProfileFormTerminal => {
             shell.perform(ChromeAction::NewProfile, window, cx);
             let page = match scene {
@@ -1044,7 +1082,10 @@ fn act(
             };
             show_profile_page(page, shell, cx);
         }
-        Scene::QuickConnect | Scene::QuickConnectRecent | Scene::QuickConnectTelnet => {
+        Scene::QuickConnect
+        | Scene::QuickConnectTelnet
+        | Scene::QuickConnectSerial
+        | Scene::QuickConnectRecent => {
             shell.perform(ChromeAction::QuickConnect, window, cx);
             if scene == Scene::QuickConnectTelnet
                 && let Some(quick) = shell.quick_connect_dialog()
@@ -1054,6 +1095,17 @@ fn act(
                         .protocol_picker()
                         .update(cx, |picker, cx| picker.choose("telnet", cx));
                     quick.toggle_auto_login();
+                });
+            }
+            if scene == Scene::QuickConnectSerial
+                && let Some(dialog) = shell.quick_connect_dialog()
+            {
+                dialog.update(cx, |dialog, dialog_cx| {
+                    dialog
+                        .protocol_picker()
+                        .update(dialog_cx, |picker, picker_cx| {
+                            picker.choose("serial", picker_cx);
+                        });
                 });
             }
         }
@@ -1577,6 +1629,10 @@ fn main() {
                         let exists = scene != Scene::VaultCreate;
                         shell.set_vault_source(Rc::new(FakeVault { exists }), window, cx);
                         shell.set_sessions_source(Rc::new(FakeCatalog { empty }), window, cx);
+                        shell.set_serial_source(
+                            Rc::new(FakeSerialPortSource),
+                            nsn_ui::serial_source::FakeSerialPortSource::seeded_list(),
+                        );
                         shell.set_snippets_source(Rc::new(FakeSnippets), window, cx);
                         shell.set_enrichment_source(Rc::new(FakeEnrichment), cx);
                         shell.set_files_source(shell_files, cx);

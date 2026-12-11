@@ -1,5 +1,8 @@
 //! `VaultService` over `nsn-vault`, announcing lock changes as backend events.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use async_trait::async_trait;
 use nsn_backend::{
     BackendEvent, DeviceKeyAvailability, VaultFailure, VaultFailureKind, VaultService, VaultState,
@@ -15,11 +18,20 @@ use crate::backend::capabilities_for;
 pub(crate) struct LocalVault {
     vault: Vault,
     events: broadcast::Sender<BackendEvent>,
+    serial_available: Arc<AtomicBool>,
 }
 
 impl LocalVault {
-    pub(crate) fn new(vault: Vault, events: broadcast::Sender<BackendEvent>) -> Self {
-        Self { vault, events }
+    pub(crate) fn new(
+        vault: Vault,
+        events: broadcast::Sender<BackendEvent>,
+        serial_available: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            vault,
+            events,
+            serial_available,
+        }
     }
 
     pub(crate) fn is_unlocked(&self) -> bool {
@@ -34,6 +46,7 @@ impl LocalVault {
             .events
             .send(BackendEvent::CapabilitiesChanged(capabilities_for(
                 self.vault.is_unlocked(),
+                self.serial_available.load(Ordering::Relaxed),
             )));
     }
 

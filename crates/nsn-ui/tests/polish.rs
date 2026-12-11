@@ -54,7 +54,7 @@ impl FakeSource {
             .try_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(bytes),
-                TabCommand::Resize(_) | TabCommand::Signal(_) => None,
+                TabCommand::Resize(_) | TabCommand::Signal(_) | TabCommand::Break => None,
             })
             .flatten()
             .collect()
@@ -317,6 +317,7 @@ fn typing_works_after_launch_and_after_the_window_is_active_again(cx: &mut TestA
             tunnels: None,
             files: None,
             recordings: None,
+            serial: None,
         },
         |_| WindowOptions::default(),
     );

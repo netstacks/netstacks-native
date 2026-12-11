@@ -161,6 +161,8 @@ fn apply(
                 pending.push_back(vec![byte]);
             }
         }
+        // The local shell's PTY has no break line; a requested break does nothing.
+        TermInput::Break => {}
     }
 }
 

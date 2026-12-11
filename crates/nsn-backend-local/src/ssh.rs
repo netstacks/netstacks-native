@@ -238,7 +238,7 @@ pub(crate) async fn run(mut task: SessionTask, plan: SshPlan, size: TermSize) {
                     Some(TermInput::Resize(resized)) => {
                         *latest.lock().unwrap_or_else(PoisonError::into_inner) = resized;
                     }
-                    Some(TermInput::Bytes(_) | TermInput::Signal(_)) => {}
+                    Some(TermInput::Bytes(_) | TermInput::Signal(_) | TermInput::Break) => {}
                     None => break Err(ConnectError::Cancelled { target: target.clone() }),
                 },
             }
@@ -366,6 +366,8 @@ async fn pump(
                         warn!(session = %task.id, "SSH break is not supported");
                     }
                 }
+                // SSH has no break line; a requested break does nothing.
+                Some(TermInput::Break) => {}
                 None => {
                     shell.close().await;
                     return SessionCloseReason::UserClosed;

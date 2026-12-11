@@ -16,6 +16,7 @@ nsn-ai = { path = "../nsn-ai" }
 nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }
 nsn-ssh = { path = "../nsn-ssh" }
+nsn-serial = { path = "../nsn-serial" }
 nsn-store = { path = "../nsn-store" }
 nsn-telnet = { path = "../nsn-telnet" }
 nsn-term = { path = "../nsn-term" }
@@ -25,6 +26,7 @@ nsn-log = { path = "../nsn-log" }
 zeroize.workspace = true
 
 [dev-dependencies]
+nsn-serial = { path = "../nsn-serial" }
 rand = { version = "0.10", features = ["thread_rng"] }
 russh.workspace = true
 russh-sftp.workspace = true

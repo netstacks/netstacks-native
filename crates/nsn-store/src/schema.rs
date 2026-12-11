@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 struct Migration {
     version: u32,
@@ -413,6 +413,16 @@ CREATE INDEX saved_sessions_console_profile ON saved_sessions(console_profile_id
 ALTER TABLE recordings ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE recordings ADD COLUMN columns INTEGER NOT NULL DEFAULT 80;
 ALTER TABLE recordings ADD COLUMN rows INTEGER NOT NULL DEFAULT 24;
+",
+    },
+    Migration {
+        // Serial console line settings (M2-T7): the data bits and stop bits
+        // each saved session carries beside its baud, parity and flow control.
+        version: 11,
+        rebuilds_tables: false,
+        sql: r"
+ALTER TABLE saved_sessions ADD COLUMN serial_data_bits INTEGER;
+ALTER TABLE saved_sessions ADD COLUMN serial_stop_bits INTEGER;
 ",
     },
 ];

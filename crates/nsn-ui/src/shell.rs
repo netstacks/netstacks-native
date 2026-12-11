@@ -331,6 +331,7 @@ const TERMINAL_MENU: [&[ChromeAction]; 6] = [
     &[
         ChromeAction::ClearScrollback,
         ChromeAction::ResetTerminal,
+        ChromeAction::SendBreak,
         ChromeAction::ScrollToTop,
         ChromeAction::ScrollToBottom,
     ],
@@ -450,6 +451,8 @@ pub enum TabCommand {
     Resize(WindowSize),
     /// An out-of-band signal: interrupt, suspend, quit, or break.
     Signal(TermSignal),
+    /// Hold the serial break line (`docs/11` M2-T7). Transports without one ignore it.
+    Break,
 }
 
 /// A report from a tab's I/O source, delivered on the GPUI foreground.
@@ -690,6 +693,11 @@ pub struct ShellView {
     resolved_ui_font: SharedString,
     /// The user's home folder, so a local shell's folder reads `~/…`.
     home: Option<String>,
+    /// The serial ports the session and quick-connect forms enumerate (`docs/11`
+    /// M2-T7). The shell holds the source the runtime answers and the current
+    /// list, so a picker can refresh.
+    serial_source: Option<Rc<dyn crate::serial_source::SerialPortSource>>,
+    serial_ports: Vec<nsn_core::SerialPortInfo>,
     _tab_strip_subscription: Subscription,
     _paste_modal_subscription: Subscription,
     _activation_subscription: Subscription,
@@ -826,6 +834,8 @@ impl ShellView {
             home: std::env::var("HOME")
                 .or_else(|_| std::env::var("USERPROFILE"))
                 .ok(),
+            serial_source: None,
+            serial_ports: Vec::new(),
             _tab_strip_subscription: tab_strip_subscription,
             _paste_modal_subscription: paste_modal_subscription,
             _activation_subscription: activation_subscription,
@@ -2036,9 +2046,7 @@ impl ShellView {
             | ChromeAction::SaveRecent
             | ChromeAction::RemoveRecent
             | ChromeAction::SortSessions
-            | ChromeAction::RefreshSessions
-            | ChromeAction::SendBreak
-            | ChromeAction::OpenConsole => self.sessions.is_some(),
+            | ChromeAction::RefreshSessions => self.sessions.is_some(),
             // Create is offered until a vault exists; Unlock and Lock after that.
             ChromeAction::CreateVault => vault.is_some_and(|info| !info.state.exists),
             ChromeAction::UnlockVault | ChromeAction::LockVault => {
@@ -2199,18 +2207,27 @@ impl ShellView {
     /// [`Self::perform`] runs only these.
     #[must_use]
     pub fn available_actions(&self, cx: &App) -> ActionSet {
-        self.current_actions()
+        self.current_actions(cx)
             .filtered(|action| self.action_shown(action) && self.action_works(action, cx))
     }
 
-    /// The window's actions, and the link actions while a context menu is
-    /// open over a link.
-    fn current_actions(&self) -> ActionSet {
+    /// The window's actions, the link actions while a context menu is
+    /// open over a link, and the serial Send Break action while a serial tab
+    /// is active.
+    fn current_actions(&self, cx: &App) -> ActionSet {
+        let mut actions = self.actions.clone();
         if self.context_link.is_some() {
-            self.actions.clone().with_link_actions()
-        } else {
-            self.actions.clone()
+            actions = actions.with_link_actions();
         }
+        if self.active_pane_id(cx).is_some_and(|id| {
+            self.tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .is_some_and(|tab| self.tab_is_serial(&tab.target))
+        }) {
+            actions = actions.with_serial();
+        }
+        actions
     }
 
     /// What the menus show now: the actions that exist, each enabled when it
@@ -2241,7 +2258,7 @@ impl ShellView {
 
     fn action_state(&self, target: EditTarget, window: &Window, cx: &App) -> ActionState {
         let shown = self
-            .current_actions()
+            .current_actions(cx)
             .filtered(|action| self.action_shown(action));
         ActionState::new(shown, |action| {
             if !action.follows_focus() {
@@ -2993,6 +3010,31 @@ impl ShellView {
     /// a catalogue, and build the action set with [`ActionSet::with_sessions`].
     /// The sidebar has no rows, and so is not drawn, until the catalogue holds
     /// something (`docs/06` §10).
+    /// The serial ports the session and quick-connect forms enumerate.
+    pub fn set_serial_source(
+        &mut self,
+        source: Rc<dyn crate::serial_source::SerialPortSource>,
+        ports: Vec<nsn_core::SerialPortInfo>,
+    ) {
+        self.serial_source = Some(source);
+        self.serial_ports = ports;
+    }
+
+    /// Serial ports of the local backend, for the forms to enumerate.
+    #[must_use]
+    pub fn serial_ports(&self) -> &[nsn_core::SerialPortInfo] {
+        &self.serial_ports
+    }
+
+    /// Give the window a session catalogue and show the sidebar for it.
+    ///
+    /// Quick connect, New session, New folder and New credential profile appear
+    /// in the menus.
+    ///
+    /// Call it once, right after [`ShellView::new`], only when the backend keeps
+    /// a catalogue, and build the action set with [`ActionSet::with_sessions`].
+    /// The sidebar has no rows, and so is not drawn, until the catalogue holds
+    /// something (`docs/06` §10).
     pub fn set_sessions_source(
         &mut self,
         source: Rc<dyn SessionsSource>,
@@ -3075,6 +3117,17 @@ impl ShellView {
             .profiles
             .iter()
             .find(|profile| profile.id == id)
+    }
+
+    /// Whether `target` opens a physical serial session, resolving a saved one.
+    fn tab_is_serial(&self, target: &nsn_core::ConnectTarget) -> bool {
+        match target {
+            nsn_core::ConnectTarget::Serial { .. } => true,
+            nsn_core::ConnectTarget::Saved { id, .. } => self
+                .session(id)
+                .is_some_and(|session| session.protocol == nsn_core::SessionProtocol::Serial),
+            _ => false,
+        }
     }
 
     fn folder(&self, id: &str) -> Option<&nsn_core::Folder> {
@@ -3284,8 +3337,20 @@ impl ShellView {
         };
         let theme = self.theme;
         let opener = self.dialog_opener(window, cx);
+        let (serial_source, serial_ports): (
+            Rc<dyn crate::serial_source::SerialPortSource>,
+            Vec<_>,
+        ) = match &self.serial_source {
+            Some(source) => (Rc::clone(source), self.serial_ports.clone()),
+            None => (
+                Rc::new(crate::serial_source::FakeSerialPortSource::new(Vec::new())),
+                Vec::new(),
+            ),
+        };
         let dialog = cx.new(|dialog_cx| {
-            QuickConnectDialog::new(&profiles, &recents, theme, window, dialog_cx)
+            let mut dialog = QuickConnectDialog::new(&profiles, &recents, theme, window, dialog_cx);
+            dialog.set_serial_source(serial_source, serial_ports, window, dialog_cx);
+            dialog
         });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {
@@ -3342,6 +3407,16 @@ impl ShellView {
         let (source, theme) = (Rc::clone(&sessions.source), self.theme);
         let tunnels = self.tunnels.as_ref().map(|(s, _)| Rc::clone(s));
         let opener = self.dialog_opener(window, cx);
+        let (serial_source, serial_ports): (
+            Rc<dyn crate::serial_source::SerialPortSource>,
+            Vec<_>,
+        ) = match &self.serial_source {
+            Some(source) => (Rc::clone(source), self.serial_ports.clone()),
+            None => (
+                Rc::new(crate::serial_source::FakeSerialPortSource::new(Vec::new())),
+                Vec::new(),
+            ),
+        };
         let dialog = cx.new(|dialog_cx| {
             let mut dialog = SessionDialog::new(
                 editing, folder, &data, &settings, source, theme, window, dialog_cx,
@@ -3349,6 +3424,7 @@ impl ShellView {
             if let Some(tunnels) = tunnels {
                 dialog.set_tunnels_source(tunnels, window, dialog_cx);
             }
+            dialog.set_serial_source(serial_source, serial_ports, window, dialog_cx);
             dialog
         });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
@@ -3376,10 +3452,22 @@ impl ShellView {
         let settings = self.current.clone();
         let (source, theme) = (Rc::clone(&sessions.source), self.theme);
         let opener = self.dialog_opener(window, cx);
+        let (serial_source, serial_ports): (
+            Rc<dyn crate::serial_source::SerialPortSource>,
+            Vec<_>,
+        ) = match &self.serial_source {
+            Some(source) => (Rc::clone(source), self.serial_ports.clone()),
+            None => (
+                Rc::new(crate::serial_source::FakeSerialPortSource::new(Vec::new())),
+                Vec::new(),
+            ),
+        };
         let dialog = cx.new(|dialog_cx| {
-            SessionDialog::for_open_console(
+            let mut dialog = SessionDialog::for_open_console(
                 editing, folder, &data, &settings, source, theme, window, dialog_cx,
-            )
+            );
+            dialog.set_serial_source(serial_source, serial_ports, window, dialog_cx);
+            dialog
         });
         let subscription = Self::subscribe_dialog(&dialog, window, cx);
         dialog.update(cx, |dialog, dialog_cx| {
@@ -3481,6 +3569,8 @@ impl ShellView {
     }
 
     /// Send a break to the active pane's remote line, when its session can.
+    /// The canonical break command: transports without a break line (SSH,
+    /// the local shell) ignore it (`docs/11` M2-T7).
     fn send_break(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.active_pane_id(cx) else {
             return;
@@ -3489,26 +3579,31 @@ impl ShellView {
             return;
         }
         if let Some(tab) = self.tabs.iter().find(|tab| tab.id == pane) {
-            let _ = tab.input.send(TabCommand::Signal(TermSignal::Break));
+            let _ = tab.input.send(TabCommand::Break);
         }
     }
 
-    /// Whether the pane's session can assert a break: Telnet (IAC BRK) or a
-    /// Telnet console. The SSH break request is not supported (`docs/11`
-    /// M2-T6), so those sessions do not offer it.
+    /// Whether the pane's session can assert a break: a physical serial port,
+    /// Telnet (IAC BRK), or a Telnet console (`docs/11` M2-T7). The SSH break
+    /// request needs RFC 4335, which russh lacks (`docs/01` Targets), so SSH
+    /// sessions do not offer it.
     fn pane_can_break(&self, pane: u64) -> bool {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == pane) else {
             return false;
         };
         match &tab.target {
-            ConnectTarget::Telnet { .. }
+            ConnectTarget::Serial { .. }
+            | ConnectTarget::Telnet { .. }
             | ConnectTarget::Console {
                 transport: ConsoleTransport::Telnet,
                 ..
             } => true,
-            ConnectTarget::Saved { id, .. } => self
-                .session(id)
-                .is_some_and(|session| session.protocol == nsn_core::SessionProtocol::Telnet),
+            ConnectTarget::Saved { id, .. } => self.session(id).is_some_and(|session| {
+                matches!(
+                    session.protocol,
+                    nsn_core::SessionProtocol::Telnet | nsn_core::SessionProtocol::Serial
+                )
+            }),
             _ => false,
         }
     }
@@ -3822,17 +3917,24 @@ impl ShellView {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
-        let ConnectTarget::Saved { id: session, .. } = &tab.target else {
-            return;
+        // A direct serial target echoes by default (a console has no local
+        // terminal echo of its own); a saved session follows its own switch,
+        // which covers SSH and serial alike.
+        let echo_on = match &tab.target {
+            ConnectTarget::Serial { .. } => true,
+            ConnectTarget::Saved { id, .. } => {
+                let Some(session) = self.session(id) else {
+                    return;
+                };
+                let profile = session
+                    .credential_profile_id
+                    .as_deref()
+                    .and_then(|profile| self.profile(profile));
+                crate::session_settings::local_echo(session, profile)
+            }
+            _ => return,
         };
-        let Some(session) = self.session(session) else {
-            return;
-        };
-        let profile = session
-            .credential_profile_id
-            .as_deref()
-            .and_then(|profile| self.profile(profile));
-        if !crate::session_settings::local_echo(session, profile) {
+        if !echo_on {
             return;
         }
         let model = tab.terminal.read(cx).model();

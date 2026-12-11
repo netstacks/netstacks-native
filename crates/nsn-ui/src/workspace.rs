@@ -23,6 +23,7 @@ use crate::host_key_source::HostKeySource;
 use crate::layout::{SavedBounds, SavedLayout};
 use crate::layout_source::LayoutSource;
 use crate::recordings_source::RecordingSource;
+use crate::serial_source::SerialPortSource;
 use crate::sessions_source::{SessionsSource, SourceReply};
 use crate::settings::{
     AppTheme, Registry, Section, SettingsChanged, SettingsModel, SettingsServices, SettingsWindow,
@@ -70,6 +71,8 @@ pub struct Services {
     pub tunnels: Option<Rc<dyn TunnelsSource>>,
     /// SFTP: the Files tabs.
     pub files: Option<Rc<dyn FilesSource>>,
+    /// The serial ports the session and quick-connect forms enumerate.
+    pub serial: Option<Rc<dyn SerialPortSource>>,
 }
 
 /// The windows of the application and the layout they are saved as.
@@ -478,6 +481,7 @@ impl Workspace {
     /// # Errors
     ///
     /// Returns the seed when GPUI cannot open a window, so a moved tab is not lost.
+    #[allow(clippy::too_many_lines)]
     pub fn open(self: &Rc<Self>, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed> {
         let mut options = (self.window_options)(self.skin);
         let displays = cx
@@ -529,6 +533,21 @@ impl Workspace {
                 }
                 if let Some(sessions) = &services.sessions {
                     shell.set_sessions_source(Rc::clone(sessions), window, cx);
+                }
+                // The forms enumerate the platform's ports; the picker
+                // refreshes when the enumeration lands.
+                if let Some(source) = services.serial.clone() {
+                    shell.set_serial_source(Rc::clone(&source), Vec::new());
+                    let list = source.list();
+                    let weak = cx.weak_entity();
+                    cx.spawn_in(window, async move |_, cx| {
+                        if let Ok(Ok(found)) = list.await {
+                            let _ = weak.update_in(cx, |shell, _, _| {
+                                shell.set_serial_source(Rc::clone(&source), found);
+                            });
+                        }
+                    })
+                    .detach();
                 }
                 if let Some(host_keys) = &services.host_keys {
                     shell.set_host_key_source(Rc::clone(host_keys));

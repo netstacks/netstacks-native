@@ -986,6 +986,14 @@ impl ActionSet {
         self
     }
 
+    /// Add the serial Send Break action. Call it only while a serial tab is the
+    /// active tab, so the action never appears without a working invocation path.
+    #[must_use]
+    pub fn with_serial(mut self) -> Self {
+        self.actions.insert(ChromeAction::SendBreak);
+        self
+    }
+
     /// Add the snippets action. Call it only when snippets are kept, so the
     /// action never appears without a working invocation path.
     #[must_use]

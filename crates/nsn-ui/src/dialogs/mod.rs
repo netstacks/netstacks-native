@@ -23,6 +23,7 @@ pub mod randomart;
 mod safety;
 mod save_session;
 mod secret;
+mod serial_page;
 mod session;
 mod snippet;
 mod terminal_page;

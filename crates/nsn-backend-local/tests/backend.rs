@@ -562,11 +562,15 @@ async fn a_stored_password_is_resolved_inside_the_session_and_a_locked_vault_is_
 async fn unsupported_and_foreign_targets_are_refused_before_any_work() {
     let h = harness();
     let open = |target| async { h.backend.terminals().open(target, SIZE).await };
+    // A serial target is served since M2-T7; only a nameless port is refused
+    // before any work, as the SSH and console refusals below are.
     let serial = open(ConnectTarget::Serial {
         backend: BackendIdentity::Local,
-        device: "/dev/ttyUSB0".into(),
+        device: " ".into(),
         baud_rate: 9_600,
+        data_bits: 8,
         parity: SerialParity::None,
+        stop_bits: 1,
         flow_control: SerialFlowControl::None,
     })
     .await;
@@ -856,7 +860,9 @@ fn saved_session(
         telnet_auto_login: false,
         serial_device: None,
         serial_baud_rate: None,
+        serial_data_bits: None,
         serial_parity: None,
+        serial_stop_bits: None,
         serial_flow_control: None,
         legacy_algorithms: false,
         keepalive_seconds: None,
@@ -1002,25 +1008,24 @@ async fn credentials_list_references_without_secrets() {
 #[tokio::test]
 async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
     let h = harness();
+    let serial = nsn_serial::available_ports().is_ok_and(|ports| !ports.is_empty());
+    let base = Capabilities::LOCAL_SHELL
+        | Capabilities::HOST_KEY_PIN
+        | Capabilities::TUNNELS
+        | Capabilities::SFTP
+        | Capabilities::RECORDINGS;
+    let serial_on = if serial {
+        base | Capabilities::SERIAL
+    } else {
+        base
+    };
+    assert_eq!(capabilities_for(false, serial), serial_on);
     assert_eq!(
-        capabilities_for(false),
-        Capabilities::LOCAL_SHELL
-            | Capabilities::HOST_KEY_PIN
-            | Capabilities::TUNNELS
-            | Capabilities::SFTP
-            | Capabilities::RECORDINGS
-    );
-    assert_eq!(
-        capabilities_for(true),
-        Capabilities::LOCAL_SHELL
-            | Capabilities::HOST_KEY_PIN
-            | Capabilities::TUNNELS
-            | Capabilities::SFTP
-            | Capabilities::RECORDINGS
-            | Capabilities::CREDENTIAL_REVEAL
+        capabilities_for(true, serial),
+        serial_on | Capabilities::CREDENTIAL_REVEAL
     );
     assert_eq!(h.backend.identity(), BackendIdentity::Local);
-    assert_eq!(h.backend.capabilities(), capabilities_for(false));
+    assert_eq!(h.backend.capabilities(), capabilities_for(false, serial));
     assert!(h.backend.tunnels().is_some());
     assert!(h.backend.files().is_some());
     assert!(h.backend.topology().is_none());
@@ -1032,25 +1037,25 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
         .create(&Secret::new(MASTER.to_owned()))
         .await
         .expect("create vault");
-    assert_eq!(h.backend.capabilities(), capabilities_for(true));
+    assert_eq!(h.backend.capabilities(), capabilities_for(true, serial));
     assert_eq!(
         events.recv().await.expect("event"),
         BackendEvent::VaultUnlocked
     );
     assert_eq!(
         events.recv().await.expect("event"),
-        BackendEvent::CapabilitiesChanged(capabilities_for(true))
+        BackendEvent::CapabilitiesChanged(capabilities_for(true, serial))
     );
 
     h.vault().lock().await;
-    assert_eq!(h.backend.capabilities(), capabilities_for(false));
+    assert_eq!(h.backend.capabilities(), capabilities_for(false, serial));
     assert_eq!(
         events.recv().await.expect("event"),
         BackendEvent::VaultLocked
     );
     assert_eq!(
         events.recv().await.expect("event"),
-        BackendEvent::CapabilitiesChanged(capabilities_for(false))
+        BackendEvent::CapabilitiesChanged(capabilities_for(false, serial))
     );
     // Locking a locked vault announces nothing.
     h.vault().lock().await;
