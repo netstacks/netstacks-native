@@ -32,7 +32,7 @@ use crate::settings::{
 };
 use crate::settings_source::SettingsSource;
 use crate::shell::{ShellEvent, ShellView, TabSource, WindowSeed, WindowSpawner};
-use crate::skin::{ActionSet, UserShortcuts, rebind_chrome};
+use crate::skin::{ActionSet, UserShortcuts, rebind_chrome, window_background};
 use crate::snippets_source::SnippetsSource;
 use crate::tokens::{Skin, Theme, tokens};
 use crate::tunnels_source::TunnelsSource;
@@ -168,7 +168,9 @@ impl Workspace {
             {
                 this.apply_shortcuts(&model, cx);
             }
-            if event.keys.contains(setting_keys::APP_THEME) {
+            if event.keys.contains(setting_keys::APP_THEME)
+                || event.keys.contains(setting_keys::TRANSLUCENT_PANELS)
+            {
                 this.apply_theme(cx);
             }
         })
@@ -240,8 +242,17 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether windows opened now have a material that shows through the
+    /// chrome: the Translucent Panels setting, which the skin may not offer.
+    fn translucent(&self, cx: &App) -> bool {
+        self.settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|model| model.read(cx).settings().translucent_panels())
+    }
+
     /// The theme of a window opened now: the Appearance setting's light or
-    /// dark, or the system's.
+    /// dark, or the system's, opaque when translucent panels are off.
     fn window_theme(&self, cx: &App) -> Theme {
         let choice = self
             .settings
@@ -258,10 +269,15 @@ impl Workspace {
                 WindowAppearance::Light | WindowAppearance::VibrantLight
             ),
         };
-        if light {
+        let theme = if light {
             tokens(self.skin, Theme::light())
         } else {
             self.theme
+        };
+        if self.translucent(cx) {
+            theme
+        } else {
+            theme.without_material()
         }
     }
 
@@ -270,8 +286,13 @@ impl Workspace {
     /// settings window opens again in it, where it was and on its page.
     fn apply_theme(self: &Rc<Self>, cx: &mut App) {
         let theme = self.window_theme(cx);
+        let background = window_background(self.skin, theme.has_material());
         for handle in self.windows() {
-            let _ = handle.update(cx, |shell, window, cx| shell.set_theme(theme, window, cx));
+            let _ = handle.update(cx, |shell, window, cx| {
+                // The material and the chrome's alpha change together.
+                window.set_background_appearance(background);
+                shell.set_theme(theme, window, cx);
+            });
         }
         let Some(handle) = self.settings_window() else {
             return;
@@ -319,6 +340,8 @@ impl Workspace {
     ) {
         let model = self.settings_model(cx);
         let mut options = (self.window_options)(self.skin);
+        options.window_background =
+            window_background(self.skin, self.window_theme(cx).has_material());
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Settings".into());
             if self.skin == Skin::MacOs {
@@ -488,6 +511,8 @@ impl Workspace {
     #[allow(clippy::too_many_lines)]
     pub fn open(self: &Rc<Self>, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed> {
         let mut options = (self.window_options)(self.skin);
+        options.window_background =
+            window_background(self.skin, self.window_theme(cx).has_material());
         let displays = cx
             .displays()
             .iter()

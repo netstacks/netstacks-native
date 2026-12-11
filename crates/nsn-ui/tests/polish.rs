@@ -9,11 +9,11 @@ use std::sync::mpsc::{self, Receiver};
 
 use gpui::{
     AssetSource, Bounds, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
-    TestAppContext, VisualTestContext, WindowBackgroundAppearance, WindowOptions,
+    TestAppContext, VisualTestContext, WindowOptions,
 };
 use nsn_core::{BackendIdentity, ConnectTarget};
 use nsn_ui::shell::{ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
-use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, window_options};
+use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::widgets::{Assets, IconName};
 use nsn_ui::workspace::{Services, Workspace};
@@ -281,19 +281,6 @@ fn close_shows_on_the_active_and_hovered_tab_and_a_middle_click_closes(cx: &mut 
     });
     assert_eq!(left, [2], "a middle click closes the tab under the pointer");
     assert_eq!(shown(cx), [true]);
-}
-
-// ----- the window -------------------------------------------------------------
-
-#[test]
-fn every_skin_has_an_opaque_window() {
-    for skin in SKINS {
-        assert_eq!(
-            window_options(skin).window_background,
-            WindowBackgroundAppearance::Opaque,
-            "{skin:?}"
-        );
-    }
 }
 
 #[gpui::test]

@@ -20,4 +20,4 @@ pub use tabs::{
     TabAccessibility, TabConnectionState, TabData, TabDrag, TabStrip, TabStripAccessibility,
     TabStripEvent,
 };
-pub use window::window_options;
+pub use window::{window_background, window_options};

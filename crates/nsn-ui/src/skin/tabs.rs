@@ -895,7 +895,7 @@ impl Render for TabStrip {
             .min_w_0()
             .when(self.skin == Skin::MacOs, gpui::Styled::justify_center)
             .rounded(px(f32::from(theme.radius.control)))
-            .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .focus_visible(move |style| style.shadow(gpui_focus_ring(theme)))
             .text_size(px(f32::from(theme.typography.body)))
             .child(measure)
             .child(list)

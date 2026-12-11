@@ -104,10 +104,30 @@ pub(crate) fn focus_deferred(
     });
 }
 
-/// The focus ring: a ring of the focus colour just outside the control.
-pub(crate) fn gpui_focus_ring(theme: Theme) -> BoxShadow {
-    BoxShadow::new(px(0.), px(0.), gpui_color(theme.focus.color))
-        .spread_radius(px(f32::from(theme.focus.width)))
+/// The focus ring: a solid ring of the focus colour just outside the control,
+/// which carries the contrast, inside a soft translucent halo of the same
+/// colour. The halo is painted first so the ring covers its inner edge.
+pub(crate) fn gpui_focus_ring(theme: Theme) -> Vec<BoxShadow> {
+    let focus = theme.focus;
+    vec![
+        BoxShadow::new(
+            px(0.),
+            px(0.),
+            gpui_color(focus.color.with_alpha(focus.halo_alpha)),
+        )
+        .spread_radius(px(f32::from(focus.width + focus.halo))),
+        BoxShadow::new(px(0.), px(0.), gpui_color(focus.color))
+            .spread_radius(px(f32::from(focus.width))),
+    ]
+}
+
+/// The shadows of a glass surface: its drop shadow, then the one-pixel
+/// highlight along the top edge, drawn inside the border.
+pub(crate) fn gpui_glass_shadows(drop: Shadow, sheen: Color) -> Vec<BoxShadow> {
+    vec![
+        gpui_shadow(drop),
+        BoxShadow::new(px(0.), px(1.), gpui_color(sheen)).inset(),
+    ]
 }
 
 /// Builds a dialog's or popover's body each frame.

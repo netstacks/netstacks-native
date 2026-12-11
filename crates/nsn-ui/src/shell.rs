@@ -5363,8 +5363,9 @@ impl Render for ShellView {
             Skin::Gnome => self.render_gnome(window, cx),
         };
         let font = self.resolved_ui_font.clone();
-        // The window is opaque bg.app on every skin in v1, so every gutter,
-        // such as the one around the floating macOS sidebar, is painted (docs/06 §9).
+        // The window root is bg.app at the material alpha, so every gutter, such
+        // as the one around the floating macOS sidebar, shows the window material
+        // exactly as the rest of the root does (docs/06 §9).
         let mut root = surface(Surface::Window, self.theme)
             .id("netstacks-shell")
             .role(Role::Application)

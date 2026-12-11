@@ -256,6 +256,13 @@ impl Settings {
         }
     }
 
+    /// Whether the window material shows through the chrome. A skin without
+    /// the setting (GNOME) has no material, so it is `false` there.
+    #[must_use]
+    pub fn translucent_panels(&self) -> bool {
+        self.flag(keys::TRANSLUCENT_PANELS)
+    }
+
     /// The stored custom terminal theme, when there is a readable one.
     #[must_use]
     pub fn custom_theme(&self) -> Option<CustomTheme> {

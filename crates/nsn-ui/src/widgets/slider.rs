@@ -204,9 +204,7 @@ impl Render for Slider {
             .min_w(px(80.))
             .cursor_pointer()
             .rounded(px(f32::from(theme.radius.capsule)))
-            .when(focused, |slider| {
-                slider.shadow(vec![gpui_focus_ring(theme)])
-            })
+            .when(focused, |slider| slider.shadow(gpui_focus_ring(theme)))
             .child(
                 div()
                     .absolute()

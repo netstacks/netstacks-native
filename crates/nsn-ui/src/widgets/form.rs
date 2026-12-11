@@ -50,7 +50,7 @@ impl Tone {
             Self::Danger => theme.colors.danger,
             Self::Warning => theme.colors.warning,
             Self::Success => theme.colors.success,
-            Self::Info => theme.colors.brand,
+            Self::Info => theme.colors.link,
         }
     }
 }
@@ -1374,8 +1374,9 @@ impl Painter {
                 .child(text)
                 .into_any_element(),
             Control::Pill(text, tone) => {
-                let colors = theme.colors;
-                let color = gpui_color(tone.color(&theme));
+                // A tinted chip: the tone's colour at low alpha behind the
+                // tone's colour as text, in a small corner radius.
+                let tone_color = tone.color(&theme);
                 value_row(text.clone())
                     .child(
                         div()
@@ -1383,13 +1384,11 @@ impl Painter {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .px(px(f32::from(theme.spacing.space_2)))
-                            .h(px(f32::from(theme.spacing.space_5)))
-                            .rounded(px(f32::from(theme.radius.capsule)))
-                            .border_1()
-                            .border_color(color)
-                            .bg(gpui_color(colors.bg.panel))
-                            .text_color(color)
+                            .px(px(f32::from(theme.spacing.space_1)))
+                            .py(px(f32::from(theme.spacing.space_1 / 2)))
+                            .rounded(px(f32::from(theme.radius.control / 2)))
+                            .bg(gpui_color(tone_color.with_alpha(theme.glass.chip_alpha)))
+                            .text_color(gpui_color(tone_color))
                             .text_size(px(f32::from(theme.typography.caption)))
                             .child(text),
                     )
@@ -1425,7 +1424,7 @@ impl Painter {
             .min_h(Self::px(theme.size.control))
             .gap(Self::px(theme.spacing.space_2))
             .rounded(Self::px(theme.radius.control))
-            .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .focus_visible(move |style| style.shadow(gpui_focus_ring(theme)))
             .cursor_pointer()
             .hover(move |style| style.bg(gpui_color(colors.bg.hover)))
             .on_click(move |_event, window, cx| {
@@ -1494,7 +1493,7 @@ impl Painter {
             } else {
                 colors.bg.active
             }))
-            .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .focus_visible(move |style| style.shadow(gpui_focus_ring(theme)))
             .cursor_pointer()
             .on_click(move |_event, window, cx| {
                 toggle(window, cx);

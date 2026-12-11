@@ -596,9 +596,7 @@ impl Render for TextField {
             // while the field has the keyboard, as a button shows it.
             .border_1()
             .border_color(gpui_color(border))
-            .when(focused, |field| {
-                field.shadow(vec![gpui_focus_ring(self.theme)])
-            })
+            .when(focused, |field| field.shadow(gpui_focus_ring(self.theme)))
             .bg(gpui_color(colors.bg.panel))
             .text_color(gpui_color(colors.fg.text))
             .cursor_text()

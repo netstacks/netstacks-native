@@ -620,7 +620,7 @@ impl Render for TextArea {
             // The text field's hairline and focus ring.
             .border_1()
             .border_color(gpui_color(border))
-            .when(focused, |area| area.shadow(vec![gpui_focus_ring(theme)]))
+            .when(focused, |area| area.shadow(gpui_focus_ring(theme)))
             .bg(gpui_color(colors.bg.panel))
             .text_color(gpui_color(colors.fg.text))
             .line_height(relative(1.4))

@@ -48,20 +48,21 @@ radius.button=8
 radius.panel=12
 radius.popover=12
 radius.dialog=16
+radius.compact=12
 radius.capsule=999
 radius.menu=12
 
 [elevation.popover]
 shadow.offset_x=0
 shadow.offset_y=4
-shadow.blur=12
-shadow.color=#0000001f
+shadow.blur=16
+shadow.color=#00000038
 
 [elevation.modal]
 shadow.offset_x=0
 shadow.offset_y=8
 shadow.blur=24
-shadow.color=#00000029
+shadow.color=#00000040
 
 [motion]
 motion.fast_ms=150
@@ -71,6 +72,19 @@ motion.normal_ms=250
 focus.color=#4776ad
 focus.width=2
 focus.offset=2
+focus.halo=3
+focus.halo_alpha=115
+
+[glass]
+glass.fill=#fafcffeb
+glass.border=#0000001a
+glass.sheen=#ffffff99
+glass.footer=#0f1b2d14
+glass.chip_alpha=24
+
+[material]
+material.root=255
+material.chrome=255
 
 [size]
 size.control=34

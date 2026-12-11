@@ -1371,7 +1371,7 @@ impl Sidebar {
             .pr(px(f32::from(theme.spacing.space_2)))
             .rounded(px(f32::from(theme.radius.control)))
             .cursor_pointer()
-            .when(row.cursor && focused, |row| row.shadow(vec![ring]))
+            .when(row.cursor && focused, |row| row.shadow(ring))
             .when(selected, |row| {
                 row.bg(gpui_color(selected_fill))
                     .font_weight(gpui::FontWeight::MEDIUM)

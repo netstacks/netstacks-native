@@ -354,6 +354,8 @@ pub mod keys {
     pub const APP_THEME: &str = "appearance.theme";
     /// The window layout's skin: `auto`, `macos`, `windows` or `gnome`.
     pub const APP_SKIN: &str = "appearance.skin";
+    /// Whether the window material shows through the chrome: translucent panels.
+    pub const TRANSLUCENT_PANELS: &str = "appearance.translucent_panels";
     /// The terminal colour theme of tabs that name none.
     pub const TERMINAL_THEME: &str = "terminal.theme";
     /// The custom terminal theme, as JSON.
@@ -663,6 +665,15 @@ fn fixed_declarations() -> Vec<Setting> {
             "arrangement",
         ]),
         declare(
+            keys::TRANSLUCENT_PANELS,
+            Kind::Bool,
+            Value::Bool(true),
+            (Appearance, "Application"),
+            "Translucent panels",
+            "Let the window material show through the sidebar, title bar and window background on macOS and Windows; off makes them opaque. Every window changes at once.",
+        )
+        .keywords(&["transparency", "blur", "vibrancy", "mica", "glass", "opaque"]),
+        declare(
             keys::TERMINAL_THEME,
             Kind::TerminalTheme,
             text(""),
@@ -869,6 +880,10 @@ impl Registry {
     pub fn new(skin: Skin, actions: &ActionSet) -> Self {
         let mut settings = fixed_declarations();
         settings.extend(enrichment::declarations());
+        // GNOME has no window material, so there is nothing to turn off there.
+        if skin == Skin::Gnome {
+            settings.retain(|setting| setting.key != keys::TRANSLUCENT_PANELS);
+        }
         settings.extend(chord_declarations(skin, actions));
         Self { skin, settings }
     }

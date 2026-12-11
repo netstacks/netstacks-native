@@ -23,6 +23,12 @@ impl Color {
         Self::rgba(red, green, blue, u8::MAX)
     }
 
+    /// This colour with its alpha channel replaced by `alpha`.
+    #[must_use]
+    pub const fn with_alpha(self, alpha: u8) -> Self {
+        Self::rgba(self.red, self.green, self.blue, alpha)
+    }
+
     /// Creates an sRGB colour with alpha.
     #[must_use]
     pub const fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> Self {
@@ -177,6 +183,8 @@ pub struct RadiusTokens {
     pub popover: u16,
     /// Dialogs.
     pub dialog: u16,
+    /// Compact floating cards: the hover lookup card.
+    pub compact: u16,
     /// Capsules and the Windows pill marker.
     pub capsule: u16,
     /// Context and drawn menus: compact native menus on macOS, Windows 11
@@ -297,13 +305,58 @@ pub struct ElevationTokens {
     pub modal: Shadow,
 }
 
-/// Animation durations.
+/// The floating-glass recipe of popovers, tooltips and dialogs (`docs/06` §9):
+/// a cool-tinted, nearly opaque fill, a hairline border, a one-pixel top
+/// sheen and a deep soft drop shadow. Nothing behind a floating surface is
+/// blurred; the fill is only slightly translucent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GlassTokens {
+    /// Fill of a floating surface, about 92% opaque.
+    pub fill: Color,
+    /// The 1px border: white in dark, black in light, at low alpha.
+    pub border: Color,
+    /// The 1px inset highlight along the top edge.
+    pub sheen: Color,
+    /// A dialog's footer bar: a darker tint laid over `fill`.
+    pub footer: Color,
+    /// Alpha of a tinted chip's fill, over the tone's own colour.
+    pub chip_alpha: u8,
+}
+
+/// How much of the window material shows through chrome-level surfaces: the
+/// alpha of the surface fills. 255 is opaque, which is every value where the
+/// window has no material (GNOME) or the user turned translucency off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MaterialTokens {
+    /// The window root and the gutters around floating panels.
+    pub root: u8,
+    /// The sidebar, title bar, tab bar and header bars.
+    pub chrome: u8,
+}
+
+/// Animation durations, in milliseconds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MotionTokens {
-    /// Fast transitions.
-    pub fast: Duration,
-    /// Normal transitions.
-    pub normal: Duration,
+    /// Fast transitions, in milliseconds.
+    pub fast_ms: u16,
+    /// Normal transitions, in milliseconds.
+    pub normal_ms: u16,
+}
+
+// `u64::from` is not callable in a const fn; widening u16 to u64 is lossless.
+#[allow(clippy::cast_lossless)]
+impl MotionTokens {
+    /// The duration of a fast transition.
+    #[must_use]
+    pub const fn fast(&self) -> Duration {
+        Duration::from_millis(self.fast_ms as u64)
+    }
+
+    /// The duration of a normal transition.
+    #[must_use]
+    pub const fn normal(&self) -> Duration {
+        Duration::from_millis(self.normal_ms as u64)
+    }
 }
 
 /// Visible keyboard-focus treatment.
@@ -315,6 +368,10 @@ pub struct FocusTokens {
     pub width: u16,
     /// Outward offset in logical pixels.
     pub offset: u16,
+    /// Width in logical pixels of the soft halo around the ring.
+    pub halo: u16,
+    /// Alpha of the halo, which is `color` and so is never relied on alone.
+    pub halo_alpha: u8,
 }
 
 /// A complete set of values for the shared widget set.
@@ -334,6 +391,10 @@ pub struct Theme {
     pub motion: MotionTokens,
     /// Focus-ring tokens.
     pub focus: FocusTokens,
+    /// Floating-glass recipe.
+    pub glass: GlassTokens,
+    /// Window-material translucency of chrome surfaces.
+    pub material: MaterialTokens,
     /// Control and chrome sizes.
     pub size: SizeTokens,
     /// Window insets, the minimum window and breakpoints.
@@ -377,6 +438,17 @@ impl Theme {
                 },
             },
             Color::rgb(0x47, 0x76, 0xad),
+            GlassTokens {
+                fill: Color::rgba(0xfa, 0xfc, 0xff, 235),
+                border: Color::rgba(0x00, 0x00, 0x00, 26),
+                sheen: Color::rgba(0xff, 0xff, 0xff, 153),
+                footer: Color::rgba(0x0f, 0x1b, 0x2d, 20),
+                chip_alpha: 24,
+            },
+            ElevationTokens {
+                popover: shadow(8, 28, 56),
+                modal: shadow(8, 32, 64),
+            },
         )
     }
 
@@ -412,14 +484,30 @@ impl Theme {
                 danger: Color::rgb(0xf8, 0x51, 0x49),
                 success: Color::rgb(0x3f, 0xb9, 0x50),
                 overlay: OverlayTokens {
-                    scrim: Color::rgba(0x00, 0x00, 0x00, 140),
+                    scrim: Color::rgba(0x00, 0x00, 0x00, 153),
                 },
             },
             Color::rgb(0xa9, 0x9c, 0xff),
+            GlassTokens {
+                fill: Color::rgba(0x18, 0x1c, 0x26, 235),
+                border: Color::rgba(0xff, 0xff, 0xff, 36),
+                sheen: Color::rgba(0xff, 0xff, 0xff, 26),
+                footer: Color::rgba(0x00, 0x00, 0x00, 51),
+                chip_alpha: 28,
+            },
+            ElevationTokens {
+                popover: shadow(8, 28, 128),
+                modal: shadow(8, 32, 102),
+            },
         )
     }
 
-    const fn macos_base(colors: ColorTokens, focus_color: Color) -> Self {
+    const fn macos_base(
+        colors: ColorTokens,
+        focus_color: Color,
+        glass: GlassTokens,
+        elevation: ElevationTokens,
+    ) -> Self {
         Self {
             colors,
             typography: TypographyTokens {
@@ -444,22 +532,27 @@ impl Theme {
                 button: 999,
                 panel: 20,
                 popover: 24,
-                dialog: 14,
+                dialog: 10,
+                compact: 10,
                 capsule: 999,
                 menu: 10,
             },
-            elevation: ElevationTokens {
-                popover: shadow(8, 24, 46),
-                modal: shadow(16, 48, 61),
-            },
+            elevation,
             motion: MotionTokens {
-                fast: Duration::from_millis(120),
-                normal: Duration::from_millis(200),
+                fast_ms: 120,
+                normal_ms: 200,
             },
             focus: FocusTokens {
                 color: focus_color,
                 width: 2,
                 offset: 2,
+                halo: 3,
+                halo_alpha: 115,
+            },
+            glass,
+            material: MaterialTokens {
+                root: 204,
+                chrome: 153,
             },
             size: SizeTokens {
                 control: 28,
@@ -488,11 +581,41 @@ impl Theme {
         }
     }
 
+    /// Returns this theme with every chrome surface fully opaque, as when the
+    /// window has no material or the user turned translucent panels off.
+    #[must_use]
+    pub fn without_material(mut self) -> Self {
+        self.material = MaterialTokens {
+            root: u8::MAX,
+            chrome: u8::MAX,
+        };
+        self
+    }
+
+    /// Whether chrome surfaces let the window material show through.
+    #[must_use]
+    pub const fn has_material(&self) -> bool {
+        self.material.root < u8::MAX || self.material.chrome < u8::MAX
+    }
+
+    /// Returns this theme with the density of a compact card: caption-size
+    /// body text, tighter spacing and shorter controls.
+    #[must_use]
+    pub fn dense(mut self) -> Self {
+        let spacing = self.spacing;
+        self.typography.body = self.typography.caption;
+        self.spacing.space_2 = spacing.space_1 + spacing.space_1 / 2;
+        self.spacing.space_3 = spacing.space_2;
+        self.spacing.space_4 = spacing.space_3;
+        self.size.control = self.size.control.saturating_sub(6);
+        self
+    }
+
     /// Returns this theme with all animation durations set to zero.
     #[must_use]
     pub fn with_reduced_motion(mut self) -> Self {
-        self.motion.fast = Duration::ZERO;
-        self.motion.normal = Duration::ZERO;
+        self.motion.fast_ms = 0;
+        self.motion.normal_ms = 0;
         self
     }
 }
@@ -563,7 +686,7 @@ impl Skin {
 // One table of overrides per skin reads best as one function.
 #[allow(clippy::too_many_lines)]
 pub fn tokens(skin: Skin, theme: Theme) -> Theme {
-    let reduced_motion = theme.motion.fast.is_zero() && theme.motion.normal.is_zero();
+    let reduced_motion = theme.motion.fast_ms == 0 && theme.motion.normal_ms == 0;
     let themed = match skin {
         Skin::MacOs => theme,
         Skin::Windows11 => Theme {
@@ -590,16 +713,23 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 panel: 8,
                 popover: 8,
                 dialog: 8,
+                compact: 8,
                 capsule: 999,
                 menu: 4,
             },
             elevation: ElevationTokens {
-                popover: shadow(8, 16, 36),
-                modal: shadow(16, 32, 51),
+                popover: Shadow {
+                    blur: 20,
+                    ..theme.elevation.popover
+                },
+                modal: Shadow {
+                    blur: 28,
+                    ..theme.elevation.modal
+                },
             },
             motion: MotionTokens {
-                fast: Duration::from_millis(100),
-                normal: Duration::from_millis(170),
+                fast_ms: 100,
+                normal_ms: 170,
             },
             size: SizeTokens {
                 control: 32,
@@ -647,16 +777,30 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                 panel: 12,
                 popover: 12,
                 dialog: 16,
+                compact: 12,
                 capsule: 999,
                 menu: 12,
             },
             elevation: ElevationTokens {
-                popover: shadow(4, 12, 31),
-                modal: shadow(8, 24, 41),
+                popover: Shadow {
+                    offset_y: 4,
+                    blur: 16,
+                    ..theme.elevation.popover
+                },
+                modal: Shadow {
+                    offset_y: 8,
+                    blur: 24,
+                    ..theme.elevation.modal
+                },
+            },
+            // GNOME has no window material: its surfaces stay opaque.
+            material: MaterialTokens {
+                root: u8::MAX,
+                chrome: u8::MAX,
             },
             motion: MotionTokens {
-                fast: Duration::from_millis(150),
-                normal: Duration::from_millis(250),
+                fast_ms: 150,
+                normal_ms: 250,
             },
             size: SizeTokens {
                 control: 34,

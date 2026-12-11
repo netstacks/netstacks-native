@@ -59,6 +59,7 @@ fn windows11_applies_exact_value_overrides() {
             panel: 8,
             popover: 8,
             dialog: 8,
+            compact: 8,
             capsule: 999,
             menu: 4,
         }
@@ -66,11 +67,11 @@ fn windows11_applies_exact_value_overrides() {
     assert_eq!(
         skinned.motion,
         MotionTokens {
-            fast: Duration::from_millis(100),
-            normal: Duration::from_millis(170),
+            fast_ms: 100,
+            normal_ms: 170,
         }
     );
-    assert_shadow(skinned.elevation, (0, 8, 16, 36), (0, 16, 32, 51));
+    assert_shadow(skinned.elevation, (0, 8, 20, 128), (0, 8, 28, 102));
 }
 
 #[test]
@@ -111,6 +112,7 @@ fn gnome_applies_exact_value_overrides() {
             panel: 12,
             popover: 12,
             dialog: 16,
+            compact: 12,
             capsule: 999,
             menu: 12,
         }
@@ -118,11 +120,11 @@ fn gnome_applies_exact_value_overrides() {
     assert_eq!(
         skinned.motion,
         MotionTokens {
-            fast: Duration::from_millis(150),
-            normal: Duration::from_millis(250),
+            fast_ms: 150,
+            normal_ms: 250,
         }
     );
-    assert_shadow(skinned.elevation, (0, 4, 12, 31), (0, 8, 24, 41));
+    assert_shadow(skinned.elevation, (0, 4, 16, 56), (0, 8, 24, 64));
 }
 
 #[test]
@@ -154,8 +156,8 @@ fn reduced_motion_zeroes_both_durations_for_every_combination() {
     for (skin, _) in SKINS {
         for base in [Theme::light(), Theme::dark()] {
             let reduced = tokens(skin, base).with_reduced_motion();
-            assert_eq!(reduced.motion.fast, Duration::ZERO);
-            assert_eq!(reduced.motion.normal, Duration::ZERO);
+            assert_eq!(reduced.motion.fast(), Duration::ZERO);
+            assert_eq!(reduced.motion.normal(), Duration::ZERO);
         }
     }
 }
@@ -168,8 +170,8 @@ fn reduced_motion_survives_skin_overrides_in_either_order() {
                 tokens(skin, base.with_reduced_motion()),
                 tokens(skin, base).with_reduced_motion(),
             ] {
-                assert_eq!(reduced.motion.fast, Duration::ZERO, "{skin:?}");
-                assert_eq!(reduced.motion.normal, Duration::ZERO, "{skin:?}");
+                assert_eq!(reduced.motion.fast(), Duration::ZERO, "{skin:?}");
+                assert_eq!(reduced.motion.normal(), Duration::ZERO, "{skin:?}");
             }
         }
     }
@@ -332,6 +334,106 @@ fn hover_and_pressed_fills_keep_text_and_state_icons_legible() {
     }
 }
 
+#[test]
+fn glass_and_translucent_surfaces_keep_text_legible_over_the_app_background() {
+    for (skin, skin_name) in SKINS {
+        for (mode, base) in [("light", Theme::light()), ("dark", Theme::dark())] {
+            let theme = tokens(skin, base);
+            let colors = theme.colors;
+            let glass = theme.glass;
+            let context = format!("{skin_name}/{mode}");
+            let text_colors = [
+                ("fg.text", colors.fg.text),
+                ("fg.muted", colors.fg.muted),
+                ("link", colors.link),
+                ("warning", colors.warning),
+                ("danger", colors.danger),
+                ("success", colors.success),
+            ];
+
+            // Floating glass is composited over the window background, and a
+            // dialog footer over the glass. The footer holds buttons only, so
+            // it is checked for the colours a button label can take.
+            let floating = blend(glass.fill, colors.bg.app);
+            let footer = blend(glass.footer, floating);
+            for (name, color) in text_colors {
+                assert_contrast(&context, name, color, "glass.fill", floating, 4.5);
+            }
+            for (name, color) in [
+                ("fg.text", colors.fg.text),
+                ("fg.muted", colors.fg.muted),
+                ("link", colors.link),
+                ("danger", colors.danger),
+            ] {
+                assert_contrast(&context, name, color, "glass.footer", footer, 4.5);
+            }
+
+            // A tinted chip is its tone's colour at low alpha over the glass.
+            for (name, tone) in [
+                ("link", colors.link),
+                ("warning", colors.warning),
+                ("danger", colors.danger),
+                ("success", colors.success),
+            ] {
+                let chip = blend(tone.with_alpha(glass.chip_alpha), floating);
+                assert_contrast(&context, name, tone, "chip", chip, 4.5);
+            }
+
+            // Chrome-level surfaces are the theme's colours at the material
+            // alpha over the window root, itself `bg.app` at the root alpha.
+            let root = blend(colors.bg.app.with_alpha(theme.material.root), colors.bg.app);
+            let sidebar = blend(colors.bg.panel_tint.with_alpha(theme.material.chrome), root);
+            let title_bar = blend(colors.bg.chrome.with_alpha(theme.material.root), root);
+            for (name, color) in text_colors {
+                assert_contrast(&context, name, color, "translucent sidebar", sidebar, 4.5);
+            }
+            assert_contrast(
+                &context,
+                "fg.on-chrome",
+                colors.fg.on_chrome,
+                "translucent title bar",
+                title_bar,
+                4.5,
+            );
+            assert_contrast(
+                &context,
+                "fg.text",
+                colors.fg.text,
+                "translucent root",
+                root,
+                4.5,
+            );
+        }
+    }
+}
+
+#[test]
+fn glass_recipe_is_translucent_and_only_a_little() {
+    for (skin, _) in SKINS {
+        for base in [Theme::light(), Theme::dark()] {
+            let glass = tokens(skin, base).glass;
+            assert!((220..255).contains(&glass.fill.alpha), "{skin:?}");
+            assert!(glass.border.alpha > 0 && glass.sheen.alpha > 0, "{skin:?}");
+        }
+    }
+}
+
+/// `top` composited over the opaque `bottom`, as the GPU blends it.
+fn blend(top: Color, bottom: Color) -> Color {
+    let alpha = f64::from(top.alpha) / 255.0;
+    Color::rgb(
+        mix(alpha, top.red, bottom.red),
+        mix(alpha, top.green, bottom.green),
+        mix(alpha, top.blue, bottom.blue),
+    )
+}
+
+// A weighted mean of two channel values is within 0..=255.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn mix(alpha: f64, foreground: u8, background: u8) -> u8 {
+    (alpha * f64::from(foreground) + (1.0 - alpha) * f64::from(background)).round() as u8
+}
+
 fn assert_contrast(
     context: &str,
     foreground_name: &str,
@@ -475,6 +577,7 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     line!(output, "radius.panel={}", radius.panel);
     line!(output, "radius.popover={}", radius.popover);
     line!(output, "radius.dialog={}", radius.dialog);
+    line!(output, "radius.compact={}", radius.compact);
     line!(output, "radius.capsule={}", radius.capsule);
     line!(output, "radius.menu={}", radius.menu);
     line!(output, "");
@@ -487,11 +590,11 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     line!(output, "");
 
     line!(output, "[motion]");
-    line!(output, "motion.fast_ms={}", theme.motion.fast.as_millis());
+    line!(output, "motion.fast_ms={}", theme.motion.fast().as_millis());
     line!(
         output,
         "motion.normal_ms={}",
-        theme.motion.normal.as_millis()
+        theme.motion.normal().as_millis()
     );
     line!(output, "");
 
@@ -499,6 +602,22 @@ fn canonical_text(skin: &str, mode: &str, theme: Theme) -> String {
     line!(output, "focus.color={}", theme.focus.color);
     line!(output, "focus.width={}", theme.focus.width);
     line!(output, "focus.offset={}", theme.focus.offset);
+    line!(output, "focus.halo={}", theme.focus.halo);
+    line!(output, "focus.halo_alpha={}", theme.focus.halo_alpha);
+    line!(output, "");
+
+    let glass = theme.glass;
+    line!(output, "[glass]");
+    line!(output, "glass.fill={}", glass.fill);
+    line!(output, "glass.border={}", glass.border);
+    line!(output, "glass.sheen={}", glass.sheen);
+    line!(output, "glass.footer={}", glass.footer);
+    line!(output, "glass.chip_alpha={}", glass.chip_alpha);
+    line!(output, "");
+
+    line!(output, "[material]");
+    line!(output, "material.root={}", theme.material.root);
+    line!(output, "material.chrome={}", theme.material.chrome);
     line!(output, "");
 
     let size = theme.size;

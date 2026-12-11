@@ -1350,7 +1350,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Font Size (number 8-32, default 13; 14 on Windows) | Base UI font size in px for the whole app | Change (UI scale from skin tokens) | Appearance / M2 | `components/SettingsPanel.tsx:103` |
 | Font Family (select, default System Default) | UI font: System Default, VS Code (Segoe UI), Helvetica Neue, Inter, SF Mono, Menlo, JetBrains Mono, Fira Code | Change (skin-defined UI font; override optional) | Appearance / M2 | `components/SettingsPanel.tsx:117` |
 | Editor Font Size (number 8-32, default 13) | Size for document, script and config editors | Drop (editors dropped) | Dropped | `components/SettingsPanel.tsx:135` |
-| Translucent Panels (toggle, default on; Windows and Linux only) | Blurred chrome, modals, popovers; off gives opaque surfaces | Change (window effects only where toolkit offers them, docs/02) | Appearance / M2 | `components/SettingsPanel.tsx:233` |
+| Translucent Panels (toggle, default on; macOS and Windows; **built**, glass pass 2026-12-12) | Blurred chrome, modals, popovers; off gives opaque surfaces | Change (window effects only where toolkit offers them, docs/02) | Appearance / M2 | `components/SettingsPanel.tsx:233` |
 | Sidebar Navigation List (toggle, default on; macOS desktop only) | Sidebar views as list at sidebar top instead of icon activity bar | Drop (no activity bar; single sessions sidebar) | Dropped | `components/SettingsPanel.tsx:242` |
 
 #### 16.15.2 General tab: Terminal group

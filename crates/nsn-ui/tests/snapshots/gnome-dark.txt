@@ -23,7 +23,7 @@ link=#a99cff
 warning=#f0883e
 danger=#f85149
 success=#3fb950
-overlay.scrim=#0000008c
+overlay.scrim=#00000099
 
 [typography]
 font.ui=["Cantarell", "Noto Sans", "DejaVu Sans"]
@@ -48,20 +48,21 @@ radius.button=8
 radius.panel=12
 radius.popover=12
 radius.dialog=16
+radius.compact=12
 radius.capsule=999
 radius.menu=12
 
 [elevation.popover]
 shadow.offset_x=0
 shadow.offset_y=4
-shadow.blur=12
-shadow.color=#0000001f
+shadow.blur=16
+shadow.color=#00000080
 
 [elevation.modal]
 shadow.offset_x=0
 shadow.offset_y=8
 shadow.blur=24
-shadow.color=#00000029
+shadow.color=#00000066
 
 [motion]
 motion.fast_ms=150
@@ -71,6 +72,19 @@ motion.normal_ms=250
 focus.color=#a99cff
 focus.width=2
 focus.offset=2
+focus.halo=3
+focus.halo_alpha=115
+
+[glass]
+glass.fill=#181c26eb
+glass.border=#ffffff24
+glass.sheen=#ffffff1a
+glass.footer=#00000033
+glass.chip_alpha=28
+
+[material]
+material.root=255
+material.chrome=255
 
 [size]
 size.control=34

@@ -19,7 +19,7 @@ use nsn_ui::shell::{
 use nsn_ui::skin::{
     ActionSet, ChromeAction, GO_TO_TAB_COUNT, Sidebar, SidebarRow, SidebarSection,
     TabConnectionState, TabData, TabStrip, TabStripEvent, install_chrome, menu_tree, shortcut,
-    window_options,
+    window_background, window_options,
 };
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::views::TerminalView;
@@ -64,8 +64,9 @@ impl TabSource for FakeSource {
 #[test]
 fn window_options_match_all_three_skins_on_every_host() {
     let mac = window_options(Skin::MacOs);
-    // v1 is opaque on every skin: no desktop shows through a gutter (docs/06 §9).
-    assert_eq!(mac.window_background, WindowBackgroundAppearance::Opaque);
+    // macOS and Windows ask for their window material and paint the chrome at
+    // partial alpha; GNOME has none and stays opaque (docs/06 §9).
+    assert_eq!(mac.window_background, WindowBackgroundAppearance::Blurred);
     assert_eq!(mac.window_decorations, None);
     let mac_titlebar = mac.titlebar.as_ref().expect("macOS titlebar options");
     assert!(mac_titlebar.appears_transparent);
@@ -91,7 +92,7 @@ fn window_options_match_all_three_skins_on_every_host() {
     let windows = window_options(Skin::Windows11);
     assert_eq!(
         windows.window_background,
-        WindowBackgroundAppearance::Opaque
+        WindowBackgroundAppearance::MicaBackdrop
     );
     assert_eq!(windows.window_decorations, None);
     let windows_titlebar = windows.titlebar.as_ref().expect("Windows titlebar options");
@@ -104,6 +105,33 @@ fn window_options_match_all_three_skins_on_every_host() {
     let gnome_titlebar = gnome.titlebar.as_ref().expect("GNOME title options");
     assert!(!gnome_titlebar.appears_transparent);
     assert_eq!(gnome_titlebar.traffic_light_position, None);
+}
+
+#[test]
+fn translucent_panels_off_makes_every_window_opaque() {
+    for skin in [Skin::MacOs, Skin::Windows11, Skin::Gnome] {
+        assert_eq!(
+            window_background(skin, false),
+            WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(
+            window_background(skin, true),
+            window_options(skin).window_background
+        );
+    }
+}
+
+#[test]
+fn chrome_alpha_follows_the_window_material() {
+    for base in [Theme::light(), Theme::dark()] {
+        for skin in [Skin::MacOs, Skin::Windows11] {
+            let theme = tokens(skin, base);
+            assert!(theme.has_material(), "{skin:?}");
+            assert!(theme.material.chrome < theme.material.root, "{skin:?}");
+            assert!(!theme.without_material().has_material(), "{skin:?}");
+        }
+        assert!(!tokens(Skin::Gnome, base).has_material());
+    }
 }
 
 #[test]

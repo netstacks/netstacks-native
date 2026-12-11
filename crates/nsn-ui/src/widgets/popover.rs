@@ -23,8 +23,8 @@ use gpui::{
 use crate::tokens::Theme;
 use crate::widgets::button::action_row;
 use crate::widgets::{
-    Button, ButtonVariant, DragGhost, Form, FormFactory, IconName, clamp_origin, focus_deferred,
-    gpui_color, gpui_shadow,
+    Button, ButtonVariant, DragGhost, Form, FormFactory, IconName, Surface, clamp_origin,
+    focus_deferred, gpui_color, surface,
 };
 
 type SelectionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -249,6 +249,8 @@ pub struct Popover {
     panel_label: SharedString,
     kind: PopoverKind,
     dropdown: bool,
+    /// A dense card: caption-size text, tight spacing and the compact radius.
+    compact: bool,
     theme: Theme,
     panel_size: Size<Pixels>,
     body: Option<FormFactory>,
@@ -293,6 +295,7 @@ impl Popover {
             panel_label: panel_label.into(),
             kind: PopoverKind::default(),
             dropdown: false,
+            compact: false,
             theme,
             panel_size,
             body: None,
@@ -330,6 +333,15 @@ impl Popover {
     #[must_use]
     pub const fn with_dropdown(mut self) -> Self {
         self.dropdown = true;
+        self
+    }
+
+    /// Make the panel a dense card, as the hover lookup card is: the body in
+    /// caption-size text with tight spacing, and the compact corner radius.
+    #[must_use]
+    pub fn with_compact(mut self) -> Self {
+        self.compact = true;
+        self.theme = self.theme.dense();
         self
     }
 
@@ -542,7 +554,7 @@ impl Popover {
 
     /// Restyle with `theme`, as when the application's theme changes.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = if self.compact { theme.dense() } else { theme };
         cx.notify();
     }
 
@@ -1179,10 +1191,12 @@ impl Render for Popover {
         let detached = self.position.is_some();
         let radius = if self.dropdown {
             theme.radius.control.max(theme.radius.popover / 2)
+        } else if self.compact {
+            theme.radius.compact
         } else {
             theme.radius.popover
         };
-        let content = div()
+        let content = surface(Surface::FloatingPanel, theme)
             .id((self.id.clone(), "input"))
             .occlude()
             .track_scroll(&self.panel_bounds)
@@ -1206,12 +1220,8 @@ impl Render for Popover {
             .max_h(max_height)
             .overflow_hidden()
             .rounded(px(f32::from(radius)))
-            .border_1()
-            .border_color(gpui_color(colors.border.normal))
-            .bg(gpui_color(colors.bg.panel))
             .text_color(gpui_color(colors.fg.text))
             .text_size(px(f32::from(theme.typography.body)))
-            .shadow(vec![gpui_shadow(theme.elevation.popover)])
             .when(!self.dropdown, |content| content.child(self.header()))
             .child(
                 // Only this part scrolls; the header and the action row stay put.

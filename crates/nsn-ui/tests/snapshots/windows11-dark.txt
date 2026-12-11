@@ -23,7 +23,7 @@ link=#a99cff
 warning=#f0883e
 danger=#f85149
 success=#3fb950
-overlay.scrim=#0000008c
+overlay.scrim=#00000099
 
 [typography]
 font.ui=["Segoe UI Variable", "Segoe UI"]
@@ -48,20 +48,21 @@ radius.button=4
 radius.panel=8
 radius.popover=8
 radius.dialog=8
+radius.compact=8
 radius.capsule=999
 radius.menu=4
 
 [elevation.popover]
 shadow.offset_x=0
 shadow.offset_y=8
-shadow.blur=16
-shadow.color=#00000024
+shadow.blur=20
+shadow.color=#00000080
 
 [elevation.modal]
 shadow.offset_x=0
-shadow.offset_y=16
-shadow.blur=32
-shadow.color=#00000033
+shadow.offset_y=8
+shadow.blur=28
+shadow.color=#00000066
 
 [motion]
 motion.fast_ms=100
@@ -71,6 +72,19 @@ motion.normal_ms=170
 focus.color=#a99cff
 focus.width=2
 focus.offset=2
+focus.halo=3
+focus.halo_alpha=115
+
+[glass]
+glass.fill=#181c26eb
+glass.border=#ffffff24
+glass.sheen=#ffffff1a
+glass.footer=#00000033
+glass.chip_alpha=28
+
+[material]
+material.root=204
+material.chrome=153
 
 [size]
 size.control=32

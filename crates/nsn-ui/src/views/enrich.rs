@@ -119,11 +119,12 @@ impl EnrichCard {
                 "enrich-card",
                 "Lookup",
                 "Lookup",
-                size(px(380.), px(360.)),
+                size(px(340.), px(360.)),
                 theme,
                 popover_cx,
             )
             .with_kind(PopoverKind::Details)
+            .with_compact()
             .with_body(move |_window, _cx| body_form(&body.borrow()))
             .with_dismiss_handler(move |window, cx| {
                 // Inside the popover's own update: note it, close afterwards.

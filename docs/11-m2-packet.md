@@ -1068,7 +1068,7 @@ The owner's open item "the SFTP UI (M2)" (`docs/00` §16, Owner decisions) is an
 - **Appearance.**
   - **Text size** (Small, Default, Large) scales the type tokens.
   - **Interface font**: the skin's font, or any installed family.
-  - Translucent Panels is not built: v1 is opaque (`docs/06` §9), so the row moves to the glass pass with that reason.
+  - **Translucent Panels** is built by the glass pass (owner decision 2026-12-12, `docs/06` §9): `appearance.translucent_panels`, default on, not offered on GNOME; off makes the window material `Opaque` and every chrome surface opaque, live in every window.
 - **Hostname display** (if open question 11 keeps it): enable, an ordered list of strip patterns, and a live test. It applies to tab and sidebar titles, for display only.
 - **Wipe Vault…** (Security; `docs/03` §2.4). A danger alert with the typed confirmation "wipe vault" deletes `vault_meta`, every record and the keychain item. Profiles keep their metadata, with their secrets cleared.
 - **Local Shell** button in the sidebar header.

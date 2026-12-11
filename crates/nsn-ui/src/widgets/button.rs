@@ -448,7 +448,7 @@ impl RenderOnce for Button {
                 |element| element.font_weight(FontWeight::SEMIBOLD),
             )
             // The ring shows for keyboard focus, not after a click.
-            .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+            .focus_visible(move |style| style.shadow(gpui_focus_ring(theme)))
             .when(enabled, gpui::Styled::cursor_pointer)
             .when_some(paint.hover, |element, hover| {
                 element.hover(move |style| style.bg(hover))

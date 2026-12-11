@@ -6,16 +6,17 @@ use std::rc::Rc;
 use std::cell::RefCell;
 
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, ElementId, Empty, EventEmitter, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString,
-    WeakEntity, WeakFocusHandle, Window, canvas, deferred, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, Context, DragMoveEvent, ElementId, Empty,
+    EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role,
+    ScrollHandle, SharedString, WeakEntity, WeakFocusHandle, Window, canvas, deferred, div,
+    ease_out_quint, prelude::*, px,
 };
 
 use crate::tokens::Theme;
 use crate::widgets::button::action_row;
 use crate::widgets::{
-    Button, ButtonVariant, DragGhost, Form, FormFactory, Pages, clamp_origin, focus_deferred,
-    gpui_color, gpui_shadow,
+    Button, ButtonVariant, DragGhost, Form, FormFactory, Pages, Surface, clamp_origin,
+    focus_deferred, gpui_color, surface,
 };
 
 /// Widths supported by the shared modal container.
@@ -1074,7 +1075,7 @@ impl Render for Modal {
             ));
         }
 
-        let mut panel = div()
+        let mut panel = surface(Surface::DialogPanel, theme)
             .id(self.id.clone())
             .role(accessibility.role)
             .aria_label(accessibility.label)
@@ -1092,16 +1093,11 @@ impl Render for Modal {
             .max_h((viewport.height - margin * 2.).max(px(0.)))
             .overflow_hidden()
             .rounded(px(f32::from(theme.radius.dialog)))
-            .border_1()
-            .border_color(gpui_color(if self.flags.danger {
-                colors.danger
-            } else {
-                colors.border.normal
-            }))
-            .bg(gpui_color(colors.bg.panel))
+            .when(self.flags.danger, |panel| {
+                panel.border_color(gpui_color(colors.danger))
+            })
             .text_color(gpui_color(colors.fg.text))
             .text_size(px(f32::from(theme.typography.body)))
-            .shadow(vec![gpui_shadow(theme.elevation.modal)])
             .child(self.header())
             // Only the body scrolls: the title and the actions stay in view.
             .child(self.body_element(body))
@@ -1113,11 +1109,10 @@ impl Render for Modal {
                     .px(px(f32::from(spacing.space_4)))
                     .pt(px(f32::from(spacing.space_3)))
                     .pb(px(f32::from(spacing.space_4)))
-                    .when(self.body_overflow().1, |actions| {
-                        actions
-                            .border_t_1()
-                            .border_color(gpui_color(colors.border.normal))
-                    })
+                    // The footer bar: a darker tint under a hairline.
+                    .bg(gpui_color(theme.glass.footer))
+                    .border_t_1()
+                    .border_color(gpui_color(theme.glass.border))
                     .child(action_row(theme, theme.layout.dialog_centered, actions)),
             );
         if let Some(description) = &self.description {
@@ -1126,6 +1121,7 @@ impl Render for Modal {
         if let Some(position) = self.position {
             panel = panel.absolute().left(position.x).top(position.y);
         }
+        let panel = open_animation(panel, &theme, self.id.clone());
 
         deferred(
             div()
@@ -1142,6 +1138,22 @@ impl Render for Modal {
         .with_priority(2)
         .into_any_element()
     }
+}
+
+/// Opening fades the panel in. It does not move: an offset would shift its
+/// laid-out bounds mid-animation. With reduced motion the duration is zero
+/// and the panel just appears.
+fn open_animation(panel: gpui::Stateful<gpui::Div>, theme: &Theme, id: ElementId) -> AnyElement {
+    if theme.motion.normal_ms == 0 {
+        return panel.into_any_element();
+    }
+    panel
+        .with_animation(
+            (id, "open"),
+            Animation::new(theme.motion.normal()).with_easing(ease_out_quint()),
+            gpui::Styled::opacity,
+        )
+        .into_any_element()
 }
 
 fn restore_target(

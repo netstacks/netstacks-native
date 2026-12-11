@@ -2,18 +2,26 @@
 //! capsules and cards (`docs/06` §4, §9, §10).
 //!
 //! A skin lays these out; it never picks a fill, border, radius or shadow of
-//! its own. Every surface is opaque, the window included: in v1 the window is
-//! `bg.app` behind everything and every gutter shows it (`docs/06` §9).
+//! its own. Content surfaces are opaque. Chrome-level surfaces (the window
+//! and its gutters, bars, the sidebar) are painted at the `material` alpha of
+//! the theme, so a window material shows through them uniformly; floating
+//! surfaces use the glass recipe (`docs/06` §9).
 
 use gpui::{Div, FontWeight, Hsla, IntoElement, SharedString, div, prelude::*, px};
 
-use super::{gpui_color, gpui_shadow};
-use crate::tokens::Theme;
+use super::{gpui_color, gpui_glass_shadows, gpui_shadow};
+use crate::tokens::{Color, Theme};
+
+/// `color` at the alpha of a chrome-level surface.
+fn chrome_fill(color: Color, alpha: u8) -> Hsla {
+    gpui_color(color.with_alpha(alpha))
+}
 
 /// Which surface to draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Surface {
-    /// The window behind everything, and every gutter: `bg.app`.
+    /// The window behind everything, and every gutter: `bg.app`, at the
+    /// root alpha of the window material.
     Window,
     /// The opaque area that holds the terminal: `bg.content`.
     Content,
@@ -29,16 +37,22 @@ pub enum Surface {
     /// The Windows content card: `bg.content`, a hairline border and a rounded
     /// top-left corner where it meets the title bar and the navigation list.
     ContentCard,
-    /// A title bar or header bar on `bg.chrome` (Windows; GNOME in dark).
+    /// A title bar or header bar on `bg.chrome` (Windows; GNOME in dark), at
+    /// the root alpha of the material: its light text needs the denser fill.
     Chrome,
     /// A header bar on `bg.panel_tint` with a hairline bottom border (GNOME).
     HeaderBar,
-    /// A command row or a status bar: `bg.panel_tint` with a hairline border
-    /// on the side that meets the content (`top` for a status bar).
+    /// A command row or a content footer: `bg.panel_tint` with a hairline
+    /// border on the side that meets the content (`top` for a footer).
     Bar {
         /// Draw the hairline at the top instead of the bottom.
         top: bool,
     },
+    /// A floating popover, menu or tooltip: the glass fill, border, top sheen
+    /// and deep drop shadow. The caller sets the radius.
+    FloatingPanel,
+    /// A dialog's panel: [`Surface::FloatingPanel`] with the dialog shadow.
+    DialogPanel,
     /// The floating macOS sidebar: `bg.panel_tint`, `radius.panel`, a hairline
     /// border and the popover elevation.
     FloatingSidebar,
@@ -58,7 +72,7 @@ pub fn surface(surface: Surface, theme: Theme) -> Div {
     let colors = theme.colors;
     let base = div().text_color(gpui_color(colors.fg.text));
     match surface {
-        Surface::Window => base.bg(gpui_color(colors.bg.app)),
+        Surface::Window => base.bg(chrome_fill(colors.bg.app, theme.material.root)),
         Surface::Content => base.bg(gpui_color(colors.bg.content)),
         Surface::Terminal(background) => base.bg(background),
         Surface::PaneFrame => base
@@ -71,10 +85,14 @@ pub fn surface(surface: Surface, theme: Theme) -> Div {
             .border_color(gpui_color(colors.border.normal))
             .rounded_tl(px(f32::from(theme.radius.panel))),
         Surface::Chrome => base
-            .bg(gpui_color(colors.bg.chrome))
+            .bg(chrome_fill(colors.bg.chrome, theme.material.root))
             .text_color(gpui_color(colors.fg.on_chrome)),
-        Surface::HeaderBar | Surface::PaneHeader => base
+        Surface::PaneHeader => base
             .bg(gpui_color(colors.bg.panel_tint))
+            .border_b_1()
+            .border_color(gpui_color(colors.border.normal)),
+        Surface::HeaderBar => base
+            .bg(chrome_fill(colors.bg.panel_tint, theme.material.chrome))
             .border_b_1()
             .border_color(gpui_color(colors.border.normal)),
         Surface::Bar { top } => {
@@ -87,14 +105,27 @@ pub fn surface(surface: Surface, theme: Theme) -> Div {
                 bar.border_b_1()
             }
         }
+        Surface::FloatingPanel => base
+            .bg(gpui_color(theme.glass.fill))
+            .border_1()
+            .border_color(gpui_color(theme.glass.border))
+            .shadow(gpui_glass_shadows(
+                theme.elevation.popover,
+                theme.glass.sheen,
+            )),
+        Surface::DialogPanel => base
+            .bg(gpui_color(theme.glass.fill))
+            .border_1()
+            .border_color(gpui_color(theme.glass.border))
+            .shadow(gpui_glass_shadows(theme.elevation.modal, theme.glass.sheen)),
         Surface::FloatingSidebar => base
-            .bg(gpui_color(colors.bg.panel_tint))
+            .bg(chrome_fill(colors.bg.panel_tint, theme.material.chrome))
             .rounded(px(f32::from(theme.radius.panel)))
             .border_1()
             .border_color(gpui_color(colors.border.normal))
             .shadow(vec![gpui_shadow(theme.elevation.popover)]),
         Surface::DockedSidebar => base
-            .bg(gpui_color(colors.bg.panel_tint))
+            .bg(chrome_fill(colors.bg.panel_tint, theme.material.chrome))
             .border_r_1()
             .border_color(gpui_color(colors.border.normal)),
         Surface::Card => base

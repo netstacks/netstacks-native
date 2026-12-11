@@ -408,7 +408,7 @@ fn swatch_button(
         }))
         .when(selected, gpui::Styled::border_2)
         .bg(drawable(&swatch.hex))
-        .focus_visible(move |style| style.shadow(vec![gpui_focus_ring(theme)]))
+        .focus_visible(move |style| style.shadow(gpui_focus_ring(theme)))
         .cursor_pointer()
         .tooltip(move |_window, cx| super::Tooltip::view(label.clone(), theme, cx))
         .on_click(move |_event, window, cx| {
