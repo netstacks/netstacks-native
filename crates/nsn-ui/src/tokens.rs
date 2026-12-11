@@ -346,37 +346,39 @@ impl Theme {
     pub const fn light() -> Self {
         Self::macos_base(
             ColorTokens {
+                // The warm paper family: cream surfaces, terracotta selections
+                // and clay-red signals, per the reference card in IMG_0083.
                 bg: BackgroundTokens {
-                    app: Color::rgb(0xee, 0xf1, 0xf5),
-                    content: Color::rgb(0xff, 0xff, 0xff),
-                    panel: Color::rgb(0xff, 0xff, 0xff),
-                    panel_tint: Color::rgb(0xf6, 0xf8, 0xfb),
-                    chrome: Color::rgb(0x0f, 0x1b, 0x2d),
-                    selected: Color::rgb(0x1f, 0x5f, 0xbf),
-                    selected_subtle: Color::rgb(0xe4, 0xed, 0xfa),
-                    hover: Color::rgb(0xee, 0xf2, 0xf6),
-                    active: Color::rgb(0xe1, 0xe7, 0xee),
+                    app: Color::rgb(0xf3, 0xed, 0xe3),
+                    content: Color::rgb(0xfb, 0xf7, 0xf0),
+                    panel: Color::rgb(0xff, 0xfc, 0xf6),
+                    panel_tint: Color::rgb(0xf4, 0xec, 0xdf),
+                    chrome: Color::rgb(0x2a, 0x23, 0x18),
+                    selected: Color::rgb(0xb4, 0x59, 0x3a),
+                    selected_subtle: Color::rgb(0xf6, 0xe6, 0xd9),
+                    hover: Color::rgb(0xf0, 0xe7, 0xd8),
+                    active: Color::rgb(0xe7, 0xdb, 0xc6),
                 },
                 fg: ForegroundTokens {
-                    text: Color::rgb(0x1b, 0x24, 0x30),
-                    muted: Color::rgb(0x5b, 0x66, 0x75),
-                    on_selected: Color::rgb(0xff, 0xff, 0xff),
-                    on_chrome: Color::rgb(0xe6, 0xed, 0xf3),
+                    text: Color::rgb(0x33, 0x29, 0x1e),
+                    muted: Color::rgb(0x66, 0x5a, 0x4b),
+                    on_selected: Color::rgb(0xff, 0xfb, 0xf6),
+                    on_chrome: Color::rgb(0xf2, 0xe8, 0xda),
                 },
                 border: BorderTokens {
-                    normal: Color::rgb(0xdd, 0xe3, 0xea),
-                    control: Color::rgb(0x7a, 0x88, 0x99),
+                    normal: Color::rgb(0xdd, 0xd2, 0xc0),
+                    control: Color::rgb(0x8a, 0x7a, 0x64),
                 },
-                brand: Color::rgb(0x1f, 0x5f, 0xbf),
-                link: Color::rgb(0x1f, 0x5f, 0xbf),
-                warning: Color::rgb(0xb5, 0x47, 0x08),
-                danger: Color::rgb(0xc6, 0x28, 0x28),
-                success: Color::rgb(0x2e, 0x79, 0x32),
+                brand: Color::rgb(0xa3, 0x4e, 0x2e),
+                link: Color::rgb(0xa3, 0x4e, 0x2e),
+                warning: Color::rgb(0x8a, 0x5c, 0x18),
+                danger: Color::rgb(0xb3, 0x40, 0x2f),
+                success: Color::rgb(0x45, 0x70, 0x3c),
                 overlay: OverlayTokens {
-                    scrim: Color::rgba(0x0f, 0x1b, 0x2d, 102),
+                    scrim: Color::rgba(0x28, 0x1e, 0x14, 120),
                 },
             },
-            Color::rgb(0x47, 0x76, 0xad),
+            Color::rgb(0xc2, 0x6a, 0x48),
         )
     }
 
@@ -385,37 +387,39 @@ impl Theme {
     pub const fn dark() -> Self {
         Self::macos_base(
             ColorTokens {
+                // The warm taupe family of the reference card: brown-charcoal
+                // surfaces, cream type and salmon accents on burnt sienna.
                 bg: BackgroundTokens {
-                    app: Color::rgb(0x0d, 0x11, 0x17),
-                    content: Color::rgb(0x13, 0x14, 0x17),
-                    panel: Color::rgb(0x16, 0x1b, 0x22),
-                    panel_tint: Color::rgb(0x1b, 0x21, 0x29),
-                    chrome: Color::rgb(0x0b, 0x13, 0x20),
-                    selected: Color::rgb(0x5b, 0x4b, 0xd6),
-                    selected_subtle: Color::rgb(0x14, 0x10, 0x27),
-                    hover: Color::rgb(0x22, 0x26, 0x2d),
-                    active: Color::rgb(0x2a, 0x2e, 0x35),
+                    app: Color::rgb(0x24, 0x1f, 0x19),
+                    content: Color::rgb(0x2b, 0x25, 0x1e),
+                    panel: Color::rgb(0x3b, 0x33, 0x2a),
+                    panel_tint: Color::rgb(0x46, 0x3d, 0x32),
+                    chrome: Color::rgb(0x1e, 0x19, 0x13),
+                    selected: Color::rgb(0xa8, 0x5a, 0x35),
+                    selected_subtle: Color::rgb(0x24, 0x1a, 0x12),
+                    hover: Color::rgb(0x44, 0x3a, 0x2f),
+                    active: Color::rgb(0x51, 0x45, 0x39),
                 },
                 fg: ForegroundTokens {
-                    text: Color::rgb(0xe6, 0xed, 0xf3),
-                    muted: Color::rgb(0x9d, 0xa5, 0xae),
-                    on_selected: Color::rgb(0xff, 0xff, 0xff),
-                    on_chrome: Color::rgb(0xe6, 0xed, 0xf3),
+                    text: Color::rgb(0xef, 0xe4, 0xd3),
+                    muted: Color::rgb(0xc2, 0xb7, 0xa5),
+                    on_selected: Color::rgb(0xff, 0xfa, 0xf4),
+                    on_chrome: Color::rgb(0xe4, 0xd8, 0xc6),
                 },
                 border: BorderTokens {
-                    normal: Color::rgb(0x30, 0x36, 0x3d),
-                    control: Color::rgb(0x6e, 0x76, 0x81),
+                    normal: Color::rgb(0x55, 0x48, 0x3a),
+                    control: Color::rgb(0xa0, 0x8e, 0x76),
                 },
-                brand: Color::rgb(0x5b, 0x4b, 0xd6),
-                link: Color::rgb(0xa9, 0x9c, 0xff),
-                warning: Color::rgb(0xf0, 0x88, 0x3e),
-                danger: Color::rgb(0xf8, 0x51, 0x49),
-                success: Color::rgb(0x3f, 0xb9, 0x50),
+                brand: Color::rgb(0xe8, 0x96, 0x7e),
+                link: Color::rgb(0xf0, 0xa9, 0x8f),
+                warning: Color::rgb(0xe0, 0xa4, 0x58),
+                danger: Color::rgb(0xeb, 0x9c, 0x90),
+                success: Color::rgb(0x8f, 0xbf, 0x7f),
                 overlay: OverlayTokens {
-                    scrim: Color::rgba(0x00, 0x00, 0x00, 140),
+                    scrim: Color::rgba(0x14, 0x0f, 0x0a, 160),
                 },
             },
-            Color::rgb(0xa9, 0x9c, 0xff),
+            Color::rgb(0xf0, 0xa9, 0x8f),
         )
     }
 
