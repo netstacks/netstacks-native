@@ -128,7 +128,7 @@ Mitigations adopted for GPUI (also in `docs/05` §6): `nsn-ui` is the only crate
 
 ## 8. Native code in the dependency graph (for the licence and unsafe review)
 
-GPUI's graph includes platform bindings (objc2 and core-foundation on macOS, windows-rs on Windows, wayland-client, x11rb and xkbcommon on Linux), `blade-graphics` or `wgpu` with `ash` (Vulkan) and Metal/DirectX bindings, `font-kit` (CoreText, DirectWrite, fontconfig via dlopen), `cosmic-text`, `zbus` and the AccessKit adapters. All of that is inside dependencies; our crates stay `forbid(unsafe_code)`. Linux build prerequisites are listed in `spikes/README.md`.
+GPUI's graph includes platform bindings (objc2 and core-foundation on macOS, windows-rs on Windows, wayland-client, x11rb and xkbcommon on Linux), `blade-graphics` or `wgpu` with `ash` (Vulkan) and Metal/DirectX bindings, `font-kit` (CoreText, DirectWrite, fontconfig via dlopen), `cosmic-text`, `zbus` and the AccessKit adapters. All of that is inside dependencies; our crates stay `forbid(unsafe_code)`. Linux build prerequisites are listed in `README.md` (packages for Debian and Fedora; `shell.nix` for NixOS).
 
 ## 9. Gate and follow-ups
 
