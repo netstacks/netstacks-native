@@ -171,4 +171,30 @@ fi
 say "Building ($PROFILE${FEATURES:+, runtime shaders})  $(git rev-parse --short HEAD) on $(git rev-parse --abbrev-ref HEAD)"
 printf "${GREEN}==>${NC} Data: %s\n" "$DATA_DIR_SHOWN"
 printf "${GREEN}==>${NC} Logs: ./terminal-dev.sh --logs   Quit the app to return here.\n"
+if [ "$OS" = macos ]; then
+    # Run from inside a minimal app bundle so the Dock and the app switcher
+    # show the NetStacks icon. The binary is hard-linked in (no extra disk),
+    # and its output still comes to this terminal.
+    cargo build --profile "$PROFILE" ${FEATURES[@]+"${FEATURES[@]}"}
+    built="${CARGO_TARGET_DIR:-target}/$PROFILE"
+    app="$built/NetStacks Native.app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp assets/icons/netstacks.icns "$app/Contents/Resources/"
+    cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>NetStacks Native</string>
+  <key>CFBundleIdentifier</key><string>com.netstacks.native.dev</string>
+  <key>CFBundleExecutable</key><string>netstacks-native</string>
+  <key>CFBundleIconFile</key><string>netstacks</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+    ln -f "$built/netstacks-native" "$app/Contents/MacOS/netstacks-native"
+    exec "$app/Contents/MacOS/netstacks-native"
+fi
 exec cargo run --profile "$PROFILE" ${FEATURES[@]+"${FEATURES[@]}"}

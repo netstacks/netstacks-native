@@ -43,3 +43,13 @@ On NixOS (TorqOS included) nothing is installed system-wide: `shell.nix`
 provides the libraries, and `./terminal-dev.sh` enters that shell by itself.
 Running `nix-shell` by hand gives the same environment for plain `cargo`
 commands.
+
+On Linux, to put NetStacks in the application menu with its icon until there is an installer:
+
+```sh
+cp assets/icons/netstacks-native.desktop ~/.local/share/applications/
+mkdir -p ~/.local/share/icons/hicolor/512x512/apps
+cp assets/icons/netstacks.png ~/.local/share/icons/hicolor/512x512/apps/netstacks-native.png
+```
+
+The entry runs `netstacks-native` from your `PATH`.

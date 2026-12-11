@@ -475,6 +475,14 @@ The OUI vendor table is a data file, not a crate: the IEEE Registration Authorit
 Team Cymru's IP-to-ASN service is reached through the same resolver (TXT on `origin.asn.cymru.com`, `origin6.asn.cymru.com` and `AS<n>.asn.cymru.com`), so it adds no dependency and no external binary (the old app ran `whois`).
 
 
+### 6.12 The application icon (owner, 2026-12-12)
+
+The icon is the old app's (`netstacks-terminal/frontend/src-tauri/icons`), copied into `assets/icons`: `netstacks.icns`, `netstacks.ico`, a 512 px `netstacks.png`, the Windows resource script `netstacks.rc` and a Linux `netstacks-native.desktop` entry. GPUI has no API to set an application icon at run time, so each platform takes it from packaging:
+
+- **macOS:** the app bundle's `Contents/Resources/netstacks.icns` with `CFBundleIconFile`. The Test build workflow packages it, and `terminal-dev.sh` runs the dev build from a minimal bundle under the target directory (the binary hard-linked in) so the Dock shows it.
+- **Windows:** `embed-resource` 3.0.12 (MIT, a build dependency of the root package only; already in the lockfile through GPUI's Windows dependencies) compiles `netstacks.rc` into the executable from `build.rs`. On other targets it does nothing.
+- **Linux:** an installer copies `netstacks-native.desktop` to `applications/` and `netstacks.png` to `icons/hicolor/512x512/apps/netstacks-native.png`; there is no installer yet.
+
 ## 7. Errors
 
 Every crate exposes a `thiserror` enum. Crossing to the UI, errors implement `nsn_core::UserFacing`:

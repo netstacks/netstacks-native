@@ -99,6 +99,9 @@ nsn-ui = { path = "crates/nsn-ui" }
 nsn-vault = { path = "crates/nsn-vault" }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "net"] }
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [lints]
 workspace = true
 

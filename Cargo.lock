@@ -4129,6 +4129,7 @@ dependencies = [
 name = "netstacks-native"
 version = "0.0.0"
 dependencies = [
+ "embed-resource",
  "nsn-backend",
  "nsn-backend-local",
  "nsn-log",
