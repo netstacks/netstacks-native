@@ -592,29 +592,22 @@ impl SettingsWindow {
     /// The navigation entry of `section`.
     fn nav_button(&self, section: Section, searching: bool, cx: &mut Context<Self>) -> Button {
         let selected = !searching && self.section == section;
-        let button = match self.skin {
-            Skin::MacOs => Button::icon_label(
-                SharedString::from(format!("settings-tab-{}", section.id())),
-                section.icon(),
-                section.label(),
-                self.theme,
-            )
-            .stacked(true)
-            .variant(ButtonVariant::Quiet),
-            Skin::Windows11 | Skin::Gnome => Button::icon_label(
-                SharedString::from(format!("settings-nav-{}", section.id())),
-                section.icon(),
-                section.label(),
-                self.theme,
-            )
-            .row(true)
-            .variant(ButtonVariant::Quiet),
+        let prefix = match self.skin {
+            Skin::MacOs => "settings-tab",
+            Skin::Windows11 | Skin::Gnome => "settings-nav",
         };
-        button
-            .selected(selected)
-            .on_click(cx.listener(move |this, _event, window, cx| {
-                this.select(section, window, cx);
-            }))
+        Button::icon_label(
+            SharedString::from(format!("{prefix}-{}", section.id())),
+            section.icon(),
+            section.label(),
+            self.theme,
+        )
+        .row(true)
+        .variant(ButtonVariant::Quiet)
+        .selected(selected)
+        .on_click(cx.listener(move |this, _event, window, cx| {
+            this.select(section, window, cx);
+        }))
     }
 
     fn page_title(&self, cx: &App) -> SharedString {
@@ -668,12 +661,14 @@ impl SettingsWindow {
         })
     }
 
-    /// macOS: the title, the toolbar of icon tabs with the search field at
-    /// its end, a hairline, then the page.
+    /// macOS: System Settings' layout. A sidebar of sections, with the search
+    /// field at its top under the traffic lights, beside the page under a
+    /// header with its title.
     fn render_macos(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let spacing = theme.spacing;
         let searching = !self.query(cx).is_empty();
-        let tabs = self
+        let nav = self
             .sections()
             .into_iter()
             .map(|section| self.nav_button(section, searching, cx).into_any_element())
@@ -683,52 +678,63 @@ impl SettingsWindow {
         let status = self.status_line();
         div()
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
             .child(
-                surface(Surface::Bar { top: false }, theme)
-                    .id("settings-toolbar")
+                surface(Surface::DockedSidebar, theme)
+                    .id("settings-sidebar")
                     .window_control_area(WindowControlArea::Drag)
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .w_full()
+                    .w(px(f32::from(theme.size.sidebar - spacing.space_2)))
+                    .h_full()
+                    // Room for the traffic lights, which float over the
+                    // sidebar's top as they do in System Settings.
                     .child(
                         div()
-                            .flex()
-                            .justify_center()
-                            .w_full()
-                            .h(px(f32::from(theme.spacing.space_5 + theme.spacing.space_1)))
-                            .items_center()
-                            .child(text(TextRole::Title, theme, title)),
+                            .flex_none()
+                            .h(px(f32::from(spacing.space_5 + spacing.space_1))),
                     )
                     .child(
                         div()
+                            .id("settings-sidebar-nav")
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .w_full()
-                            .px(px(f32::from(theme.spacing.space_3)))
-                            .pb(px(f32::from(theme.spacing.space_1)))
-                            .gap(px(f32::from(theme.spacing.space_1)))
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(f32::from(spacing.space_1)))
+                            .gap(px(2.))
                             .child(
-                                // As sections grow past one row they wrap into
-                                // centred rows instead of clipping at the edges.
                                 div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .justify_center()
-                                    .gap(px(f32::from(theme.spacing.space_1)))
-                                    .children(tabs),
+                                    .pb(px(f32::from(spacing.space_1)))
+                                    .child(self.search.clone()),
                             )
-                            .child(div().flex_none().w(px(160.)).child(self.search.clone())),
+                            .children(nav),
                     ),
             )
-            .child(page)
-            .children(status)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        surface(Surface::Bar { top: false }, theme)
+                            .id("settings-header")
+                            .window_control_area(WindowControlArea::Drag)
+                            .flex()
+                            .flex_row()
+                            .flex_none()
+                            .items_center()
+                            .h(px(f32::from(theme.size.header)))
+                            .px(px(f32::from(spacing.space_3)))
+                            .child(text(TextRole::PageTitle, theme, title)),
+                    )
+                    .child(page)
+                    .children(status),
+            )
             .into_any_element()
     }
 
