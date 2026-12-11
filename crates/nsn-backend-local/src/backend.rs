@@ -23,6 +23,7 @@ use crate::files::{LocalFiles, SftpRegistry};
 use crate::highlights::LocalHighlights;
 use crate::host_keys::LocalHostKeys;
 use crate::layouts::LocalLayouts;
+use crate::recordings::{LocalRecordings, RecordingHub};
 use crate::settings::LocalSettings;
 use crate::snippets::LocalSnippets;
 use crate::terminals::LocalTerminals;
@@ -34,14 +35,16 @@ const EVENT_BUFFER: usize = 32;
 
 /// The capabilities the local backend serves.
 ///
-/// A local shell, host-key pinning, tunnels and SFTP always work. Credential reveal
-/// needs the vault to be unlocked. Everything else is absent until its milestone.
+/// A local shell, host-key pinning, tunnels, SFTP and recordings always work.
+/// Credential reveal needs the vault to be unlocked. Everything else is absent
+/// until its milestone.
 #[must_use]
 pub fn capabilities_for(vault_unlocked: bool) -> Capabilities {
     let mut capabilities = Capabilities::LOCAL_SHELL
         | Capabilities::HOST_KEY_PIN
         | Capabilities::TUNNELS
-        | Capabilities::SFTP;
+        | Capabilities::SFTP
+        | Capabilities::RECORDINGS;
     if vault_unlocked {
         capabilities |= Capabilities::CREDENTIAL_REVEAL;
     }
@@ -60,6 +63,7 @@ pub struct LocalBackend {
     settings: LocalSettings,
     highlights: LocalHighlights,
     snippets: LocalSnippets,
+    recordings: LocalRecordings,
     terminals: Arc<LocalTerminals>,
     files: LocalFiles,
     tunnels: LocalTunnels,
@@ -73,7 +77,7 @@ impl LocalBackend {
     ///
     /// `vault` must have been built over the same `store`.
     #[must_use]
-    pub fn new(store: SharedStore, vault: Vault, wake: Arc<WakeHub>, edit_root: PathBuf) -> Self {
+    pub fn new(store: &SharedStore, vault: Vault, wake: Arc<WakeHub>, edit_root: PathBuf) -> Self {
         Self::with_local_shell(store, vault, wake, edit_root, None)
     }
 
@@ -81,13 +85,13 @@ impl LocalBackend {
     /// instead of the user's default shell.
     #[must_use]
     pub fn with_local_shell(
-        store: SharedStore,
+        store: &SharedStore,
         vault: Vault,
         wake: Arc<WakeHub>,
         edit_root: PathBuf,
         shell: Option<Shell>,
     ) -> Self {
-        let db = Db::new(store);
+        let db = Db::new(Arc::clone(store));
         let clips = LocalClips::new(db.clone());
         let layouts = LocalLayouts::new(db.clone());
         let settings = LocalSettings::new(db.clone());
@@ -103,8 +107,24 @@ impl LocalBackend {
             host_keys.clone(),
             events.subscribe(),
         );
+        // The data directory keeps the database; recordings live beside it.
+        // An in-memory store has no directory, so its recordings use a
+        // process-private temp folder.
+        let directory = store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .path()
+            .and_then(std::path::Path::parent)
+            .map_or_else(
+                || {
+                    std::env::temp_dir()
+                        .join(format!("netstacks-recordings-{}", std::process::id()))
+                },
+                |parent| parent.join("recordings"),
+            );
+        let recordings = Arc::new(RecordingHub::default());
         let terminals = Arc::new(LocalTerminals::new(
-            db,
+            db.clone(),
             catalog.clone(),
             credentials.clone(),
             host_keys.clone(),
@@ -112,8 +132,10 @@ impl LocalBackend {
             SftpRegistry::default(),
             wake,
             shell,
+            Arc::clone(&recordings),
         ));
         let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
+        let recordings = LocalRecordings::new(db, recordings, directory);
         Self {
             vault: LocalVault::new(vault, events.clone()),
             catalog,
@@ -125,6 +147,7 @@ impl LocalBackend {
             settings,
             snippets,
             highlights,
+            recordings,
             terminals,
             files,
             tunnels,
@@ -172,7 +195,7 @@ impl Backend for LocalBackend {
     }
 
     fn recordings(&self) -> Option<&dyn RecordingStore> {
-        None
+        Some(&self.recordings)
     }
 
     fn vault(&self) -> Option<&dyn VaultService> {

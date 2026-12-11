@@ -61,6 +61,8 @@ pub enum Section {
     Snippets,
     /// The highlight rules.
     Highlighting,
+    /// The recordings.
+    Recordings,
     /// The vault.
     Security,
     /// Hover cards and detected identifiers.
@@ -69,7 +71,7 @@ pub enum Section {
 
 impl Section {
     /// Every section, in the order the window lists them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::General,
         Self::Terminal,
         Self::Appearance,
@@ -81,6 +83,7 @@ impl Section {
         Self::TrustedHosts,
         Self::Snippets,
         Self::Highlighting,
+        Self::Recordings,
         Self::Enrichment,
         Self::Security,
     ];
@@ -100,6 +103,7 @@ impl Section {
             Self::TrustedHosts => "Trusted Hosts",
             Self::Snippets => "Snippets",
             Self::Highlighting => "Highlighting",
+            Self::Recordings => "Recordings",
             Self::Security => "Security",
             Self::Enrichment => "Enrichment",
         }
@@ -120,6 +124,7 @@ impl Section {
             Self::TrustedHosts => "trusted-hosts",
             Self::Snippets => "snippets",
             Self::Highlighting => "highlighting",
+            Self::Recordings => "recordings",
             Self::Security => "security",
             Self::Enrichment => "enrichment",
         }
@@ -140,6 +145,7 @@ impl Section {
             Self::TrustedHosts => IconName::Shield,
             Self::Snippets => IconName::Snippets,
             Self::Highlighting => IconName::Regex,
+            Self::Recordings => IconName::Record,
             Self::Security => IconName::Lock,
             Self::Enrichment => IconName::Info,
         }
@@ -174,6 +180,14 @@ impl Section {
                 "preset",
                 "regex",
                 "securecrt",
+            ],
+            Self::Recordings => &[
+                "record",
+                "recording",
+                "cast",
+                "asciicast",
+                "playback",
+                "play",
             ],
             Self::Security => &["vault", "master password", "lock", "remember", "idle"],
             Self::Enrichment => &["hover", "lookup", "dns", "oui", "asn", "detect", "popup"],

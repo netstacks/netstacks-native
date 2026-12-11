@@ -22,7 +22,8 @@ use nsn_backend::{
     VaultFailure,
 };
 use nsn_core::{
-    BackendIdentity, ConnectTarget, ConsoleTransport, CredentialRef, NextAction, UserFacing,
+    BackendIdentity, ConnectTarget, ConsoleTransport, CredentialRef, NextAction, SessionId,
+    UserFacing,
 };
 use nsn_term::{
     FairMutex, Link, PasteHygiene, Shell, TerminalModel, TerminalTheme, WindowSize,
@@ -43,6 +44,7 @@ use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
 use crate::palette;
 use crate::panes::{Direction, Edge, PaneLayout};
+use crate::recordings_source::RecordingSource;
 use crate::session_settings::{
     Application, Origin, PROMPT_WINDOW_BYTES, effective, ends_in_prompt, local_echo_bytes,
 };
@@ -77,6 +79,7 @@ mod enrich;
 mod files;
 mod groups;
 mod highlights;
+mod recordings;
 mod safety;
 mod snippets;
 mod tree;
@@ -84,6 +87,7 @@ mod tree;
 pub use arrange::PaneHeaderAccessibility;
 pub(crate) use details::{format_bytes, format_date, format_uptime};
 pub use groups::{MovedTab, WindowSeed, WindowSpawner};
+pub(crate) use recordings::clock_time;
 
 /// Events emitted by the application shell.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,6 +140,14 @@ struct LocalTab {
     stats: Option<Arc<SessionStats>>,
     /// When the open session came up.
     connected_at: Option<Instant>,
+    /// The backend's id for the session, for starting and stopping a recording.
+    session: Option<SessionId>,
+    /// The recording running for this pane, if any, by its display name.
+    recording: Option<SharedString>,
+    /// Whether this pane's saved session asked to start recording on connect.
+    auto_record: bool,
+    /// The playback tab's state, when this pane plays back a recording.
+    playback: Option<recordings::PlaybackState>,
     route: Route,
     /// What was typed since the last Enter, for the command warning.
     watch: CommandWatch,
@@ -308,7 +320,7 @@ const FALLBACK_MENU: [ChromeAction; 4] = [
 /// The terminal's context menu, in sections. The link actions join it, after
 /// the first section, when the right-click was over a link; Edit Session… is
 /// there only for a saved session's tab (`ShellView::tab_menu_state`).
-const TERMINAL_MENU: [&[ChromeAction]; 5] = [
+const TERMINAL_MENU: [&[ChromeAction]; 6] = [
     &[
         ChromeAction::Copy,
         ChromeAction::Paste,
@@ -323,6 +335,7 @@ const TERMINAL_MENU: [&[ChromeAction]; 5] = [
         ChromeAction::ScrollToBottom,
     ],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
+    &[ChromeAction::StartRecording, ChromeAction::StopRecording],
     &[ChromeAction::EditSession],
     &[ChromeAction::SendBreak],
 ];
@@ -442,6 +455,8 @@ pub enum TabCommand {
 /// A report from a tab's I/O source, delivered on the GPUI foreground.
 #[derive(Debug)]
 pub enum TabEvent {
+    /// The backend's id for the session behind this tab, before it is up.
+    SessionId(SessionId),
     /// The session is up.
     Running,
     /// The session's terminal model exists now; show it in place of the placeholder.
@@ -618,6 +633,8 @@ pub struct ShellView {
     spawner: Option<Rc<dyn WindowSpawner>>,
     clip_history: Option<Entity<ClipHistoryView>>,
     snippets: Option<Entity<SnippetsView>>,
+    /// The recordings a backend keeps, for recording and playback.
+    recordings: Option<Rc<dyn RecordingSource>>,
     /// The lookup card of identifiers in the terminal, when the backend serves enrichment.
     enrich: Option<Entity<EnrichCard>>,
     /// The highlight rules this window applies.
@@ -775,6 +792,7 @@ impl ShellView {
             spawner: None,
             clip_history: None,
             snippets: None,
+            recordings: None,
             enrich: None,
             highlights: None,
             tunnels: None,
@@ -1218,6 +1236,7 @@ impl ShellView {
         });
         let find = cx.new(|find_cx| FindBar::new(terminal.clone(), self.theme, find_cx));
         let subscriptions = Self::wire_pane(id, &terminal, &find, window, cx);
+        let auto_record = self.auto_record_for(&target);
         self.tabs.push(LocalTab {
             id,
             generation: 0,
@@ -1237,6 +1256,10 @@ impl ShellView {
             input: mpsc::channel().0,
             stats: None,
             connected_at: None,
+            session: None,
+            recording: None,
+            auto_record,
+            playback: None,
             route: Rc::new(RefCell::new(
                 window
                     .window_handle()
@@ -1591,6 +1614,8 @@ impl ShellView {
                 }
             }
             ChromeAction::Snippets => self.toggle_snippets(window, cx),
+            ChromeAction::StartRecording => self.start_recording(window, cx),
+            ChromeAction::StopRecording => self.stop_recording(window, cx),
             ChromeAction::Settings => {
                 if let Some(spawner) = self.spawner.clone() {
                     spawner.open_settings(cx);
@@ -1758,6 +1783,8 @@ impl ShellView {
         }
     }
 
+    // A flat match over every tab event, one arm per event.
+    #[allow(clippy::too_many_lines)]
     fn on_tab_event(
         &mut self,
         id: u64,
@@ -1772,12 +1799,22 @@ impl ShellView {
         }
         let mut state_changed = true;
         match event {
+            TabEvent::SessionId(session) => {
+                state_changed = false;
+                // A new session starts without a recording; any recording of
+                // the one before ended with it.
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.session = Some(session);
+                    tab.recording = None;
+                }
+            }
             TabEvent::Running => {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.connected_at = Some(Instant::now());
                 }
                 self.set_connection_state(id, TabConnectionState::Connected, None, cx);
                 self.advance_auto_commands(id, window, cx);
+                self.on_session_running(id, window, cx);
             }
             TabEvent::Stats(stats) => {
                 state_changed = false;
@@ -1820,13 +1857,19 @@ impl ShellView {
                 state_changed = false;
                 self.on_guard_hold(id, generation, prompt, window, cx);
             }
-            TabEvent::Failed(failure) => self.fail_tab(id, failure, cx),
-            TabEvent::Closed(detail) => self.set_connection_state(
-                id,
-                TabConnectionState::Closed,
-                Some(SharedString::from(detail)),
-                cx,
-            ),
+            TabEvent::Failed(failure) => {
+                self.session_ended(id);
+                self.fail_tab(id, failure, cx);
+            }
+            TabEvent::Closed(detail) => {
+                self.session_ended(id);
+                self.set_connection_state(
+                    id,
+                    TabConnectionState::Closed,
+                    Some(SharedString::from(detail)),
+                    cx,
+                );
+            }
             TabEvent::Title(title) => {
                 state_changed = false;
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -1965,6 +2008,7 @@ impl ShellView {
         match action {
             ChromeAction::ShowHostKey => self.host_keys.is_some(),
             ChromeAction::Snippets => self.snippets.is_some(),
+            ChromeAction::StartRecording | ChromeAction::StopRecording => self.recordings.is_some(),
             ChromeAction::ToggleSidebar
             | ChromeAction::ShowSessions
             | ChromeAction::QuickConnect
@@ -2047,19 +2091,31 @@ impl ShellView {
             }
             ChromeAction::PopOutTab => self.can_pop_out(cx),
             ChromeAction::CopyLink | ChromeAction::OpenLink => self.context_link.is_some(),
+            // A playback tab takes no input and has no device to reset.
             ChromeAction::Snippets
-            | ChromeAction::ShowSessionDetails
             | ChromeAction::Redraw
             | ChromeAction::ResetTerminal
             | ChromeAction::Paste
-            | ChromeAction::PasteRaw
-            | ChromeAction::SelectAll
-            | ChromeAction::Find => panes > 0,
+            | ChromeAction::PasteRaw => {
+                panes > 0
+                    && !self
+                        .active_pane_id(cx)
+                        .is_some_and(|pane| self.is_playback(pane))
+            }
+            ChromeAction::ShowSessionDetails | ChromeAction::SelectAll | ChromeAction::Find => {
+                panes > 0
+            }
             ChromeAction::ShowHostKey => self.active_host_key_endpoint(cx).is_some(),
             ChromeAction::EditSession => self.active_saved_session(cx).is_some(),
             ChromeAction::OpenFileBrowser => self.can_open_files(cx),
             ChromeAction::CloseFileBrowser => self.can_close_files(cx),
-            ChromeAction::DuplicateTab => self.active_group(cx).is_some(),
+            // A playback tab is not duplicated: it shows a recording, not a session.
+            ChromeAction::DuplicateTab => {
+                self.active_group(cx).is_some()
+                    && !self
+                        .active_pane_id(cx)
+                        .is_some_and(|pane| self.is_playback(pane))
+            }
             ChromeAction::Reconnect => strip.active_tab().is_some_and(|tab| {
                 matches!(
                     tab.state,
@@ -2095,6 +2151,8 @@ impl ShellView {
             ChromeAction::ReopenClosedTab => cx
                 .try_global::<ClosedTabs>()
                 .is_some_and(|closed| !closed.0.is_empty()),
+            ChromeAction::StartRecording => self.can_start_recording(cx),
+            ChromeAction::StopRecording => self.can_stop_recording(cx),
             _ => true,
         }
     }
@@ -2348,6 +2406,7 @@ impl ShellView {
             .panes
             .iter()
             .filter_map(|pane| self.tabs.iter().find(|tab| tab.id == *pane))
+            .filter(|tab| tab.playback.is_none())
             .map(|tab| {
                 (
                     tab.target.clone(),
@@ -4080,7 +4139,7 @@ impl ShellView {
     /// something the user just did (a vault unlocked, a vault locked).
     #[must_use]
     pub fn status_text(&self, cx: &App) -> SharedString {
-        let tab = self.tab_strip.read(cx).active_tab().map_or_else(
+        let mut tab = self.tab_strip.read(cx).active_tab().map_or_else(
             || SharedString::new_static("No tab"),
             |tab| {
                 tab.detail.as_ref().map_or_else(
@@ -4089,6 +4148,13 @@ impl ShellView {
                 )
             },
         );
+        // A recording that is on shows in the status capsule, before the state.
+        if self
+            .active_pane_id(cx)
+            .is_some_and(|pane| self.recording_in(pane).is_some())
+        {
+            tab = SharedString::from(format!("Recording · {tab}"));
+        }
         let status = match &self.note {
             Some(note) => SharedString::from(format!("{note} · {tab}")),
             None => tab,
@@ -4418,6 +4484,7 @@ impl ShellView {
         };
         let pane = tab.id;
         let header = multi.then(|| self.pane_header(group, slot, tab, cx));
+        let playback = tab.playback.is_some();
         let cell = cell
             .id(("pane", pane))
             .debug_selector(move || format!("pane-{pane}"));
@@ -4430,6 +4497,11 @@ impl ShellView {
                     tab.state.label()
                 ))
             })
+            .when(playback, |cell| {
+                cell.on_key_down(cx.listener(move |this, event, window, cx| {
+                    this.playback_key(pane, event, window, cx);
+                }))
+            })
             .flex()
             .flex_col()
             .flex_1()
@@ -4437,7 +4509,11 @@ impl ShellView {
             .min_w_0()
             .overflow_hidden()
             .children(header)
-            .child(tab.find.clone())
+            .child(if playback {
+                self.playback_bar(tab, cx)
+            } else {
+                tab.find.clone().into_any_element()
+            })
             .child(
                 div()
                     .relative()

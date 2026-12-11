@@ -54,7 +54,7 @@ fn start() -> Result<(), String> {
     let vault = Vault::new(store.clone(), Arc::new(OsKeychain::new()));
     let wake = Arc::new(WakeHub::new());
     let local: Arc<dyn Backend> = Arc::new(LocalBackend::new(
-        store,
+        &store,
         vault,
         wake.clone(),
         data.sftp_edit_dir(),

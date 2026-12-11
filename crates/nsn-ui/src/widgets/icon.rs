@@ -124,6 +124,14 @@ pub enum IconName {
     Eye,
     /// Make a new folder.
     FolderPlus,
+    /// Play back a recording.
+    Play,
+    /// Pause a recording.
+    Pause,
+    /// Stop a recording or its playback.
+    Stop,
+    /// A recording is on.
+    Record,
 }
 
 macro_rules! icon_files {
@@ -205,6 +213,10 @@ icon_files! {
     ParentFolder => "parent-folder",
     Eye => "eye",
     FolderPlus => "folder-plus",
+    Play => "play",
+    Pause => "pause",
+    Stop => "stop",
+    Record => "record",
 }
 
 /// The application's assets: the icon set, compiled in.

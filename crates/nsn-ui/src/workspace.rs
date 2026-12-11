@@ -22,6 +22,7 @@ use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
 use crate::layout::{SavedBounds, SavedLayout};
 use crate::layout_source::LayoutSource;
+use crate::recordings_source::RecordingSource;
 use crate::sessions_source::{SessionsSource, SourceReply};
 use crate::settings::{
     AppTheme, Registry, Section, SettingsChanged, SettingsModel, SettingsServices, SettingsWindow,
@@ -61,6 +62,8 @@ pub struct Services {
     pub layouts: Option<Rc<dyn LayoutSource>>,
     /// Hover enrichment of identifiers in terminal text.
     pub enrichment: Option<Rc<dyn EnrichmentSource>>,
+    /// The recordings a backend keeps.
+    pub recordings: Option<Rc<dyn RecordingSource>>,
     /// The application settings.
     pub settings: Option<Rc<dyn SettingsSource>>,
     /// Standalone SSH tunnels and per-session port forwards.
@@ -332,6 +335,7 @@ impl Workspace {
             snippets: self.services.snippets.clone(),
             enrichment: self.services.enrichment.clone(),
             highlights: self.services.highlights.clone(),
+            recordings: self.services.recordings.clone(),
             vault: self.services.vault.clone(),
             tunnels: self.services.tunnels.clone(),
         };
@@ -349,11 +353,34 @@ impl Workspace {
                 if let Ok(view) = handle.entity(cx) {
                     let this = Rc::clone(self);
                     cx.subscribe(&view, move |_view, event: &SettingsWindowEvent, cx| {
-                        let SettingsWindowEvent::CatalogChanged = event;
-                        for shell in this.windows() {
-                            let _ = shell.update(cx, |shell, window, cx| {
-                                shell.catalog_changed(window, cx);
-                            });
+                        match event {
+                            SettingsWindowEvent::CatalogChanged => {
+                                for shell in this.windows() {
+                                    let _ = shell.update(cx, |shell, window, cx| {
+                                        shell.catalog_changed(window, cx);
+                                    });
+                                }
+                            }
+                            SettingsWindowEvent::Playback(recording) => {
+                                // The front-most terminal window, else the newest.
+                                let windows = this.windows();
+                                let front = cx.window_stack().and_then(|stack| {
+                                    stack.into_iter().find_map(|handle| {
+                                        windows
+                                            .iter()
+                                            .find(|shell| shell.window_id() == handle.window_id())
+                                            .copied()
+                                    })
+                                });
+                                let Some(shell) = front.or_else(|| windows.last().copied()) else {
+                                    return;
+                                };
+                                let recording = recording.clone();
+                                let _ = shell.update(cx, |shell, window, cx| {
+                                    window.activate_window();
+                                    shell.open_playback(&recording, window, cx);
+                                });
+                            }
                         }
                     })
                     .detach();
@@ -511,6 +538,9 @@ impl Workspace {
                 }
                 if let Some(files) = &services.files {
                     shell.set_files_source(Rc::clone(files), cx);
+                }
+                if let Some(recordings) = &services.recordings {
+                    shell.set_recordings_source(Rc::clone(recordings), window, cx);
                 }
                 shell.set_settings(settings.clone(), cx);
                 shell.set_window_spawner(Rc::clone(&workspace) as Rc<dyn WindowSpawner>);

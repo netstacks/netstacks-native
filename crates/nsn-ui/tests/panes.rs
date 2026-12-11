@@ -658,6 +658,7 @@ fn workspace(
             enrichment: None,
             tunnels: None,
             files: None,
+            recordings: None,
         },
         |_| WindowOptions::default(),
     )

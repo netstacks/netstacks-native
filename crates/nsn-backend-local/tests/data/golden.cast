@@ -1,0 +1,7 @@
+{"version":2,"width":80,"height":24,"timestamp":1700000000,"title":"core-rtr-01","env":{"TERM":"xterm-256color"}}
+[0.250000, "o", "core-rtr-01#show running-config\r\n"]
+[1.000000, "o", "enable secret 5 [REDACTED]\r\n"]
+[1.500000, "o", "snmp-server community [REDACTED] RO\r\nend\r\n"]
+[1.500000, "o", "core-rtr-01#"]
+[4.000000, "r", "132x43"]
+[4.200000, "o", "café\r\n"]

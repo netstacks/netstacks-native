@@ -7,6 +7,8 @@ use nsn_core::{ConnectError, SessionId, TermSize};
 use nsn_term::{ClipboardType, FairMutex, Osc52Policy, TerminalEvent, TerminalModel, WindowSize};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::recordings::SessionRecording;
+
 /// Queued input commands per session.
 const INPUT_BUFFER: usize = 256;
 /// Queued session events per subscriber.
@@ -27,6 +29,8 @@ pub(crate) struct SessionTask {
     pub(crate) stats: Arc<SessionStats>,
     completion: Option<oneshot::Sender<Result<(), ConnectError>>>,
     pub(crate) wake: Arc<WakeHub>,
+    /// The link to this session's recording slot (`docs/11` M2-T8).
+    recording: Option<SessionRecording>,
 }
 
 impl SessionTask {
@@ -64,6 +68,7 @@ impl SessionTask {
             stats,
             completion: Some(completion_tx),
             wake,
+            recording: None,
         };
         (task, handle)
     }
@@ -74,6 +79,7 @@ impl SessionTask {
     /// terminal queries) and whether the terminal asked for the session to end.
     pub(crate) fn feed(&self, bytes: &[u8], size: WindowSize) -> Feed {
         self.stats.record_received(bytes.len());
+        self.record_output(bytes);
         let (drained, directory) = {
             let mut model = self.model.lock();
             model.feed(bytes);
@@ -140,7 +146,26 @@ impl SessionTask {
         self.model
             .lock()
             .resize(usize::from(size.columns), usize::from(size.rows));
+        self.record_resize(size);
         self.wake.wake(&self.id);
+    }
+
+    /// Link the session to its recording slot; the link ends a running
+    /// recording when the task ends.
+    pub(crate) fn set_recording(&mut self, link: SessionRecording) {
+        self.recording = Some(link);
+    }
+
+    fn record_output(&self, bytes: &[u8]) {
+        if let Some(link) = &self.recording {
+            link.output(bytes);
+        }
+    }
+
+    fn record_resize(&self, size: TermSize) {
+        if let Some(link) = &self.recording {
+            link.resize(size.columns, size.rows);
+        }
     }
 
     /// Publish an event. Nobody listening is not an error: the tab may be gone.

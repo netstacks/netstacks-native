@@ -1268,3 +1268,76 @@ fn pages_step_and_select_within_their_bounds_and_wrap() {
     assert!(pages.select(99));
     assert_eq!(pages.current(), 2, "clamped to the last page");
 }
+
+/// The playback slider's keys (`docs/11` M2-T8): arrows by the step, `PageUp`
+/// and `PageDown` by the page, `Home` and `End` to the ends, each reported; a click on
+/// the track moves there; following the player reports nothing.
+#[gpui::test]
+fn slider_keys_and_clicks_move_and_report(cx: &mut TestAppContext) {
+    use nsn_ui::widgets::{Slider, SliderEvent};
+
+    struct SliderFixture {
+        slider: Entity<Slider>,
+        changes: Rc<RefCell<Vec<u64>>>,
+        _changes: gpui::Subscription,
+    }
+
+    impl Render for SliderFixture {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).child(self.slider.clone())
+        }
+    }
+
+    let (fixture, cx) = cx.add_window_view(|_window, cx| {
+        let slider =
+            cx.new(|cx| Slider::new("position", "Position", 90_000, 5_000, 30_000, theme(), cx));
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&changes);
+        let subscription = cx.subscribe(&slider, move |_, _, event: &SliderEvent, _| {
+            let SliderEvent::Changed(position) = *event;
+            seen.borrow_mut().push(position);
+        });
+        SliderFixture {
+            slider,
+            changes,
+            _changes: subscription,
+        }
+    });
+    let (slider, changes) = fixture.read_with(cx, |fixture, _| {
+        (fixture.slider.clone(), Rc::clone(&fixture.changes))
+    });
+    flush(cx);
+    let focus = slider.read_with(cx, |slider, _| slider.focus_handle());
+    cx.update(|window, app| window.focus(&focus, app));
+    flush(cx);
+    let position = |cx: &mut VisualTestContext| slider.read_with(cx, |slider, _| slider.position());
+
+    cx.simulate_keystrokes("right");
+    assert_eq!(position(cx), 5_000);
+    cx.simulate_keystrokes("pageup");
+    assert_eq!(position(cx), 35_000);
+    cx.simulate_keystrokes("left");
+    assert_eq!(position(cx), 30_000);
+    cx.simulate_keystrokes("pagedown pagedown");
+    assert_eq!(position(cx), 0, "clamped at the start");
+    cx.simulate_keystrokes("end");
+    assert_eq!(position(cx), 90_000);
+    cx.simulate_keystrokes("up");
+    assert_eq!(position(cx), 90_000, "clamped at the end");
+    cx.simulate_keystrokes("home");
+    assert_eq!(position(cx), 0);
+    assert_eq!(
+        *changes.borrow(),
+        [5_000, 35_000, 30_000, 0, 0, 90_000, 90_000, 0],
+        "every key the slider took is reported"
+    );
+
+    slider.update(cx, |slider, cx| slider.show_position(45_000, cx));
+    assert_eq!(position(cx), 45_000);
+    assert_eq!(changes.borrow().len(), 8, "following is not a change");
+
+    // The track runs from x = 0 to x = 400: a click three quarters along.
+    cx.simulate_click(point(px(300.), px(6.)), gpui::Modifiers::none());
+    assert_eq!(position(cx), 67_500);
+    assert_eq!(changes.borrow().last(), Some(&67_500));
+}

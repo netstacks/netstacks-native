@@ -104,6 +104,7 @@ pub struct SessionDialog {
     console_auth: Entity<Picker>,
     console_legacy: CheckRow,
     console_wake: Entity<TextField>,
+    record: CheckRow,
     pages: Pages,
     profiles: Vec<CredentialProfile>,
     jump_hosts: Vec<JumpHost>,
@@ -145,6 +146,7 @@ struct Fields {
     console_auth: Entity<Picker>,
     console_legacy: CheckRow,
     console_wake: Entity<TextField>,
+    record: CheckRow,
 }
 
 /// The CLI flavour picker, on the flavour `edit` declares.
@@ -413,6 +415,13 @@ impl Fields {
             console_auth,
             console_legacy,
             console_wake,
+            record: CheckRow::new(
+                "session-record",
+                "Record automatically",
+                edit.is_some_and(|session| session.record),
+                cx,
+            )
+            .with_hook(hook),
         }
     }
 
@@ -431,6 +440,7 @@ impl Fields {
         let mut terminal = self.terminal.controls(cx);
         terminal.push(self.flavour.read(cx).focus_handle(cx));
         terminal.push(self.osc52.focus());
+        terminal.push(self.record.focus());
         [
             vec![
                 self.name.read(cx).focus_handle(cx),
@@ -572,6 +582,7 @@ impl SessionDialog {
             console_auth: fields.console_auth.clone(),
             console_legacy: fields.console_legacy.clone(),
             console_wake: fields.console_wake.clone(),
+            record: fields.record.clone(),
             profiles: catalog.profiles.clone(),
             dialog: cx.weak_entity(),
             theme,
@@ -633,6 +644,7 @@ impl SessionDialog {
             console_auth: fields.console_auth,
             console_legacy: fields.console_legacy,
             console_wake: fields.console_wake,
+            record: fields.record,
             pages,
             profiles: catalog.profiles.clone(),
             jump_hosts: catalog.snapshot.jump_hosts.clone(),
@@ -1253,6 +1265,7 @@ impl SessionDialog {
             console_profile_id: optional(&self.console_auth),
             console_legacy_algorithms: self.console_legacy.is_on(),
             console_wake_delay_ms: (console_port.is_some()).then_some(console_wake),
+            record: self.record.is_on(),
         })
     }
 
@@ -1380,6 +1393,7 @@ struct Body {
     console_auth: Entity<Picker>,
     console_legacy: CheckRow,
     console_wake: Entity<TextField>,
+    record: CheckRow,
     profiles: Vec<CredentialProfile>,
     dialog: gpui::WeakEntity<SessionDialog>,
     theme: Theme,
@@ -1476,7 +1490,9 @@ impl Body {
                 .field(Field::new("CLI flavour", self.flavour.clone()).help(
                     "Which vendor's command line this device speaks. The command warning and Session Guard use it.",
                 ))
-                .checkbox(self.osc52.checkbox()),
+                .checkbox(self.osc52.checkbox())
+                .checkbox(self.record.checkbox())
+                .help("Starts recording the session as soon as it connects; the REC pill shows it is on."),
             CONSOLE_PAGE => {
                 let telnet = self.console_protocol.read(cx).selected() == "telnet";
                 let page = body

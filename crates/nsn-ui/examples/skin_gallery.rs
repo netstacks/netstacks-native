@@ -49,7 +49,10 @@
 //! `terminal-drop-upload` (the question after files are dropped on an SSH tab),
 //! `tab-console-pill` (a console tab with its "console host:port" badge) and
 //! `sidebar-console-icon` (a session row that has console access, with the
-//! console icon).
+//! console icon), `playback-tab` (a recording playing back in a read-only tab),
+//! `badge-rec` (the REC badge while a session records),
+//! `session-details-recording` (Session details with its recording row on) and
+//! `settings-recordings` (the Recordings page of the settings window).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -75,13 +78,16 @@ use nsn_backend::{
 use nsn_core::{BackendIdentity, ConnectTarget, FileEntry, FileKind, TreeCount};
 use nsn_core::{
     CredentialKind, CredentialProfile, Folder, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
-    HostKeySource, Osc52Policy, PresentedHostKey, SavedSession, Secret, SessionProtocol,
+    HostKeySource, Osc52Policy, PresentedHostKey, Recording, SavedSession, Secret, SessionId,
+    SessionProtocol,
 };
 use nsn_term::{Matchers, SelectionSide, TokenKind};
 use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::files_source::{FilesEvent, FilesSource};
 use nsn_ui::host_key_source::HostKeySource as TrustStore;
 use nsn_ui::inbox::EventSender;
+use nsn_ui::playback::{PlaybackEvent, PlaybackEventKind};
+use nsn_ui::recordings_source::{PlaybackData, RecordingSource};
 use nsn_ui::sessions_source::{
     CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceFailure,
     SourceReply,
@@ -221,6 +227,12 @@ enum Scene {
     FilesDrop,
     /// Files dropped on an SSH terminal: the upload question.
     TerminalDropUpload,
+    /// A playback tab, playing a recording back.
+    PlaybackTab,
+    /// The REC badge while the active session records.
+    BadgeRec,
+    /// Session details with its recording row on.
+    SessionDetailsRecording,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -341,6 +353,9 @@ fn options() -> Options {
             "files-conflict" => scene = Scene::FilesConflict,
             "files-drop" => scene = Scene::FilesDrop,
             "terminal-drop-upload" => scene = Scene::TerminalDropUpload,
+            "playback-tab" => scene = Scene::PlaybackTab,
+            "badge-rec" => scene = Scene::BadgeRec,
+            "session-details-recording" => scene = Scene::SessionDetailsRecording,
             "--light" => light = true,
             "--relight" => relight = true,
             "--empty" => empty = true,
@@ -455,6 +470,10 @@ impl TabSource for FakeTabs {
                 events.send(TabEvent::WorkingDirectory(
                     "file://core-rtr-01/home/admin/configs".to_owned(),
                 ));
+            }
+            if matches!(self.scene, Scene::BadgeRec | Scene::SessionDetailsRecording) {
+                // The shell needs the backend's session id to record this tab.
+                events.send(TabEvent::SessionId(SessionId::new("sess-core-rtr-01")));
             }
         }
         events.send(TabEvent::Running);
@@ -826,6 +845,117 @@ impl SnippetsSource for FakeSnippets {
     }
 }
 
+/// One output event of the fake playback.
+fn rec_event(elapsed_ms: u64, text: &str) -> PlaybackEvent {
+    PlaybackEvent {
+        elapsed_ms,
+        kind: PlaybackEventKind::Output(text.as_bytes().to_vec()),
+    }
+}
+
+/// Recordings held in memory: two finished rows for the catalogue, a start
+/// that succeeds, and a scripted `show version` for the player.
+struct FakeRecordings;
+
+impl FakeRecordings {
+    /// The catalogue's first row, as the scenes open it.
+    fn sample() -> Recording {
+        Recording {
+            id: "r1".to_owned(),
+            name: "core-rtr-01".to_owned(),
+            session_id: None,
+            path: "/recordings/r1.cast".to_owned(),
+            started_at: 1_765_000_000,
+            ended_at: Some(1_765_000_075),
+            size_bytes: 4_300,
+            duration_ms: 75_000,
+            columns: 80,
+            rows: 24,
+        }
+    }
+}
+
+impl RecordingSource for FakeRecordings {
+    fn list(&self) -> SourceReply<Vec<Recording>> {
+        reply(Ok(vec![
+            Self::sample(),
+            Recording {
+                id: "r2".to_owned(),
+                name: "edge-fw".to_owned(),
+                started_at: 1_764_000_000,
+                ended_at: Some(1_764_000_042),
+                size_bytes: 2_850,
+                duration_ms: 42_000,
+                ..Self::sample()
+            },
+        ]))
+    }
+
+    fn playback(&self, _id: &str) -> SourceReply<PlaybackData> {
+        reply(Ok(PlaybackData {
+            recording: Self::sample(),
+            columns: 80,
+            rows: 24,
+            events: vec![
+                rec_event(
+                    0,
+                    "\x1b[32mRP/0/RP0/CPU0:core-rtr-01#\x1b[0m show version\r\n",
+                ),
+                rec_event(
+                    500,
+                    "Cisco IOS XR Software, Version 7.9.2 [Default]\r\n\
+                     Copyright (c) 2022 by Cisco Systems, Inc.\r\n\r\n\
+                     ROM: BYIM System Bootstrap, Version 1.0\r\n",
+                ),
+                rec_event(
+                    1_200,
+                    "core-rtr-01 uptime is 41 weeks, 2 days, 6 hours, 14 minutes\r\n\r\n\
+                     RP/0/RP0/CPU0 processor with 8192K bytes of memory.\r\n\
+                     1 Gigabit Ethernet interface, 2 Ten Gigabit Ethernet interfaces.\r\n",
+                ),
+                rec_event(2_000, "\x1b[32mRP/0/RP0/CPU0:core-rtr-01#\x1b[0m "),
+            ],
+        }))
+    }
+
+    fn start(
+        &self,
+        _session: &SessionId,
+        name: String,
+        columns: u16,
+        rows: u16,
+    ) -> SourceReply<Recording> {
+        reply(Ok(Recording {
+            id: "r-live".to_owned(),
+            name,
+            session_id: None,
+            path: "/recordings/r-live.cast".to_owned(),
+            started_at: 1_765_100_000,
+            ended_at: None,
+            size_bytes: 0,
+            duration_ms: 0,
+            columns,
+            rows,
+        }))
+    }
+
+    fn stop(&self, _session: &SessionId) -> SourceReply<Option<Recording>> {
+        reply(Ok(None))
+    }
+
+    fn rename(&self, _id: &str, _name: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn export(&self, _id: &str, _destination: &std::path::Path) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+}
+
 /// What the scene does once the window is up.
 // One arm per scene reads best as one function.
 #[allow(clippy::too_many_lines)]
@@ -1030,6 +1160,13 @@ fn act(
         | Scene::FilesTransfers
         | Scene::FilesConflict
         | Scene::FilesDrop => shell.perform(ChromeAction::OpenFileBrowser, window, cx),
+        Scene::BadgeRec | Scene::SessionDetailsRecording => {
+            // The fake answers at once, so the badge is up by the next frame.
+            shell.perform(ChromeAction::StartRecording, window, cx);
+        }
+        Scene::PlaybackTab => {
+            shell.open_playback(&FakeRecordings::sample(), window, cx);
+        }
         Scene::None
         | Scene::TerminalDropUpload
         | Scene::BadgeVia
@@ -1406,7 +1543,8 @@ fn main() {
                 .with_vault()
                 .with_sessions()
                 .with_snippets()
-                .with_files();
+                .with_files()
+                .with_recordings();
             let files = Rc::new(FakeFiles {
                 scene,
                 events: RefCell::default(),
@@ -1442,6 +1580,7 @@ fn main() {
                         shell.set_snippets_source(Rc::new(FakeSnippets), window, cx);
                         shell.set_enrichment_source(Rc::new(FakeEnrichment), cx);
                         shell.set_files_source(shell_files, cx);
+                        shell.set_recordings_source(Rc::new(FakeRecordings), window, cx);
                         if matches!(scene, Scene::TerminalHighlight | Scene::HighlightTooltip) {
                             shell.set_highlights_source(
                                 Rc::new(FakeHighlights::sample()),
@@ -1476,6 +1615,15 @@ fn main() {
                     // Restyle the open window, as switching the theme in Settings does.
                     let _ = window.update(cx, |shell, window, cx| {
                         shell.set_theme(tokens(skin, Theme::light()), window, cx);
+                    });
+                }
+                if scene == Scene::SessionDetailsRecording {
+                    // The recording has landed; open the details over it.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        shell.perform(ChromeAction::ShowSessionDetails, window, cx);
                     });
                 }
                 if token_scene(scene).is_some() {
@@ -1714,6 +1862,7 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         vault: Some(Rc::new(FakeVault { exists: true })),
         enrichment: Some(Rc::new(FakeEnrichment)),
         tunnels: Some(Rc::new(FakeTunnels)),
+        recordings: Some(Rc::new(FakeRecordings)),
     };
     let mut options = window_options(skin);
     let (width, height) = match skin {

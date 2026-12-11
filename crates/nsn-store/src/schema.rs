@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 struct Migration {
     version: u32,
@@ -403,6 +403,16 @@ ALTER TABLE saved_sessions ADD COLUMN console_profile_id TEXT
 ALTER TABLE saved_sessions ADD COLUMN console_legacy_algorithms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE saved_sessions ADD COLUMN telnet_auto_login INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX saved_sessions_console_profile ON saved_sessions(console_profile_id);
+",
+    },
+    Migration {
+        // Recordings (M2-T8): the length and the terminal size of each.
+        version: 10,
+        rebuilds_tables: false,
+        sql: r"
+ALTER TABLE recordings ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE recordings ADD COLUMN columns INTEGER NOT NULL DEFAULT 80;
+ALTER TABLE recordings ADD COLUMN rows INTEGER NOT NULL DEFAULT 24;
 ",
     },
 ];

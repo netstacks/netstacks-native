@@ -1,7 +1,9 @@
 //! Asciicast recording catalogue and playback streams.
 
 use async_trait::async_trait;
-use nsn_core::{BackendError, Recording};
+use std::path::Path;
+
+use nsn_core::{BackendError, Recording, SessionId};
 use tokio::sync::mpsc;
 
 /// One timed output item from an asciicast recording.
@@ -13,6 +15,15 @@ pub enum RecordingEvent {
         elapsed_ms: u64,
         /// Recorded, sanitized device output.
         bytes: Vec<u8>,
+    },
+    /// Resize the playback terminal before the output that follows.
+    Resize {
+        /// Milliseconds from the start of the recording.
+        elapsed_ms: u64,
+        /// New terminal width.
+        columns: u16,
+        /// New terminal height.
+        rows: u16,
     },
     /// Playback reached the end of the recording.
     Finished,
@@ -34,4 +45,26 @@ pub trait RecordingStore: Send + Sync {
 
     /// Open one recording for timed playback in a fresh terminal tab.
     async fn playback(&self, id: &str) -> Result<RecordingPlayback, BackendError>;
+
+    /// Start recording the open session `session` at `columns` by `rows`, under
+    /// `name`.
+    async fn start(
+        &self,
+        session: &SessionId,
+        name: String,
+        columns: u16,
+        rows: u16,
+    ) -> Result<Recording, BackendError>;
+
+    /// Stop recording the open session `session` and return its final row.
+    async fn stop(&self, session: &SessionId) -> Result<Option<Recording>, BackendError>;
+
+    /// Give a recording another display name.
+    async fn rename(&self, id: &str, name: &str) -> Result<(), BackendError>;
+
+    /// Delete a recording and its file.
+    async fn delete(&self, id: &str) -> Result<(), BackendError>;
+
+    /// Copy a recording's `.cast` file to `destination`.
+    async fn export(&self, id: &str, destination: &Path) -> Result<(), BackendError>;
 }

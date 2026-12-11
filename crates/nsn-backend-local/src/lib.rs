@@ -1,15 +1,16 @@
 //! Standalone backend: saved sessions, credentials, host keys and terminals.
 //!
 //! [`LocalBackend`] implements `nsn_backend::Backend` over `nsn-store`,
-//! `nsn-vault`, `nsn-ssh` and `nsn-term`, including the SFTP file browser.
-//! Topology, the assistant and recordings are later milestones and are absent
-//! (`None`), never stubbed.
+//! `nsn-vault`, `nsn-ssh` and `nsn-term`, including the SFTP file browser and
+//! session recordings. Topology and the assistant are later milestones and are
+//! absent (`None`), never stubbed.
 //! Every SQLite statement and vault operation runs on the blocking pool, and
 //! secrets are resolved inside the session task, never on the UI thread.
 
 #![forbid(unsafe_code)]
 
 mod backend;
+mod cast;
 mod catalog;
 mod clips;
 mod credentials;
@@ -22,6 +23,7 @@ mod host_keys;
 mod jump;
 mod layouts;
 mod local_shell;
+mod recordings;
 mod session;
 mod settings;
 mod snippets;

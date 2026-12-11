@@ -650,6 +650,12 @@ pub struct Recording {
     pub ended_at: Option<i64>,
     /// Current file size in bytes.
     pub size_bytes: i64,
+    /// Recorded duration in milliseconds.
+    pub duration_ms: i64,
+    /// Terminal width in columns when the recording started.
+    pub columns: u16,
+    /// Terminal height in rows when the recording started.
+    pub rows: u16,
 }
 
 /// One SSH hop in a jump chain. `parent_jump_host_id` links to the next outer hop.

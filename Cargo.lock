@@ -4091,6 +4091,7 @@ name = "nsn-backend-local"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "getrandom 0.4.3",
  "hickory-resolver",
  "nsn-ai",
  "nsn-backend",
@@ -4104,6 +4105,8 @@ dependencies = [
  "rand 0.10.4",
  "russh",
  "russh-sftp",
+ "serde",
+ "serde_json",
  "tokio",
  "zeroize",
 ]

@@ -30,12 +30,14 @@ use nsn_ui::highlights_source::HighlightsSource;
 use nsn_ui::host_key_source::HostKeySource;
 use nsn_ui::inbox::EventSender;
 use nsn_ui::palette;
+use nsn_ui::recordings_source::{PlaybackData, RecordingSource};
 use nsn_ui::sessions_source::{
-    CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceReply,
+    CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceFailure,
+    SourceReply,
 };
 use nsn_ui::settings::{
     CLEAR_CONFIRMATION, Registry, Section, SettingsChanged, SettingsModel, SettingsServices,
-    SettingsWindow, Value, chord_key, keys,
+    SettingsWindow, SettingsWindowEvent, Value, chord_key, keys,
 };
 use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{TabCommand, TabEventSender, TabRequest, TabSource};
@@ -388,6 +390,83 @@ impl SnippetsSource for FakeSnippets {
     }
 }
 
+/// Recordings held in memory: renames and deletes change them.
+#[derive(Default)]
+struct FakeRecordings {
+    rows: RefCell<Vec<nsn_core::Recording>>,
+}
+
+impl FakeRecordings {
+    fn sample() -> Self {
+        let row = |id: &str, name: &str, started_at| nsn_core::Recording {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            session_id: None,
+            path: format!("/recordings/{id}.cast"),
+            started_at,
+            ended_at: Some(started_at + 75),
+            size_bytes: 4_300,
+            duration_ms: 75_000,
+            columns: 80,
+            rows: 24,
+        };
+        Self {
+            rows: RefCell::new(vec![
+                row("r1", "core-rtr-01", 1_765_000_000),
+                row("r2", "edge-fw", 1_764_000_000),
+            ]),
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.rows
+            .borrow()
+            .iter()
+            .map(|row| row.name.clone())
+            .collect()
+    }
+}
+
+impl RecordingSource for FakeRecordings {
+    fn list(&self) -> SourceReply<Vec<nsn_core::Recording>> {
+        answered(Ok(self.rows.borrow().clone()))
+    }
+
+    fn playback(&self, _id: &str) -> SourceReply<PlaybackData> {
+        answered(Err(SourceFailure::other("not played here")))
+    }
+
+    fn start(
+        &self,
+        _session: &nsn_core::SessionId,
+        _name: String,
+        _columns: u16,
+        _rows: u16,
+    ) -> SourceReply<nsn_core::Recording> {
+        answered(Err(SourceFailure::other("no session here")))
+    }
+
+    fn stop(&self, _session: &nsn_core::SessionId) -> SourceReply<Option<nsn_core::Recording>> {
+        answered(Ok(None))
+    }
+
+    fn rename(&self, id: &str, name: &str) -> SourceReply<()> {
+        for row in self.rows.borrow_mut().iter_mut().filter(|row| row.id == id) {
+            name.clone_into(&mut row.name);
+        }
+        answered(Ok(()))
+    }
+
+    fn delete(&self, id: &str) -> SourceReply<()> {
+        self.rows.borrow_mut().retain(|row| row.id != id);
+        answered(Ok(()))
+    }
+
+    fn export(&self, _id: &str, _destination: &std::path::Path) -> SourceReply<()> {
+        answered(Ok(()))
+    }
+}
+
 /// Highlight rules: none kept.
 #[derive(Default)]
 struct FakeHighlights;
@@ -481,6 +560,7 @@ struct Harness {
     model: Entity<SettingsModel>,
     settings: Rc<FakeSettings>,
     trust: Rc<FakeTrust>,
+    recordings: Rc<FakeRecordings>,
     vault: Rc<FakeVault>,
 }
 
@@ -505,6 +585,7 @@ fn harness<'a>(
         .borrow_mut()
         .extend([host_key("10.0.0.1", "AAA"), host_key("10.0.0.2", "BBB")]);
     let vault = FakeVault::new();
+    let recordings = Rc::new(FakeRecordings::sample());
     let actions = app_actions(skin);
     let source: Rc<dyn SettingsSource> = settings.clone();
     let model = cx.update(|app| {
@@ -520,6 +601,7 @@ fn harness<'a>(
         vault: Some(vault.clone()),
         enrichment: Some(Rc::new(FakeEnrichment)),
         tunnels: Some(Rc::new(FakeTunnels)),
+        recordings: Some(recordings.clone()),
     };
     let window_model = model.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -541,6 +623,7 @@ fn harness<'a>(
             model,
             settings,
             trust,
+            recordings,
             vault,
         },
         cx,
@@ -804,6 +887,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             enrichment: None,
             tunnels: None,
             files: None,
+            recordings: None,
         },
         |_| WindowOptions::default(),
     );
@@ -987,6 +1071,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             enrichment: None,
             tunnels: None,
             files: None,
+            recordings: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1194,6 +1279,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             enrichment: None,
             tunnels: None,
             files: None,
+            recordings: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1257,4 +1343,126 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     assert_eq!(window_theme(cx), dark);
+}
+
+// ----- recordings (M2-T8) ----------------------------------------------------
+
+#[gpui::test]
+fn the_recordings_list_filters_by_name_or_date(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Recordings, cx);
+    assert_eq!(h.view.read_with(cx, |view, _| view.recordings().len()), 2);
+    assert!(cx.debug_bounds("form-field: core-rtr-01").is_some());
+    assert!(cx.debug_bounds("form-field: edge-fw").is_some());
+
+    let filter = h.view.read_with(cx, |view, _| view.recording_filter());
+    filter.update(cx, |field, cx| field.set_text("EDGE", cx));
+    flush(cx);
+    assert!(cx.debug_bounds("form-field: core-rtr-01").is_none());
+    assert!(cx.debug_bounds("form-field: edge-fw").is_some());
+
+    // The rows' dates read as the list shows them, so a date part filters too.
+    filter.update(cx, |field, cx| field.set_text("2025-12-06", cx));
+    flush(cx);
+    assert!(cx.debug_bounds("form-field: core-rtr-01").is_some());
+
+    filter.update(cx, |field, cx| field.set_text("nothing like it", cx));
+    flush(cx);
+    assert!(cx.debug_bounds("form-field: core-rtr-01").is_none());
+    assert!(cx.debug_bounds("form-field: edge-fw").is_none());
+}
+
+#[gpui::test]
+fn a_recording_renames_in_place_with_enter_and_escape_keeps_it(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::MacOs, &[], cx);
+    h.select(Section::Recordings, cx);
+    click("button: Rename core-rtr-01", cx);
+    let field = h
+        .view
+        .read_with(cx, |view, _| view.recording_rename_field())
+        .expect("the name field");
+    cx.update(|window, app| {
+        assert!(
+            gpui::Focusable::focus_handle(field.read(app), app).is_focused(window),
+            "typing goes to the name"
+        );
+    });
+    field.update(cx, |field, cx| field.set_text("core-rtr-01 upgrade", cx));
+    press("enter", cx);
+    assert_eq!(h.recordings.names(), ["core-rtr-01 upgrade", "edge-fw"]);
+    assert!(
+        h.view
+            .read_with(cx, |view, _| view.recording_rename_field())
+            .is_none()
+    );
+    assert!(cx.debug_bounds("form-field: core-rtr-01 upgrade").is_some());
+
+    click("button: Rename core-rtr-01 upgrade", cx);
+    let field = h
+        .view
+        .read_with(cx, |view, _| view.recording_rename_field())
+        .expect("the name field");
+    field.update(cx, |field, cx| field.set_text("thrown away", cx));
+    press("escape", cx);
+    assert_eq!(h.recordings.names(), ["core-rtr-01 upgrade", "edge-fw"]);
+    assert!(
+        h.view
+            .read_with(cx, |view, _| view.recording_rename_field())
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn delete_asks_first_and_play_opens_the_recording(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Windows11, &[], cx);
+    h.select(Section::Recordings, cx);
+    let played = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&played);
+    let _subscription = cx.update(|_, app| {
+        app.subscribe(&h.view, move |_, event: &SettingsWindowEvent, _| {
+            if let SettingsWindowEvent::Playback(recording) = event {
+                seen.borrow_mut().push(recording.id.clone());
+            }
+        })
+    });
+    click("button: Play core-rtr-01", cx);
+    assert_eq!(*played.borrow(), ["r1"]);
+
+    click("button: Delete core-rtr-01", cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the alert");
+    assert_eq!(
+        alert.read_with(cx, |modal, _| modal.accessibility()).role,
+        gpui::Role::AlertDialog
+    );
+    assert_eq!(
+        h.recordings.names().len(),
+        2,
+        "nothing is deleted before the answer"
+    );
+    alert.update_in(cx, nsn_ui::widgets::Modal::confirm);
+    flush(cx);
+    assert_eq!(h.recordings.names(), ["edge-fw"]);
+    assert_eq!(h.view.read_with(cx, |view, _| view.recordings().len()), 1);
+}
+
+#[gpui::test]
+fn export_asks_where_and_an_empty_list_explains_itself(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Recordings, cx);
+    click("button: Export core-rtr-01 as .cast", cx);
+    assert!(cx.did_prompt_for_new_path(), "the platform's save dialog");
+
+    h.recordings.rows.borrow_mut().clear();
+    h.view
+        .update_in(cx, nsn_ui::settings::SettingsWindow::reload_lists);
+    flush(cx);
+    assert!(h.view.read_with(cx, |view, _| view.recordings().is_empty()));
+    assert!(cx.debug_bounds("button: Play core-rtr-01").is_none());
+    assert!(
+        cx.debug_bounds("form-field: Filter").is_none(),
+        "no filter for nothing"
+    );
 }

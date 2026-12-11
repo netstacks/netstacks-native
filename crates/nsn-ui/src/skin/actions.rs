@@ -231,6 +231,10 @@ actions!(
         SortSessions,
         /// Read the saved sessions again.
         RefreshSessions,
+        /// Start recording the active terminal's session.
+        StartRecording,
+        /// Stop recording the active terminal's session.
+        StopRecording,
     ]
 );
 
@@ -441,6 +445,10 @@ pub enum ChromeAction {
     SortSessions,
     /// Read the saved sessions again.
     RefreshSessions,
+    /// Start recording the active terminal's session.
+    StartRecording,
+    /// Stop recording the active terminal's session.
+    StopRecording,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -546,6 +554,8 @@ impl ChromeAction {
             Self::RemoveRecent => "Remove from Recent",
             Self::SortSessions => "Sort Sessions",
             Self::RefreshSessions => "Refresh",
+            Self::StartRecording => "Start Recording",
+            Self::StopRecording => "Stop Recording",
         }
     }
 
@@ -643,6 +653,8 @@ impl ChromeAction {
         Self::RemoveRecent,
         Self::SortSessions,
         Self::RefreshSessions,
+        Self::StartRecording,
+        Self::StopRecording,
     ];
 
     /// Every action, with each tab number from 1 through [`GO_TO_TAB_COUNT`].
@@ -834,6 +846,8 @@ impl ChromeAction {
             Self::RemoveRecent => Box::new(RemoveRecent),
             Self::SortSessions => Box::new(SortSessions),
             Self::RefreshSessions => Box::new(RefreshSessions),
+            Self::StartRecording => Box::new(StartRecording),
+            Self::StopRecording => Box::new(StopRecording),
         };
         Some(action)
     }
@@ -1011,6 +1025,14 @@ impl ActionSet {
             ChromeAction::CloseFileBrowser,
             ChromeAction::OpenSessionFiles,
         ]);
+        self
+    }
+
+    /// Add the recording actions, for a backend that keeps recordings.
+    #[must_use]
+    pub fn with_recordings(mut self) -> Self {
+        self.actions
+            .extend([ChromeAction::StartRecording, ChromeAction::StopRecording]);
         self
     }
 
@@ -1678,6 +1700,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::OpenConsole,
                 ],
                 vec![ChromeAction::Snippets],
+                vec![ChromeAction::StartRecording, ChromeAction::StopRecording],
             ],
         ),
         (

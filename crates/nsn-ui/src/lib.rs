@@ -18,6 +18,8 @@ pub mod layout;
 pub mod layout_source;
 pub mod palette;
 pub mod panes;
+pub mod playback;
+pub mod recordings_source;
 pub mod session_settings;
 pub mod sessions_source;
 pub mod settings;
@@ -46,6 +48,7 @@ use highlights_source::{BackendHighlightsSource, HighlightsSource};
 use host_key_source::{BackendHostKeySource, HostKeySource};
 use layout_source::{BackendLayoutSource, LayoutSource};
 use nsn_backend::AppCore;
+use recordings_source::{BackendRecordingSource, RecordingSource};
 use sessions_source::{BackendSessionsSource, SessionsSource};
 use settings_source::{BackendSettingsSource, SettingsSource};
 use skin::{ActionSet, install_chrome, window_options};
@@ -91,6 +94,9 @@ pub fn run(core: &AppCore) {
     // Hover enrichment exists only when the backend serves it.
     let enrichment = BackendEnrichmentSource::local(core)
         .map(|enrichment| Rc::new(enrichment) as Rc<dyn EnrichmentSource>);
+    // Recordings exist only when the backend keeps them.
+    let recordings = BackendRecordingSource::local(core)
+        .map(|recordings| Rc::new(recordings) as Rc<dyn RecordingSource>);
     // The terminal settings have their defaults when the backend keeps none.
     let settings = BackendSettingsSource::local(core)
         .map(|settings| Rc::new(settings) as Rc<dyn SettingsSource>);
@@ -126,6 +132,9 @@ pub fn run(core: &AppCore) {
             if files.is_some() {
                 actions = actions.with_files();
             }
+            if recordings.is_some() {
+                actions = actions.with_recordings();
+            }
             if let Err(error) = install_chrome(cx, skin, &actions) {
                 eprintln!("failed to install NetStacks chrome: {error}");
                 std::process::exit(1);
@@ -144,6 +153,7 @@ pub fn run(core: &AppCore) {
                     host_keys,
                     layouts,
                     enrichment,
+                    recordings,
                     settings,
                     tunnels,
                     files,

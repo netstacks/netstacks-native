@@ -1,8 +1,9 @@
 //! The canary test (`docs/03` §3, §8): unique markers go into SSH passwords (a
 //! session, a jump hop, a tunnel, an SFTP browser), a key passphrase, the vault
 //! master password and device output; sessions run through `LocalBackend`
-//! against in-process `russh` servers; then the log
-//! files, the `clips` rows, the vault rows and every byte of the SQLite files
+//! against in-process `russh` servers; then the log files, the `clips` rows,
+//! the vault rows, the recordings (`.cast`, M2-T8) and every byte of the SQLite
+//! files
 //! (database, `-wal`, `-shm`) are scanned. A marker may appear nowhere, except
 //! that the vault's ciphertext hides it.
 //!
@@ -189,6 +190,7 @@ impl Server {
                     accepts: accepts.clone(),
                     shell_channels: HashSet::new(),
                     unclaimed: HashMap::new(),
+                    echo_off: false,
                 };
                 let config = Arc::clone(&config);
                 tokio::spawn(async move {
@@ -208,6 +210,9 @@ struct Handler {
     /// Session channels held until their first request: an `sftp` subsystem
     /// takes its channel as a stream; a shell lets it go.
     unclaimed: HashMap<ChannelId, Channel<Msg>>,
+    /// After `enable`, the next line is a password: it is not echoed, as a
+    /// device's echo-off prompt does not.
+    echo_off: bool,
 }
 
 // The `russh` trait fixes these signatures as `async`; the handler never awaits.
@@ -329,6 +334,21 @@ impl server::Handler for Handler {
         }
         if data == b"exit\n" {
             return session.close(channel);
+        }
+        // `show version` prints the device's secret configuration line again,
+        // so a recording started after the shell greeting still sees the marker.
+        if data == b"show version\n" {
+            session.data(channel, data.to_vec())?;
+            return session.data(channel, self.accepts.greeting.clone());
+        }
+        // `enable` asks for a password and does not echo the answer.
+        if self.echo_off {
+            self.echo_off = false;
+            return session.data(channel, b"\r\nlab-rtr(enabled)#".to_vec());
+        }
+        if data == b"enable\n" {
+            self.echo_off = true;
+            return session.data(channel, b"enable\r\nPassword: ".to_vec());
         }
         session.data(channel, data.to_vec())
     }
@@ -675,7 +695,7 @@ impl Rig {
                 .expect("credential profile");
         }
         let backend = LocalBackend::new(
-            store.clone(),
+            &store,
             vault.clone(),
             Arc::new(WakeHub::new()),
             data.sftp_edit_dir(),
@@ -1068,9 +1088,85 @@ impl Rig {
         }
     }
 
+    /// Record a session in which the device prints its secret and the user
+    /// types a password at an echo-off prompt, then check the `.cast` file
+    /// holds those moments and neither marker (`docs/11` M2-T8).
+    async fn record_a_session(&self) {
+        let mut handle = open_session(&self.backend, self.server.addr, "stored-password", None)
+            .await
+            .expect("open");
+        wait_for_text(&handle.model, "lab-rtr#").await;
+        let recordings = self
+            .backend
+            .recordings()
+            .expect("the local backend records");
+        recordings
+            .start(&handle.id, "canary".to_owned(), SIZE.columns, SIZE.rows)
+            .await
+            .expect("start");
+        let send = |bytes: &[u8]| TermInput::Bytes(bytes.to_vec());
+        handle
+            .input
+            .send(send(b"show version\n"))
+            .await
+            .expect("input");
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while text(&handle.model).matches("snmp-server community").count() < 2
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        handle.input.send(send(b"enable\n")).await.expect("input");
+        wait_for_text(&handle.model, "Password:").await;
+        let typed = format!("{}\n", self.markers.password);
+        handle
+            .input
+            .send(send(typed.as_bytes()))
+            .await
+            .expect("input");
+        let shown = wait_for_text(&handle.model, "(enabled)#").await;
+        assert!(shown.contains("(enabled)#"), "the device took the password");
+        let row = recordings
+            .stop(&handle.id)
+            .await
+            .expect("stop")
+            .expect("the recording row");
+        let cast = std::fs::read_to_string(&row.path).expect("read the cast file");
+        for moment in [
+            "show version",
+            "snmp-server community",
+            "Password:",
+            "(enabled)#",
+        ] {
+            assert!(
+                cast.contains(moment),
+                "the recording holds {moment:?}: {cast}"
+            );
+        }
+        assert!(
+            row.ended_at.is_some() && row.size_bytes > 0,
+            "the row is finished"
+        );
+        handle.input.send(send(b"exit\n")).await.expect("exit");
+        timeout(WAIT, async {
+            while !matches!(
+                handle.events.recv().await,
+                Ok(SessionEvent::Closed(_)) | Err(_)
+            ) {}
+        })
+        .await
+        .expect("the session closes");
+    }
+
     /// Facts that make a clean scan mean something: the secrets really are stored,
     /// the log really recorded the sessions, and the clips really exist.
     async fn check_the_controls(&self) {
+        let casts = files_under(&self.data.root().join("recordings"));
+        assert_eq!(
+            casts.len(),
+            1,
+            "one recording was made, so the scan of the `.cast` files means something"
+        );
         let stored = self
             .vault
             .get(RecordKind::CredentialProfile, "rec-password")
@@ -1120,8 +1216,9 @@ impl Rig {
             scanned.iter().any(|name| name == "store.db")
                 && scanned
                     .iter()
-                    .any(|name| name.starts_with("logs/netstacks")),
-            "the scan saw the database and the log: {scanned:?}"
+                    .any(|name| name.starts_with("logs/netstacks"))
+                && scanned.iter().any(|name| name.starts_with("recordings/")),
+            "the scan saw the database, the log and the recording: {scanned:?}"
         );
         self.scan_rows(&mut found);
 
@@ -1171,6 +1268,7 @@ async fn no_marker_reaches_a_log_a_clip_or_the_sqlite_files() {
     rig.fail_a_login().await;
     rig.run_sessions().await;
     rig.browse_files().await;
+    rig.record_a_session().await;
     rig.check_the_controls().await;
     let found = rig.scan_everything();
     assert!(found.is_empty(), "markers leaked: {found:#?}");

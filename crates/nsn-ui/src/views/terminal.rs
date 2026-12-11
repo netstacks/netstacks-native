@@ -221,6 +221,17 @@ pub struct TerminalView {
     token_generation: u64,
     blink: Blink,
     bell: BellFlash,
+    /// Whether typed input and the device-mouse reports reach the session.
+    input: Input,
+}
+
+/// Whether a terminal takes the keyboard and the device-mouse reports. A
+/// playback tab is [`Input::ReadOnly`]: it shows the recording and ignores
+/// them, while selection and scrolling still work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Input {
+    Interactive,
+    ReadOnly,
 }
 
 /// The pointer's selection: being dragged now, and whether one exists.
@@ -291,7 +302,24 @@ impl TerminalView {
                 running: false,
             },
             bell: BellFlash::default(),
+            input: Input::Interactive,
         }
+    }
+
+    /// Make a playback tab's terminal show the recording without taking the
+    /// keyboard or the device-mouse reports.
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        self.input = if read_only {
+            Input::ReadOnly
+        } else {
+            Input::Interactive
+        };
+        cx.notify();
+    }
+
+    /// Whether the keyboard and the device-mouse reports act on this view.
+    fn accepts_input(&self) -> bool {
+        matches!(self.input, Input::Interactive)
     }
 
     /// Apply the terminal-area settings: what the mouse does, the cursor and
@@ -747,7 +775,9 @@ impl TerminalView {
             }
         }
         let mode = self.lock_model().mode();
-        if let Some(bytes) = terminal_key_bytes(&event.keystroke, mode) {
+        if let Some(bytes) = terminal_key_bytes(&event.keystroke, mode)
+            && self.accepts_input()
+        {
             self.dismiss_token(cx);
             self.blink.on = true;
             self.lock_model().scroll_to_bottom();
@@ -778,7 +808,7 @@ impl TerminalView {
             return;
         }
         let mode = self.lock_model().mode();
-        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift && self.accepts_input() {
             let wheel = if lines > 0 {
                 MouseWheel::Up
             } else {
@@ -810,7 +840,7 @@ impl TerminalView {
         window.focus(&self.focus, cx);
         let cell = self.grid_point(event.position);
         let mode = self.lock_model().mode();
-        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift && self.accepts_input() {
             if let Some((column, line, _)) = cell
                 && let Some(report) = button_report(
                     mode,
@@ -899,7 +929,7 @@ impl TerminalView {
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let mode = self.lock_model().mode();
-        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift && self.accepts_input() {
             // The device has the mouse, so nothing is a link to open or an
             // identifier to look up.
             let had_highlight = self.highlight_hover.take().is_some();

@@ -8,6 +8,9 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 hickory-resolver.workspace = true
 nsn-ai = { path = "../nsn-ai" }
 nsn-backend = { path = "../nsn-backend" }

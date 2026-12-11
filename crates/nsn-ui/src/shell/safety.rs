@@ -243,6 +243,18 @@ impl ShellView {
                 self.theme,
             ));
         }
+        if let Some(name) = pane.recording.as_deref() {
+            badges.push(
+                Badge::new(
+                    "recording-badge",
+                    IconName::Record,
+                    format!("Recording this session as {name}"),
+                    Tone::Danger,
+                    self.theme,
+                )
+                .label("REC"),
+            );
+        }
         badges
     }
 

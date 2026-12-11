@@ -20,6 +20,7 @@
 
 mod highlighting;
 mod lists;
+mod recordings;
 mod rows;
 
 pub use highlighting::{EXPORT_NAME, ImportFormat};
@@ -34,7 +35,7 @@ use gpui::{
     div, prelude::*, px, size,
 };
 use nsn_backend::{HighlightRule, Snippet, TunnelSnapshot};
-use nsn_core::{CredentialProfile, HostKeyRecord, JumpHost};
+use nsn_core::{CredentialProfile, HostKeyRecord, JumpHost, Recording};
 
 use super::{Section, SettingsModel};
 use crate::dialogs::{
@@ -44,6 +45,7 @@ use crate::dialogs::{
 use crate::enrichment_source::EnrichmentSource;
 use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
+use crate::recordings_source::RecordingSource;
 use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::skin::actions::{CloseWindow, OpenSettings, Quit};
 use crate::skin::{ActionSet, ChromeAction};
@@ -76,6 +78,8 @@ pub struct SettingsServices {
     pub enrichment: Option<Rc<dyn EnrichmentSource>>,
     /// The highlight rules.
     pub highlights: Option<Rc<dyn HighlightsSource>>,
+    /// The recordings.
+    pub recordings: Option<Rc<dyn RecordingSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
     /// Standalone SSH tunnels.
@@ -87,6 +91,8 @@ pub struct SettingsServices {
 pub enum SettingsWindowEvent {
     /// The credential profiles or snippets changed: windows reload them.
     CatalogChanged,
+    /// Play a recording in a terminal window.
+    Playback(Recording),
 }
 
 /// The modal the settings window is showing.
@@ -134,6 +140,11 @@ pub struct SettingsWindow {
     host_filter: Entity<TextField>,
     snippets: Vec<Snippet>,
     highlights: Vec<HighlightRule>,
+    recordings: Vec<Recording>,
+    /// The field that narrows the Recordings list.
+    recording_filter: Entity<TextField>,
+    /// The recording being renamed in place, with its field.
+    renaming: Option<(String, Entity<TextField>)>,
     /// The saved sessions a rule can be limited to, as `(id, name)`.
     saved_sessions: Vec<(String, String)>,
     /// The field that narrows the rule list.
@@ -232,6 +243,25 @@ impl SettingsWindow {
                 TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
             },
         ));
+        let recording_filter = cx.new(|field_cx| {
+            TextField::new(
+                "settings-recording-filter",
+                "Filter recordings",
+                "Name or date",
+                theme,
+                field_cx,
+            )
+            .with_search()
+        });
+        subscriptions.push(cx.subscribe_in(
+            &recording_filter,
+            window,
+            |_this, field, event: &TextFieldEvent, _window, cx| match event {
+                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Cancelled => field.update(cx, TextField::clear),
+                TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
+            },
+        ));
         let highlight_filter = cx.new(|field_cx| {
             TextField::new(
                 "settings-highlight-filter",
@@ -291,6 +321,9 @@ impl SettingsWindow {
             host_filter,
             snippets: Vec::new(),
             highlights: Vec::new(),
+            recordings: Vec::new(),
+            recording_filter,
+            renaming: None,
             saved_sessions: Vec::new(),
             highlight_filter,
             highlight_category,
@@ -347,6 +380,7 @@ impl SettingsWindow {
                 Section::TrustedHosts => self.services.host_keys.is_some(),
                 Section::Snippets => self.services.snippets.is_some(),
                 Section::Highlighting => self.services.highlights.is_some(),
+                Section::Recordings => self.services.recordings.is_some(),
                 Section::Security => self.services.vault.is_some(),
                 Section::Enrichment => self.services.enrichment.is_some(),
                 _ => true,
@@ -455,6 +489,7 @@ impl SettingsWindow {
             Section::TrustedHosts => return self.host_keys_form(cx),
             Section::Snippets => return self.snippets_form(cx),
             Section::Highlighting => return self.highlighting_form(cx),
+            Section::Recordings => return self.recordings_form(cx),
             _ => {}
         }
         form = self.registry_groups(section, form, cx);

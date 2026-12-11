@@ -137,6 +137,8 @@ pub struct SessionDraft {
     pub console_legacy_algorithms: bool,
     /// Optional delay before the console wake carriage return.
     pub console_wake_delay_ms: Option<i64>,
+    /// Whether this session starts recording as soon as it connects.
+    pub record: bool,
 }
 
 impl SessionDraft {
@@ -177,6 +179,7 @@ impl SessionDraft {
             console_profile_id: None,
             console_legacy_algorithms: false,
             console_wake_delay_ms: None,
+            record: false,
         }
     }
 }
@@ -387,7 +390,7 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         auto_commands: encode_auto_commands(&draft.auto_commands),
         osc52_policy: draft.osc52_policy,
         log_to_file: false,
-        record: false,
+        record: draft.record,
         agent_forwarding: draft.agent_forwarding,
         created_at: stamp,
         updated_at: stamp,
@@ -486,6 +489,7 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
         console_profile_id: draft.console_profile_id.map_or(Patch::Clear, Patch::Set),
         console_legacy_algorithms: RequiredPatch::Set(draft.console_legacy_algorithms),
         telnet_auto_login: RequiredPatch::Set(draft.telnet_auto_login),
+        record: RequiredPatch::Set(draft.record),
         ..SavedSessionPatch::default()
     }
 }

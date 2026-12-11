@@ -21,6 +21,12 @@ pub struct NewRecording {
     pub ended_at: Option<i64>,
     /// Initial file size in bytes.
     pub size_bytes: i64,
+    /// Recorded duration in milliseconds.
+    pub duration_ms: i64,
+    /// Terminal width in columns.
+    pub columns: u16,
+    /// Terminal height in rows.
+    pub rows: u16,
 }
 
 /// Mutable recording metadata. An all-`Keep` patch performs no write.
@@ -38,6 +44,12 @@ pub struct RecordingPatch {
     pub ended_at: Patch<i64>,
     /// Replace or retain the file size.
     pub size_bytes: RequiredPatch<i64>,
+    /// Replace or retain the recorded duration.
+    pub duration_ms: RequiredPatch<i64>,
+    /// Replace or retain the terminal width.
+    pub columns: RequiredPatch<u16>,
+    /// Replace or retain the terminal height.
+    pub rows: RequiredPatch<u16>,
 }
 
 /// Repository for `recordings` metadata.
@@ -56,8 +68,9 @@ impl<'connection> RecordingRepository<'connection> {
     pub fn create(&self, new: &NewRecording) -> Result<()> {
         self.connection.execute(
             "INSERT INTO recordings \
-             (id, name, session_id, path, started_at, ended_at, size_bytes) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (id, name, session_id, path, started_at, ended_at, size_bytes, \
+              duration_ms, columns, rows) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 new.id,
                 new.name,
@@ -65,7 +78,10 @@ impl<'connection> RecordingRepository<'connection> {
                 new.path,
                 new.started_at,
                 new.ended_at,
-                new.size_bytes
+                new.size_bytes,
+                new.duration_ms,
+                new.columns,
+                new.rows
             ],
         )?;
         Ok(())
@@ -76,7 +92,8 @@ impl<'connection> RecordingRepository<'connection> {
     /// Returns an error if SQLite rejects the operation.
     pub fn get(&self, id: &str) -> Result<Option<Recording>> {
         optional(self.connection.query_row(
-            "SELECT id, name, session_id, path, started_at, ended_at, size_bytes \
+            "SELECT id, name, session_id, path, started_at, ended_at, size_bytes, \
+                    duration_ms, columns, rows \
              FROM recordings WHERE id = ?1",
             [id],
             map_recording,
@@ -88,7 +105,8 @@ impl<'connection> RecordingRepository<'connection> {
     /// Returns an error if SQLite rejects the operation.
     pub fn list(&self) -> Result<Vec<Recording>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, name, session_id, path, started_at, ended_at, size_bytes \
+            "SELECT id, name, session_id, path, started_at, ended_at, size_bytes, \
+                    duration_ms, columns, rows \
              FROM recordings ORDER BY started_at DESC, id",
         )?;
         let rows = statement.query_map([], map_recording)?;
@@ -130,6 +148,14 @@ impl<'connection> RecordingRepository<'connection> {
             "size_bytes = ?",
             patch.size_bytes,
         );
+        push_required(
+            &mut assignments,
+            &mut values,
+            "duration_ms = ?",
+            patch.duration_ms,
+        );
+        push_required(&mut assignments, &mut values, "columns = ?", patch.columns);
+        push_required(&mut assignments, &mut values, "rows = ?", patch.rows);
         update_by_id(
             self.connection,
             "recordings",
@@ -157,6 +183,9 @@ fn map_recording(row: &Row<'_>) -> rusqlite::Result<Recording> {
         started_at: row.get(4)?,
         ended_at: row.get(5)?,
         size_bytes: row.get(6)?,
+        duration_ms: row.get(7)?,
+        columns: row.get(8)?,
+        rows: row.get(9)?,
     })
 }
 
@@ -179,6 +208,9 @@ mod tests {
             started_at: 10,
             ended_at: Some(20),
             size_bytes: 1234,
+            duration_ms: 10_000,
+            columns: 120,
+            rows: 40,
         };
         repository
             .create(&NewRecording {
@@ -189,6 +221,9 @@ mod tests {
                 started_at: original.started_at,
                 ended_at: original.ended_at,
                 size_bytes: original.size_bytes,
+                duration_ms: original.duration_ms,
+                columns: original.columns,
+                rows: original.rows,
             })
             .unwrap();
         assert_eq!(
@@ -221,6 +256,9 @@ mod tests {
                     started_at: RequiredPatch::Set(11),
                     ended_at: Patch::Clear,
                     size_bytes: RequiredPatch::Set(2000),
+                    duration_ms: RequiredPatch::Set(9000),
+                    columns: RequiredPatch::Set(100),
+                    rows: RequiredPatch::Set(30),
                 },
             )
             .unwrap();
@@ -233,6 +271,9 @@ mod tests {
                 started_at: 11,
                 ended_at: None,
                 size_bytes: 2000,
+                duration_ms: 9000,
+                columns: 100,
+                rows: 30,
                 ..original.clone()
             })
         );
@@ -247,6 +288,9 @@ mod tests {
                     started_at: RequiredPatch::Keep,
                     ended_at: Patch::Set(30),
                     size_bytes: RequiredPatch::Keep,
+                    duration_ms: RequiredPatch::Keep,
+                    columns: RequiredPatch::Keep,
+                    rows: RequiredPatch::Keep,
                 },
             )
             .unwrap();

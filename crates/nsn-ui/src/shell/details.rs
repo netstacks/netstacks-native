@@ -97,6 +97,11 @@ impl ShellView {
         let Some(pane) = self.active_pane(cx) else {
             return self.status_text(cx);
         };
+        // A playback tab replays a recording file and runs no shell, so its
+        // header names the kind of tab instead of a protocol and a host.
+        if pane.playback.is_some() {
+            return SharedString::new_static("Playback");
+        }
         let mut parts = Vec::new();
         match self.endpoint_of(&pane.target) {
             Endpoint::Local => {
@@ -343,6 +348,18 @@ impl ShellView {
             }
         }
         rows.push(InfoRow::new("State", pane.state.label()));
+        if pane.playback.is_some() {
+            if let Some(time) = self.playback_time(pane.id) {
+                rows.push(InfoRow::new("Playback", time));
+            }
+        } else if self.recordings.is_some() {
+            rows.push(InfoRow::new(
+                "Recording",
+                pane.recording
+                    .as_ref()
+                    .map_or_else(|| "Off".to_owned(), |name| format!("On, as {name}")),
+            ));
+        }
         let uptime = pane
             .connected_at
             .filter(|_| pane.state == TabConnectionState::Connected)

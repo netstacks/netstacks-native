@@ -38,7 +38,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 |---|---|---|---|---|---|
 | xterm.js 6 with WebGL, fit, search, web links | `Terminal.tsx` | Change | Local | Controller | Replaced by `alacritty_terminal` fed from the connection (decision in `docs/01-architecture.md` §6). Same outcomes: 256 and true colour, scrollback, mouse modes, OSC 8 links, bracketed paste, kitty keyboard. |
 | Local shell PTY tab | `terminal.rs` (`portable-pty`), `type=local` | Keep | Local | n/a | Spawned with a cleared environment as today. |
-| Session recording (asciicast) and playback | `RecordingPlayer.tsx`, `/recordings*` | Keep | Local | cap `terminal.recordings` | Playback in a terminal tab. |
+| Session recording (asciicast) and playback | `RecordingPlayer.tsx`, `/recordings*` | Keep | Local | cap `terminal.recordings` | Playback in a terminal tab. M2-done (T8): output-only asciicast v2 — typed input is never recorded (`docs/03` §3) — scrubbed per line; playback in a read-only terminal tab; the catalogue lives in Settings > Recordings. |
 | Session logging to file | `SessionLogging.tsx`, `/terminals/:id/log/*` | Keep | Local | Local file; controller audit separately | The log file is written by the client in both modes. |
 | Output highlighting presets (cisco, juniper, linux, network) | `SettingsHighlighting.tsx`, `highlight_rules` | Keep | Local | Controller | Applied in the renderer as cell attributes. |
 | Hover enrichment (OUI, DNS, whois, ASN) | `enrich/*`, `/lookup/*` | Keep | Local | Controller (`/lookup/*`, gap G-07) | Popover from the hovered token (D-085). |
@@ -465,7 +465,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Right-click menu: Paste (terminalPaste chord) | Reads OS clipboard; multi-line goes to paste review dialog, flavor preset applied | Keep | M1.5-done | `components/ContextMenu.tsx:626` |
 | Right-click menu: Session Settings | Only for saved sessions; opens session settings dialog | Change (modal, Edit session; **Edit Session…** at the menu's end, only over a saved session's tab, M1.5-T8) | M1.5-done | `components/ContextMenu.tsx:645` |
 | Right-click menu: Start / Stop Session Logging | After a divider; toggles plain-text session log to file; LOG badge shown while on | Keep | M2 | `components/Terminal.tsx:3803` |
-| Right-click menu: Start / Stop Recording | Only with capability local_session_recording; asciicast recording; REC badge while on | Keep | M2 | `components/Terminal.tsx:3834` |
+| Right-click menu: Start / Stop Recording | Only with capability local_session_recording; asciicast recording; REC badge while on | Keep (output only: typed input is never recorded, `docs/03` §3) | M2-done (T8) | `components/Terminal.tsx:3834` |
 | Right-click menu: Save Output to Docs... (Cmd/Ctrl+Shift+S) | Opens path dialog and saves buffer as a document | Drop (documents dropped) | Dropped | `components/Terminal.tsx:3858` |
 | Right-click menu: Visualize Traceroute / MTR | Only when selection parses as traceroute output; opens topology view of hops | Keep (Traceroute dialog) | M3 | `components/Terminal.tsx:3879` |
 | Right-click menu: custom command items | Divider then user-defined custom commands (static ones always, detection ones on match); needs local_integrations | Keep (as saved commands) | M2 | `components/ContextMenu.tsx:677` |
@@ -532,7 +532,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Reconnect overlay: Reconnect Now / Connect | Immediate reconnect (Connect on restored tab) | Keep | M1-done | `components/ReconnectOverlay.tsx:78` |
 | Reconnect overlay: Cancel | Stops the countdown | Keep | M2 | `components/ReconnectOverlay.tsx:83` |
 | Reconnect overlay: Don't auto-reconnect this session | Turns auto-reconnect off for the session | Keep | M2 | `components/ReconnectOverlay.tsx:97` |
-| Terminal badges | LOG, REC, via (controller), console (terminal server), via (jump host) pills over the terminal | Keep | M2-done (T6) | `components/Terminal.tsx:3949` |
+| Terminal badges | LOG, REC, via (controller), console (terminal server), via (jump host) pills over the terminal | Keep | M2-done (T6: the row and its pills; T8: the REC pill) | `components/Terminal.tsx:3949` |
 | Snippets (status bar menu) | Inserts saved snippet text into active terminal | Keep (owner: simple) | M1.5-done | `components/SnippetsMenu.tsx:91` |
 | Quick Prompts (status bar menu) | Sends saved prompt to AI | Change (assistant popover quick prompts) | M3 | `components/QuickPromptsMenu.tsx:72` |
 | Quick Calls (status bar menu) | Runs saved API quick actions | Drop (API client dropped) | Dropped | `components/QuickCallsMenu.tsx:69` |
@@ -1273,16 +1273,16 @@ Notes: docs/06 §6 modal list: Quick connect, New or edit session, Unknown host 
 | Update checker banner | Appears 3 s after launch: "Update Available, Version X is ready to install"; Install Now with progress bar, Later; error line | Keep (docs/06 §6 "Update available" modal) | M4 | `components/UpdateChecker.tsx:145` |
 | Session logging panel | Title "Session Logging"; Format radios Plain Text, Raw (ANSI), HTML; Timestamp each line checkbox; Start Logging / Stop Logging; "Recording" badge | Keep (modal or popover from terminal menu) | M2 | `components/SessionLogging.tsx:75` |
 | Terminal right-click: Start / Stop Session Logging | Toggles logging for the terminal | Keep | M2 | `components/Terminal.tsx:3810` |
-| Terminal right-click: Start / Stop Recording | Toggles asciicast recording; shown only with recording capability | Keep | M2 | `components/Terminal.tsx:3833` |
-| Recording player: Play / Pause / Stop | Transport buttons | Keep | M2 | `components/RecordingPlayer.tsx:381` |
-| Recording player: progress slider | Click to seek; arrows seek 5 s, PageUp/PageDown 30 s, Home, End | Keep | M2 | `components/RecordingPlayer.tsx:300` |
-| Recording player: speed select | 0.5x, 1x, 1.5x, 2x, 4x | Keep | M2 | `components/RecordingPlayer.tsx:429` |
-| Recording player: Close, error close | Closes player | Keep (playback in a terminal tab, docs/00) | M2 | `components/RecordingPlayer.tsx:365` |
-| Recordings tab: Refresh, filter by name or date | List with date and duration | Keep | M2 | `components/RecordingsTab.tsx:170` |
-| Recordings tab: Play | Opens the player below the list; Close player button | Keep | M2 | `components/RecordingsTab.tsx:221` |
-| Recordings tab: Rename | Inline field, Enter saves, Esc cancels, Save and Cancel buttons | Keep | M2 | `components/RecordingsTab.tsx:222` |
-| Recordings tab: Download .cast | Exports asciinema-compatible file | Keep | M2 | `components/RecordingsTab.tsx:223` |
-| Recordings tab: Delete | Alert "Delete recording?" with Delete (danger); removes file | Keep (Delete confirm modal) | M2 | `components/RecordingsTab.tsx:230` |
+| Terminal right-click: Start / Stop Recording | Toggles asciicast recording; shown only with recording capability | Keep (output only: typed input is never recorded, `docs/03` §3) | M2-done (T8) | `components/Terminal.tsx:3833` |
+| Recording player: Play / Pause / Stop | Transport buttons | Keep (Pause toggles with Space, as media players do) | M2-done (T8) | `components/RecordingPlayer.tsx:381` |
+| Recording player: progress slider | Click to seek; arrows seek 5 s, PageUp/PageDown 30 s, Home, End | Keep (the shared `Slider` widget) | M2-done (T8) | `components/RecordingPlayer.tsx:300` |
+| Recording player: speed select | 0.5x, 1x, 1.5x, 2x, 4x | Keep (a picker of 0.5×, 1×, 1.5×, 2× and 4×) | M2-done (T8) | `components/RecordingPlayer.tsx:429` |
+| Recording player: Close, error close | Closes player | Keep (playback in a terminal tab, docs/00) | M2-done (T8) | `components/RecordingPlayer.tsx:365` |
+| Recordings tab: Refresh, filter by name or date | List with date and duration | Keep (the list in Settings > Recordings: name, date, duration and size) | M2-done (T8) | `components/RecordingsTab.tsx:170` |
+| Recordings tab: Play | Opens the player below the list; Close player button | Keep (playback opens in its own terminal tab, not below the list — docs/00) | M2-done (T8) | `components/RecordingsTab.tsx:221` |
+| Recordings tab: Rename | Inline field, Enter saves, Esc cancels, Save and Cancel buttons | Keep (Enter saves, Escape keeps the name) | M2-done (T8) | `components/RecordingsTab.tsx:222` |
+| Recordings tab: Download .cast | Exports asciinema-compatible file | Keep (Export .cast… through the system save panel) | M2-done (T8) | `components/RecordingsTab.tsx:223` |
+| Recordings tab: Delete | Alert "Delete recording?" with Delete (danger); removes file | Keep (the shared delete alert; removes the row and its .cast file) | M2-done (T8) | `components/RecordingsTab.tsx:230` |
 
 #### Dropped, excluded from this group
 
@@ -1332,7 +1332,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Documents | none | Drop | Dropped | `components/SettingsDocuments.tsx:66` |
 | Security (vault) | Security | Keep / Change | Security / M1.5-done (T7: idle lock, lock now, change master password, remember on this device; wipe M2) | `components/VaultSettings.tsx:268` |
 | Trusted Hosts | Trusted hosts | Keep | Trusted hosts / M1.5-done (T7: list, unpin, clear all with typed confirm; T8: filter) | `components/HostKeysTab.tsx:124` |
-| Recordings | Recordings | Keep | Recordings / M2 | `components/RecordingsTab.tsx:167` |
+| Recordings | Recordings | Keep | Recordings / M2-done (T8) | `components/RecordingsTab.tsx:167` |
 | Layouts | General (saved layouts list) | Change | General / M2 | `components/LayoutsTab.tsx:127` |
 | Session Logs | Logs | Keep (files, not documents) | Logs / M2 | `components/SessionLogsTab.tsx:151` |
 | Workspaces | none | Drop | Dropped | `components/WorkspaceSettingsTab.tsx:107` |
@@ -1563,8 +1563,8 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Filter by name or date (search field) | Filters list | Keep | Recordings / M2 | `components/RecordingsTab.tsx:183` |
-| Row: Play, Rename (inline text, Save, Cancel), Download .cast, Delete | Play opens player modal; Download is asciinema-compatible | Keep (playback in a terminal tab) | Recordings / M2 | `components/RecordingsTab.tsx:191-245` |
+| Filter by name or date (search field) | Filters list | Keep | Recordings / M2-done (T8) | `components/RecordingsTab.tsx:183` |
+| Row: Play, Rename (inline text, Save, Cancel), Download .cast, Delete | Play opens player modal; Download is asciinema-compatible | Keep (playback in a terminal tab) | Recordings / M2-done (T8) | `components/RecordingsTab.tsx:191-245` |
 
 #### 16.15.16 Session Logs tab
 

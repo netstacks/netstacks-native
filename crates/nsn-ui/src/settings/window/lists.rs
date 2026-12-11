@@ -103,6 +103,7 @@ impl SettingsWindow {
             })
             .detach();
         }
+        self.reload_recordings(window, cx);
         self.reload_highlights(window, cx);
         self.reload_tunnels(window, cx);
         self.refresh_vault(window, cx);

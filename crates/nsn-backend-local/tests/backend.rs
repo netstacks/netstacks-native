@@ -83,7 +83,7 @@ fn harness_with_shell(shell: Option<Shell>) -> Harness {
     let wake = Arc::new(WakeHub::new());
     let edit = TempDir::new();
     let backend = LocalBackend::with_local_shell(
-        store.clone(),
+        &store,
         vault,
         wake.clone(),
         edit.path().to_path_buf(),
@@ -1008,6 +1008,7 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
             | Capabilities::HOST_KEY_PIN
             | Capabilities::TUNNELS
             | Capabilities::SFTP
+            | Capabilities::RECORDINGS
     );
     assert_eq!(
         capabilities_for(true),
@@ -1015,6 +1016,7 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
             | Capabilities::HOST_KEY_PIN
             | Capabilities::TUNNELS
             | Capabilities::SFTP
+            | Capabilities::RECORDINGS
             | Capabilities::CREDENTIAL_REVEAL
     );
     assert_eq!(h.backend.identity(), BackendIdentity::Local);
@@ -1023,7 +1025,7 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
     assert!(h.backend.files().is_some());
     assert!(h.backend.topology().is_none());
     assert!(h.backend.assistant().is_none());
-    assert!(h.backend.recordings().is_none());
+    assert!(h.backend.recordings().is_some());
 
     let mut events = h.backend.events();
     h.vault()

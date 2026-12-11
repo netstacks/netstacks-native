@@ -381,6 +381,13 @@ impl ShellView {
 
     /// Whether the selected tab can become `layout` without closing a pane.
     pub(super) fn can_split(&self, layout: PaneLayout, cx: &App) -> bool {
+        // A playback tab is read-only: it does not split.
+        if self
+            .active_pane_id(cx)
+            .is_some_and(|pane| self.is_playback(pane))
+        {
+            return false;
+        }
         self.active_group(cx)
             .is_some_and(|group| group.layout.can_become(group.panes.len(), layout))
     }
@@ -731,6 +738,9 @@ impl ShellView {
                     .iter()
                     .all(|pane| self.tab_state(*pane) != Some(TabConnectionState::Prompting))
             })
+            && !self
+                .active_pane_id(cx)
+                .is_some_and(|pane| self.is_playback(pane))
     }
 
     /// Move the selected tab, with its panes and their running sessions, to a

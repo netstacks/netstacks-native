@@ -25,6 +25,7 @@ use crate::files::SftpRegistry;
 use crate::host_keys::LocalHostKeys;
 use crate::jump::{JumpRef, resolve_chain};
 use crate::local_shell;
+use crate::recordings::RecordingHub;
 use crate::session::{DEFAULT_SCROLLBACK, SessionTask};
 use crate::ssh::{self, PreparedHop, SshPlan};
 use crate::telnet;
@@ -201,6 +202,7 @@ pub(crate) struct LocalTerminals {
     sftp: SftpRegistry,
     wake: Arc<WakeHub>,
     local_shell: Option<Shell>,
+    recordings: Arc<RecordingHub>,
     next_id: AtomicU64,
 }
 
@@ -215,6 +217,7 @@ impl LocalTerminals {
         sftp: SftpRegistry,
         wake: Arc<WakeHub>,
         local_shell: Option<Shell>,
+        recordings: Arc<RecordingHub>,
     ) -> Self {
         Self {
             db,
@@ -225,6 +228,7 @@ impl LocalTerminals {
             sftp,
             wake,
             local_shell,
+            recordings,
             next_id: AtomicU64::new(1),
         }
     }
@@ -241,12 +245,13 @@ impl LocalTerminals {
         size: TermSize,
         osc52: CorePolicy,
     ) -> Result<TerminalHandle, ConnectError> {
-        let (task, handle) = SessionTask::new(
+        let (mut task, handle) = SessionTask::new(
             self.next_session(),
             size,
             DEFAULT_SCROLLBACK,
             Arc::clone(&self.wake),
         );
+        task.set_recording(self.recordings.register(&task.id, None));
         task.set_osc52(term_policy(osc52));
         let options: LocalShellOptions =
             nsn_term::local_shell::LocalShell::options(self.local_shell.clone());
@@ -364,11 +369,15 @@ impl LocalTerminals {
         if target.host.trim().is_empty() || target.port == 0 {
             return Err(ConnectError::InvalidTarget { target: label });
         }
-        let (task, handle) = SessionTask::new(
+        let (mut task, handle) = SessionTask::new(
             self.next_session(),
             size,
             target.scrollback,
             Arc::clone(&self.wake),
+        );
+        task.set_recording(
+            self.recordings
+                .register(&task.id, target.origin_session_id.clone()),
         );
         task.set_osc52(term_policy(target.osc52));
         let events = task.events.clone();
