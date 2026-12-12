@@ -15,16 +15,43 @@
 
 If a task cannot be done as specified, merge what is done, record here what is blocked and why, and stop (`CLAUDE.md`).
 
-## Handoff, 2026-12-11
+## State, 2026-12-11
 
-**For a new server.** This handoff is the tip of `main`; the code baseline is `6532ebe`, holding M2-T1 to T6, T9 and T10. T11 to T18 are not started. The two tasks in flight are on the remote as `m2-t7` (`4a3710a`) and `m2-t8` (`e206464`): one "agents stopped, unverified" snapshot each, based on `d8fdec6` (before T6, T9 and T10). Fetch the branches; the worktrees that produced them were `/home/cwdavis/.paseo/worktrees/3uv42b2r/{m2-t7,m2-t8}` on the old host and are disposable. The per-task status notes are in the T7 and T8 sections below.
+`main` holds **M2-T1 to T11**. T12 is next, and T13 to T18 are not started. The
+2026-12-11 handoff that this section replaces is spent: both tasks it listed as
+unverified snapshots were finished and merged (`M2-T8: Recordings and playback`
+`c64108f`, `M2-T7: Serial` `43feb14`, each with the `fix:` commits CI asked
+for), and T11 landed after them (`225ff60`). The stale `m2-t7` and `m2-t8`
+branches on the remote are those snapshots and can be deleted.
 
-- **Finish order:** T8 first, then T7. One Send Break action covers Telnet and serial tabs; T6 has the Telnet half, and T7 was built with a serial-only one.
-- **What each needs:** rebase onto `main`; resolve the session-dialog conflicts (both) and the canary (T8); renumber each branch's schema migration from 7 to 10 (`main` is at 9); then the four gates. T7 also needs the five-page session dialog's focus lists.
-- **Blocked:** the SSH half of Send Break. RFC 4335's `break` channel request is not exposed by russh 0.65 or `nsn-ssh`; Telnet and serial only (recorded in T6).
-- **CI:** the runs at M2-T10, M2-T6, the first handoff push and the two `m2-t*` snapshot branches were red on macOS and Windows. macOS failed three enrichment tests because Ctrl is not `secondary()` there (that is ⌘). Windows failed on test code that reached `std::os::unix` ungated, then on the imports those tests used, then on a SOCKS refusal that did not survive the connection reset. Fixed in the `fix:` commits after the handoff note (modifier, Unix gating, SOCKS request drain); confirm the rerun is green before the next merge. The Linux baseline at `6215f1a` remains fmt, clippy, 1090 tests and deny all pass.
-- **Build environment:** the old host used `CARGO_TARGET_DIR=/home/cwdavis/nsn-build/targets/integrate` and `TMPDIR=/home/cwdavis/nsn-build/tmp/integrate`. Both are host-local; build cold on the new server with the packet's own `~/.cache/nsn-targets/<task>`.
-- **Superseded work:** five earlier snapshots from 2026-12-02 on the old Peter host (M2-T3 base) are tagged `archive/peter-*` there only; they are not needed for the handoff.
+- **Blocked, carried forward:** the SSH half of Send Break. RFC 4335's `break`
+  channel request is not exposed by russh 0.65 or `nsn-ssh`; Telnet and serial
+  only (recorded in T6).
+- **CI is down, and it is not our workflow.** Every push from `ed3f3f9`
+  (2026-12-11 22:13 UTC) onward ends in `startup_failure` at 0 s with no job
+  ever created; the run before it, at `f377147`, was green in 21m48s. Both
+  workflow files parse, both are `active`, and the repository has Actions
+  enabled with `allowed_actions: all`, so nothing in the tree explains it. The
+  Actions spending limit is the remaining candidate and matches the budget
+  history above, but the token on this host lacks the `user` scope needed to
+  read billing, and a startup failure cannot be re-run. **This needs the
+  owner:** check the Actions spending limit for the `netstacks` account. Until
+  a run is green again, the four local gates are the only evidence, and they do
+  not cover macOS or Windows.
+- **Build environment, this host (`torqlaptop`, TorqOS/NixOS).**
+  - `./terminal-dev.sh` builds and runs here as of `d23c162`, which added
+    `libudev` and a working Vulkan driver path to `shell.nix`; see that commit
+    for why the system's own GPU drivers cannot be used from the Nix shell.
+  - Build per task with the packet's own `~/.cache/nsn-targets/<task>`; the old
+    host's paths are gone. The first build in a fresh target directory is cold.
+  - The Nix binary cache at `192.168.50.21:5000` is unreachable, and every
+    store-path query waits out about 20 s of retries against it before falling
+    back. Pass `--option substituters https://cache.nixos.org` to a slow
+    `nix-build`, or drop the dead substituter from `nix.conf`.
+  - `gh` is not on `PATH`, but the authenticated binary the git credential
+    helper points at still works for `gh run list` and the API.
+  - This checkout had no `user.name` or `user.email`; they are now set
+    repo-local to the identity the existing history uses.
 
 ## Ground rules
 
@@ -42,7 +69,7 @@ Everything in the ground rules of `docs/09` and `docs/10` applies. In short, wit
   - `cargo test -j3`
   - `cargo deny check`
 - **CI is part of done.** After each push to `main`, check the GitHub Actions run on Linux, macOS and Windows (`gh run list`, `gh run view --log-failed`). Fix a red run before the next task merges. Local gates on this Linux host do not prove the other two platforms.
-  - **The Actions budget returned on 2026-12-11.** Runs happen again; the ones at `M2-T10`, `M2-T6` and the first handoff push were red on macOS and Windows, with the fixes recorded in the handoff above. Check the run and fix any red one before the next merge.
+  - **CI stopped starting again on 2026-12-11**, from `ed3f3f9` onward, after one green run at `f377147`. The cause is outside the tree and needs the owner; see the state note above. While it is down, record each task's local gate results in its commit and treat macOS and Windows as unproven.
 - **Tests.**
   - GPUI tests are deterministic. A `#[gpui::test]` has no real threads, sockets, PTYs, serial ports or DNS, and uses fakes (a fake backend, fake sources, paused time).
   - Real I/O is tested at the crate level or in a plain `#[test]`:
@@ -576,8 +603,6 @@ The old app supported one hop only.
 
 **Acceptance:** the four gates. The `docs/00` §5 row reads done. Windows and macOS port checks are recorded as owed in T18.
 
-**Status, 2026-12-11: parked, unverified.** The work sits in one snapshot commit on `m2-t7` (`4a3710a`, "WIP m2-t7 snapshot: agents stopped, unverified") based on `d8fdec6`, before T6, T9 and T10; the worktree is clean and the branch is local only. It has never passed a clean build or the four gates. Remaining: rebase onto `main` (conflicts across 28 files, the session dialog and the schema the worst; the snapshot's schema version is 7, and `main` is at 9, so it renumbers to 10), then compile and gate fixes, then the session dialog's fifth page and its focus lists. The `docs/00`, `01` and `06` edits for T7 are inside that snapshot commit, not on `main`. The owner's order is T8 first, then T7 in a later session. **Send Break:** one action covering Telnet and serial tabs, not two.
-
 **Status, 2026-12-11: built.** The snapshot rebased onto `main` at `c64108f` (T6, T8, T9 and T10 landed), the conflicts in `session.rs`, `quick_connect.rs`, `docs/00` §5, `docs/01` and `docs/06` resolved keep-both, and the rebase's compile fallout fixed: the duplicate `protocol` field in `sessions_source.rs`'s draft and patch, the duplicate SendBreak arms in `shell.rs` and `skin/actions.rs`, and the test fixtures for the widened `ConnectTarget::Serial` (`data_bits`, `stop_bits`) and `NewSavedSession` (`serial_data_bits`, `serial_stop_bits`) in `recordings.rs`, `nsn-backend` and `nsn-backend-local`. Schema migration 11 adds `saved_sessions.{serial_data_bits, serial_stop_bits}` beside the four serial columns `main` already carried; `SCHEMA_VERSION = 11`. As built: `crates/nsn-serial` wraps `serialport` 4.10 (open with typed settings, read/write, the break line held `BREAK_HOLD` 300 ms, enumeration, and an error taxonomy that keeps internals out of `detail()`); the serial session worker in `nsn-backend-local/src/serial.rs` runs its own blocking thread, serves `TabCommand::Break`, and seeds the new `Capabilities::SERIAL` bit at backend construction (`capabilities_for(vault_unlocked, serial_available)`); the session dialog gains a sixth page, **Serial** (index 4), with the port picker, Refresh, baud, data bits, parity, stop bits and flow control, and its Host/Port fields hide while Serial is the protocol; Quick connect's Protocol picker carries Serial and swaps its body for the same line settings with a protocol-aware help; `send_break` is the single canonical path (`TabCommand::Break`) for serial and Telnet tabs, offered without a saved-session catalogue so ad-hoc targets work (`pane_can_break`, `action_shown` no longer gate it on the catalogue; `ActionSet::with_serial` keeps the test harnesses correct). Tests: PTY round-trip, disconnect and break through `TTYPort::pair` (`nsn-serial/src/tty.rs`); the session-form and quick-connect serial tests, `send_break_works_only_on_a_serial_tab`, the capability matrix and the blank-device refusal in `nsn-backend-local/tests/backend.rs`. Gallery scenes `session-form-serial` and `quick-connect-serial` were captured on all three skins × dark/light (12 images) and reviewed; two capture-time bugs were found and fixed that way (the quick-connect serial pick had landed in the wrong gallery arm, and the Serial page discarded its page capsule and Refresh button). Deviations: the packet's Xvfb capture procedure is Linux-only, so on this Mac the scenes were captured natively (macOS, Metal) and are labelled accordingly; a macOS PTY refuses `serialport`'s `set_baud_rate` (the IOSSIOSPEED ioctl, ENOTTY), so the round-trip test asserts the baud read-back only where the set succeeds — Linux CI still asserts it unconditionally; Send Break over SSH stays unsupported because russh 0.65 lacks RFC 4335's break request (recorded in `docs/01`), so T7's break covers serial and Telnet only; in the Mac captures the gnome and windows skins' terminal glyphs look spaced, the pre-existing font-fallback deviation recorded for T8. All four gates re-run green after the last edits: `cargo fmt --check`, `cargo clippy --all-targets -j3 --features runtime-shaders -- -D warnings`, `cargo test -j3 --features runtime-shaders`, `cargo deny check`. Windows and macOS real-port checks are owed in T18. **Post-merge fixes:** the Mac gates cannot see platform gaps, so CI found two — `d750743` gates `nsn-serial`'s test module on unix (on Windows every test was `#[cfg(unix)]` and the module held nothing but an unused import, which the workspace's deny-unused lint turns into an error) and `bac4131` adds `libudev-dev` to the Linux CI job (`serialport`'s `libudev-sys` needs its headers; this host has libudev, the runner did not).
 
 ## M2-T8. Recordings and playback
@@ -637,8 +662,6 @@ The old app supported one hop only.
 **Gallery:** `playback-tab`, `settings-recordings`, `badge-rec`, `session-details-recording`.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T8)`.
-
-**Status, 2026-12-11: parked, unverified.** One snapshot commit on `m2-t8` (`e206464`, "WIP m2-t8 snapshot: agents stopped, unverified") based on `d8fdec6`, before T6, T9 and T10; the worktree is clean and the branch is local only. The tests written for it passed when run alone before the agents stopped, but it never passed a clean build or the four gates. Remaining: rebase onto `main` and resolve the session-dialog and canary conflicts with T6; renumber its schema migration from 7 to 10; run the gates. The owner's order is T8 now, T7 later.
 
 **Status, 2026-12-11: built.** The snapshot rebased onto `main` (all seventeen conflict files resolved keep-both), its recordings migration renumbered 7 → 10 with `SCHEMA_VERSION = 10`, and the rebase's compile fallout fixed: the session dialog keeps T6's console and forwards fields beside the record checkbox, the canary keeps the SFTP rig beside the echo-off handler, `LocalTerminals` takes its nine arguments including the recording hub, and the recordings test rig gained the five `NewSavedSession` fields T6 and T10 added. As built: the recorder writes asciicast v2 to `<data dir>/recordings/<id>.cast` (`nsn-backend-local/src/cast.rs`), output only, scrubbed per complete line with a 2 s partial flush, writes on the blocking pool and a sync on stop; `RecordingStore` gains `start`, `stop`, `rename`, `delete` and `export` (`docs/01` §3) and Local serves the `Recordings` capability; Start/Stop Recording sit in the terminal menu, the Session menu and the palette, "Record automatically" is on the session dialog's Terminal page, and the REC badge, the status capsule's recording state and the Session details row show it; the playback tab is a read-only `TerminalView` fed by the pure clock-injected player (`src/playback.rs`) over the shared `Slider`, with Play/Pause on Space, Stop, seek, five speeds and an error line for a missing file; Settings > Recordings lists, filters, renames inline, exports through the save panel and deletes through the shared alert; the canary scans every `.cast` for the markers. Gallery scenes: `playback-tab`, `settings-recordings`, `badge-rec`, `session-details-recording`. Deviations: this host has no Xcode `metal` compiler, so every cargo command ran with `--features runtime-shaders`, the same fallback `terminal-dev.sh` uses, while CI runs the plain commands; the packet's Xvfb capture procedure is Linux-only, so on this Mac the scenes were captured natively (macOS, Metal) and are labelled accordingly; in these Mac captures the gnome and windows skins' terminal glyphs look spaced, because neither Cascadia or Consolas nor DejaVu Mono is installed here and CoreText's generic fallback runs wide — it affects every tab on those skins alike, existing before T8, while the macOS skin's SF Mono is tight. Send Break over SSH stays blocked by russh 0.65's missing RFC 4335 `break`; recorded for T7. **Post-merge fix (`7ed54e7`):** the Windows job failed because the runner checks text files out with CRLF and the golden-file test compares the writer's LF output byte-for-byte against `tests/data/golden.cast`; the fixture is now marked `text eol=lf` like the other fixture patterns.
 
