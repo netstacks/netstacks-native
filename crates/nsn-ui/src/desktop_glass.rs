@@ -9,12 +9,14 @@
 
 use std::path::PathBuf;
 
+use crate::cosmic_theme::CosmicTheme;
+
 /// The file holding the switch, under `cosmic/<theme dir>/`.
-const SWITCH: &str = "v2/frosted_windows";
+pub(crate) const SWITCH: &str = "v2/frosted_windows";
 
 /// The file holding the window background COSMIC paints frosted windows with;
 /// its `base` colour's alpha is how much of the window stays opaque.
-const BACKGROUND: &str = "v2/transparent_background";
+pub(crate) const BACKGROUND: &str = "v2/transparent_background";
 
 /// The alpha of COSMIC's default blur strength (`AlphaMap::medium`, 0.76154),
 /// for a desktop whose background file cannot be read.
@@ -70,42 +72,29 @@ impl DesktopGlass {
         Some(Self { config, data })
     }
 
-    /// The alpha of a frosted light or dark window, or `None` when COSMIC does
-    /// not frost windows. The user's files win; without one the first system
-    /// default decides, and without either the switch is off, COSMIC's own
-    /// default. Reads files, so it belongs on a background executor.
+    /// COSMIC's theme for a light or dark window (`light`, or `None` to follow
+    /// COSMIC's own mode), the user's files before the system defaults. A
+    /// missing file leaves its field empty. Reads files, so it belongs on a
+    /// background executor.
     #[must_use]
-    pub fn frosted(&self, light: bool) -> Option<u8> {
-        let theme = if light {
-            "cosmic/com.system76.CosmicTheme.Light"
-        } else {
-            "cosmic/com.system76.CosmicTheme.Dark"
-        };
-        let read = |key: &str| {
+    pub fn theme(&self, light: Option<bool>) -> CosmicTheme {
+        CosmicTheme::read(light, &|path| {
             std::iter::once(&self.config)
                 .chain(&self.data)
-                .find_map(|root| std::fs::read_to_string(root.join(theme).join(key)).ok())
-        };
-        if !read(SWITCH).is_some_and(|text| switch(&text)) {
-            return None;
-        }
-        Some(
-            read(BACKGROUND)
-                .and_then(|text| base_alpha(&text))
-                .unwrap_or(DEFAULT_ALPHA),
-        )
+                .find_map(|root| std::fs::read_to_string(root.join("cosmic").join(path)).ok())
+        })
     }
 }
 
 /// The switch a configuration file holds: cosmic-config stores RON, so `true`
 /// or `false`; anything else counts as off.
-fn switch(text: &str) -> bool {
+pub(crate) fn switch(text: &str) -> bool {
     text.trim() == "true"
 }
 
 /// The alpha of the first `base: "#RRGGBBAA"` colour of a RON container: the
 /// window background itself, ahead of its component colours.
-fn base_alpha(text: &str) -> Option<u8> {
+pub(crate) fn base_alpha(text: &str) -> Option<u8> {
     let start = text.find("base:")?;
     let rest = text[start..].split_once('"')?.1;
     let hex = rest.split_once('"')?.0.strip_prefix('#')?;
@@ -210,24 +199,30 @@ mod tests {
             let (config, data) = (Dir::new(), Dir::new());
             config.write("Dark", SWITCH, text);
             assert_eq!(
-                probe(&config, &data).frosted(false).is_some(),
+                probe(&config, &data).theme(Some(false)).frosted.is_some(),
                 frosted,
                 "{text:?}"
             );
         }
         let (config, data) = (Dir::new(), Dir::new());
-        assert_eq!(probe(&config, &data).frosted(false), None);
+        assert_eq!(probe(&config, &data).theme(Some(false)).frosted, None);
     }
 
     #[test]
     fn the_alpha_is_the_window_background_s_and_defaults_to_medium() {
         let (config, data) = (Dir::new(), Dir::new());
         config.write("Dark", SWITCH, "true");
-        assert_eq!(probe(&config, &data).frosted(false), Some(DEFAULT_ALPHA));
+        assert_eq!(
+            probe(&config, &data).theme(Some(false)).frosted,
+            Some(DEFAULT_ALPHA)
+        );
         config.write("Dark", BACKGROUND, BACKGROUND_FILE);
-        assert_eq!(probe(&config, &data).frosted(false), Some(0xC2));
+        assert_eq!(probe(&config, &data).theme(Some(false)).frosted, Some(0xC2));
         config.write("Dark", BACKGROUND, "(base: \"#1B1B1B\")");
-        assert_eq!(probe(&config, &data).frosted(false), Some(DEFAULT_ALPHA));
+        assert_eq!(
+            probe(&config, &data).theme(Some(false)).frosted,
+            Some(DEFAULT_ALPHA)
+        );
     }
 
     #[test]
@@ -244,8 +239,8 @@ mod tests {
         config.write("Dark", SWITCH, "true");
         config.write("Light", SWITCH, "false");
         let probe = probe(&config, &data);
-        assert!(probe.frosted(false).is_some());
-        assert!(probe.frosted(true).is_none());
+        assert!(probe.theme(Some(false)).frosted.is_some());
+        assert!(probe.theme(Some(true)).frosted.is_none());
     }
 
     #[test]
@@ -255,9 +250,12 @@ mod tests {
         data.write("Light", SWITCH, "true");
         config.write("Dark", SWITCH, "false");
         let probe = probe(&config, &data);
-        assert!(probe.frosted(false).is_none(), "the user turned it off");
         assert!(
-            probe.frosted(true).is_some(),
+            probe.theme(Some(false)).frosted.is_none(),
+            "the user turned it off"
+        );
+        assert!(
+            probe.theme(Some(true)).frosted.is_some(),
             "no user file, the system default"
         );
     }

@@ -3,6 +3,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::cosmic_theme::CosmicTheme;
+
 /// An 8-bit-per-channel sRGB colour with an independent alpha channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Color {
@@ -27,6 +29,40 @@ impl Color {
     #[must_use]
     pub const fn with_alpha(self, alpha: u8) -> Self {
         Self::rgba(self.red, self.green, self.blue, alpha)
+    }
+
+    /// This colour fully opaque.
+    #[must_use]
+    pub const fn opaque(self) -> Self {
+        self.with_alpha(u8::MAX)
+    }
+
+    /// This colour blended with `other`, `percent` of the way to it (0 to 100);
+    /// the result is opaque.
+    #[must_use]
+    pub fn mix(self, other: Self, percent: u8) -> Self {
+        let percent = u16::from(percent.min(100));
+        let blend = |from: u8, to: u8| {
+            let mixed = (u16::from(from) * (100 - percent) + u16::from(to) * percent) / 100;
+            u8::try_from(mixed).unwrap_or(u8::MAX)
+        };
+        Self::rgb(
+            blend(self.red, other.red),
+            blend(self.green, other.green),
+            blend(self.blue, other.blue),
+        )
+    }
+
+    /// Black or white, whichever reads better on this colour.
+    #[must_use]
+    pub fn readable_on(self) -> Self {
+        let luma =
+            299 * u32::from(self.red) + 587 * u32::from(self.green) + 114 * u32::from(self.blue);
+        if luma > 150_000 {
+            Self::rgb(0x05, 0x05, 0x05)
+        } else {
+            Self::rgb(0xff, 0xff, 0xff)
+        }
     }
 
     /// Creates an sRGB colour with alpha.
@@ -606,6 +642,77 @@ impl Theme {
         self
     }
 
+    /// Returns this theme following COSMIC's own (`docs/06` §2): the GNOME skin
+    /// on a COSMIC desktop. A field the COSMIC theme lacks keeps this theme's
+    /// value, and the terminal colours are not part of a UI theme.
+    #[must_use]
+    pub fn with_cosmic(mut self, cosmic: &CosmicTheme) -> Self {
+        let Self {
+            colors,
+            focus,
+            glass,
+            radius,
+            ..
+        } = &mut self;
+        let (bg, fg) = (&mut colors.bg, &mut colors.fg);
+        if let Some(window) = cosmic.background {
+            bg.app = window.opaque();
+        }
+        if let Some(container) = cosmic.primary {
+            let container = container.opaque();
+            bg.panel = container;
+            bg.panel_tint = container;
+            bg.chrome = container;
+        }
+        if let Some(floating) = cosmic.secondary {
+            glass.fill = floating.with_alpha(glass.fill.alpha);
+        }
+        if let Some(text) = cosmic.background_on.or(cosmic.primary_on) {
+            fg.text = text.opaque();
+            fg.on_chrome = text.opaque();
+        }
+        if let Some(text) = cosmic.primary_on {
+            fg.on_chrome = text.opaque();
+        }
+        if cosmic.primary.is_some() || cosmic.background_on.is_some() {
+            fg.muted = bg.panel.mix(fg.text, 65);
+        }
+        if cosmic.primary.is_some() {
+            bg.hover = bg.panel.mix(fg.text, 8);
+            bg.active = bg.panel.mix(fg.text, 14);
+        }
+        if let Some(accent) = cosmic.accent {
+            let accent = accent.opaque();
+            bg.selected = accent;
+            bg.selected_subtle = bg.panel.mix(accent, 25);
+            fg.on_selected = cosmic.on_accent.unwrap_or_else(|| accent.readable_on());
+            colors.brand = accent;
+            colors.link = accent;
+            focus.color = accent;
+        }
+        if let Some(divider) = cosmic.divider {
+            colors.border.normal = divider.opaque();
+        }
+        if let Some(border) = cosmic.border {
+            colors.border.control = colors.border.normal.mix(border, 50);
+        }
+        colors.success = cosmic.success.map_or(colors.success, Color::opaque);
+        colors.warning = cosmic.warning.map_or(colors.warning, Color::opaque);
+        colors.danger = cosmic.destructive.map_or(colors.danger, Color::opaque);
+        if let Some(small) = cosmic.radius_s {
+            radius.control = small;
+            radius.button = small;
+            radius.compact = small;
+        }
+        if let Some(medium) = cosmic.radius_m {
+            radius.panel = medium;
+            radius.popover = medium;
+            radius.dialog = medium;
+            radius.menu = medium;
+        }
+        self
+    }
+
     /// Whether chrome surfaces let the window material show through.
     #[must_use]
     pub const fn has_material(&self) -> bool {
@@ -863,5 +970,107 @@ mod tests {
         for name in ["auto", "", "Auto", "linux", "banana"] {
             assert_eq!(Skin::from_id(name), None, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod cosmic_tests {
+    use super::{Color, Skin, Theme, tokens};
+    use crate::cosmic_theme::CosmicTheme;
+
+    fn cosmic() -> CosmicTheme {
+        CosmicTheme {
+            accent: Some(Color::rgb(0xff, 0xad, 0x00)),
+            on_accent: Some(Color::rgb(5, 5, 5)),
+            background: Some(Color::rgb(0x1b, 0x1b, 0x1b)),
+            background_on: Some(Color::rgb(0xf5, 0xf5, 0xf5)),
+            primary: Some(Color::rgb(0x27, 0x27, 0x27)),
+            primary_on: Some(Color::rgb(0xff, 0xff, 0xff)),
+            secondary: Some(Color::rgb(0x34, 0x34, 0x34)),
+            divider: Some(Color::rgb(0x47, 0x47, 0x47)),
+            border: Some(Color::rgb(0xbe, 0xbe, 0xbe)),
+            success: Some(Color::rgb(0x92, 0xcf, 0x9c)),
+            warning: Some(Color::rgb(0xf7, 0xe0, 0x62)),
+            destructive: Some(Color::rgb(0xfd, 0xa1, 0xa0)),
+            radius_s: Some(8),
+            radius_m: Some(16),
+            ..CosmicTheme::default()
+        }
+    }
+
+    fn gnome() -> Theme {
+        tokens(Skin::Gnome, Theme::dark())
+    }
+
+    #[test]
+    fn an_empty_cosmic_theme_changes_nothing() {
+        assert_eq!(gnome().with_cosmic(&CosmicTheme::default()), gnome());
+    }
+
+    #[test]
+    fn the_accent_lands_on_selection_brand_link_and_focus() {
+        let theme = gnome().with_cosmic(&cosmic());
+        let accent = Color::rgb(0xff, 0xad, 0x00);
+        assert_eq!(theme.colors.bg.selected, accent);
+        assert_eq!(theme.colors.brand, accent);
+        assert_eq!(theme.colors.link, accent);
+        assert_eq!(theme.focus.color, accent);
+        assert_eq!(theme.colors.fg.on_selected, Color::rgb(5, 5, 5));
+    }
+
+    #[test]
+    fn text_on_a_missing_accent_text_is_chosen_for_contrast() {
+        let theme = gnome().with_cosmic(&CosmicTheme {
+            on_accent: None,
+            ..cosmic()
+        });
+        assert_eq!(theme.colors.fg.on_selected, Color::rgb(5, 5, 5));
+        let blue = gnome().with_cosmic(&CosmicTheme {
+            on_accent: None,
+            accent: Some(Color::rgb(0, 0, 0x80)),
+            ..cosmic()
+        });
+        assert_eq!(blue.colors.fg.on_selected, Color::rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn surfaces_text_borders_and_status_follow_cosmic() {
+        let theme = gnome().with_cosmic(&cosmic());
+        assert_eq!(theme.colors.bg.app, Color::rgb(0x1b, 0x1b, 0x1b));
+        assert_eq!(theme.colors.bg.panel, Color::rgb(0x27, 0x27, 0x27));
+        assert_eq!(theme.colors.bg.chrome, Color::rgb(0x27, 0x27, 0x27));
+        assert_eq!(theme.colors.bg.content, gnome().colors.bg.content);
+        assert_eq!(
+            theme.glass.fill,
+            Color::rgba(0x34, 0x34, 0x34, gnome().glass.fill.alpha)
+        );
+        assert_eq!(theme.colors.fg.text, Color::rgb(0xf5, 0xf5, 0xf5));
+        assert_eq!(theme.colors.fg.on_chrome, Color::rgb(0xff, 0xff, 0xff));
+        assert_eq!(theme.colors.border.normal, Color::rgb(0x47, 0x47, 0x47));
+        assert_eq!(theme.colors.border.control, Color::rgb(0x82, 0x82, 0x82));
+        assert_eq!(theme.colors.success, Color::rgb(0x92, 0xcf, 0x9c));
+        assert_eq!(theme.colors.warning, Color::rgb(0xf7, 0xe0, 0x62));
+        assert_eq!(theme.colors.danger, Color::rgb(0xfd, 0xa1, 0xa0));
+        assert_ne!(theme.colors.fg.muted, theme.colors.fg.text);
+    }
+
+    #[test]
+    fn small_radii_go_to_controls_and_medium_to_floating_panels() {
+        let radius = gnome().with_cosmic(&cosmic()).radius;
+        assert_eq!((radius.control, radius.button, radius.compact), (8, 8, 8));
+        assert_eq!(
+            (radius.panel, radius.popover, radius.dialog, radius.menu),
+            (16, 16, 16, 16)
+        );
+        assert_eq!(radius.capsule, gnome().radius.capsule);
+    }
+
+    #[test]
+    fn the_mix_runs_from_one_colour_to_the_other() {
+        let (black, white) = (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255));
+        assert_eq!(black.mix(white, 0), black);
+        assert_eq!(black.mix(white, 100), white);
+        assert_eq!(black.mix(white, 200), white);
+        assert_eq!(black.mix(white, 50), Color::rgb(127, 127, 127));
     }
 }

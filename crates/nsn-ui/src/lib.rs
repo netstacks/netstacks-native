@@ -9,6 +9,7 @@ pub mod bulk_source;
 mod catalog_tree;
 pub mod clip_source;
 mod command_safety;
+pub mod cosmic_theme;
 pub mod desktop_glass;
 pub mod dialogs;
 pub mod enrichment_source;

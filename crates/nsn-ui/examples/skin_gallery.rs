@@ -2,7 +2,7 @@
 //! optional open dialog or popover, for visual checks on any host.
 //!
 //! ```text
-//! cargo run -p nsn-ui --example skin_gallery -- <macos|windows|gnome> [scene] [--size WxH] [--light] [--empty]
+//! cargo run -p nsn-ui --example skin_gallery -- <macos|windows|gnome|gnome-cosmic> [scene] [--size WxH] [--light] [--empty]
 //! ```
 //!
 //! `--relight` opens in the dark theme and then restyles the open window light,
@@ -95,6 +95,7 @@ use nsn_core::{
 };
 use nsn_term::{Matchers, SelectionSide, TokenKind};
 use nsn_ui::bulk_source::BulkSource;
+use nsn_ui::cosmic_theme::CosmicTheme;
 use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::files_source::{FilesEvent, FilesSource};
 use nsn_ui::host_key_source::HostKeySource as TrustStore;
@@ -290,6 +291,22 @@ struct Options {
     light: bool,
     relight: bool,
     empty: bool,
+    cosmic: Option<CosmicTheme>,
+}
+
+/// The owner's COSMIC dark theme, from the test fixtures: the `gnome-cosmic`
+/// scene shows the GNOME skin as it looks on that desktop.
+fn fixture_cosmic() -> CosmicTheme {
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cosmic");
+    CosmicTheme::read(Some(false), &|path| {
+        if let Some(key) = path.strip_prefix("com.system76.CosmicTheme.Dark/v2/") {
+            return std::fs::read_to_string(data.join("theme-dark-v2").join(key)).ok();
+        }
+        (path == "com.system76.CosmicTheme.Dark.Builder/v2/corner_radii")
+            .then(|| std::fs::read_to_string(data.join("builder-dark.ron")).ok())
+            .flatten()
+            .and_then(|text| Some(text.split_once("corner_radii:")?.1.to_string()))
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -297,13 +314,17 @@ fn options() -> Options {
     let mut skin = Skin::MacOs;
     let mut scene = Scene::None;
     let mut size = (1440., 900.);
-    let (mut light, mut empty, mut relight) = (false, false, false);
+    let (mut light, mut empty, mut relight, mut cosmic) = (false, false, false, false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "macos" => skin = Skin::MacOs,
             "windows" => skin = Skin::Windows11,
             "gnome" => skin = Skin::Gnome,
+            "gnome-cosmic" => {
+                skin = Skin::Gnome;
+                cosmic = true;
+            }
             "none" => scene = Scene::None,
             "hostkey" => scene = Scene::HostKeyChanged,
             "hostkey-new" => scene = Scene::HostKeyNew,
@@ -430,6 +451,7 @@ fn options() -> Options {
         light,
         relight,
         empty,
+        cosmic: cosmic.then(fixture_cosmic),
     }
 }
 
@@ -1874,11 +1896,17 @@ fn main() {
         light,
         relight,
         empty,
+        cosmic,
     } = options();
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             let theme = tokens(skin, if light { Theme::light() } else { Theme::dark() });
+            let theme = if let Some(cosmic) = &cosmic {
+                theme.with_cosmic(cosmic)
+            } else {
+                theme
+            };
             if let Scene::Settings(settings) = scene {
                 open_settings_scene(skin, theme, settings, cx);
                 return;

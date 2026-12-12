@@ -12,12 +12,13 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, Entity, Pixels, WindowAppearance, WindowBounds,
-    WindowHandle, WindowOptions, point, px, size,
+    App, AppContext, AsyncApp, Bounds, Context, Entity, Pixels, Window, WindowAppearance,
+    WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 
 use crate::bulk_source::BulkSource;
 use crate::clip_source::ClipSource;
+use crate::cosmic_theme::CosmicTheme;
 use crate::desktop_glass::DesktopGlass;
 use crate::enrichment_source::EnrichmentSource;
 use crate::files_source::FilesSource;
@@ -102,11 +103,11 @@ pub struct Workspace {
     settings: RefCell<Option<Entity<SettingsModel>>>,
     /// The settings window, while it is open.
     settings_window: RefCell<Option<WindowHandle<SettingsWindow>>>,
-    /// COSMIC's Frosted Glass switch, on the GNOME skin of a COSMIC desktop.
+    /// Where COSMIC keeps its theme, on the GNOME skin of a COSMIC desktop.
     glass: Option<DesktopGlass>,
-    /// COSMIC's frosted-window alpha at the last check, for the theme of the
-    /// window shown, or `None` while it does not frost windows.
-    frosted: Cell<Option<u8>>,
+    /// COSMIC's theme at the last check, which the windows follow, or `None`
+    /// off COSMIC and before the first read.
+    cosmic: Cell<Option<CosmicTheme>>,
 }
 
 impl Workspace {
@@ -135,7 +136,7 @@ impl Workspace {
             settings: RefCell::new(None),
             settings_window: RefCell::new(None),
             glass: (skin == Skin::Gnome).then(DesktopGlass::from_env).flatten(),
-            frosted: Cell::new(None),
+            cosmic: Cell::new(None),
         })
     }
 
@@ -267,55 +268,86 @@ impl Workspace {
             .is_some_and(|model| model.read(cx).settings().translucent_panels())
     }
 
-    /// Whether windows are light: the Appearance setting's choice, or the system's.
-    fn light(&self, cx: &App) -> bool {
-        let choice = self
-            .settings
+    /// The Appearance setting's choice.
+    fn app_theme(&self, cx: &App) -> AppTheme {
+        self.settings
             .borrow()
             .as_ref()
             .map_or(AppTheme::System, |model| {
                 model.read(cx).settings().app_theme()
-            });
-        match choice {
-            AppTheme::Light => true,
-            AppTheme::Dark => false,
-            AppTheme::System => matches!(
-                cx.window_appearance(),
-                WindowAppearance::Light | WindowAppearance::VibrantLight
-            ),
+            })
+    }
+
+    /// The window's light or dark that the Appearance setting forces, or
+    /// `None` when it follows the system.
+    fn forced_light(&self, cx: &App) -> Option<bool> {
+        match self.app_theme(cx) {
+            AppTheme::Light => Some(true),
+            AppTheme::Dark => Some(false),
+            AppTheme::System => None,
         }
     }
 
-    /// The theme of a window opened now: the Appearance setting's light or
-    /// dark, or the system's, opaque when translucent panels are off. On the
-    /// GNOME skin the material is there only while the desktop frosts windows.
-    fn window_theme(&self, cx: &App) -> Theme {
-        let theme = if self.light(cx) {
+    /// Whether windows are light: the Appearance setting's choice, or the
+    /// system's, which on COSMIC is COSMIC's own mode.
+    fn light(&self, cx: &App) -> bool {
+        self.forced_light(cx).unwrap_or_else(|| {
+            self.cosmic.get().map_or_else(
+                || {
+                    matches!(
+                        cx.window_appearance(),
+                        WindowAppearance::Light | WindowAppearance::VibrantLight
+                    )
+                },
+                |cosmic| cosmic.system_light,
+            )
+        })
+    }
+
+    /// The theme of a window opened now, or one `maximized` or not: the
+    /// Appearance setting's light or dark, or the system's, opaque when
+    /// translucent panels are off. On the GNOME skin of a COSMIC desktop the
+    /// theme follows COSMIC's, and the material is there only while COSMIC
+    /// frosts windows, and not on a maximized window unless COSMIC frosts those
+    /// too (`frosted_maximized_apps`).
+    fn window_theme(&self, cx: &App, maximized: bool) -> Theme {
+        let mut theme = if self.light(cx) {
             tokens(self.skin, Theme::light())
         } else {
             self.theme
         };
+        let cosmic = self.cosmic.get().filter(|_| self.skin == Skin::Gnome);
+        if let Some(cosmic) = &cosmic {
+            theme = theme.with_cosmic(cosmic);
+        }
+        let frosted = cosmic.and_then(|cosmic| {
+            cosmic
+                .frosted
+                .filter(|_| cosmic.frosted_maximized || !maximized)
+        });
         if !self.translucent(cx) {
             theme.without_material()
-        } else if let Some(alpha) = self.frosted.get().filter(|_| self.skin == Skin::Gnome) {
+        } else if let Some(alpha) = frosted {
             theme.frosted(alpha)
         } else {
             theme
         }
     }
 
-    /// Read COSMIC's Frosted Glass switch on the spot, once, before the first
-    /// windows open, and keep watching it every [`GLASS_CHECK_EVERY`] while the
-    /// app runs; nothing happens off the GNOME skin or off COSMIC.
+    /// Read COSMIC's theme on the spot, once, before the first windows open,
+    /// and keep watching it every [`GLASS_CHECK_EVERY`] while the app runs;
+    /// nothing happens off the GNOME skin or off COSMIC.
     fn watch_glass(self: &Rc<Self>, cx: &mut App) {
         let Some(glass) = self.glass.clone() else {
             nsn_log::debug!("the window stays opaque: the desktop is not COSMIC");
             return;
         };
-        self.frosted.set(glass.frosted(self.light(cx)));
+        let cosmic = glass.theme(self.forced_light(cx));
+        self.cosmic.set(Some(cosmic));
         nsn_log::info!(
-            frosted = self.frosted.get().is_some(),
-            "COSMIC Frosted Glass decides the window material"
+            frosted = cosmic.frosted.is_some(),
+            light = self.light(cx),
+            "the COSMIC theme decides the windows' look"
         );
         let this = Rc::clone(self);
         cx.spawn(async move |cx| {
@@ -327,26 +359,23 @@ impl Workspace {
         .detach();
     }
 
-    /// Read the switch for the current light or dark window on the background
-    /// executor and restyle every window when the answer changed.
+    /// Read COSMIC's theme for the current light or dark window on the
+    /// background executor and restyle every window when it changed.
     async fn check_glass(self: &Rc<Self>, glass: &DesktopGlass, cx: &mut AsyncApp) {
-        let light = cx.update(|cx| self.light(cx));
+        let forced = cx.update(|cx| self.forced_light(cx));
         let probe = glass.clone();
-        let frosted = cx
+        let cosmic = cx
             .background_executor()
-            .spawn(async move { probe.frosted(light) })
+            .spawn(async move { probe.theme(forced) })
             .await;
-        if frosted != self.frosted.replace(frosted) {
-            nsn_log::info!(
-                frosted = frosted.is_some(),
-                "COSMIC Frosted Glass changed; restyling the windows"
-            );
+        if Some(cosmic) != self.cosmic.replace(Some(cosmic)) {
+            nsn_log::info!("the COSMIC theme changed; restyling the windows");
             cx.update(|cx| self.apply_theme(cx));
         }
     }
 
-    /// Read the switch again now, as the app theme may have changed from
-    /// light to dark and COSMIC keeps a switch for each.
+    /// Read the theme again now, as the app theme may have changed from light
+    /// to dark and COSMIC keeps a theme for each.
     fn recheck_glass(self: &Rc<Self>, cx: &mut App) {
         let Some(glass) = self.glass.clone() else {
             return;
@@ -356,19 +385,23 @@ impl Workspace {
             .detach();
     }
 
+    /// Show a terminal window the theme it calls for now, which depends on
+    /// whether it is maximized. The material and the chrome's alpha change
+    /// together.
+    fn restyle(&self, shell: &mut ShellView, window: &mut Window, cx: &mut Context<ShellView>) {
+        let theme = self.window_theme(cx, window.is_maximized());
+        window.set_background_appearance(window_background(self.skin, theme.has_material()));
+        shell.set_theme(theme, window, cx);
+    }
+
     /// Show the theme the Appearance setting and the system call for in every
     /// window, at once: each terminal window restyles itself, and the
     /// settings window opens again in it, where it was and on its page.
     fn apply_theme(self: &Rc<Self>, cx: &mut App) {
-        let theme = self.window_theme(cx);
-        let background = window_background(self.skin, theme.has_material());
         for handle in self.windows() {
-            let _ = handle.update(cx, |shell, window, cx| {
-                // The material and the chrome's alpha change together.
-                window.set_background_appearance(background);
-                shell.set_theme(theme, window, cx);
-            });
+            let _ = handle.update(cx, |shell, window, cx| self.restyle(shell, window, cx));
         }
+        let theme = self.window_theme(cx, false);
         let Some(handle) = self.settings_window() else {
             return;
         };
@@ -416,7 +449,7 @@ impl Workspace {
         let model = self.settings_model(cx);
         let mut options = (self.window_options)(self.skin);
         options.window_background =
-            window_background(self.skin, self.window_theme(cx).has_material());
+            window_background(self.skin, self.window_theme(cx, false).has_material());
         if let Some(titlebar) = options.titlebar.as_mut() {
             titlebar.title = Some("Settings".into());
             if self.skin == Skin::MacOs {
@@ -444,7 +477,11 @@ impl Workspace {
             vault: self.services.vault.clone(),
             tunnels: self.services.tunnels.clone(),
         };
-        let (skin, theme, actions) = (self.skin, self.window_theme(cx), self.actions.clone());
+        let (skin, theme, actions) = (
+            self.skin,
+            self.window_theme(cx, false),
+            self.actions.clone(),
+        );
         let opened = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let mut view =
@@ -587,7 +624,7 @@ impl Workspace {
     pub fn open(self: &Rc<Self>, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed> {
         let mut options = (self.window_options)(self.skin);
         options.window_background =
-            window_background(self.skin, self.window_theme(cx).has_material());
+            window_background(self.skin, self.window_theme(cx, false).has_material());
         let displays = cx
             .displays()
             .iter()
@@ -605,7 +642,7 @@ impl Workspace {
                 }),
         );
         let settings = self.settings_model(cx);
-        let theme = self.window_theme(cx);
+        let theme = self.window_theme(cx, false);
         let seed = Rc::new(RefCell::new(Some(seed)));
         let build_seed = Rc::clone(&seed);
         let workspace = Rc::clone(self);
@@ -673,6 +710,17 @@ impl Workspace {
                 }
                 shell.set_settings(settings.clone(), cx);
                 shell.set_window_spawner(Rc::clone(&workspace) as Rc<dyn WindowSpawner>);
+                if workspace.glass.is_some() {
+                    // COSMIC leaves a maximized window unfrosted, so the
+                    // theme changes with the window's state.
+                    let (follow, maximized) = (Rc::clone(&workspace), Cell::new(false));
+                    cx.observe_window_bounds(window, move |shell, window, cx| {
+                        if maximized.replace(window.is_maximized()) != window.is_maximized() {
+                            follow.restyle(shell, window, cx);
+                        }
+                    })
+                    .detach();
+                }
                 if let Some(seed) = build_seed.borrow_mut().take() {
                     shell.populate(seed, window, cx);
                 }
