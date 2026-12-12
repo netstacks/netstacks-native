@@ -65,7 +65,7 @@ impl TabSource for FakeSource {
 fn window_options_match_all_three_skins_on_every_host() {
     let mac = window_options(Skin::MacOs);
     // macOS and Windows ask for their window material and paint the chrome at
-    // partial alpha; GNOME has none and stays opaque (docs/06 §9).
+    // partial alpha; GNOME opens opaque and is frosted only by the desktop (docs/06 §9).
     assert_eq!(mac.window_background, WindowBackgroundAppearance::Blurred);
     assert_eq!(mac.window_decorations, None);
     let mac_titlebar = mac.titlebar.as_ref().expect("macOS titlebar options");
@@ -114,10 +114,36 @@ fn translucent_panels_off_makes_every_window_opaque() {
             window_background(skin, false),
             WindowBackgroundAppearance::Opaque
         );
+    }
+    for skin in [Skin::MacOs, Skin::Windows11] {
         assert_eq!(
             window_background(skin, true),
             window_options(skin).window_background
         );
+    }
+}
+
+#[test]
+fn gnome_is_blurred_only_when_the_desktop_frosts_it() {
+    assert_eq!(
+        window_background(Skin::Gnome, true),
+        WindowBackgroundAppearance::Blurred
+    );
+    assert_eq!(
+        window_background(Skin::MacOs, true),
+        WindowBackgroundAppearance::Blurred
+    );
+    assert_eq!(
+        window_background(Skin::Windows11, true),
+        WindowBackgroundAppearance::MicaBackdrop
+    );
+    for base in [Theme::light(), Theme::dark()] {
+        let opaque = tokens(Skin::Gnome, base);
+        assert!(!opaque.has_material());
+        let frosted = opaque.frosted();
+        assert!(frosted.has_material());
+        assert_eq!(frosted.material, tokens(Skin::MacOs, base).material);
+        assert!(!frosted.without_material().has_material());
     }
 }
 

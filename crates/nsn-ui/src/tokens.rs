@@ -592,6 +592,17 @@ impl Theme {
         self
     }
 
+    /// Returns this theme with the chrome alphas of the macOS and Windows
+    /// skins, for a window the compositor frosts (GNOME on COSMIC, `docs/06` §9).
+    #[must_use]
+    pub fn frosted(mut self) -> Self {
+        self.material = MaterialTokens {
+            root: 204,
+            chrome: 153,
+        };
+        self
+    }
+
     /// Whether chrome surfaces let the window material show through.
     #[must_use]
     pub const fn has_material(&self) -> bool {
@@ -793,7 +804,7 @@ pub fn tokens(skin: Skin, theme: Theme) -> Theme {
                     ..theme.elevation.modal
                 },
             },
-            // GNOME has no window material: its surfaces stay opaque.
+            // Opaque unless the desktop frosts the window (`Theme::frosted`).
             material: MaterialTokens {
                 root: u8::MAX,
                 chrome: u8::MAX,

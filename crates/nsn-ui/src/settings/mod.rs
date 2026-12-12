@@ -880,7 +880,7 @@ impl Registry {
     pub fn new(skin: Skin, actions: &ActionSet) -> Self {
         let mut settings = fixed_declarations();
         settings.extend(enrichment::declarations());
-        // GNOME has no window material, so there is nothing to turn off there.
+        // GNOME frosts its window by the desktop's own switch, not by a setting.
         if skin == Skin::Gnome {
             settings.retain(|setting| setting.key != keys::TRANSLUCENT_PANELS);
         }

@@ -7,13 +7,14 @@ use gpui::{
 use crate::tokens::{Skin, Theme, tokens};
 
 /// The window background a skin asks for. With `translucent` the macOS skin
-/// asks for the blurred window material and the Windows skin for Mica, and the
-/// chrome surfaces let it show through (`docs/06` §9); GNOME has no material
-/// to ask for, and without `translucent` every skin is opaque.
+/// asks for the blurred window material, the Windows skin for Mica, and the
+/// GNOME skin for the compositor's blur (only when the desktop frosts windows,
+/// `desktop_glass`); the chrome surfaces let it show through (`docs/06` §9).
+/// Without `translucent` every skin is opaque.
 #[must_use]
 pub const fn window_background(skin: Skin, translucent: bool) -> WindowBackgroundAppearance {
     match (skin, translucent) {
-        (Skin::MacOs, true) => WindowBackgroundAppearance::Blurred,
+        (Skin::MacOs | Skin::Gnome, true) => WindowBackgroundAppearance::Blurred,
         (Skin::Windows11, true) => WindowBackgroundAppearance::MicaBackdrop,
         _ => WindowBackgroundAppearance::Opaque,
     }
@@ -24,7 +25,8 @@ pub const fn window_background(skin: Skin, translucent: bool) -> WindowBackgroun
 /// The macOS and Windows transparent title bars keep GPUI's native caption
 /// integration. GNOME requests client-side decorations and draws its own header.
 /// The window background is the skin's material ([`window_background`] with
-/// translucency on, the default of the Translucent Panels setting); the shell
+/// translucency on, the default of the Translucent Panels setting; GNOME opens
+/// opaque until the workspace learns the desktop frosts it); the shell
 /// paints the window and every gutter at the material alpha, so the material
 /// shows through uniformly (`docs/06` §9). Every skin has the minimum size of
 /// `docs/06` §3, below which no layout is designed.
@@ -71,7 +73,7 @@ pub fn window_options(skin: Skin) -> WindowOptions {
                 appears_transparent: false,
                 traffic_light_position: None,
             }),
-            window_background: window_background(skin, true),
+            window_background: window_background(skin, false),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("netstacks-native".to_owned()),
             window_min_size,

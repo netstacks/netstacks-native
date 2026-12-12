@@ -9,14 +9,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, Entity, Pixels, WindowAppearance, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+    App, AppContext, AsyncApp, Bounds, Entity, Pixels, WindowAppearance, WindowBounds,
+    WindowHandle, WindowOptions, point, px, size,
 };
 
 use crate::bulk_source::BulkSource;
 use crate::clip_source::ClipSource;
+use crate::desktop_glass::DesktopGlass;
 use crate::enrichment_source::EnrichmentSource;
 use crate::files_source::FilesSource;
 use crate::highlights_source::HighlightsSource;
@@ -40,6 +42,8 @@ use crate::tunnels_source::TunnelsSource;
 use crate::vault_source::VaultSource;
 
 /// A new window's size when nothing saved says otherwise, in logical pixels.
+/// How often COSMIC's Frosted Glass switch is read again.
+const GLASS_CHECK_EVERY: Duration = Duration::from_secs(2);
 const DEFAULT_WIDTH: f32 = 1200.0;
 const DEFAULT_HEIGHT: f32 = 800.0;
 
@@ -98,6 +102,10 @@ pub struct Workspace {
     settings: RefCell<Option<Entity<SettingsModel>>>,
     /// The settings window, while it is open.
     settings_window: RefCell<Option<WindowHandle<SettingsWindow>>>,
+    /// COSMIC's Frosted Glass switch, on the GNOME skin of a COSMIC desktop.
+    glass: Option<DesktopGlass>,
+    /// What the switch said at the last check, for the theme of the window shown.
+    frosted: Cell<bool>,
 }
 
 impl Workspace {
@@ -125,6 +133,8 @@ impl Workspace {
             restoring: Cell::new(false),
             settings: RefCell::new(None),
             settings_window: RefCell::new(None),
+            glass: (skin == Skin::Gnome).then(DesktopGlass::from_env).flatten(),
+            frosted: Cell::new(false),
         })
     }
 
@@ -137,6 +147,7 @@ impl Workspace {
         }
         let model = self.settings_model(cx);
         self.watch_idle(cx);
+        self.watch_glass(cx);
         if model.read(cx).is_loaded() {
             self.restore(cx);
             return;
@@ -175,6 +186,7 @@ impl Workspace {
                 || event.keys.contains(setting_keys::TRANSLUCENT_PANELS)
             {
                 this.apply_theme(cx);
+                this.recheck_glass(cx);
             }
         })
         .detach();
@@ -254,9 +266,8 @@ impl Workspace {
             .is_some_and(|model| model.read(cx).settings().translucent_panels())
     }
 
-    /// The theme of a window opened now: the Appearance setting's light or
-    /// dark, or the system's, opaque when translucent panels are off.
-    fn window_theme(&self, cx: &App) -> Theme {
+    /// Whether windows are light: the Appearance setting's choice, or the system's.
+    fn light(&self, cx: &App) -> bool {
         let choice = self
             .settings
             .borrow()
@@ -264,24 +275,84 @@ impl Workspace {
             .map_or(AppTheme::System, |model| {
                 model.read(cx).settings().app_theme()
             });
-        let light = match choice {
+        match choice {
             AppTheme::Light => true,
             AppTheme::Dark => false,
             AppTheme::System => matches!(
                 cx.window_appearance(),
                 WindowAppearance::Light | WindowAppearance::VibrantLight
             ),
-        };
-        let theme = if light {
+        }
+    }
+
+    /// The theme of a window opened now: the Appearance setting's light or
+    /// dark, or the system's, opaque when translucent panels are off. On the
+    /// GNOME skin the material is there only while the desktop frosts windows.
+    fn window_theme(&self, cx: &App) -> Theme {
+        let theme = if self.light(cx) {
             tokens(self.skin, Theme::light())
         } else {
             self.theme
         };
-        if self.translucent(cx) {
-            theme
-        } else {
+        if !self.translucent(cx) {
             theme.without_material()
+        } else if self.skin == Skin::Gnome && self.frosted.get() {
+            theme.frosted()
+        } else {
+            theme
         }
+    }
+
+    /// Read COSMIC's Frosted Glass switch on the spot, once, before the first
+    /// windows open, and keep watching it every [`GLASS_CHECK_EVERY`] while the
+    /// app runs; nothing happens off the GNOME skin or off COSMIC.
+    fn watch_glass(self: &Rc<Self>, cx: &mut App) {
+        let Some(glass) = self.glass.clone() else {
+            nsn_log::debug!("the window stays opaque: the desktop is not COSMIC");
+            return;
+        };
+        self.frosted.set(glass.frosted(self.light(cx)));
+        nsn_log::info!(
+            frosted = self.frosted.get(),
+            "COSMIC Frosted Glass decides the window material"
+        );
+        let this = Rc::clone(self);
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(GLASS_CHECK_EVERY).await;
+                this.check_glass(&glass, cx).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Read the switch for the current light or dark window on the background
+    /// executor and restyle every window when the answer changed.
+    async fn check_glass(self: &Rc<Self>, glass: &DesktopGlass, cx: &mut AsyncApp) {
+        let light = cx.update(|cx| self.light(cx));
+        let probe = glass.clone();
+        let frosted = cx
+            .background_executor()
+            .spawn(async move { probe.frosted(light) })
+            .await;
+        if frosted != self.frosted.replace(frosted) {
+            nsn_log::info!(
+                frosted = frosted,
+                "COSMIC Frosted Glass changed; restyling the windows"
+            );
+            cx.update(|cx| self.apply_theme(cx));
+        }
+    }
+
+    /// Read the switch again now, as the app theme may have changed from
+    /// light to dark and COSMIC keeps a switch for each.
+    fn recheck_glass(self: &Rc<Self>, cx: &mut App) {
+        let Some(glass) = self.glass.clone() else {
+            return;
+        };
+        let this = Rc::clone(self);
+        cx.spawn(async move |cx| this.check_glass(&glass, cx).await)
+            .detach();
     }
 
     /// Show the theme the Appearance setting and the system call for in every
