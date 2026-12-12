@@ -104,8 +104,9 @@ pub struct Workspace {
     settings_window: RefCell<Option<WindowHandle<SettingsWindow>>>,
     /// COSMIC's Frosted Glass switch, on the GNOME skin of a COSMIC desktop.
     glass: Option<DesktopGlass>,
-    /// What the switch said at the last check, for the theme of the window shown.
-    frosted: Cell<bool>,
+    /// COSMIC's frosted-window alpha at the last check, for the theme of the
+    /// window shown, or `None` while it does not frost windows.
+    frosted: Cell<Option<u8>>,
 }
 
 impl Workspace {
@@ -134,7 +135,7 @@ impl Workspace {
             settings: RefCell::new(None),
             settings_window: RefCell::new(None),
             glass: (skin == Skin::Gnome).then(DesktopGlass::from_env).flatten(),
-            frosted: Cell::new(false),
+            frosted: Cell::new(None),
         })
     }
 
@@ -296,8 +297,8 @@ impl Workspace {
         };
         if !self.translucent(cx) {
             theme.without_material()
-        } else if self.skin == Skin::Gnome && self.frosted.get() {
-            theme.frosted()
+        } else if let Some(alpha) = self.frosted.get().filter(|_| self.skin == Skin::Gnome) {
+            theme.frosted(alpha)
         } else {
             theme
         }
@@ -313,7 +314,7 @@ impl Workspace {
         };
         self.frosted.set(glass.frosted(self.light(cx)));
         nsn_log::info!(
-            frosted = self.frosted.get(),
+            frosted = self.frosted.get().is_some(),
             "COSMIC Frosted Glass decides the window material"
         );
         let this = Rc::clone(self);
@@ -337,7 +338,7 @@ impl Workspace {
             .await;
         if frosted != self.frosted.replace(frosted) {
             nsn_log::info!(
-                frosted = frosted,
+                frosted = frosted.is_some(),
                 "COSMIC Frosted Glass changed; restyling the windows"
             );
             cx.update(|cx| self.apply_theme(cx));

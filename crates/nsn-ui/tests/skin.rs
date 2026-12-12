@@ -140,9 +140,13 @@ fn gnome_is_blurred_only_when_the_desktop_frosts_it() {
     for base in [Theme::light(), Theme::dark()] {
         let opaque = tokens(Skin::Gnome, base);
         assert!(!opaque.has_material());
-        let frosted = opaque.frosted();
+        // At the macOS skin's root alpha the chrome lands on the macOS chrome alpha.
+        let frosted = opaque.frosted(204);
         assert!(frosted.has_material());
         assert_eq!(frosted.material, tokens(Skin::MacOs, base).material);
+        // COSMIC's default Medium blur paints its windows at 0xC2.
+        let cosmic = opaque.frosted(0xC2);
+        assert_eq!((cosmic.material.root, cosmic.material.chrome), (0xC2, 145));
         assert!(!frosted.without_material().has_material());
     }
 }

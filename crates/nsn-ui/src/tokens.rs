@@ -592,13 +592,16 @@ impl Theme {
         self
     }
 
-    /// Returns this theme with the chrome alphas of the macOS and Windows
-    /// skins, for a window the compositor frosts (GNOME on COSMIC, `docs/06` §9).
+    /// Returns this theme for a window the compositor frosts (GNOME on COSMIC,
+    /// `docs/06` §9): the window root and gutters at the desktop's own window
+    /// alpha `root`, and the chrome at three quarters of it, the ratio of the
+    /// macOS skin's 204 and 153.
     #[must_use]
-    pub fn frosted(mut self) -> Self {
+    pub fn frosted(mut self, root: u8) -> Self {
+        let chrome = u16::from(root) * 3 / 4;
         self.material = MaterialTokens {
-            root: 204,
-            chrome: 153,
+            root,
+            chrome: u8::try_from(chrome).unwrap_or(u8::MAX),
         };
         self
     }
