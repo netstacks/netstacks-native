@@ -4,3 +4,4 @@
 /spikes/**/build.log
 /spikes/**/*.log
 !/spikes/results/*.log
+.DS*
