@@ -110,7 +110,7 @@ case "$OS" in
         command -v cc >/dev/null 2>&1 || die "No C compiler. Install build-essential (Debian/Ubuntu) or gcc gcc-c++ (Fedora)."
         command -v pkg-config >/dev/null 2>&1 || die "pkg-config is missing. Install pkg-config (Debian/Ubuntu) or pkgconf (Fedora)."
         missing=''
-        for lib in fontconfig freetype2 xkbcommon xkbcommon-x11 wayland-client xcb; do
+        for lib in fontconfig freetype2 xkbcommon xkbcommon-x11 wayland-client xcb libudev; do
             pkg-config --exists "$lib" 2>/dev/null || missing="$missing $lib"
         done
         if [ -n "$missing" ]; then
@@ -118,9 +118,9 @@ case "$OS" in
             if [ -f /etc/NIXOS ]; then
                 warn "shell.nix should provide them; check that it evaluates: nix-shell --run true"
             elif command -v apt-get >/dev/null 2>&1; then
-                warn "Install them: sudo apt install build-essential pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev libfreetype-dev libx11-xcb-dev libvulkan1 mesa-vulkan-drivers libgl1-mesa-dev libegl1-mesa-dev"
+                warn "Install them: sudo apt install build-essential pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev libfreetype-dev libx11-xcb-dev libudev-dev libvulkan1 mesa-vulkan-drivers libgl1-mesa-dev libegl1-mesa-dev"
             elif command -v dnf >/dev/null 2>&1; then
-                warn "Install them: sudo dnf install gcc gcc-c++ clang cmake pkgconf libxkbcommon-devel libxkbcommon-x11-devel wayland-devel fontconfig-devel freetype-devel libxcb-devel vulkan-loader mesa-libGL-devel mesa-libEGL-devel"
+                warn "Install them: sudo dnf install gcc gcc-c++ clang cmake pkgconf libxkbcommon-devel libxkbcommon-x11-devel wayland-devel fontconfig-devel freetype-devel libxcb-devel systemd-devel vulkan-loader mesa-libGL-devel mesa-libEGL-devel"
             else
                 warn "Install the development packages for them (README.md lists the Debian and Fedora names)."
             fi
