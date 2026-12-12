@@ -30,14 +30,16 @@ use nsn_term::{
     paste_line_count, paste_needs_review,
 };
 
+use crate::bulk_source::BulkSource;
 use crate::catalog_tree::{RowRef, SortOrder, folder_row};
 use crate::clip_source::ClipSource;
 use crate::command_safety::CommandWatch;
 use crate::dialogs::{
-    CommandWarningDialog, DeleteDialog, DialogEvent, FilesDialog, FilesQuestion, FolderDialog,
-    GuardHoldDialog, HostKeyDialog, PaletteDialog, PreviewTarget, ProfileDialog,
-    QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog, SessionLogDialog,
-    SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
+    BroadcastDialog, BroadcastDraft, BroadcastResultsDialog, CommandWarningDialog, DeleteDialog,
+    DialogEvent, FilesDialog, FilesQuestion, FolderDialog, GuardHoldDialog, HostKeyDialog,
+    MultiSendDialog, PaletteDialog, PreviewTarget, ProfileDialog, QuickConnectDialog,
+    SaveSessionDialog, SecretDialog, SessionDialog, SessionLogDialog, SnippetDialog,
+    TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::files_source::FilesSource;
 use crate::host_key_source::HostKeySource;
@@ -75,11 +77,14 @@ use crate::widgets::{
 use nsn_core::HostKeyRecord;
 
 mod arrange;
+mod broadcast;
 mod details;
 mod enrich;
 mod files;
 mod groups;
 mod highlights;
+mod multisend;
+mod reconnect;
 mod recordings;
 mod safety;
 mod session_logs;
@@ -135,6 +140,12 @@ struct LocalTab {
     state: TabConnectionState,
     detail: Option<SharedString>,
     failure: Option<TabFailure>,
+    /// Whether a lost transport reconnects this pane by itself.
+    standing: reconnect::Standing,
+    /// Whether input typed here goes to the other panes with this on, and theirs here.
+    multi_send: bool,
+    /// The reconnect cycle, from a lost transport until it is up again or stops.
+    reconnect: Option<reconnect::Reconnect>,
     terminal: Entity<TerminalView>,
     find: Entity<FindBar>,
     input: mpsc::Sender<TabCommand>,
@@ -223,6 +234,18 @@ enum DialogKind {
     Files(Entity<FilesDialog>),
     /// The Start Session Log modal (`docs/11` M2-T11).
     SessionLog(Entity<SessionLogDialog>),
+    /// The Broadcast confirm, before multi-send turns on (`docs/11` M2-T12).
+    MultiSend(Entity<MultiSendDialog>),
+    /// Broadcast Command: the command and its timeout (`docs/11` M2-T12).
+    Broadcast(Entity<BroadcastDialog>),
+    /// The command warning over a broadcast, with what Execute asked for.
+    BroadcastWarning(
+        Entity<CommandWarningDialog>,
+        broadcast::Targets,
+        BroadcastDraft,
+    ),
+    /// What each target of a broadcast answered.
+    BroadcastResults(Entity<BroadcastResultsDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -353,7 +376,7 @@ const TERMINAL_MENU: [&[ChromeAction]; 7] = [
 /// The tab context menu, in sections (`docs/00` §16.5). Choosing the tab's
 /// right-click selects it first, so every item acts on it. Edit Session… is
 /// there only for a tab opened from a saved session (`ShellView::tab_menu_state`).
-const TAB_MENU: [&[ChromeAction]; 6] = [
+const TAB_MENU: [&[ChromeAction]; 7] = [
     &[ChromeAction::DuplicateTab, ChromeAction::EditSession],
     &[
         ChromeAction::OpenFileBrowser,
@@ -361,6 +384,7 @@ const TAB_MENU: [&[ChromeAction]; 6] = [
         ChromeAction::OpenConsole,
     ],
     &[ChromeAction::SplitHorizontal, ChromeAction::SplitVertical],
+    &[ChromeAction::ToggleMultiSend],
     &[ChromeAction::PopOutTab],
     &[
         ChromeAction::CloseTab,
@@ -372,11 +396,15 @@ const TAB_MENU: [&[ChromeAction]; 6] = [
 ];
 
 /// The pane header's context menu (`docs/00` §16.6): Remove from Split, the
-/// Add Tab to Split submenu, Close Pane, then the exits. The Move items come
+/// Add Tab to Split submenu, Close Pane, the multi-send toggles, then the exits. The Move items come
 /// first, only in the directions that have a pane to swap with.
-const PANE_MENU: [&[ChromeAction]; 3] = [
+const PANE_MENU: [&[ChromeAction]; 4] = [
     &[ChromeAction::RemoveFromSplit],
     &[ChromeAction::ClosePane],
+    &[
+        ChromeAction::ToggleMultiSend,
+        ChromeAction::ToggleMultiSendAll,
+    ],
     &[ChromeAction::ExitSplitView, ChromeAction::CloseAllAndExit],
 ];
 
@@ -488,6 +516,10 @@ pub enum TabEvent {
     Failed(TabFailure),
     /// The session ended.
     Closed(String),
+    /// The transport broke under a session that was up: a reset, a timeout, a
+    /// missed keepalive, an unplugged port. The text is as for [`TabEvent::Closed`];
+    /// a tab whose saved session asks for it reconnects by itself.
+    ConnectionLost(String),
     /// The remote side set a title.
     Title(String),
     /// The remote side reset the title.
@@ -649,6 +681,10 @@ pub struct ShellView {
     recordings: Option<Rc<dyn RecordingSource>>,
     /// The session logs a backend keeps, for logging (`docs/11` M2-T11).
     session_logs: Option<Rc<dyn SessionLogSource>>,
+    /// Broadcast Command, when the backend serves it (`docs/11` M2-T12).
+    bulk: Option<Rc<dyn BulkSource>>,
+    /// Reads the results of the broadcast that is open; dropping it stops the targets.
+    broadcast_run: Option<Task<()>>,
     /// The lookup card of identifiers in the terminal, when the backend serves enrichment.
     enrich: Option<Entity<EnrichCard>>,
     /// The highlight rules this window applies.
@@ -813,6 +849,8 @@ impl ShellView {
             snippets: None,
             recordings: None,
             session_logs: None,
+            bulk: None,
+            broadcast_run: None,
             enrich: None,
             highlights: None,
             tunnels: None,
@@ -1280,6 +1318,9 @@ impl ShellView {
             state: TabConnectionState::Connecting,
             detail: None,
             failure: None,
+            standing: reconnect::Standing::NeverUp,
+            multi_send: false,
+            reconnect: None,
             terminal,
             find,
             input: mpsc::channel().0,
@@ -1435,7 +1476,7 @@ impl ShellView {
             Err(error) => {
                 tab.input = mpsc::channel().0;
                 let failure = TabFailure::message("Could not start the session", error.to_string());
-                self.fail_tab(id, failure, cx);
+                self.fail_tab(id, failure, window, cx);
             }
         }
     }
@@ -1645,10 +1686,15 @@ impl ShellView {
                 }
             }
             ChromeAction::Snippets => self.toggle_snippets(window, cx),
+            ChromeAction::CancelReconnect => self.cancel_reconnect(window, cx),
+            ChromeAction::DisableAutoReconnect => self.disable_auto_reconnect(window, cx),
             ChromeAction::StartRecording => self.start_recording(window, cx),
             ChromeAction::StopRecording => self.stop_recording(window, cx),
             ChromeAction::StartSessionLog => self.open_session_log_dialog(window, cx),
             ChromeAction::StopSessionLog => self.stop_session_log(window, cx),
+            ChromeAction::ToggleMultiSend => self.toggle_multi_send(window, cx),
+            ChromeAction::ToggleMultiSendAll => self.toggle_multi_send_all(window, cx),
+            ChromeAction::BroadcastCommand => self.open_broadcast(window, cx),
             ChromeAction::SessionLogsSettings => {
                 if let Some(spawner) = &self.spawner {
                     spawner.open_settings_section(crate::settings::Section::SessionLogs, cx);
@@ -1811,6 +1857,7 @@ impl ShellView {
                 )
             )
         {
+            self.clear_reconnect(id);
             self.set_connection_state(
                 id,
                 TabConnectionState::Closed,
@@ -1850,6 +1897,8 @@ impl ShellView {
             TabEvent::Running => {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.connected_at = Some(Instant::now());
+                    tab.standing = tab.standing.up();
+                    tab.reconnect = None;
                 }
                 self.set_connection_state(id, TabConnectionState::Connected, None, cx);
                 self.advance_auto_commands(id, window, cx);
@@ -1900,11 +1949,17 @@ impl ShellView {
             TabEvent::Failed(failure) => {
                 self.session_ended(id);
                 self.log_session_ended(id);
-                self.fail_tab(id, failure, cx);
+                self.fail_tab(id, failure, window, cx);
+            }
+            TabEvent::ConnectionLost(detail) => {
+                self.session_ended(id);
+                self.log_session_ended(id);
+                self.on_connection_lost(id, detail, window, cx);
             }
             TabEvent::Closed(detail) => {
                 self.session_ended(id);
                 self.log_session_ended(id);
+                self.clear_reconnect(id);
                 self.set_connection_state(
                     id,
                     TabConnectionState::Closed,
@@ -1989,7 +2044,16 @@ impl ShellView {
     }
 
     /// Show `failure` in the tab and keep it for the next-action buttons.
-    fn fail_tab(&mut self, id: u64, failure: TabFailure, cx: &mut Context<Self>) {
+    fn fail_tab(
+        &mut self,
+        id: u64,
+        failure: TabFailure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.retry_after_failure(id, &failure, window, cx) {
+            return;
+        }
         let text = SharedString::from(failure.text());
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.failure = Some(failure);
@@ -2001,10 +2065,15 @@ impl ShellView {
     fn reconnect(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(
             self.tab_state(id),
-            Some(TabConnectionState::Closed | TabConnectionState::Failed)
+            Some(
+                TabConnectionState::Closed
+                    | TabConnectionState::Failed
+                    | TabConnectionState::Reconnecting
+            )
         ) {
             return;
         }
+        self.begin_reconnect_attempt(id);
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
             return;
         };
@@ -2034,6 +2103,7 @@ impl ShellView {
         };
         tab.generation = tab.generation.saturating_add(1);
         tab.input = mpsc::channel().0;
+        tab.reconnect = None;
         self.set_connection_state(
             id,
             TabConnectionState::Closed,
@@ -2054,6 +2124,7 @@ impl ShellView {
             ChromeAction::StartSessionLog
             | ChromeAction::StopSessionLog
             | ChromeAction::SessionLogsSettings => self.session_logs.is_some(),
+            ChromeAction::BroadcastCommand => self.bulk.is_some(),
             ChromeAction::ToggleSidebar
             | ChromeAction::ShowSessions
             | ChromeAction::QuickConnect
@@ -2103,6 +2174,15 @@ impl ShellView {
             return works;
         }
         if let Some(works) = self.terminal_action_works(action, cx) {
+            return works;
+        }
+        if let Some(works) = self.broadcast_action_works(action, cx) {
+            return works;
+        }
+        if let Some(works) = self.multi_send_action_works(action, cx) {
+            return works;
+        }
+        if let Some(works) = self.reconnect_action_works(action, cx) {
             return works;
         }
         let strip = self.tab_strip.read(cx);
@@ -2159,12 +2239,6 @@ impl ShellView {
                         .active_pane_id(cx)
                         .is_some_and(|pane| self.is_playback(pane))
             }
-            ChromeAction::Reconnect => strip.active_tab().is_some_and(|tab| {
-                matches!(
-                    tab.state,
-                    TabConnectionState::Closed | TabConnectionState::Failed
-                )
-            }),
             // A tab can send a break when its session is Telnet: a direct
             // Telnet target, a saved Telnet session, or a Telnet console. The
             // SSH break request is not supported (`docs/11` M2-T6).
@@ -2313,6 +2387,7 @@ impl ShellView {
                 EditTarget::Nothing => false,
             }
         })
+        .with_on(self.multi_send_on(cx))
         .with_shortcuts(
             &cx.try_global::<UserShortcuts>()
                 .cloned()
@@ -2743,7 +2818,19 @@ impl ShellView {
                     self.start_session_log_pane(pane, request.clone(), window, cx);
                 }
             }
+            (DialogKind::Broadcast(dialog), DialogEvent::Broadcast(draft)) => {
+                let targets = dialog.read(cx).targets().to_vec();
+                self.on_broadcast_composed(targets, draft.clone(), window, cx);
+            }
+            (DialogKind::BroadcastWarning(_, targets, draft), event) => {
+                self.on_broadcast_warning_answer(targets, draft, event, window, cx);
+            }
+            (DialogKind::BroadcastResults(_), _) => self.broadcast_run = None,
             (DialogKind::Warning(_), event) => self.on_warning_answer(finished.tab, event, cx),
+            (DialogKind::MultiSend(dialog), event) => {
+                let plan = dialog.read(cx).plan().clone();
+                self.on_multi_send_answer(&plan, event, window, cx);
+            }
             (DialogKind::Unpin(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
             }
@@ -2841,7 +2928,12 @@ impl ShellView {
             Some(DialogKind::Snippet(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::SaveSession(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::SessionLog(dialog)) => dialog.read(cx).modal(),
-            Some(DialogKind::Warning(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::MultiSend(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Broadcast(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::BroadcastResults(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Warning(dialog) | DialogKind::BroadcastWarning(dialog, ..)) => {
+                dialog.read(cx).modal()
+            }
             Some(DialogKind::Hold(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Files(dialog)) => dialog.read(cx).modal(),
             None => self.paste_modal.clone(),
@@ -2864,7 +2956,12 @@ impl ShellView {
             Some(DialogKind::Snippet(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::SaveSession(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::SessionLog(dialog)) => dialog.clone().into_any_element(),
-            Some(DialogKind::Warning(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::MultiSend(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Broadcast(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::BroadcastResults(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Warning(dialog) | DialogKind::BroadcastWarning(dialog, ..)) => {
+                dialog.clone().into_any_element()
+            }
             Some(DialogKind::Hold(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Files(dialog)) => dialog.clone().into_any_element(),
             None => gpui::Empty.into_any_element(),
@@ -4175,7 +4272,14 @@ impl ShellView {
         cx.notify();
     }
 
+    /// Paste `text` into `tab_id`, and into the panes multi-send adds to it.
     fn send_paste(&self, tab_id: u64, text: &str, cx: &App) {
+        self.write_paste(tab_id, text, cx);
+        self.mirror_paste(tab_id, text, cx);
+    }
+
+    /// Paste `text` into `tab_id` alone, as its terminal encodes a paste.
+    fn write_paste(&self, tab_id: u64, text: &str, cx: &App) {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
             return;
         };
@@ -4337,7 +4441,9 @@ impl ShellView {
         }
         if !matches!(
             tab.state,
-            TabConnectionState::Closed | TabConnectionState::Failed
+            TabConnectionState::Closed
+                | TabConnectionState::Failed
+                | TabConnectionState::Reconnecting
         ) {
             return Vec::new();
         }
@@ -4347,14 +4453,40 @@ impl ShellView {
             .and_then(|id| self.tabs.iter().find(|candidate| candidate.id == id))
             .and_then(|candidate| candidate.failure.as_ref())
             .is_some_and(|failure| failure.next == Some(NextAction::UnlockVault));
+        let reconnecting = tab.state == TabConnectionState::Reconnecting;
         [
             Some(ChromeAction::Reconnect),
+            reconnecting.then_some(ChromeAction::CancelReconnect),
+            reconnecting.then_some(ChromeAction::DisableAutoReconnect),
             wants_unlock.then_some(ChromeAction::UnlockVault),
         ]
         .into_iter()
         .flatten()
         .filter(|action| available.contains(*action))
         .collect()
+    }
+
+    /// The message of the banner under the active tab, when it shows one: a
+    /// session that ended, failed, or waits to reconnect.
+    #[must_use]
+    pub fn banner_text(&self, cx: &App) -> Option<SharedString> {
+        let tab = self.tab_strip.read(cx).active_tab()?;
+        if self.is_files_tab(tab.id)
+            || !matches!(
+                tab.state,
+                TabConnectionState::Closed
+                    | TabConnectionState::Failed
+                    | TabConnectionState::Reconnecting
+            )
+        {
+            return None;
+        }
+        Some(
+            self.active_pane_id(cx)
+                .and_then(|pane| self.reconnect_message(pane))
+                .or_else(|| tab.detail.clone())
+                .unwrap_or_else(|| SharedString::new_static(tab.state.label())),
+        )
     }
 
     /// The message under a closed or failed tab, with the buttons its next action allows.
@@ -4365,15 +4497,14 @@ impl ShellView {
         }
         if !matches!(
             tab.state,
-            TabConnectionState::Closed | TabConnectionState::Failed
+            TabConnectionState::Closed
+                | TabConnectionState::Failed
+                | TabConnectionState::Reconnecting
         ) {
             return None;
         }
         let offered = self.banner_actions(cx);
-        let message = tab
-            .detail
-            .clone()
-            .unwrap_or_else(|| SharedString::new_static(tab.state.label()));
+        let message = self.banner_text(cx)?;
         let spacing = self.theme.spacing;
         let look = Look::labelled(ButtonVariant::Secondary);
         Some(
@@ -4410,6 +4541,25 @@ impl ShellView {
                         cx,
                     ))
                 })
+                .when(offered.contains(&ChromeAction::CancelReconnect), |banner| {
+                    banner.child(self.action_button(
+                        ChromeAction::CancelReconnect,
+                        IconName::Close,
+                        look,
+                        cx,
+                    ))
+                })
+                .when(
+                    offered.contains(&ChromeAction::DisableAutoReconnect),
+                    |banner| {
+                        banner.child(self.action_button(
+                            ChromeAction::DisableAutoReconnect,
+                            IconName::Close,
+                            look,
+                            cx,
+                        ))
+                    },
+                )
                 .when(offered.contains(&ChromeAction::UnlockVault), |banner| {
                     banner.child(self.action_button(
                         ChromeAction::UnlockVault,

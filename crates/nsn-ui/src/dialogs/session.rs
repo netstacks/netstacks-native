@@ -335,6 +335,8 @@ impl Fields {
             font_family: session.font_family.clone(),
             font_size: session.font_size,
             local_echo: session.local_echo,
+            auto_reconnect: session.auto_reconnect,
+            reconnect_delay: session.reconnect_delay,
             auto_commands: parse_auto_commands(session.auto_commands.as_deref()),
         });
         let terminal = Rc::new(TerminalFields::new(
@@ -1499,6 +1501,8 @@ impl SessionDialog {
             font_family: terminal.font_family,
             font_size: terminal.font_size,
             local_echo: terminal.local_echo,
+            auto_reconnect: terminal.auto_reconnect,
+            reconnect_delay: terminal.reconnect_delay,
             auto_commands: terminal.auto_commands,
             osc52_policy: if self.osc52.is_on() {
                 Osc52Policy::OnlyCopy
@@ -1548,6 +1552,7 @@ impl SessionDialog {
             CONSOLE_PORT => Some(self.console_port.clone()),
             CONSOLE_WAKE => Some(self.console_wake.clone()),
             super::terminal_page::SCROLLBACK => Some(self.terminal.scrollback_field()),
+            super::terminal_page::RECONNECT_DELAY => Some(self.terminal.reconnect_delay_field()),
             _ => Some(self.terminal.font_size_field()),
         };
         if let Some(entity) = entity {
@@ -1574,6 +1579,7 @@ impl SessionDialog {
                 self.serial.baud_field(cx),
                 self.terminal.scrollback_field(),
                 self.terminal.font_size_field(),
+                self.terminal.reconnect_delay_field(),
             ] {
                 text.update(cx, |field, field_cx| field.set_invalid(false, field_cx));
             }

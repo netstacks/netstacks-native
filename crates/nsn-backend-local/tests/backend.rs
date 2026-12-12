@@ -14,10 +14,10 @@ use nsn_backend::{
 };
 use nsn_backend_local::{LocalBackend, capabilities_for};
 use nsn_core::{
-    BackendError, BackendIdentity, Capabilities, ConnectError, ConnectTarget, CredentialKind,
-    CredentialRef, Folder, FolderPatch, NewFolder, NewSavedSession, Patch, Placement,
-    RequiredPatch, SavedSessionPatch, Secret, SerialFlowControl, SerialParity, SessionProtocol,
-    TermSize, TreeNode, UserFacing,
+    BackendError, BackendIdentity, BulkEvent, BulkOutcome, BulkRequest, Capabilities, ConnectError,
+    ConnectTarget, CredentialKind, CredentialRef, Folder, FolderPatch, NewFolder, NewSavedSession,
+    Patch, Placement, RequiredPatch, SavedSessionPatch, Secret, SerialFlowControl, SerialParity,
+    SessionProtocol, TermSize, TreeNode, UserFacing,
 };
 use nsn_store::{NewCredentialProfile, NewSetting, Store};
 use nsn_term::{FairMutex, Shell, TerminalModel};
@@ -845,6 +845,7 @@ fn saved_session(
         scrollback_lines: Some(1000),
         local_echo: false,
         auto_reconnect: false,
+        reconnect_delay: None,
         console_host: None,
 
         console_port: None,
@@ -1013,7 +1014,8 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
         | Capabilities::HOST_KEY_PIN
         | Capabilities::TUNNELS
         | Capabilities::SFTP
-        | Capabilities::RECORDINGS;
+        | Capabilities::RECORDINGS
+        | Capabilities::BULK;
     let serial_on = if serial {
         base | Capabilities::SERIAL
     } else {
@@ -2031,6 +2033,8 @@ async fn profile_settings_are_saved_and_listed_and_out_of_range_values_are_refus
         font_size: Some(13),
         scrollback_lines: Some(5_000),
         local_echo: true,
+        auto_reconnect: true,
+        reconnect_delay: Some(20),
     };
     let mut saved = draft("p1", CredentialKind::Agent, SecretChange::Keep);
     saved.settings = settings.clone();
@@ -3265,5 +3269,240 @@ mod files {
         assert!(!root.path().join("never").exists());
         // Cancelling what already finished does nothing.
         files.cancel(&id, big).await.unwrap();
+    }
+}
+
+mod broadcast_command {
+    use super::*;
+
+    /// A saved SSH session on `server`, logging in with the profile `pw`.
+    async fn add_session(h: &Harness, id: &str, server: &TestServer) {
+        let saved = saved_session(id, SessionProtocol::Ssh, Some(&server.addr), Some("pw"));
+        h.backend
+            .sessions()
+            .create_session(saved)
+            .await
+            .expect("create saved session");
+    }
+
+    /// Open the saved session `id` once and trust its host key, the way a user
+    /// would the first time; how the login ends does not matter.
+    async fn trust_host_of(h: &Harness, id: &str) {
+        let mut handle = h
+            .backend
+            .terminals()
+            .open(
+                ConnectTarget::Saved {
+                    backend: BackendIdentity::Local,
+                    id: id.into(),
+                },
+                SIZE,
+            )
+            .await
+            .expect("open");
+        next_host_key_prompt(&mut handle)
+            .await
+            .respond
+            .send(HostKeyAnswer::Trust)
+            .await
+            .expect("answer");
+        let _ = completion(&mut handle).await;
+    }
+
+    /// A harness with the stored password and the profile that names it.
+    async fn harness_with_login() -> Harness {
+        let h = harness();
+        h.store_password("rec-1", PASSWORD).await;
+        h.insert_profile("pw", CredentialKind::Password, Some("rec-1"));
+        h
+    }
+
+    /// Run `command` on `sessions` and collect every event until the stream ends.
+    async fn broadcast(
+        h: &Harness,
+        sessions: &[&str],
+        command: &str,
+        limit: Duration,
+    ) -> Vec<BulkEvent> {
+        let mut events = h
+            .backend
+            .bulk_exec()
+            .expect("the local backend serves broadcast")
+            .run(BulkRequest {
+                sessions: sessions.iter().map(|id| (*id).to_owned()).collect(),
+                command: command.to_owned(),
+                timeout: limit,
+            })
+            .await
+            .expect("run");
+        let mut all = Vec::new();
+        while let Some(event) = timeout(WAIT, events.recv()).await.expect("event in time") {
+            all.push(event);
+        }
+        all
+    }
+
+    fn outcome_of(events: &[BulkEvent], id: &str) -> BulkOutcome {
+        events
+            .iter()
+            .find_map(|event| match event {
+                BulkEvent::Finished(result) if result.session_id == id => {
+                    Some(result.outcome.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{id} finished"))
+    }
+
+    #[tokio::test]
+    async fn each_target_ends_on_its_own_and_unfit_targets_are_left_out() {
+        let ok = TestServer::start().await;
+        let refusing = TestServer::start_with_options("not the password".to_owned(), true).await;
+        let hanging = TestServer::start_hanging_exec().await;
+        let h = harness_with_login().await;
+        add_session(&h, "s-ok", &ok).await;
+        add_session(&h, "s-bad", &refusing).await;
+        add_session(&h, "s-hang", &hanging).await;
+        for id in ["s-ok", "s-bad", "s-hang"] {
+            trust_host_of(&h, id).await;
+        }
+        for (id, protocol) in [
+            ("s-telnet", SessionProtocol::Telnet),
+            ("s-serial", SessionProtocol::Serial),
+        ] {
+            h.backend
+                .sessions()
+                .create_session(saved_session(id, protocol, Some(&ok.addr), None))
+                .await
+                .expect("create");
+        }
+
+        let events = broadcast(
+            &h,
+            &["s-ok", "s-bad", "s-hang", "s-telnet", "s-serial"],
+            "show version",
+            Duration::from_secs(2),
+        )
+        .await;
+
+        let BulkOutcome::Success = outcome_of(&events, "s-ok") else {
+            panic!("the reachable device answers");
+        };
+        let result = events
+            .iter()
+            .find_map(|event| match event {
+                BulkEvent::Finished(result) if result.session_id == "s-ok" => Some(result),
+                _ => None,
+            })
+            .expect("result");
+        assert_eq!(result.output, "ran: show version\n");
+        assert_eq!(result.name, "Session s-ok");
+        assert!(!result.truncated);
+        assert_eq!(outcome_of(&events, "s-bad"), BulkOutcome::AuthFailed);
+        assert_eq!(outcome_of(&events, "s-hang"), BulkOutcome::Timeout);
+        let excluded = events
+            .iter()
+            .filter_map(|event| match event {
+                BulkEvent::Excluded {
+                    session_id, reason, ..
+                } => Some((session_id.as_str(), reason.as_str())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(excluded.len(), 2, "{excluded:?}");
+        assert!(excluded.iter().any(|(id, _)| *id == "s-telnet"));
+        assert!(excluded.iter().any(|(id, _)| *id == "s-serial"));
+        assert_eq!(events.len(), 5, "one event per target");
+        assert_eq!(ok.logins(), 2, "one login for the broadcast, one to trust");
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_host_key_is_an_error_and_is_never_trusted() {
+        let server = TestServer::start().await;
+        let h = harness_with_login().await;
+        add_session(&h, "s-new", &server).await;
+
+        let events = broadcast(&h, &["s-new"], "show version", Duration::from_secs(5)).await;
+
+        let BulkOutcome::Error(text) = outcome_of(&events, "s-new") else {
+            panic!("an unknown host key ends the target");
+        };
+        assert!(text.contains("host key"), "{text}");
+        assert!(!text.contains(PASSWORD));
+        assert_eq!(server.logins(), 0, "no login happened");
+        assert_eq!(
+            h.backend.host_keys().list().await.expect("list"),
+            Vec::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn at_most_ten_targets_run_at_once() {
+        let server = TestServer::start().await;
+        let h = harness_with_login().await;
+        let ids = (0..15)
+            .map(|index| format!("s-{index}"))
+            .collect::<Vec<_>>();
+        for id in &ids {
+            add_session(&h, id, &server).await;
+        }
+        trust_host_of(&h, "s-0").await;
+
+        let refs = ids.iter().map(String::as_str).collect::<Vec<_>>();
+        let events = broadcast(&h, &refs, "slow command", Duration::from_secs(20)).await;
+
+        assert_eq!(events.len(), 15);
+        for id in &ids {
+            assert_eq!(outcome_of(&events, id), BulkOutcome::Success, "{id}");
+        }
+        let peak = server.exec_peak();
+        assert!((2..=10).contains(&peak), "peak was {peak}");
+    }
+
+    #[tokio::test]
+    async fn enforce_mode_holds_a_shutdown_on_cisco_targets_before_sending() {
+        let server = TestServer::start().await;
+        let h = harness_with_login().await;
+        {
+            let store = h.store.lock().expect("store");
+            for (key, value) in [("guard.enabled", "true"), ("guard.mode", "enforce")] {
+                store
+                    .settings()
+                    .create(&NewSetting {
+                        key: key.to_owned(),
+                        value: value.to_owned(),
+                        updated_at: 1,
+                    })
+                    .expect("create");
+            }
+        }
+        add_session(&h, "s-plain", &server).await;
+        let mut cisco = saved_session(
+            "s-cisco",
+            SessionProtocol::Ssh,
+            Some(&server.addr),
+            Some("pw"),
+        );
+        cisco.cli_flavour = Some("cisco-ios".to_owned());
+        h.backend
+            .sessions()
+            .create_session(cisco)
+            .await
+            .expect("create");
+        trust_host_of(&h, "s-plain").await;
+
+        let events = broadcast(
+            &h,
+            &["s-plain", "s-cisco"],
+            "conf t\ninterface gi1/0/24\nshutdown",
+            Duration::from_secs(5),
+        )
+        .await;
+
+        assert!(events.iter().any(
+            |event| matches!(event, BulkEvent::Held { session_id, .. } if session_id == "s-cisco")
+        ));
+        assert_eq!(outcome_of(&events, "s-plain"), BulkOutcome::Success);
+        assert_eq!(server.logins(), 2, "the held target was never logged in to");
     }
 }

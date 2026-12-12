@@ -614,6 +614,7 @@ mod tests {
             scrollback_lines: Some(1000),
             local_echo: false,
             auto_reconnect: false,
+            reconnect_delay: None,
             console_host: None,
             console_port: None,
             console_wake_delay_ms: None,

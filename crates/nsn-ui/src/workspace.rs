@@ -15,6 +15,7 @@ use gpui::{
     WindowOptions, point, px, size,
 };
 
+use crate::bulk_source::BulkSource;
 use crate::clip_source::ClipSource;
 use crate::enrichment_source::EnrichmentSource;
 use crate::files_source::FilesSource;
@@ -68,6 +69,8 @@ pub struct Services {
     pub recordings: Option<Rc<dyn RecordingSource>>,
     /// The session logs a backend keeps (`docs/11` M2-T11).
     pub session_logs: Option<Rc<dyn SessionLogSource>>,
+    /// Broadcast Command, when the backend serves it (`docs/11` M2-T12).
+    pub bulk: Option<Rc<dyn BulkSource>>,
     /// The application settings.
     pub settings: Option<Rc<dyn SettingsSource>>,
     /// Standalone SSH tunnels and per-session port forwards.
@@ -589,6 +592,9 @@ impl Workspace {
                 }
                 if let Some(recordings) = &services.recordings {
                     shell.set_recordings_source(Rc::clone(recordings), window, cx);
+                }
+                if let Some(bulk) = &services.bulk {
+                    shell.set_bulk_source(Rc::clone(bulk), window, cx);
                 }
                 if let Some(session_logs) = &services.session_logs {
                     shell.set_session_logs_source(Rc::clone(session_logs), window, cx);

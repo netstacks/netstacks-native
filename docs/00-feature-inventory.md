@@ -27,8 +27,8 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | Tab groups and saved layouts | `GroupsPanel.tsx`, `LayoutsTab.tsx` | Change | Local | n/a | Saved window layouts stay; "groups" fold into folders of saved sessions. |
 | Tab restore on relaunch (disconnected) | `lib/tabRestore.ts`, localStorage | Keep | Local | Controller (per profile) | Restored terminals reconnect only on user action. |
 | Popout terminal windows | `PopoutTerminal.tsx` | Keep | Local | Controller | Native multi-window; a tab can be dragged out to its own window. |
-| Auto-reconnect with countdown overlay | `ReconnectOverlay.tsx` | Keep | Local | Controller | Countdown, Reconnect now, Cancel, Disable. |
-| Multi-send / broadcast to many sessions | `useMultiSend.tsx`, `POST /api/bulk-command` | Keep | Local | cap `terminal.bulk` | Confirmation modal lists the targets. |
+| Auto-reconnect with countdown overlay | `ReconnectOverlay.tsx` | Keep | Local | Controller | Countdown, Reconnect now, Cancel, Disable. M2-done (T12): a banner in the tab, not an overlay; triggers on transport loss only (reset, timeout, keepalive misses), never a clean shell exit; a failure that needs the user (host key, vault, sign-in) stops the cycle. The old app had a max-attempts option; we retry without limit. |
+| Multi-send / broadcast to many sessions | `useMultiSend.tsx`, `POST /api/bulk-command` | Keep | Local | cap `terminal.bulk` | Confirmation modal lists the targets. M2-done (T12): multi-send is eligible by the window backend's `BULK` capability, and each tab takes input through its own session; Broadcast Command opens its own SSH connection per target, trusted host keys only, nothing prompted or stored. |
 | Session sharing, read-only viewer | `ShareSessionDialog.tsx`, `/ws/shared?share=` | Change | n/a | cap `terminal.share` | Controller-brokered only; the share token moves to the WebSocket handshake (T-02). |
 | Dirty-tab guard | `dirtyTabsStore.ts` | Drop | — | — | Only document and script tabs were dirty; both are dropped. |
 
@@ -57,7 +57,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | Keepalive (30 s, 3 misses) | `ssh/mod.rs:749-758` | Keep | Local | Controller | Per profile. |
 | Local and dynamic (SOCKS) forwards; remote forward refused | `tunnels/*` | Change | Local | cap `terminal.tunnels` | Local, remote and dynamic forwards all work; remote was a form field with no backing. |
 | Host-key TOFU with approval modal | `ssh/host_keys.rs`, `approvals.rs` | Change | Local | Controller (`/host-keys`, §9) | Own store, not `~/.ssh/known_hosts` (§9). The modal cannot be accepted with Enter. |
-| Bulk exec pool | `ssh/exec_pool.rs` | Keep | Local | cap `terminal.bulk` | Used by multi-send only (AI tools no longer execute, §8). |
+| Bulk exec pool | `ssh/exec_pool.rs` | Keep | Local | cap `terminal.bulk` | Used by multi-send only (AI tools no longer execute, §8). M2-done (T12): the pool is Broadcast Command's, one SSH connection per target, at most 10 at once, output capped at 1 MiB per target; multi-send types into the tabs' own sessions instead. |
 
 ## 5. Telnet, console and serial
 
@@ -295,7 +295,7 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | View > Zoom Out (Cmd+-) | Decreases zoom step. | Keep | M1.5-done | `App.tsx:6320` |
 | View > Toggle Full Screen | Predefined fullscreen item (Ctrl+Cmd+F on macOS by OS). | Keep | M1-done | `../src-tauri/src/main.rs:1457` |
 | Session > Reconnect (Cmd+Shift+R) | Reconnects the active terminal; enabled when connected, disconnected or error. | Keep | M1-done | `App.tsx:6327` |
-| Session > Toggle Multi-Send (Cmd+Shift+M) | Toggles broadcast of typed input to selected terminals; terminal tabs only. | Keep | M2 | `App.tsx:6340` |
+| Session > Toggle Multi-Send (Cmd+Shift+M) | Toggles broadcast of typed input to selected terminals; terminal tabs only. | Keep | M2-done (T12) | `App.tsx:6340` |
 | Session > Connect Selected Sessions (Cmd+Shift+Enter) | Opens all sessions multi-selected in the sidebar; enabled when selection count > 0. | Keep (the Sessions menu's **Connect Selected**, M1.5-T5; its chord is bound in the tree) | M1.5-done | `App.tsx:6348` |
 | Session > Open Remote Window... | Deploys agent on active SSH server and opens a window over a tunnel. | Drop | Dropped | `App.tsx:6190` |
 | Session > Start Troubleshooting... (Cmd+Shift+K) | Opens troubleshooting-session dialog (AI-led troubleshooting with recording). No home in docs/00. | Drop | Dropped | `App.tsx:6356` |
@@ -359,7 +359,7 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Previous Tab (Cmd+Shift+[ / Ctrl+Shift+[) | Selects previous tab. New app: mac Cmd+Shift+[, win and gnome Ctrl+Shift+Tab. | Keep | M1-done | `hooks/useKeyboard.ts:101` |
 | Go to Tab 1..8 (Cmd+1..8 / Ctrl+1..8) | Jumps to Nth tab; fixed, not rebindable. New app: Cmd+1..8, Ctrl+1..8 (9 is the last tab since M1.5-T1). | Keep | M1-done | `App.tsx:6560` |
 | Go to Last Tab (Cmd+9 / Ctrl+9) | Jumps to the last tab (browser convention). New app: Cmd+9, Ctrl+9 since M1.5-T1 (it mapped 9 to tab 9 before). | Change | M1.5-done | `App.tsx:6581` |
-| Toggle Multi-Send (Cmd+Shift+M) | Toggles multi-send for the tab. | Keep | M2 | `hooks/useKeyboard.ts:102` |
+| Toggle Multi-Send (Cmd+Shift+M) | Toggles multi-send for the tab. | Keep | M2-done (T12) | `hooks/useKeyboard.ts:102` |
 | Reconnect Session (Cmd+Shift+R) | Reconnects the active terminal. No chord in new app yet (menu item only). | Keep | M1-done | `hooks/useKeyboard.ts:103` |
 | Open Settings (Cmd+,) | Opens Settings tab. Becomes the settings window. | Change | M2 | `hooks/useKeyboard.ts:104` |
 | Zoom In (Cmd+=) | Increases terminal zoom step. | Keep | M1.5-done | `hooks/useKeyboard.ts:105` |
@@ -394,7 +394,7 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Clipboard history: Up/Down, Enter pastes, Ctrl/Cmd+Enter copies, Delete removes | Keys in the palette; Delete only with empty query. | Keep | M1-done | `components/clip/ClipHistoryPalette.tsx:159` |
 | Quick Connect dialog: Esc | Closes, or closes the nested save dialog first. | Keep | M1-done | `components/QuickConnectDialog.tsx:116` |
 | Context menu keys: arrows, Right/Enter opens submenu, Left/Esc back, Tab closes | Keyboard navigation of context menus. | Keep | M1.5-done | `components/ContextMenu.tsx:141` |
-| Broadcast dialog: Ctrl/Cmd+Enter sends | Submits the broadcast. | Keep | M2 | `components/BroadcastCommandDialog.tsx:147` |
+| Broadcast dialog: Ctrl/Cmd+Enter sends | Submits the broadcast. | Keep | M2-done (T12) | `components/BroadcastCommandDialog.tsx:147` |
 | macOS Force Touch on terminal | Force click opens an action popover for the selection. | Drop | Dropped | `components/Terminal.tsx:2700` |
 | Middle-click paste and copy-on-select | Settings toggles; middle click pastes unless the app reports mouse. | Keep | M1.5-done | `components/Terminal.tsx:2680` |
 
@@ -521,17 +521,17 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Mouse reporting to apps | Mouse tracking modes forwarded by xterm | Keep | M1-done | `components/Terminal.tsx:2658` |
 | Force Touch (macOS force click) | Popover with Search the Web, Copy and custom actions | Drop (macOS only gesture; platform code) | Dropped | `components/Terminal.tsx:2700` |
 | Mapped keys | Per-profile chord sends a stored command plus Enter; secret ones revealed from vault | Keep | M2 | `components/Terminal.tsx:2486` |
-| Multi-send toggle (Cmd/Ctrl+Shift+M) | Per tab flag; keystrokes in one enabled terminal are broadcast to the other enabled ones; link icon on tab | Keep (confirmation modal lists targets) | M2 | `hooks/useMultiSend.tsx:36` |
-| Broadcast Command dialog | Send one command to chosen sessions | Keep | M2 | `components/BroadcastCommandDialog.tsx:88` |
+| Multi-send toggle (Cmd/Ctrl+Shift+M) | Per tab flag; keystrokes in one enabled terminal are broadcast to the other enabled ones; link icon on tab | Keep (confirmation modal lists targets) | M2-done (T12) | `hooks/useMultiSend.tsx:36` — Eligibility is the window backend's `BULK` capability (one backend per window); the confirm modal lists targets and the excluded tabs with the reason (not connected, playback, file browser). A tab keeps its flag while closed, failed or reconnecting and receives input only while connected. |
+| Broadcast Command dialog | Send one command to chosen sessions | Keep | M2-done (T12) | `components/BroadcastCommandDialog.tsx:88` — Opens its own SSH connection per target (at most 10 at once); host keys are trusted-only (an unknown or changed key is an error for that target, never prompted or stored); Telnet, serial, console and local are excluded with a reason; output is capped at 1 MiB per target; Enforce-mode Guard holds any interface-shutdown line statically, as there are no session facts to prove the way in stands. |
 | Capture syntax: >> docs/path and command then redirect to docs/path | Typed redirect saves output to a document; indicator with byte count, Ctrl+D complete, Esc cancel | Drop (documents dropped) | Dropped | `components/Terminal.tsx:2072` |
 | Inline AI suggestion | Ghost text from AI while typing; Tab accepts, Esc dismisses | Change (assistant proposes into input on request only) | M3 | `components/Terminal.tsx:3496` |
 | Next-step suggestions after command | Chips of suggested follow-up commands | Drop (autonomous suggestion) | Dropped | `components/Terminal.tsx:4112` |
 | Command-safety warning dialog | Modal on dangerous line before Enter; Proceed, Cancel (Ctrl-U wipe), Use alternative; indicator while typing | Keep (modal; as built the badge row shows a warning icon while the line matches, Cancel is focused and wipes the line, an alternative is typed without Return) | M2-done (T2) | `components/Terminal.tsx:3741` |
 | Session Guard hold dialog | Modal when Guard holds a command; Proceed or Cancel sent back | Change (hold modal, deterministic predicate; as built the line stays on the device and Cancel wipes it with Ctrl-U, and an unanswered hold cancels after 60 s) | M2-done (T2) | `components/Terminal.tsx:3774` |
-| Reconnect overlay | Over terminal when dropped; countdown, attempt count | Keep | M2 | `components/ReconnectOverlay.tsx:50` |
+| Reconnect overlay | Over terminal when dropped; countdown, attempt count | Keep | M2-done (T12) | `components/ReconnectOverlay.tsx:50` — Reconnect triggers on transport loss only (reset, timeout, keepalive misses), never a clean shell exit; a failure that needs the user (host key, vault, sign-in) stops the cycle. The old app had a max-attempts option; we retry without limit, as the packet says. |
 | Reconnect overlay: Reconnect Now / Connect | Immediate reconnect (Connect on restored tab) | Keep | M1-done | `components/ReconnectOverlay.tsx:78` |
-| Reconnect overlay: Cancel | Stops the countdown | Keep | M2 | `components/ReconnectOverlay.tsx:83` |
-| Reconnect overlay: Don't auto-reconnect this session | Turns auto-reconnect off for the session | Keep | M2 | `components/ReconnectOverlay.tsx:97` |
+| Reconnect overlay: Cancel | Stops the countdown | Keep | M2-done (T12) | `components/ReconnectOverlay.tsx:83` |
+| Reconnect overlay: Don't auto-reconnect this session | Turns auto-reconnect off for the session | Keep | M2-done (T12) | `components/ReconnectOverlay.tsx:97` |
 | Terminal badges | LOG, REC, via (controller), console (terminal server), via (jump host) pills over the terminal | Keep | M2-done (T6: the row and its pills; T8: the REC pill) | `components/Terminal.tsx:3949` |
 | Snippets (status bar menu) | Inserts saved snippet text into active terminal | Keep (owner: simple) | M1.5-done | `components/SnippetsMenu.tsx:91` |
 | Quick Prompts (status bar menu) | Sends saved prompt to AI | Change (assistant popover quick prompts) | M3 | `components/QuickPromptsMenu.tsx:72` |
@@ -570,7 +570,7 @@ Tab strip is a div row in `App.tsx` (no TabStrip component). Overflow is a hidde
 | Tab context menu: Share Session | Enterprise saved sessions only | Change (cap terminal.share) | M5 | `components/TabContextMenu.tsx:262` |
 | Tab context menu: Open / Close File Browser | Saved sessions with SFTP; toggles SFTP for session | Keep | M2-done (T10) | `components/TabContextMenu.tsx:264` |
 | Tab context menu: Deploy Remote Agent | SSH linux/auto flavour only | Drop (remote agent dropped) | Dropped | `components/TabContextMenu.tsx:266` |
-| Tab context menu: Enable / Disable Multi-Send | After divider; check icon when on | Keep | M2 | `components/TabContextMenu.tsx:270` |
+| Tab context menu: Enable / Disable Multi-Send | After divider; check icon when on | Keep | M2-done (T12) | `components/TabContextMenu.tsx:270` |
 | Tab context menu: Select All Tabs | Selects every tab for group or multi-send | Drop (tab groups dropped) | Dropped | `components/TabContextMenu.tsx:271` |
 | Tab context menu: Group Tabs... > New Group... | Submenu; prompts for a name | Drop | Dropped | `components/TabContextMenu.tsx:273` |
 | Tab context menu: Group Tabs... > Move to (group) / Remove from Group | Lists other groups; remove if in group | Drop | Dropped | `components/TabContextMenu.tsx:240` |
@@ -603,7 +603,7 @@ Split view is fluid state in `App.tsx` (up to 4 terminal tabs, 4 layouts); a pan
 | Split pane menu: Save as Layout | Standalone only; saves window layout | Keep (saved layouts stay) | M2 | `App.tsx:7315` |
 | Split pane menu: Create Group from Split | Makes tab group of split tabs | Drop (groups dropped) | Dropped | `App.tsx:7317` |
 | Split pane menu: Create Group & Discover Topology | Standalone only | Change (discovery launch) | M3 | `App.tsx:7319` |
-| Split pane menu: Enable / Disable Multi-Send on All | Toggles multi-send for all panes | Keep | M2 | `App.tsx:7324` |
+| Split pane menu: Enable / Disable Multi-Send on All | Toggles multi-send for all panes | Keep | M2-done (T12) | `App.tsx:7324` |
 | Split pane menu: Exit Split View | Danger; back to tabs | Keep | M1.5-done | `App.tsx:7329` |
 | Split pane menu: Close All & Exit | Danger; closes every split tab | Keep | M1.5-done | `App.tsx:7330` |
 | Drag tab to edge: add to existing split | Up to 4; third pane picks asymmetric layout by edge | Keep | M1.5-done | `App.tsx:4380` |
@@ -775,7 +775,7 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | Session menu: Connect All (N) | Only when more than one session is selected; opens a tab per session; disabled while running. | Keep | M1.5-done | `components/SessionPanel.tsx:1583` |
-| Session menu: Broadcast Command... | Only with multi-selection; opens the broadcast dialog for the selected sessions. | Keep | M2 | `components/SessionPanel.tsx:1584` |
+| Session menu: Broadcast Command... | Only with multi-selection; opens the broadcast dialog for the selected sessions. | Keep | M2-done (T12) | `components/SessionPanel.tsx:1584` |
 | Session menu: Delete Selected (N) | Only with multi-selection; confirms, deletes, then removes folders it emptied. | Keep | M1.5-done | `components/SessionPanel.tsx:1585` |
 | Session menu: Connect | Connects, reusing a disconnected tab for the session. | Keep | M1-done | `components/SessionPanel.tsx:1590` |
 | Session menu: Connect in New Tab | Always opens a fresh tab. | Keep | M1.5-done | `components/SessionPanel.tsx:1591` |
@@ -881,7 +881,7 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | Console: Login profile (select) | Required for SSH, optional for Telnet ("None (no login prompt)"). | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1034` |
 | Console: Legacy SSH Algorithms (switch) | For old terminal servers. | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1070` |
 | Console: Clear console access (button) | Empties console fields. | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1090` |
-| Terminal: Auto-Reconnect (switch), Reconnect Delay (number 1-60 s) | Delay field shown when on. | Keep | M2 | `components/SessionSettingsDialog.tsx:1104` |
+| Terminal: Auto-Reconnect (switch), Reconnect Delay (number 1-60 s) | Delay field shown when on. | Keep | M2-done (T12) | `components/SessionSettingsDialog.tsx:1104` |
 | Terminal: Scrollback Lines (number 100-100000) | History lines. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1126` |
 | Terminal: Local Echo (switch) | Echo typed characters locally. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1141` |
 | Terminal: Auto Commands on Connect (list + text + Add) | Ordered commands sent after login; Enter adds; remove buttons. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1149` |
@@ -911,7 +911,7 @@ Tabs: Auth, Connection, Terminal, SNMP. Dialog does not close on outside click; 
 | Connection: Keepalive Interval (number 0-600 s) | SSH keepalive. | Keep | M2-done (T1: 0 to 86400 s, 0 for none, empty uses the Settings value) | `components/ProfileEditorDialog.tsx:568` |
 | Connection: Connection Timeout (number 1-300 s) | Connect timeout. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:582` |
 | Connection: Default Jump (select) | None, a session or a Jump Host record. | Keep | M2-done (T5) | `components/ProfileEditorDialog.tsx:597` |
-| Terminal: Auto-Reconnect, Reconnect Delay, Scrollback, Local Echo, CLI Flavor | Same controls and ranges as the session dialog. | Keep | M2 (T1 built Scrollback and Local Echo; Auto-Reconnect, Reconnect Delay and CLI Flavor arrive with T12 and T2/T3) | `components/ProfileEditorDialog.tsx:639` |
+| Terminal: Auto-Reconnect, Reconnect Delay, Scrollback, Local Echo, CLI Flavor | Same controls and ranges as the session dialog. | Keep | M2-done (T12; T1 built Scrollback and Local Echo, T2 and T3 CLI Flavor) | `components/ProfileEditorDialog.tsx:639` |
 | Terminal: Terminal Theme, Font Family, Font Size | Same as the session dialog. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:709` |
 | Terminal: Auto Commands on Connect | Same list editor. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:773` |
 | SNMP: Community strings (list, secret input, + button) | Enter or + adds; masked list; delete per row; saving replaces stored set; stored in vault. | Keep | M3 | `components/ProfileEditorDialog.tsx:839` |
@@ -1239,11 +1239,11 @@ Notes: docs/06 §6 modal list: Quick connect, New or edit session, Unknown host 
 |---|---|---|---|---|
 | Host key prompt: unknown key (covered by "Unknown host key") | Title "Confirm SSH host key"; shows host:port and SHA-256 fingerprint; 60 s auto-reject countdown; buttons Reject, Trust This Key | Keep (Cancel focused, no default, Enter only on focused button) | M1-done | `components/HostKeyPromptModal.tsx:121` |
 | Host key prompt: changed key (covered by "Host key changed") | Warning title; shows previous and new fingerprint; buttons Reject, Trust New Key Anyway (danger) | Change (typed fingerprint prefix required, docs/03 §5.3) | M1-done | `components/HostKeyPromptModal.tsx:170` |
-| Reconnect overlay | Overlay on a dead terminal: "Connection Lost", countdown "Reconnecting in N seconds", attempt n/max; buttons Reconnect Now, Cancel; "Session Ended" after max attempts; "Not Connected" (Connect) for restored tabs | Change (in-tab banner; File > Reconnect exists; not on docs/06 modal list because it is not modal) | M2 | `components/ReconnectOverlay.tsx:25` |
-| Reconnect overlay: Disable auto-reconnect | One-shot button turns auto-reconnect off for the session | Keep | M2 | `components/ReconnectOverlay.tsx:98` |
-| Broadcast command dialog (covered by "Broadcast confirm") | Title "Broadcast Command to N Sessions"; first 5 sessions plus "+n more"; Command textarea (Cmd+Enter runs); Timeout select 10/30/60/120 s; Execute, Cancel | Change (confirm modal lists targets, docs/00 §3) | M2 | `components/BroadcastCommandDialog.tsx:218` |
-| Broadcast dialog: results list | Per session expandable row with status icon (success, error, timeout, auth failed) and output | Keep | M2 | `components/BroadcastCommandDialog.tsx:300` |
-| Broadcast dialog: Copy All, Export Results | Copy all outputs; export as Markdown | Keep | M2 | `components/BroadcastCommandDialog.tsx:357` |
+| Reconnect overlay | Overlay on a dead terminal: "Connection Lost", countdown "Reconnecting in N seconds", attempt n/max; buttons Reconnect Now, Cancel; "Session Ended" after max attempts; "Not Connected" (Connect) for restored tabs | Change (in-tab banner; File > Reconnect exists; not on docs/06 modal list because it is not modal) | M2-done (T12) | `components/ReconnectOverlay.tsx:25` |
+| Reconnect overlay: Disable auto-reconnect | One-shot button turns auto-reconnect off for the session | Keep | M2-done (T12) | `components/ReconnectOverlay.tsx:98` |
+| Broadcast command dialog (covered by "Broadcast confirm") | Title "Broadcast Command to N Sessions"; first 5 sessions plus "+n more"; Command textarea (Cmd+Enter runs); Timeout select 10/30/60/120 s; Execute, Cancel | Change (confirm modal lists targets, docs/00 §3) | M2-done (T12) | `components/BroadcastCommandDialog.tsx:218` |
+| Broadcast dialog: results list | Per session expandable row with status icon (success, error, timeout, auth failed) and output | Keep | M2-done (T12) | `components/BroadcastCommandDialog.tsx:300` |
+| Broadcast dialog: Copy All, Export Results | Copy all outputs; export as Markdown | Keep | M2-done (T12) | `components/BroadcastCommandDialog.tsx:357` |
 | Command warning dialog | Alert dialog "Command Warning" or "Dangerous Command"; command and bullet list; "Consider instead" alternative buttons; Cancel focused, Enter is a no-op; buttons Cancel, Continue or Proceed Anyway (danger) | Keep (added to the docs/06 §6 list) | M2-done (T2) | `components/CommandWarningDialog.tsx:38` |
 | Guard hold dialog (covered by "Guard hold") | Alert "Session Guard: this will sever your session"; command, block line count, reason, affected objects, error text; Esc cancels, Enter no-op; buttons Cancel, Send anyway (danger) | Keep | M2-done (T2) | `components/GuardHoldDialog.tsx:40` |
 | Name prompt modal | Small dialog with one text field; used for new folder, new item names; confirm disabled while empty; Enter confirms | Change (replaced by per-feature modals; folder modal already exists) | M1-done | `components/NamePromptModal.tsx:39` |
@@ -1466,7 +1466,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Editor: Keepalive Interval (seconds, default 30, 0 disables) | Keepalive packets | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:568` |
 | Editor: Connection Timeout (seconds, default 30) | Connect timeout | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:582` |
 | Editor: Default Jump (select: none, Sessions, Jump Hosts) | Default jump hop or session-as-jump | Keep | Profiles / M2-done (T5) | `components/ProfileEditorDialog.tsx:598-616` |
-| Editor: Auto-Reconnect (toggle, default on), Reconnect Delay (seconds, default 5) | Reconnect on drop | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:646-660` |
+| Editor: Auto-Reconnect (toggle, default on), Reconnect Delay (seconds, default 5) | Reconnect on drop | Keep | Profiles / M2-done (T12) | `components/ProfileEditorDialog.tsx:646-660` |
 | Editor: Scrollback Lines (number, default 10000) | Terminal history length | Keep | Profiles / M2-done (T1; moved from M1.5, a page of the paged profile editor) | `components/ProfileEditorDialog.tsx:666` |
 | Editor: Local Echo (toggle, default off) | Echo typed characters locally | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:685` |
 | Editor: CLI Flavor (select, default auto) | Drives paste preset, highlighting, guard | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:690` |

@@ -27,7 +27,7 @@ mod shell;
 
 pub use agent::{default_agent_configured, is_reachable as agent_reachable};
 pub use auth::validate_user_certificate;
-pub use client::{Algorithms, Hop, SshConnection, connect, connect_chain};
+pub use client::{Algorithms, ExecOutput, Hop, SshConnection, connect, connect_chain};
 pub use config::{AgentLocation, AuthMethod, ConnectConfig, Keepalive, PtyRequest};
 pub use error::SshError;
 pub use forward::{ForwardCounters, ForwardHandle};

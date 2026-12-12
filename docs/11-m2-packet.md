@@ -15,18 +15,22 @@
 
 If a task cannot be done as specified, merge what is done, record here what is blocked and why, and stop (`CLAUDE.md`).
 
-## State, 2026-12-11
+## State, 2026-12-12
 
-`main` holds **M2-T1 to T11**. T12 is next, and T13 to T18 are not started. The
+`main` holds **M2-T1 to T12**. T13 is next, and T14 to T18 are not started. The
 2026-12-11 handoff that this section replaces is spent: both tasks it listed as
 unverified snapshots were finished and merged (`M2-T8: Recordings and playback`
 `c64108f`, `M2-T7: Serial` `43feb14`, each with the `fix:` commits CI asked
-for), and T11 landed after them (`225ff60`). The stale `m2-t7` and `m2-t8`
-branches on the remote are those snapshots and can be deleted.
+for), and T11 and T12 landed after them (`225ff60` for T11). The stale `m2-t7`
+and `m2-t8` branches on the remote are those snapshots and can be deleted.
 
 - **Blocked, carried forward:** the SSH half of Send Break. RFC 4335's `break`
   channel request is not exposed by russh 0.65 or `nsn-ssh`; Telnet and serial
   only (recorded in T6).
+- **Carried forward from T12:** the banner's Reconnect button reads
+  "Reconnect", not the packet's "Reconnect Now", because it reuses the Reconnect
+  action. Multi-send exclusion by capability is window-wide, as a window has one
+  backend.
 - **CI is down, and it is not our workflow.** Every push from `ed3f3f9`
   (2026-12-11 22:13 UTC) onward ends in `startup_failure` at 0 s with no job
   ever created; the run before it, at `f377147`, was green in 21m48s. Both
@@ -37,7 +41,8 @@ branches on the remote are those snapshots and can be deleted.
   read billing, and a startup failure cannot be re-run. **This needs the
   owner:** check the Actions spending limit for the `netstacks` account. Until
   a run is green again, the four local gates are the only evidence, and they do
-  not cover macOS or Windows.
+  not cover macOS or Windows. `cargo-deny` is not installed on this host; run it
+  as `nix-shell -p cargo-deny --run 'cargo deny check'`.
 - **Build environment, this host (`torqlaptop`, TorqOS/NixOS).**
   - `./terminal-dev.sh` builds and runs here as of `d23c162`, which added
     `libudev` and a working Vulkan driver path to `shell.nix`; see that commit
@@ -962,6 +967,8 @@ The owner's open item "the SFTP UI (M2)" (`docs/00` §16, Owner decisions) is an
 **Gallery:** `reconnect-banner`, `multisend-confirm`, `tab-multisend`, `broadcast-dialog`, `broadcast-results`.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T12)`.
+
+**Status, 2026-12-12: built.** Migration 12 adds `saved_sessions.reconnect_delay` and `credential_profiles.{auto_reconnect, reconnect_delay}`; the delay and the switch resolve session, then profile, then 5 s. `TabEvent::ConnectionLost` tells a lost transport from a clean end, and only it starts the cycle (`shell/reconnect.rs`), for a saved-session tab that has been up in this run; a failed attempt whose next action is none or Retry waits again, anything that needs the user stops on the Failed banner. Cancel Reconnecting and Don't Auto-Reconnect This Session sit in the Session menu, disabled outside a cycle, and on the banner. Multi-send (`shell/multisend.rs`, `dialogs/multisend.rs`) fans out through `send_typed` and `write_paste` per target; Local advertises `BULK`. Broadcast Command is the Local-only `Backend::bulk_exec()` (`nsn-backend-local/src/bulk_exec.rs`, `SshConnection::exec`), with the shared `widgets/result_rows.rs` for its results. Gates on this host (Linux): `cargo fmt --check`, `cargo clippy --all-targets -j3 -- -D warnings`, `cargo test -j3` (1222 passed) and `cargo deny check`, all green; CI still does not start (state note above), so macOS and Windows are unproven. Gallery scenes `reconnect-banner`, `multisend-confirm`, `tab-multisend`, `broadcast-dialog` and `broadcast-results` were captured on the three skins, dark and light (Linux, Xvfb, llvmpipe), and looked at; the `multisend-confirm` fixture has no other enabled or excluded tab, so it shows one target and no "left out" list.
 
 ## M2-T13. Mapped keys, paste presets and clipboard settings
 

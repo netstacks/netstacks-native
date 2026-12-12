@@ -22,7 +22,8 @@ const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
      serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
      created_at, updated_at, local_echo, jump_session_id, jump_direct, sftp_start_path, \
-     console_protocol, console_profile_id, console_legacy_algorithms, telnet_auto_login";
+     console_protocol, console_profile_id, console_legacy_algorithms, telnet_auto_login, \
+     reconnect_delay";
 
 /// The columns a row is read with: the written ones, then those a new row defaults.
 const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
@@ -33,7 +34,8 @@ const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, por
      serial_flow_control, legacy_algorithms, \
      keepalive_seconds, auto_commands, osc52_policy, log_to_file, record, agent_forwarding, \
      created_at, updated_at, favorite, local_echo, jump_session_id, jump_direct, sftp_start_path, \
-     console_protocol, console_profile_id, console_legacy_algorithms, telnet_auto_login";
+     console_protocol, console_profile_id, console_legacy_algorithms, telnet_auto_login, \
+     reconnect_delay";
 
 impl<'connection> SavedSessionRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
@@ -48,7 +50,7 @@ impl<'connection> SavedSessionRepository<'connection> {
             "INSERT INTO saved_sessions ({COLUMNS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
               ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, \
-              ?36, ?37, ?38, ?39, ?40, ?41, ?42)"
+              ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43)"
         );
         self.connection.execute(
             &sql,
@@ -94,7 +96,8 @@ impl<'connection> SavedSessionRepository<'connection> {
                 new.console_protocol.map(SessionProtocol::as_str),
                 new.console_profile_id,
                 new.console_legacy_algorithms,
-                new.telnet_auto_login
+                new.telnet_auto_login,
+                new.reconnect_delay
             ],
         )?;
         Ok(())
@@ -188,6 +191,7 @@ impl<'connection> SavedSessionRepository<'connection> {
         nullable!(font_size);
         nullable!(scrollback_lines);
         required!(auto_reconnect);
+        nullable!(reconnect_delay);
         nullable!(console_host);
         nullable!(console_port);
         nullable!(console_wake_delay_ms);
@@ -283,6 +287,7 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         console_profile_id: row.get(40)?,
         console_legacy_algorithms: row.get(41)?,
         telnet_auto_login: row.get(42)?,
+        reconnect_delay: row.get(43)?,
     })
 }
 
@@ -384,6 +389,7 @@ mod tests {
             scrollback_lines: Some(10_000),
             local_echo: true,
             auto_reconnect: true,
+            reconnect_delay: Some(12),
             console_host: Some("console.example.com".into()),
             console_port: Some(2022),
             console_wake_delay_ms: Some(500),
@@ -439,6 +445,7 @@ mod tests {
                 scrollback_lines: original.scrollback_lines,
                 local_echo: original.local_echo,
                 auto_reconnect: original.auto_reconnect,
+                reconnect_delay: original.reconnect_delay,
                 console_host: original.console_host.clone(),
                 console_port: original.console_port,
                 console_wake_delay_ms: original.console_wake_delay_ms,
@@ -501,6 +508,7 @@ mod tests {
                     scrollback_lines: Patch::Set(20_000),
                     local_echo: RequiredPatch::Set(false),
                     auto_reconnect: RequiredPatch::Set(false),
+                    reconnect_delay: Patch::Clear,
                     console_host: Patch::Clear,
                     console_port: Patch::Clear,
                     console_wake_delay_ms: Patch::Clear,
@@ -548,6 +556,8 @@ mod tests {
                 scrollback_lines: Some(20_000),
                 local_echo: false,
                 auto_reconnect: false,
+                // Patch::Clear gives the delay back to the inheritance chain.
+                reconnect_delay: None,
                 console_host: None,
                 console_port: None,
                 console_wake_delay_ms: None,
@@ -593,6 +603,7 @@ mod tests {
                     scrollback_lines: Patch::Keep,
                     local_echo: RequiredPatch::Set(true),
                     auto_reconnect: RequiredPatch::Keep,
+                    reconnect_delay: Patch::Set(30),
                     console_host: Patch::Set("console".into()),
                     console_port: Patch::Set(2000),
                     console_wake_delay_ms: Patch::Set(100),
@@ -640,6 +651,7 @@ mod tests {
                 scrollback_lines: Some(20_000),
                 local_echo: true,
                 auto_reconnect: false,
+                reconnect_delay: Some(30),
                 console_host: Some("console".into()),
                 console_port: Some(2000),
                 console_wake_delay_ms: Some(100),

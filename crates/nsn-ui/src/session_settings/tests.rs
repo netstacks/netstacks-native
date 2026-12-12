@@ -24,6 +24,7 @@ fn session() -> SavedSession {
         scrollback_lines: None,
         local_echo: false,
         auto_reconnect: false,
+        reconnect_delay: None,
         console_host: None,
         console_port: None,
         console_wake_delay_ms: None,
@@ -110,6 +111,10 @@ fn every_value_resolves_through_the_three_levels_with_each_set_and_unset() {
     assert_eq!(none.font_size.origin, Origin::Application);
     assert_eq!(none.keepalive_seconds.value, 30);
     assert!(!none.local_echo);
+    assert!(!none.auto_reconnect);
+    // Nothing sets the delay, so the built-in 5 s stands.
+    assert_eq!(none.reconnect_delay.value, DEFAULT_RECONNECT_DELAY);
+    assert_eq!(none.reconnect_delay.origin, Origin::Application);
 
     // The profile sets everything: it fills what the session leaves empty.
     let profile = profile(ProfileSettings {
@@ -121,6 +126,8 @@ fn every_value_resolves_through_the_three_levels_with_each_set_and_unset() {
         font_size: Some(12),
         scrollback_lines: Some(500),
         local_echo: true,
+        auto_reconnect: true,
+        reconnect_delay: Some(20),
     });
     let inherited = effective(&session(), Some(&profile), &app);
     assert_eq!(inherited.scrollback_lines.value, 500);
@@ -130,6 +137,9 @@ fn every_value_resolves_through_the_three_levels_with_each_set_and_unset() {
     assert_eq!(inherited.theme_id.value, "dracula");
     assert_eq!(inherited.keepalive_seconds.value, 0);
     assert!(inherited.local_echo);
+    assert!(inherited.auto_reconnect);
+    assert_eq!(inherited.reconnect_delay.value, 20);
+    assert_eq!(inherited.reconnect_delay.origin, Origin::Profile);
 
     // The session sets everything: its values win.
     let own = SavedSession {

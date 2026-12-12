@@ -807,7 +807,12 @@ impl ShellView {
                     vec![first, vec![A::RemoveRecent]]
                 }
                 Some(RowRef::Folder(_)) => vec![
-                    vec![A::ConnectAll, A::NewSessionInFolder, A::NewSubfolder],
+                    vec![
+                        A::ConnectAll,
+                        A::BroadcastCommand,
+                        A::NewSessionInFolder,
+                        A::NewSubfolder,
+                    ],
                     vec![A::RenameSelection, A::ExpandAll, A::CollapseAll],
                     vec![A::DeleteSelection],
                 ],
@@ -817,7 +822,10 @@ impl ShellView {
                 ],
                 None => Vec::new(),
             },
-            _ => vec![vec![A::ConnectAll], vec![A::DeleteSelection]],
+            _ => vec![
+                vec![A::ConnectAll, A::BroadcastCommand],
+                vec![A::DeleteSelection],
+            ],
         }
     }
 

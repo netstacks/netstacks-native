@@ -95,8 +95,12 @@ pub struct Effective {
     pub theme_id: Resolved<String>,
     /// SSH keepalive seconds, `0` for none.
     pub keepalive_seconds: Resolved<i64>,
+    /// Seconds between reconnection attempts, 1 to 60.
+    pub reconnect_delay: Resolved<i64>,
     /// Whether typed input is also shown in the terminal.
     pub local_echo: bool,
+    /// Whether a lost transport reconnects by itself.
+    pub auto_reconnect: bool,
 }
 
 /// The values `session` resolves to under `profile` and `application`.
@@ -133,7 +137,14 @@ pub fn effective(
             inherited.and_then(|settings| settings.keepalive_seconds.as_ref()),
             &application.keepalive_seconds,
         ),
+        reconnect_delay: resolve(
+            session.reconnect_delay.as_ref(),
+            inherited.and_then(|settings| settings.reconnect_delay.as_ref()),
+            &DEFAULT_RECONNECT_DELAY,
+        ),
         local_echo: session.local_echo || inherited.is_some_and(|settings| settings.local_echo),
+        auto_reconnect: session.auto_reconnect
+            || inherited.is_some_and(|settings| settings.auto_reconnect),
     }
 }
 
@@ -202,6 +213,29 @@ pub fn local_echo(session: &SavedSession, profile: Option<&CredentialProfile>) -
     session.local_echo || profile.is_some_and(|profile| profile.settings.local_echo)
 }
 
+/// Seconds a tab waits between reconnection attempts when nothing sets it:
+/// the old app's default (`docs/00` §16.15, Profiles).
+pub const DEFAULT_RECONNECT_DELAY: i64 = 5;
+
+/// The delay a tab waits between reconnection attempts: the session's own,
+/// else its credential profile's, else [`DEFAULT_RECONNECT_DELAY`].
+#[must_use]
+pub fn reconnect_delay(session: &SavedSession, profile: Option<&CredentialProfile>) -> i64 {
+    resolve(
+        session.reconnect_delay.as_ref(),
+        profile.and_then(|profile| profile.settings.reconnect_delay.as_ref()),
+        &DEFAULT_RECONNECT_DELAY,
+    )
+    .value
+}
+
+/// Whether a lost transport reconnects by itself: the session's own switch, or
+/// its credential profile's.
+#[must_use]
+pub fn auto_reconnect(session: &SavedSession, profile: Option<&CredentialProfile>) -> bool {
+    session.auto_reconnect || profile.is_some_and(|profile| profile.settings.auto_reconnect)
+}
+
 /// What a local echo shows of `typed`: printable text as it is, Enter as a new
 /// line, Backspace as an erase, and nothing for a key that moves the cursor or
 /// sends a control (an arrow key, an escape sequence, Tab).
@@ -264,6 +298,8 @@ pub struct Labels {
     pub font_family: String,
     /// The font size.
     pub font_size: String,
+    /// The reconnect delay.
+    pub reconnect_delay: String,
 }
 
 /// What an empty field falls back to when the session names `profile` (or
@@ -321,6 +357,11 @@ pub fn labels(profile: Option<&CredentialProfile>, application: &Application) ->
             inherited.and_then(|settings| settings.font_size.as_ref()),
             application.font_size,
             |size| size.to_string(),
+        ),
+        reconnect_delay: number(
+            inherited.and_then(|settings| settings.reconnect_delay.as_ref()),
+            DEFAULT_RECONNECT_DELAY,
+            seconds,
         ),
     }
 }

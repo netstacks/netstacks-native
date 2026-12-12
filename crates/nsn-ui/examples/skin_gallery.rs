@@ -55,11 +55,17 @@
 //! `settings-recordings` (the Recordings page of the settings window),
 //! `log-start` (the Start Session Log modal), `badge-log` (the LOG badge while
 //! a session logs), `session-details-log` (Session details with its log file
-//! row on) and `settings-session-logs` (the Session logs page).
+//! row on) and `settings-session-logs` (the Session logs page) and
+//! `reconnect-banner` (a tab waiting to reconnect, with its three buttons),
+//! `multisend-confirm` (the Broadcast confirm, listing targets and tabs left out),
+//! `broadcast-dialog` (the Broadcast Command modal over seven sessions) and
+//! `broadcast-results` (its results, one row open)
+//! and `tab-multisend` (tabs with the multi-send link).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
 use std::io;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -78,13 +84,17 @@ use nsn_backend::{
     SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft, SourceAnswer, VaultFailure,
     VaultState,
 };
-use nsn_core::{BackendIdentity, ConnectTarget, FileEntry, FileKind, TreeCount};
+use nsn_core::{
+    BackendIdentity, BulkEvent, BulkOutcome, BulkRequest, BulkResult, ConnectTarget, FileEntry,
+    FileKind, TreeCount,
+};
 use nsn_core::{
     CredentialKind, CredentialProfile, Folder, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource, LogFile, LogRequest, Osc52Policy, PresentedHostKey, Recording, SavedSession,
     Secret, SessionId, SessionLog, SessionLogFormat, SessionProtocol,
 };
 use nsn_term::{Matchers, SelectionSide, TokenKind};
+use nsn_ui::bulk_source::BulkSource;
 use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::files_source::{FilesEvent, FilesSource};
 use nsn_ui::host_key_source::HostKeySource as TrustStore;
@@ -248,6 +258,16 @@ enum Scene {
     BadgeLog,
     /// Session details with its log file row on.
     SessionDetailsLog,
+    /// The in-tab banner of a tab waiting to reconnect (`docs/11` M2-T12).
+    ReconnectBanner,
+    /// The Broadcast confirm before multi-send turns on (`docs/11` M2-T12).
+    MultiSendConfirm,
+    /// The Broadcast Command modal over a multi-selection (`docs/11` M2-T12).
+    BroadcastDialog,
+    /// The Broadcast Command results, with the first row open.
+    BroadcastResults,
+    /// Tabs with multi-send on, each with its link icon.
+    TabMultiSend,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -376,6 +396,11 @@ fn options() -> Options {
             "session-details-recording" => scene = Scene::SessionDetailsRecording,
             "log-start" => scene = Scene::LogStart,
             "badge-log" => scene = Scene::BadgeLog,
+            "reconnect-banner" => scene = Scene::ReconnectBanner,
+            "multisend-confirm" => scene = Scene::MultiSendConfirm,
+            "broadcast-dialog" => scene = Scene::BroadcastDialog,
+            "broadcast-results" => scene = Scene::BroadcastResults,
+            "tab-multisend" => scene = Scene::TabMultiSend,
             "session-details-log" => scene = Scene::SessionDetailsLog,
             "--light" => light = true,
             "--relight" => relight = true,
@@ -507,6 +532,12 @@ impl TabSource for FakeTabs {
         }
         events.send(TabEvent::Running);
         events.send(TabEvent::Output);
+        if index == 0 && self.scene == Scene::ReconnectBanner {
+            // The first session was up and its transport broke.
+            events.send(TabEvent::ConnectionLost(
+                "The connection was lost".to_owned(),
+            ));
+        }
         if index == 0 {
             let prompt = match self.scene {
                 Scene::HostKeyChanged => Some(host_key_prompt(true)),
@@ -645,6 +676,7 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
         scrollback_lines: Some(10_000),
         local_echo: false,
         auto_reconnect: false,
+        reconnect_delay: None,
         console_host: None,
         console_port: None,
         console_wake_delay_ms: None,
@@ -726,7 +758,11 @@ impl SessionsSource for FakeCatalog {
                     folder("lab", "Lab", None),
                 ],
                 sessions: vec![
-                    saved("s1", "core-rtr-01", Some("core"), "core-rtr-01.example.net"),
+                    SavedSession {
+                        // The reconnect-banner scene needs a session that reconnects.
+                        auto_reconnect: true,
+                        ..saved("s1", "core-rtr-01", Some("core"), "core-rtr-01.example.net")
+                    },
                     SavedSession {
                         favorite: true,
                         ..saved("s2", "core-rtr-02", Some("core"), "core-rtr-02.example.net")
@@ -1000,6 +1036,69 @@ impl RecordingSource for FakeRecordings {
     }
 
     fn export(&self, _id: &str, _destination: &std::path::Path) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+}
+
+/// Broadcast Command results held in memory: five finished targets, one held
+/// by Session Guard and one left out (`docs/11` M2-T12).
+struct FakeBulk;
+
+impl BulkSource for FakeBulk {
+    fn run(&self, _request: BulkRequest) -> SourceReply<tokio_mpsc::Receiver<BulkEvent>> {
+        let (events, receiver) = tokio_mpsc::channel(16);
+        let result = |id: &str, name: &str, outcome: BulkOutcome, output: &str| {
+            BulkEvent::Finished(BulkResult {
+                session_id: id.to_owned(),
+                name: name.to_owned(),
+                host: format!("{name}.example.net"),
+                outcome,
+                output: output.to_owned(),
+                truncated: false,
+                elapsed: Duration::from_millis(800),
+            })
+        };
+        let script = [
+            result(
+                "s1",
+                "core-rtr-01",
+                BulkOutcome::Success,
+                "Cisco IOS XE Software, Version 17.09.04a\nuptime is 41 weeks, 2 days\n",
+            ),
+            result(
+                "s2",
+                "core-rtr-02",
+                BulkOutcome::Success,
+                "Cisco IOS XE Software, Version 17.09.04a\n",
+            ),
+            result("s3", "core-rr-01", BulkOutcome::AuthFailed, ""),
+            result("s5", "pe-avl-02", BulkOutcome::Timeout, ""),
+            result(
+                "s6",
+                "pe-clt-01",
+                BulkOutcome::Error(
+                    "Could not connect: pe-clt-01.example.net refused the connection.".to_owned(),
+                ),
+                "",
+            ),
+            BulkEvent::Held {
+                session_id: "s7".to_owned(),
+                name: "xrd-lab-1".to_owned(),
+                reason: "Session Guard holds a command that shuts an interface".to_owned(),
+            },
+            BulkEvent::Excluded {
+                session_id: "s4".to_owned(),
+                name: "pe-avl-01".to_owned(),
+                reason: "console has no exec channel".to_owned(),
+            },
+        ];
+        for event in script {
+            let _ = events.try_send(event);
+        }
+        reply(Ok(receiver))
+    }
+
+    fn export(&self, _path: &Path, _text: String) -> SourceReply<()> {
         reply(Ok(()))
     }
 }
@@ -1324,6 +1423,24 @@ fn act(
             // badge scenes confirm it further down.
             shell.perform(ChromeAction::StartSessionLog, window, cx);
         }
+        Scene::BroadcastDialog | Scene::BroadcastResults => {
+            if let Some(sidebar) = shell.sidebar() {
+                sidebar.update(cx, |sidebar, cx| {
+                    sidebar.select("session:s1", cx);
+                    for id in ["s2", "s3", "s4", "s5", "s6", "s7"] {
+                        sidebar.toggle_selected(&format!("session:{id}"), cx);
+                    }
+                });
+            }
+            shell.perform(ChromeAction::BroadcastCommand, window, cx);
+            if let Some(dialog) = shell.broadcast_dialog() {
+                let area = dialog.read(cx).command_area();
+                area.update(cx, |area, area_cx| area.set_text("show version", area_cx));
+            }
+        }
+        Scene::MultiSendConfirm | Scene::TabMultiSend => {
+            shell.perform(ChromeAction::ToggleMultiSend, window, cx);
+        }
         Scene::PlaybackTab => {
             shell.open_playback(&FakeRecordings::sample(), window, cx);
         }
@@ -1342,8 +1459,21 @@ fn act(
         | Scene::HostKeyHop
         | Scene::Password
         | Scene::GuardHold
+        | Scene::ReconnectBanner
         | Scene::SidebarConsoleIcon
         | Scene::Settings(_) => {}
+    }
+}
+
+/// Confirm the Broadcast confirm that is open, as a click on its button does.
+fn confirm_multi_send(
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    if let Some(dialog) = shell.multi_send_dialog() {
+        let modal = dialog.read(cx).modal();
+        modal.update(cx, |modal, modal_cx| modal.confirm(window, modal_cx));
     }
 }
 
@@ -1752,7 +1882,9 @@ fn main() {
                 .with_snippets()
                 .with_files()
                 .with_recordings()
-                .with_session_logs();
+                .with_session_logs()
+                .with_multi_send()
+                .with_broadcast();
             let files = Rc::new(FakeFiles {
                 scene,
                 events: RefCell::default(),
@@ -1794,6 +1926,7 @@ fn main() {
                         shell.set_files_source(shell_files, cx);
                         shell.set_recordings_source(Rc::new(FakeRecordings), window, cx);
                         shell.set_session_logs_source(Rc::new(FakeSessionLogs), window, cx);
+                        shell.set_bulk_source(Rc::new(FakeBulk), window, cx);
                         if matches!(scene, Scene::TerminalHighlight | Scene::HighlightTooltip) {
                             shell.set_highlights_source(
                                 Rc::new(FakeHighlights::sample()),
@@ -1851,6 +1984,41 @@ fn main() {
                             });
                         }
                     });
+                }
+                if scene == Scene::BroadcastResults {
+                    // Execute, then open the first row once the results are in.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        if let Some(dialog) = shell.broadcast_dialog() {
+                            dialog.update(cx, |dialog, dialog_cx| dialog.submit(window, dialog_cx));
+                        }
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let _ = window.update(cx, |shell, _window, cx| {
+                        if let Some(dialog) = shell.broadcast_results_dialog() {
+                            dialog.update(cx, |dialog, dialog_cx| dialog.toggle(0, dialog_cx));
+                        }
+                    });
+                }
+                if scene == Scene::TabMultiSend {
+                    // Turn it on for the first tab, then for the second, so
+                    // two tabs show the link.
+                    for step in 0..2 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(150))
+                            .await;
+                        let _ = window.update(cx, |shell, window, cx| {
+                            confirm_multi_send(shell, window, cx);
+                            if step == 0 {
+                                shell.perform(ChromeAction::GoToTab(2), window, cx);
+                                shell.perform(ChromeAction::ToggleMultiSend, window, cx);
+                            }
+                        });
+                    }
                 }
                 if scene == Scene::SessionDetailsLog {
                     // The log has landed; open the details over it.

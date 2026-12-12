@@ -4,6 +4,8 @@
 
 mod ago;
 pub mod backend_source;
+pub mod broadcast;
+pub mod bulk_source;
 mod catalog_tree;
 pub mod clip_source;
 mod command_safety;
@@ -44,6 +46,7 @@ use std::time::Duration;
 use gpui::App;
 
 use backend_source::BackendTabSource;
+use bulk_source::{BackendBulkSource, BulkSource};
 use clip_source::{BackendClipSource, ClipSource};
 use enrichment_source::{BackendEnrichmentSource, EnrichmentSource};
 use files_source::{BackendFilesSource, FilesSource};
@@ -113,6 +116,8 @@ pub fn run(core: &AppCore) {
         eprintln!("the application core has no local backend");
         std::process::exit(1);
     };
+    // Multi-send exists only when the backend serves bulk input.
+    let multi_send = source.serves_bulk();
     let tabs = Rc::new(source);
     // The history control exists only when the backend keeps a history.
     let clips = BackendClipSource::local(core).map(|clips| Rc::new(clips) as Rc<dyn ClipSource>);
@@ -142,6 +147,8 @@ pub fn run(core: &AppCore) {
     // Session logs exist only when the backend keeps them (`docs/11` M2-T11).
     let session_logs = BackendSessionLogSource::local(core)
         .map(|session_logs| Rc::new(session_logs) as Rc<dyn SessionLogSource>);
+    // Broadcast Command exists only when the backend serves it (`docs/11` M2-T12).
+    let bulk = BackendBulkSource::local(core).map(|bulk| Rc::new(bulk) as Rc<dyn BulkSource>);
     // The terminal settings have their defaults when the backend keeps none.
     let settings = BackendSettingsSource::local(core)
         .map(|settings| Rc::new(settings) as Rc<dyn SettingsSource>);
@@ -183,9 +190,10 @@ pub fn run(core: &AppCore) {
             if recordings.is_some() {
                 actions = actions.with_recordings();
             }
-            if session_logs.is_some() {
-                actions = actions.with_session_logs();
+            if multi_send {
+                actions = actions.with_multi_send();
             }
+            actions = with_served(actions, session_logs.is_some(), bulk.is_some());
             if let Err(error) = install_chrome(cx, skin, &actions) {
                 eprintln!("failed to install NetStacks chrome: {error}");
                 std::process::exit(1);
@@ -206,6 +214,7 @@ pub fn run(core: &AppCore) {
                     enrichment,
                     recordings,
                     session_logs,
+                    bulk,
                     settings,
                     tunnels,
                     files,
@@ -217,4 +226,19 @@ pub fn run(core: &AppCore) {
             workspace.start(cx);
             cx.activate(true);
         });
+}
+
+/// The actions of the features the backend may or may not serve, added only
+/// for those it does.
+fn with_served(actions: ActionSet, session_logs: bool, bulk: bool) -> ActionSet {
+    let actions = if session_logs {
+        actions.with_session_logs()
+    } else {
+        actions
+    };
+    if bulk {
+        actions.with_broadcast()
+    } else {
+        actions
+    }
 }

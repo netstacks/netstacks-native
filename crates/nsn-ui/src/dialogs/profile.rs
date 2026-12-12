@@ -20,7 +20,7 @@ use super::form::{
     DirtyHook, FormState, Saving, SharedForm, await_save, decode_profile_jump, encode_profile_jump,
     field, parse_inherited, profile_jump_options,
 };
-use super::terminal_page::{SCROLLBACK, TerminalFields, TerminalValues};
+use super::terminal_page::{RECONNECT_DELAY, SCROLLBACK, TerminalFields, TerminalValues};
 use super::{DialogEvent, PreviewTarget, TerminalPreview, VaultDialogKind};
 use crate::session_settings::{Application, Labels, labels, parse_auto_commands};
 use crate::sessions_source::{
@@ -331,6 +331,8 @@ fn connection_and_terminal(
             font_family: settings.font_family.clone(),
             font_size: settings.font_size,
             local_echo: settings.local_echo,
+            auto_reconnect: settings.auto_reconnect,
+            reconnect_delay: settings.reconnect_delay,
             auto_commands: parse_auto_commands(
                 edit.and_then(|profile| profile.auto_commands.as_deref()),
             ),
@@ -854,10 +856,10 @@ impl ProfileDialog {
             "The connection timeout",
         )?;
         let terminal = self.terminal.read(cx).map_err(|(label, text)| {
-            let field = if label == SCROLLBACK {
-                self.terminal.scrollback_field()
-            } else {
-                self.terminal.font_size_field()
+            let field = match label {
+                SCROLLBACK => self.terminal.scrollback_field(),
+                RECONNECT_DELAY => self.terminal.reconnect_delay_field(),
+                _ => self.terminal.font_size_field(),
             };
             (2, label, text, field)
         })?;
@@ -871,6 +873,8 @@ impl ProfileDialog {
                 font_size: terminal.font_size,
                 scrollback_lines: terminal.scrollback_lines,
                 local_echo: terminal.local_echo,
+                auto_reconnect: terminal.auto_reconnect,
+                reconnect_delay: terminal.reconnect_delay,
             },
             terminal.auto_commands,
         ))

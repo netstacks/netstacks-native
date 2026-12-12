@@ -464,6 +464,76 @@ impl SshConnection {
             target,
         ))
     }
+
+    /// Run `command` on an exec channel and collect what it prints, then
+    /// disconnect: the connection and its jump hops are spent.
+    ///
+    /// Stdout and stderr are kept together in arrival order, up to `limit`
+    /// bytes; the rest is read and dropped so the command can finish.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SshError::ChannelRefused`] when the channel or the exec
+    /// request is refused or the connection drops before the command ends.
+    pub async fn exec(self, command: &str, limit: usize) -> Result<ExecOutput, SshError> {
+        let Self {
+            handle,
+            jump_handles,
+            target,
+            ..
+        } = self;
+        let outcome = run_exec(&handle, command, limit, &target).await;
+        disconnect_all(handle, jump_handles).await;
+        outcome
+    }
+}
+
+/// What a command run with [`SshConnection::exec`] printed and how it ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// Stdout and stderr in arrival order, at most the requested limit.
+    pub output: Vec<u8>,
+    /// Whether output past the limit was dropped.
+    pub truncated: bool,
+    /// The command's exit status, when the server reported one.
+    pub exit_status: Option<u32>,
+}
+
+async fn run_exec(
+    handle: &Handle<Handler>,
+    command: &str,
+    limit: usize,
+    target: &str,
+) -> Result<ExecOutput, SshError> {
+    let refused = || SshError::ChannelRefused {
+        target: target.to_owned(),
+    };
+    let mut channel = handle.channel_open_session().await.map_err(|_| refused())?;
+    channel
+        .exec(true, command.as_bytes())
+        .await
+        .map_err(|_| refused())?;
+    await_reply(&mut channel).await.ok_or_else(refused)?;
+    let mut collected = ExecOutput {
+        output: Vec::new(),
+        truncated: false,
+        exit_status: None,
+    };
+    while let Some(message) = channel.wait().await {
+        match message {
+            ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                let room = limit.saturating_sub(collected.output.len());
+                collected.truncated |= data.len() > room;
+                collected
+                    .output
+                    .extend_from_slice(&data[..data.len().min(room)]);
+            }
+            ChannelMsg::ExitStatus { exit_status } => collected.exit_status = Some(exit_status),
+            ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    Ok(collected)
 }
 
 /// Wait for the success or failure reply to a channel request.

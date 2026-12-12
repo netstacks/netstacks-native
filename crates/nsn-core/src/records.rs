@@ -232,6 +232,9 @@ pub struct SavedSession {
     pub local_echo: bool,
     /// Whether a disconnected session offers automatic reconnection.
     pub auto_reconnect: bool,
+    /// Seconds between reconnection attempts, 1 to 60, or none to inherit the
+    /// credential profile's, then the default of 5 (`docs/11` M2-T12).
+    pub reconnect_delay: Option<i64>,
     /// Optional terminal-server host for an out-of-band console.
     pub console_host: Option<String>,
     /// Optional terminal-server port for an out-of-band console.
@@ -324,6 +327,8 @@ pub struct NewSavedSession {
     pub local_echo: bool,
     /// Automatic-reconnect preference.
     pub auto_reconnect: bool,
+    /// Optional seconds between reconnection attempts, 1 to 60.
+    pub reconnect_delay: Option<i64>,
     /// Optional console terminal-server host.
     pub console_host: Option<String>,
     /// Optional console terminal-server port.
@@ -411,6 +416,8 @@ pub struct SavedSessionPatch {
     pub local_echo: RequiredPatch<bool>,
     /// Replace or retain automatic reconnection.
     pub auto_reconnect: RequiredPatch<bool>,
+    /// Set, clear (inherit), or retain the reconnect delay.
+    pub reconnect_delay: Patch<i64>,
     /// Set, clear, or retain the console host.
     pub console_host: Patch<String>,
     /// Set, clear, or retain the console port.
@@ -581,6 +588,12 @@ pub struct ProfileSettings {
     pub scrollback_lines: Option<i64>,
     /// Whether the profile's sessions also show typed input.
     pub local_echo: bool,
+    /// Whether the profile's sessions reconnect by themselves when the
+    /// transport is lost (`docs/11` M2-T12). Like `local_echo`, a session that
+    /// does not ask for it still gets it from its profile.
+    pub auto_reconnect: bool,
+    /// Seconds between reconnection attempts for the profile's sessions, 1 to 60.
+    pub reconnect_delay: Option<i64>,
 }
 
 /// Non-secret metadata for a credential profile.
@@ -1091,6 +1104,8 @@ pub mod limits {
     pub const PORT: RangeInclusive<i64> = 1..=65_535;
     /// Serial baud rate, 300 to 921 600 (`docs/11` M2-T7).
     pub const BAUD: RangeInclusive<i64> = 300..=921_600;
+    /// Seconds between reconnection attempts (`docs/11` M2-T12).
+    pub const RECONNECT_DELAY: RangeInclusive<i64> = 1..=60;
 }
 
 /// The name of the first field of a session or profile whose value is outside
@@ -1100,6 +1115,7 @@ pub fn out_of_range_field(
     scrollback_lines: Option<i64>,
     font_size: Option<i64>,
     keepalive_seconds: Option<i64>,
+    reconnect_delay: Option<i64>,
 ) -> Option<&'static str> {
     let outside = |value: Option<i64>, range: &std::ops::RangeInclusive<i64>| {
         value.is_some_and(|value| !range.contains(&value))
@@ -1110,6 +1126,8 @@ pub fn out_of_range_field(
         Some("font size")
     } else if outside(keepalive_seconds, &limits::KEEPALIVE_SECONDS) {
         Some("keepalive")
+    } else if outside(reconnect_delay, &limits::RECONNECT_DELAY) {
+        Some("reconnect delay")
     } else {
         None
     }
@@ -1123,6 +1141,7 @@ impl ProfileSettings {
             self.scrollback_lines,
             self.font_size,
             self.keepalive_seconds,
+            self.reconnect_delay,
         )
         .or_else(|| {
             let timeout = self.connect_timeout_seconds;
@@ -1136,4 +1155,77 @@ impl ProfileSettings {
                 .then_some("default port")
         })
     }
+}
+
+/// The most output kept from one Broadcast Command target, in bytes
+/// (`docs/11` M2-T12). The rest is dropped and the result says so.
+pub const BULK_OUTPUT_LIMIT: usize = 1024 * 1024;
+
+/// What Broadcast Command asks the backend to run (`docs/11` M2-T12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BulkRequest {
+    /// The saved sessions to run it on, in the order they were chosen.
+    pub sessions: Vec<String>,
+    /// The command line. It is shown and exported, so it is not a secret.
+    pub command: String,
+    /// How long one target may take, connecting included.
+    pub timeout: std::time::Duration,
+}
+
+/// How a Broadcast Command target ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BulkOutcome {
+    /// The command ran and the device answered.
+    Success,
+    /// It could not run; the text says why, without any secret.
+    Error(String),
+    /// The target did not finish within the timeout.
+    Timeout,
+    /// The device refused the login.
+    AuthFailed,
+}
+
+/// One target's finished run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BulkResult {
+    /// The saved session.
+    pub session_id: String,
+    /// Its name.
+    pub name: String,
+    /// Its host.
+    pub host: String,
+    /// How it ended.
+    pub outcome: BulkOutcome,
+    /// What the command printed on stdout and stderr, up to
+    /// [`BULK_OUTPUT_LIMIT`] bytes.
+    pub output: String,
+    /// Whether output past the limit was dropped.
+    pub truncated: bool,
+    /// How long the target took.
+    pub elapsed: std::time::Duration,
+}
+
+/// One thing that happened while a Broadcast Command ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BulkEvent {
+    /// A target that cannot take a command (Telnet, serial, console), left out.
+    Excluded {
+        /// The saved session.
+        session_id: String,
+        /// Its name.
+        name: String,
+        /// Why it was left out.
+        reason: String,
+    },
+    /// A target Session Guard holds in Enforce mode; nothing was sent to it.
+    Held {
+        /// The saved session.
+        session_id: String,
+        /// Its name.
+        name: String,
+        /// Why Guard holds it.
+        reason: String,
+    },
+    /// A target finished.
+    Finished(BulkResult),
 }

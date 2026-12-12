@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod assistant;
+pub mod bulk_exec;
 pub mod catalog;
 pub mod clips;
 pub mod core;
@@ -27,6 +28,7 @@ use nsn_core::{BackendIdentity, Capabilities};
 use tokio::sync::broadcast;
 
 pub use assistant::*;
+pub use bulk_exec::*;
 pub use catalog::*;
 pub use clips::*;
 pub use core::*;
@@ -158,6 +160,12 @@ pub trait Backend: Send + Sync {
     /// Standalone tunnels and per-session port forwards, absent when the backend
     /// does not serve them (`docs/11` M2-T9).
     fn tunnels(&self) -> Option<&dyn TunnelService> {
+        None
+    }
+
+    /// Broadcast Command: one command run on many saved sessions, each over its
+    /// own connection (`docs/11` M2-T12). Local only; absent for a controller.
+    fn bulk_exec(&self) -> Option<&dyn BulkExec> {
         None
     }
 

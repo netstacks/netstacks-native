@@ -132,6 +132,10 @@ pub struct SessionDraft {
     pub font_size: Option<i64>,
     /// Whether typed input is also shown in the terminal.
     pub local_echo: bool,
+    /// Whether a lost transport reconnects by itself (`docs/11` M2-T12).
+    pub auto_reconnect: bool,
+    /// Seconds between reconnection attempts, or none to inherit.
+    pub reconnect_delay: Option<i64>,
     /// Commands sent after connecting, in order; none uses the profile's.
     pub auto_commands: Vec<String>,
     /// Whether the device may write to the clipboard.
@@ -192,6 +196,8 @@ impl SessionDraft {
             font_family: None,
             font_size: None,
             local_echo: false,
+            auto_reconnect: false,
+            reconnect_delay: None,
             auto_commands: Vec::new(),
             osc52_policy: Osc52Policy::Disabled,
             telnet_auto_login: false,
@@ -405,7 +411,8 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         font_size: draft.font_size,
         scrollback_lines: draft.scrollback_lines,
         local_echo: draft.local_echo,
-        auto_reconnect: false,
+        auto_reconnect: draft.auto_reconnect,
+        reconnect_delay: draft.reconnect_delay,
         console_host: draft.console_host.clone(),
         console_port: draft.console_port.map(i64::from),
         console_wake_delay_ms: draft.console_wake_delay_ms,
@@ -474,6 +481,7 @@ fn copy_session(original: &SavedSession, id: String, position: i64) -> NewSavedS
         scrollback_lines: original.scrollback_lines,
         local_echo: original.local_echo,
         auto_reconnect: original.auto_reconnect,
+        reconnect_delay: original.reconnect_delay,
         console_host: original.console_host.clone(),
         console_port: original.console_port,
         console_wake_delay_ms: original.console_wake_delay_ms,
@@ -530,6 +538,8 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
         font_family: draft.font_family.map_or(Patch::Clear, Patch::Set),
         font_size: draft.font_size.map_or(Patch::Clear, Patch::Set),
         local_echo: RequiredPatch::Set(draft.local_echo),
+        auto_reconnect: RequiredPatch::Set(draft.auto_reconnect),
+        reconnect_delay: draft.reconnect_delay.map_or(Patch::Clear, Patch::Set),
         auto_commands: encode_auto_commands(&draft.auto_commands).map_or(Patch::Clear, Patch::Set),
         osc52_policy: RequiredPatch::Set(draft.osc52_policy),
         console_host: draft.console_host.map_or(Patch::Clear, Patch::Set),

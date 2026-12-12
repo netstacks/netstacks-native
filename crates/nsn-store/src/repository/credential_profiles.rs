@@ -74,7 +74,7 @@ const COLUMNS: &str = "id, name, kind, username, vault_record_id, snmp_version, 
      snmp_community_record_id, auto_commands, jump_host_id, created_at, updated_at, \
      default_port, keepalive_seconds, connect_timeout_seconds, terminal_theme_id, \
      font_family, font_size, scrollback_lines, local_echo, jump_session_id, \
-     certificate_public_key";
+     certificate_public_key, auto_reconnect, reconnect_delay";
 
 impl<'connection> CredentialProfileRepository<'connection> {
     pub(crate) fn new(connection: &'connection Connection) -> Self {
@@ -91,8 +91,8 @@ impl<'connection> CredentialProfileRepository<'connection> {
               snmp_community_record_id, auto_commands, jump_host_id, created_at, updated_at, \
               default_port, keepalive_seconds, connect_timeout_seconds, terminal_theme_id, \
               font_family, font_size, scrollback_lines, local_echo, jump_session_id, \
-              certificate_public_key) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+              certificate_public_key, auto_reconnect, reconnect_delay) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             params![
                 new.id,
                 new.name,
@@ -114,7 +114,9 @@ impl<'connection> CredentialProfileRepository<'connection> {
                 new.settings.scrollback_lines,
                 new.settings.local_echo,
                 new.jump_session_id,
-                new.certificate_public_key
+                new.certificate_public_key,
+                new.settings.auto_reconnect,
+                new.settings.reconnect_delay
             ],
         )?;
         Ok(())
@@ -205,6 +207,8 @@ impl<'connection> CredentialProfileRepository<'connection> {
                     Value::from(settings.scrollback_lines),
                 ),
                 ("local_echo = ?", Value::from(settings.local_echo)),
+                ("auto_reconnect = ?", Value::from(settings.auto_reconnect)),
+                ("reconnect_delay = ?", Value::from(settings.reconnect_delay)),
             ] {
                 assignments.push(fragment);
                 values.push(value);
@@ -250,6 +254,8 @@ fn map_profile(row: &Row<'_>) -> rusqlite::Result<CredentialProfile> {
             font_size: row.get(16)?,
             scrollback_lines: row.get(17)?,
             local_echo: row.get(18)?,
+            auto_reconnect: row.get(21)?,
+            reconnect_delay: row.get(22)?,
         },
         jump_session_id: row.get(19)?,
         certificate_public_key: row.get(20)?,
@@ -313,6 +319,8 @@ mod tests {
                 font_size: Some(13),
                 scrollback_lines: Some(5_000),
                 local_echo: true,
+                auto_reconnect: true,
+                reconnect_delay: Some(15),
             },
             created_at: 10,
             updated_at: 11,

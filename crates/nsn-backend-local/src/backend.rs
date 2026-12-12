@@ -6,16 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use nsn_backend::{
-    Assistant, Backend, BackendEvent, ClipboardHistory, CredentialSource, Enrichment, FileService,
-    HighlightStore, HostKeyStore, LayoutStore, RecordingStore, SessionCatalog, SessionLogStore,
-    SettingsStore, SnippetStore, TerminalService, TopologyService, TunnelService, VaultService,
-    WakeHub,
+    Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, Enrichment,
+    FileService, HighlightStore, HostKeyStore, LayoutStore, RecordingStore, SessionCatalog,
+    SessionLogStore, SettingsStore, SnippetStore, TerminalService, TopologyService, TunnelService,
+    VaultService, WakeHub,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
 use nsn_vault::{SharedStore, Vault};
 use tokio::sync::broadcast;
 
+use crate::bulk_exec::LocalBulkExec;
 use crate::catalog::LocalCatalog;
 use crate::clips::LocalClips;
 use crate::credentials::LocalCredentials;
@@ -38,7 +39,7 @@ const EVENT_BUFFER: usize = 32;
 
 /// The capabilities the local backend serves.
 ///
-/// A local shell, host-key pinning, tunnels, SFTP and recordings always work.
+/// A local shell, host-key pinning, tunnels, SFTP, recordings and multi-send always work.
 /// Credential reveal needs the vault to be unlocked. Serial sessions appear
 /// when the platform reports a port or a saved serial session exists.
 /// Everything else is absent until its milestone.
@@ -48,7 +49,8 @@ pub fn capabilities_for(vault_unlocked: bool, serial_available: bool) -> Capabil
         | Capabilities::HOST_KEY_PIN
         | Capabilities::TUNNELS
         | Capabilities::SFTP
-        | Capabilities::RECORDINGS;
+        | Capabilities::RECORDINGS
+        | Capabilities::BULK;
     if vault_unlocked {
         capabilities |= Capabilities::CREDENTIAL_REVEAL;
     }
@@ -75,6 +77,7 @@ pub struct LocalBackend {
     terminals: Arc<LocalTerminals>,
     files: LocalFiles,
     tunnels: LocalTunnels,
+    bulk_exec: LocalBulkExec,
     serial_available: Arc<AtomicBool>,
     events: broadcast::Sender<BackendEvent>,
 }
@@ -152,6 +155,7 @@ impl LocalBackend {
             Arc::clone(&recordings),
             Arc::clone(&session_logs),
         ));
+        let bulk_exec = LocalBulkExec::new(Arc::clone(&terminals));
         let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
         let recordings = LocalRecordings::new(db.clone(), recordings, directory);
         let session_logs = LocalSessionLogs::new(db, session_logs, log_directory);
@@ -173,6 +177,7 @@ impl LocalBackend {
             terminals,
             files,
             tunnels,
+            bulk_exec,
             events,
         }
     }
@@ -253,6 +258,10 @@ impl Backend for LocalBackend {
 
     fn highlights(&self) -> Option<&dyn HighlightStore> {
         Some(&self.highlights)
+    }
+
+    fn bulk_exec(&self) -> Option<&dyn BulkExec> {
+        Some(&self.bulk_exec)
     }
 
     fn tunnels(&self) -> Option<&dyn TunnelService> {

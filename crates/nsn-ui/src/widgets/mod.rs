@@ -23,6 +23,7 @@ pub mod popover;
 pub mod progress;
 pub mod raw_block;
 pub mod resize;
+pub mod result_rows;
 pub mod slider;
 pub mod surface;
 pub mod text_area;
@@ -62,6 +63,7 @@ pub use popover::{CardChrome, Popover, PopoverAccessibility, PopoverItem, Popove
 pub use progress::{ProgressBar, ProgressTone};
 pub use raw_block::RawBlock;
 pub use resize::{ResizeDrag, ResizeGhost, resize_handle};
+pub use result_rows::{ResultRow, ResultRows};
 pub use slider::{Slider, SliderEvent};
 pub use surface::{Surface, TextRole, pane_header, surface, text, title_block, wrapped_text};
 pub use text_area::{TextArea, TextAreaEvent};

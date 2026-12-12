@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 struct Migration {
     version: u32,
@@ -425,6 +425,21 @@ ALTER TABLE saved_sessions ADD COLUMN serial_data_bits INTEGER;
 ALTER TABLE saved_sessions ADD COLUMN serial_stop_bits INTEGER;
 ",
     },
+    Migration {
+        // Auto-reconnect (M2-T12). A session's own reconnect delay, and the
+        // pair a credential profile lends the sessions that set neither. The
+        // switch itself is already on `saved_sessions`, from version 1. A null
+        // leaves the choice to the next level, as the other profile fields do.
+        version: 12,
+        rebuilds_tables: false,
+        sql: r"
+ALTER TABLE saved_sessions ADD COLUMN reconnect_delay INTEGER
+    CHECK (reconnect_delay IS NULL OR reconnect_delay BETWEEN 1 AND 60);
+ALTER TABLE credential_profiles ADD COLUMN auto_reconnect INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE credential_profiles ADD COLUMN reconnect_delay INTEGER
+    CHECK (reconnect_delay IS NULL OR reconnect_delay BETWEEN 1 AND 60);
+",
+    },
 ];
 
 pub(crate) fn migrate(connection: &mut Connection, retry: &OpenBusyRetry) -> Result<()> {
@@ -771,6 +786,62 @@ mod tests {
         let store = crate::Store::open(&path).unwrap();
         let old = store.saved_sessions().get("old").unwrap().unwrap();
         assert!(!old.favorite);
+    }
+
+    #[test]
+    fn rows_saved_before_reconnect_delay_inherit_it() {
+        let temp = TempDir::new();
+        let path = temp.path().join("v11.db");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for migration in MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 11)
+            {
+                connection.execute_batch(migration.sql).unwrap();
+            }
+            connection
+                .execute_batch("PRAGMA user_version = 11")
+                .unwrap();
+            insert_session(&connection, "old", "ssh", None, None, "disabled").unwrap();
+            connection
+                .execute(
+                    "INSERT INTO credential_profiles (id, name, kind, created_at, updated_at) \
+                     VALUES ('p', 'Staging', 'agent', 1, 1)",
+                    [],
+                )
+                .unwrap();
+        }
+        let store = crate::Store::open(&path).unwrap();
+        // No delay of its own: the session inherits, so the column reads null
+        // rather than a number that would pin it to one value.
+        let session = store.saved_sessions().get("old").unwrap().unwrap();
+        assert_eq!(session.reconnect_delay, None);
+        // A profile written before the switch existed does not turn it on.
+        let profile = store.credential_profiles().get("p").unwrap().unwrap();
+        assert!(!profile.settings.auto_reconnect);
+        assert_eq!(profile.settings.reconnect_delay, None);
+    }
+
+    #[test]
+    fn the_store_refuses_a_reconnect_delay_outside_its_range() {
+        let temp = TempDir::new();
+        let store = crate::Store::open(temp.path().join("range.db")).unwrap();
+        insert_session(&store.connection, "s", "ssh", None, None, "disabled").unwrap();
+        for delay in [0, 61] {
+            let refused = store.connection.execute(
+                "UPDATE saved_sessions SET reconnect_delay = ?1 WHERE id = 's'",
+                [delay],
+            );
+            assert!(refused.is_err(), "{delay} s should be refused");
+        }
+        store
+            .connection
+            .execute(
+                "UPDATE saved_sessions SET reconnect_delay = 60 WHERE id = 's'",
+                [],
+            )
+            .unwrap();
     }
 
     /// A database as version 3 left it, with a session, a tunnel and a clip that

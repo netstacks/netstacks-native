@@ -129,6 +129,7 @@ impl ShellView {
         own.extend(context_items(&[PANE_MENU[1]], &state, skin));
         sections.push(own);
         sections.push(context_items(&[PANE_MENU[2]], &state, skin));
+        sections.push(context_items(&[PANE_MENU[3]], &state, skin));
         let items = join_sections(sections);
         self.context_target = Some(EditTarget::Nothing);
         self.context_menu.update(cx, |menu, cx| {

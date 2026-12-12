@@ -13,6 +13,8 @@ use std::time::Duration;
 use nsn_backend::{GuardAnswer, GuardEvent, GuardPrompt, SessionEvent};
 use nsn_log::info;
 use nsn_term::command_line::echoed_command;
+use nsn_term::guard::context::ContextStack;
+use nsn_term::guard::verbs::{Verb, parse};
 use nsn_term::guard::{Action, Guard, GuardMode, HOLD_TIMEOUT, HoldNotice, Trace};
 use nsn_term::{FairMutex, TerminalModel};
 use tokio::sync::{broadcast, mpsc};
@@ -190,6 +192,44 @@ fn log_trace(trace: &Trace) {
         facts = %facts,
         "Session Guard evaluated a line"
     );
+}
+
+/// Why Session Guard holds a Broadcast Command line on a target in Enforce
+/// mode, or `None` when it lets it through (`docs/11` M2-T12).
+///
+/// A broadcast has no session to learn facts from, so the predicate cannot
+/// show that shutting an interface leaves the way in standing. Where a person
+/// at a terminal would pass on unknown facts, a command sent to many devices
+/// at once is held: the one verb the predicate guards, shutting an interface,
+/// is held for every target whose flavour Guard knows. Each line is parsed in
+/// the context the lines before it set up, as a typed block would be.
+pub(crate) fn static_hold(command: &str, device: &str) -> Option<String> {
+    let mut stack = ContextStack::new();
+    for line in command.lines() {
+        let intent = parse(line, &stack, device);
+        if intent.verb == Verb::InterfaceAdminDown {
+            return Some(
+                "Session Guard holds a command that shuts an interface: nothing shows that \
+                 the interface is not the way in"
+                    .to_owned(),
+            );
+        }
+        stack.on_input_line(line);
+    }
+    None
+}
+
+#[cfg(test)]
+mod static_tests {
+    use super::static_hold;
+
+    #[test]
+    fn shutting_an_interface_is_held_and_other_lines_pass() {
+        assert!(static_hold("conf t\ninterface gi1/0/24\nshutdown", "sw1").is_some());
+        assert!(static_hold("show version", "sw1").is_none());
+        assert!(static_hold("conf t\ninterface gi1/0/24\ndescription uplink", "sw1").is_none());
+        assert!(static_hold("", "sw1").is_none());
+    }
 }
 
 #[cfg(test)]

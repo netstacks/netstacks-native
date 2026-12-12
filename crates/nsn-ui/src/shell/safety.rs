@@ -30,7 +30,7 @@ struct Device {
 
 impl ShellView {
     /// Whether the command warning is on.
-    fn command_safety_on(&self) -> bool {
+    pub(super) fn command_safety_on(&self) -> bool {
         self.current.flag(setting_keys::COMMAND_SAFETY)
     }
 
@@ -78,6 +78,7 @@ impl ShellView {
         echoed_command(&model)
     }
 
+    /// Write `bytes` to `tab` alone, whatever multi-send is doing.
     pub(super) fn write_tab(&self, tab: u64, bytes: Vec<u8>) {
         if let Some(pane) = self.tabs.iter().find(|pane| pane.id == tab) {
             let _ = pane.input.send(TabCommand::Write(bytes));
@@ -93,7 +94,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         if !self.command_safety_on() {
-            self.write_tab(tab, bytes.to_vec());
+            self.send_typed(tab, bytes.to_vec());
             return;
         }
         let check = self.analyser(tab);
@@ -108,7 +109,7 @@ impl ShellView {
 
     fn apply_typed(&mut self, tab: u64, step: Typed, window: &mut Window, cx: &mut Context<Self>) {
         match step {
-            Typed::Send(bytes) => self.write_tab(tab, bytes),
+            Typed::Send(bytes) => self.send_typed(tab, bytes),
             Typed::Wait => self.start_enter_timer(tab, window, cx),
             Typed::Warn(analysis) => self.open_warning(tab, &analysis, window, cx),
         }
@@ -331,7 +332,7 @@ impl ShellView {
                     .find(|pane| pane.id == tab)
                     .map(|pane| pane.watch.proceeded());
                 if let Some(bytes) = bytes {
-                    self.write_tab(tab, bytes);
+                    self.send_typed(tab, bytes);
                 }
                 self.refresh_badge(tab, cx);
             }

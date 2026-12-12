@@ -1041,6 +1041,7 @@ fn saved(id: &str, flavour: Option<&str>) -> SavedSession {
         font_size: None,
         scrollback_lines: Some(1000),
         auto_reconnect: false,
+        reconnect_delay: None,
         console_host: None,
         console_port: None,
         console_wake_delay_ms: None,

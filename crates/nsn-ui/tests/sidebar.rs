@@ -397,6 +397,7 @@ fn session(id: &str, name: &str, folder: Option<&str>, host: &str, port: i64) ->
         scrollback_lines: Some(10_000),
         local_echo: false,
         auto_reconnect: false,
+        reconnect_delay: None,
         console_host: None,
         console_port: None,
         console_wake_delay_ms: None,

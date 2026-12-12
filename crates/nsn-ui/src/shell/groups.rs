@@ -197,8 +197,10 @@ impl ShellView {
             return;
         };
         let (state, detail) = (tab.state, tab.detail.clone());
+        let multi_send = group.panes.iter().any(|pane| self.is_multi_send(*pane));
         self.tab_strip.update(cx, |strip, cx| {
             strip.set_state(id, state, detail, cx);
+            strip.set_multi_send(id, multi_send, cx);
         });
         self.sync_titles(cx);
         self.sync_sidebar_states(cx);
@@ -263,6 +265,7 @@ impl ShellView {
             .and_then(|pane| self.tabs.iter().find(|tab| tab.id == *pane))?;
         Some(TabData {
             detail: tab.detail.clone(),
+            multi_send: panes.iter().any(|pane| self.is_multi_send(*pane)),
             ..TabData::new(id, tab.title.clone(), tab.state)
         })
     }
@@ -795,6 +798,7 @@ impl ShellView {
                 let mut pane = self.tabs.remove(index);
                 // The new window listens for this pane; this window stops.
                 pane.subscriptions.clear();
+                pane.multi_send = false;
                 *pane.route.borrow_mut() = None;
                 panes.push(pane);
             }
@@ -981,8 +985,11 @@ const fn state_rank(state: TabConnectionState) -> u8 {
     match state {
         TabConnectionState::Closed => 0,
         TabConnectionState::Failed => 1,
-        TabConnectionState::Connecting => 2,
-        TabConnectionState::Prompting => 3,
-        TabConnectionState::Connected => 4,
+        // Waiting to try again is better news than a dead session, and less
+        // far along than one already opening.
+        TabConnectionState::Reconnecting => 2,
+        TabConnectionState::Connecting => 3,
+        TabConnectionState::Prompting => 4,
+        TabConnectionState::Connected => 5,
     }
 }

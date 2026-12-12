@@ -13,7 +13,7 @@ use nsn_backend::{
     AppCore, Backend, GuardEvent, SessionCloseReason, SessionEvent, TermInput, TerminalHandle,
     WakeHub,
 };
-use nsn_core::{BackendIdentity, ConnectTarget, TermSize};
+use nsn_core::{BackendIdentity, Capabilities, ConnectTarget, TermSize};
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc as tokio_mpsc};
 
@@ -40,6 +40,12 @@ impl BackendTabSource {
             runtime: core.runtime().clone(),
             wake: Arc::clone(core.wake()),
         })
+    }
+
+    /// Whether the backend serves multi-send: input to many tabs at once.
+    #[must_use]
+    pub fn serves_bulk(&self) -> bool {
+        self.backend.capabilities().contains(Capabilities::BULK)
     }
 }
 
@@ -178,7 +184,7 @@ fn relay(event: SessionEvent, tab: &TabEventSender) -> bool {
         SessionEvent::WorkingDirectory(url) => tab.send(TabEvent::WorkingDirectory(url)),
         SessionEvent::Bell => tab.send(TabEvent::Bell),
         SessionEvent::Clipboard(text) => tab.send(TabEvent::Clipboard(text)),
-        SessionEvent::Closed(reason) => tab.send(TabEvent::Closed(close_text(&reason))),
+        SessionEvent::Closed(reason) => tab.send(closed_event(&reason)),
         // The shell shows the modal and answers on the prompt's own channel.
         SessionEvent::Prompt(prompt) => tab.send(TabEvent::Prompt(TabPrompt(prompt))),
         // The shell shows the hold and answers on the prompt's own channel.
@@ -197,6 +203,16 @@ fn term_input(command: TabCommand) -> TermInput {
         }),
         TabCommand::Signal(signal) => TermInput::Signal(signal),
         TabCommand::Break => TermInput::Break,
+    }
+}
+
+/// The tab event that tells the shell a session ended for `reason`: only a lost
+/// transport is told apart, because only it reconnects.
+fn closed_event(reason: &SessionCloseReason) -> TabEvent {
+    let text = close_text(reason);
+    match reason {
+        SessionCloseReason::ConnectionLost => TabEvent::ConnectionLost(text),
+        _ => TabEvent::Closed(text),
     }
 }
 
@@ -239,6 +255,22 @@ mod tests {
             })
         ));
         assert!(matches!(term_input(TabCommand::Break), TermInput::Break));
+    }
+
+    #[test]
+    fn only_a_lost_connection_is_told_apart_from_a_clean_end() {
+        assert!(matches!(
+            closed_event(&SessionCloseReason::ConnectionLost),
+            TabEvent::ConnectionLost(_)
+        ));
+        for reason in [
+            SessionCloseReason::UserClosed,
+            SessionCloseReason::RemoteClosed,
+            SessionCloseReason::SessionExpired,
+            SessionCloseReason::OrganizationChanged,
+        ] {
+            assert!(matches!(closed_event(&reason), TabEvent::Closed(_)));
+        }
     }
 
     #[test]

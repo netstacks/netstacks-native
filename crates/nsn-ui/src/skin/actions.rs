@@ -96,6 +96,10 @@ actions!(
         OpenMenu,
         /// Reconnect the closed or failed tab.
         Reconnect,
+        /// Stop reconnecting the tab whose connection was lost.
+        CancelReconnect,
+        /// Stop reconnecting this tab by itself, for as long as it lives.
+        DisableAutoReconnect,
         /// Create the vault.
         CreateVault,
         /// Unlock the vault.
@@ -241,6 +245,12 @@ actions!(
         StopSessionLog,
         /// Open the settings window on its Session logs page.
         SessionLogsSettings,
+        /// Turn multi-send on or off for the active tab.
+        ToggleMultiSend,
+        /// Turn multi-send on or off for every pane of the active tab.
+        ToggleMultiSendAll,
+        /// Run one command on every session selected in the sidebar.
+        BroadcastCommand,
     ]
 );
 
@@ -316,6 +326,10 @@ pub enum ChromeAction {
     OpenMenu,
     /// Open the active closed or failed tab's session again.
     Reconnect,
+    /// Stop reconnecting the tab whose connection was lost.
+    CancelReconnect,
+    /// Stop reconnecting this tab by itself, for as long as it lives.
+    DisableAutoReconnect,
     /// Create the local vault.
     CreateVault,
     /// Unlock the local vault.
@@ -461,6 +475,12 @@ pub enum ChromeAction {
     StopSessionLog,
     /// Open the settings window on its Session logs page.
     SessionLogsSettings,
+    /// Turn multi-send on or off for the active tab.
+    ToggleMultiSend,
+    /// Turn multi-send on or off for every pane of the active tab.
+    ToggleMultiSendAll,
+    /// Run one command on every session selected in the sidebar.
+    BroadcastCommand,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -502,6 +522,8 @@ impl ChromeAction {
             Self::Quit => "Quit NetStacks",
             Self::OpenMenu => "Application Menu",
             Self::Reconnect => "Reconnect",
+            Self::CancelReconnect => "Cancel Reconnecting",
+            Self::DisableAutoReconnect => "Don't Auto-Reconnect This Session",
             Self::CreateVault => "Create Vault…",
             Self::UnlockVault => "Unlock Vault…",
             Self::LockVault => "Lock Vault",
@@ -572,6 +594,9 @@ impl ChromeAction {
             Self::StartSessionLog => "Start Session Log…",
             Self::StopSessionLog => "Stop Session Log",
             Self::SessionLogsSettings => "Session Logs…",
+            Self::ToggleMultiSend => "Toggle Multi-Send",
+            Self::ToggleMultiSendAll => "Toggle Multi-Send on All",
+            Self::BroadcastCommand => "Broadcast Command…",
         }
     }
 
@@ -603,6 +628,8 @@ impl ChromeAction {
         Self::Quit,
         Self::OpenMenu,
         Self::Reconnect,
+        Self::CancelReconnect,
+        Self::DisableAutoReconnect,
         Self::CreateVault,
         Self::UnlockVault,
         Self::LockVault,
@@ -674,6 +701,9 @@ impl ChromeAction {
         Self::StartSessionLog,
         Self::StopSessionLog,
         Self::SessionLogsSettings,
+        Self::ToggleMultiSend,
+        Self::ToggleMultiSendAll,
+        Self::BroadcastCommand,
     ];
 
     /// Every action, with each tab number from 1 through [`GO_TO_TAB_COUNT`].
@@ -723,6 +753,8 @@ impl ChromeAction {
                 | Self::Quit
                 | Self::OpenMenu
                 | Self::CopyLink
+                | Self::CancelReconnect
+                | Self::DisableAutoReconnect
                 | Self::OpenLink
         )
     }
@@ -799,6 +831,8 @@ impl ChromeAction {
             Self::Quit => Box::new(Quit),
             Self::OpenMenu => Box::new(OpenMenu),
             Self::Reconnect => Box::new(Reconnect),
+            Self::CancelReconnect => Box::new(CancelReconnect),
+            Self::DisableAutoReconnect => Box::new(DisableAutoReconnect),
             Self::CreateVault => Box::new(CreateVault),
             Self::UnlockVault => Box::new(UnlockVault),
             Self::LockVault => Box::new(LockVault),
@@ -870,6 +904,9 @@ impl ChromeAction {
             Self::StartSessionLog => Box::new(StartSessionLog),
             Self::StopSessionLog => Box::new(StopSessionLog),
             Self::SessionLogsSettings => Box::new(SessionLogsSettings),
+            Self::ToggleMultiSend => Box::new(ToggleMultiSend),
+            Self::ToggleMultiSendAll => Box::new(ToggleMultiSendAll),
+            Self::BroadcastCommand => Box::new(BroadcastCommand),
         };
         Some(action)
     }
@@ -914,6 +951,8 @@ impl ActionSet {
             ChromeAction::MoveTabRight,
             ChromeAction::Quit,
             ChromeAction::Reconnect,
+            ChromeAction::CancelReconnect,
+            ChromeAction::DisableAutoReconnect,
             ChromeAction::SplitHorizontal,
             ChromeAction::SplitVertical,
             ChromeAction::SplitTwoPlusOne,
@@ -1077,6 +1116,25 @@ impl ActionSet {
         self
     }
 
+    /// The multi-send actions, for a backend that serves `BULK`. Call it only
+    /// then, so the actions never appear where nothing can be sent to a tab.
+    #[must_use]
+    pub fn with_multi_send(mut self) -> Self {
+        self.actions.extend([
+            ChromeAction::ToggleMultiSend,
+            ChromeAction::ToggleMultiSendAll,
+        ]);
+        self
+    }
+
+    /// The Broadcast Command action, for a backend that serves it. Call it
+    /// only then, so the action never appears where no command can be run.
+    #[must_use]
+    pub fn with_broadcast(mut self) -> Self {
+        self.actions.insert(ChromeAction::BroadcastCommand);
+        self
+    }
+
     /// The actions of this set for which `keep` holds.
     #[must_use]
     pub fn filtered(&self, keep: impl Fn(ChromeAction) -> bool) -> Self {
@@ -1137,6 +1195,8 @@ impl ActionSet {
 pub struct ActionState {
     shown: ActionSet,
     enabled: BTreeSet<ChromeAction>,
+    /// The toggle actions that are on now, whose labels say how to turn them off.
+    on: BTreeSet<ChromeAction>,
     /// The chords the user chose in Settings > Keyboard, over the table's.
     chords: UserShortcuts,
     selection: usize,
@@ -1150,6 +1210,7 @@ impl ActionState {
         Self {
             shown,
             enabled,
+            on: BTreeSet::new(),
             chords: UserShortcuts::default(),
             selection: 0,
         }
@@ -1161,6 +1222,34 @@ impl ActionState {
     pub fn with_shortcuts(mut self, chords: &UserShortcuts) -> Self {
         self.chords = chords.clone();
         self
+    }
+
+    /// The same state with the toggle actions of `on` marked as on, which
+    /// their menu labels show ("Disable Multi-Send").
+    #[must_use]
+    pub fn with_on(mut self, on: impl IntoIterator<Item = ChromeAction>) -> Self {
+        self.on = on.into_iter().collect();
+        self
+    }
+
+    /// The label a menu shows for `action` in this state: a toggle names what
+    /// choosing it does now, any other action as [`ChromeAction::counted_label`].
+    #[must_use]
+    pub fn label_of(&self, action: ChromeAction) -> SharedString {
+        let on = self.on.contains(&action);
+        match action {
+            ChromeAction::ToggleMultiSend => SharedString::new_static(if on {
+                "Disable Multi-Send"
+            } else {
+                "Enable Multi-Send"
+            }),
+            ChromeAction::ToggleMultiSendAll => SharedString::new_static(if on {
+                "Disable Multi-Send on All"
+            } else {
+                "Enable Multi-Send on All"
+            }),
+            _ => action.counted_label(self.selection),
+        }
     }
 
     /// The chord `action` has on `skin`: the user's, else the table's.
@@ -1513,6 +1602,10 @@ fn window_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
         (ChromeAction::ReopenClosedTab, Skin::Gnome) => {
             Some(chord("ctrl-shift-alt-t", "Ctrl+Shift+Alt+T"))
         }
+        (ChromeAction::ToggleMultiSend, Skin::MacOs) => Some(chord("cmd-shift-m", "⇧⌘M")),
+        (ChromeAction::ToggleMultiSend, Skin::Windows11 | Skin::Gnome) => {
+            Some(chord("ctrl-shift-m", "Ctrl+Shift+M"))
+        }
         // iTerm2's chords on macOS, in the terminal only: a text field
         // selects to the line's ends with them. GNOME Terminal's elsewhere.
         (ChromeAction::MoveTabLeft, Skin::MacOs) => Some(terminal_chord("cmd-shift-left", "⇧⌘←")),
@@ -1659,7 +1752,7 @@ pub struct MenuGroup {
 pub fn menu_entry(action: ChromeAction, state: &ActionState, skin: Skin) -> MenuEntry {
     MenuEntry {
         action,
-        label: action.counted_label(state.selection()),
+        label: state.label_of(action),
         accelerator: state.chord(action, skin),
         enabled: state.is_enabled(action),
         separated: false,
@@ -1689,6 +1782,8 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 ],
                 vec![
                     ChromeAction::Reconnect,
+                    ChromeAction::CancelReconnect,
+                    ChromeAction::DisableAutoReconnect,
                     ChromeAction::DuplicateTab,
                     ChromeAction::OpenFileBrowser,
                 ],
@@ -1743,6 +1838,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 vec![ChromeAction::Snippets],
                 vec![ChromeAction::StartRecording, ChromeAction::StopRecording],
                 vec![ChromeAction::StartSessionLog, ChromeAction::StopSessionLog],
+                vec![ChromeAction::ToggleMultiSend],
             ],
         ),
         (
@@ -1767,6 +1863,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::MovePaneLeft,
                     ChromeAction::MovePaneRight,
                 ],
+                vec![ChromeAction::ToggleMultiSendAll],
                 vec![ChromeAction::ExitSplitView, ChromeAction::CloseAllAndExit],
             ],
         ),
@@ -1780,6 +1877,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::ConnectSelected,
                     ChromeAction::ConnectAll,
                     ChromeAction::DisconnectSession,
+                    ChromeAction::BroadcastCommand,
                 ],
                 vec![
                     ChromeAction::NewFolder,

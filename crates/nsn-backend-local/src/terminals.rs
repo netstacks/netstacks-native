@@ -468,7 +468,7 @@ impl LocalTerminals {
     /// Whether Session Guard runs for a new session, and how: the settings `guard.enabled`
     /// and `guard.mode`, read when the session opens (so a change applies to new sessions),
     /// and only for the one flavour the predicate understands (`docs/11` M2-T2).
-    async fn guard_mode(&self, flavour: CliFlavour) -> Option<GuardMode> {
+    pub(crate) async fn guard_mode(&self, flavour: CliFlavour) -> Option<GuardMode> {
         if flavour != CliFlavour::CiscoIos {
             return None;
         }
@@ -821,6 +821,14 @@ impl LocalTerminals {
         if saved.protocol != SessionProtocol::Ssh {
             return Err(unsupported_for_files(saved.protocol));
         }
+        let target = self.saved_ssh_target(saved, None).await?;
+        self.files_plan(target).await
+    }
+
+    /// How Broadcast Command logs in to the saved SSH session `saved`: the
+    /// jump chain, credentials and trust a terminal would use, with no recent
+    /// recorded and no port forwards started.
+    pub(crate) async fn bulk_plan(&self, saved: SavedSession) -> Result<SshPlan, ConnectError> {
         let target = self.saved_ssh_target(saved, None).await?;
         self.files_plan(target).await
     }

@@ -330,9 +330,12 @@ impl SessionCatalog for LocalCatalog {
     }
 
     async fn create_session(&self, new: NewSavedSession) -> Result<SavedSession, BackendError> {
-        if let Some(field) =
-            out_of_range_field(new.scrollback_lines, new.font_size, new.keepalive_seconds)
-        {
+        if let Some(field) = out_of_range_field(
+            new.scrollback_lines,
+            new.font_size,
+            new.keepalive_seconds,
+            new.reconnect_delay,
+        ) {
             return Err(BackendError::InvalidInput {
                 field: field.to_owned(),
             });
@@ -382,6 +385,7 @@ impl SessionCatalog for LocalCatalog {
             set(&patch.scrollback_lines),
             set(&patch.font_size),
             set(&patch.keepalive_seconds),
+            set(&patch.reconnect_delay),
         ) {
             return Err(BackendError::InvalidInput {
                 field: field.to_owned(),

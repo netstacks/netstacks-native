@@ -660,6 +660,7 @@ fn workspace(
             files: None,
             recordings: None,
             session_logs: None,
+            bulk: None,
             serial: None,
         },
         |_| WindowOptions::default(),

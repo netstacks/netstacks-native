@@ -132,6 +132,8 @@ pub enum IconName {
     Stop,
     /// A recording is on.
     Record,
+    /// Multi-send is on for a tab.
+    Link,
 }
 
 macro_rules! icon_files {
@@ -217,6 +219,7 @@ icon_files! {
     Pause => "pause",
     Stop => "stop",
     Record => "record",
+    Link => "link",
 }
 
 /// The application's assets: the icon set, compiled in.

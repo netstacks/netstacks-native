@@ -25,6 +25,10 @@ pub enum TabConnectionState {
     Prompting,
     /// The session is up.
     Connected,
+    /// The transport was lost and the tab is waiting to try again by itself
+    /// (`docs/01` §8, `docs/11` M2-T12). The banner carries the countdown and
+    /// the attempt number; the tab shows only that it is reconnecting.
+    Reconnecting,
     /// The session could not start or broke.
     Failed,
     /// The session ended.
@@ -39,6 +43,7 @@ impl TabConnectionState {
             Self::Connecting => "Connecting",
             Self::Prompting => "Waiting for your answer",
             Self::Connected => "Connected",
+            Self::Reconnecting => "Reconnecting",
             Self::Failed => "Connection failed",
             Self::Closed => "Closed",
         }
@@ -49,7 +54,7 @@ impl TabConnectionState {
     #[must_use]
     pub const fn icon(self) -> IconName {
         match self {
-            Self::Connecting => IconName::Busy,
+            Self::Connecting | Self::Reconnecting => IconName::Busy,
             Self::Prompting => IconName::Question,
             Self::Connected => IconName::Ok,
             Self::Failed => IconName::Error,
@@ -64,7 +69,7 @@ impl TabConnectionState {
         match self {
             Self::Connected => colors.success,
             Self::Failed => colors.danger,
-            Self::Closed | Self::Prompting => colors.warning,
+            Self::Closed | Self::Prompting | Self::Reconnecting => colors.warning,
             Self::Connecting => colors.fg.muted,
         }
     }
@@ -81,6 +86,8 @@ pub struct TabData {
     pub state: TabConnectionState,
     /// Optional actual process error or exit detail.
     pub detail: Option<SharedString>,
+    /// Whether multi-send is on for the tab: a link icon shows.
+    pub multi_send: bool,
 }
 
 impl TabData {
@@ -92,6 +99,7 @@ impl TabData {
             title: title.into(),
             state,
             detail: None,
+            multi_send: false,
         }
     }
 }
@@ -463,6 +471,16 @@ impl TabStrip {
         }
     }
 
+    /// Show or hide the multi-send link on tab `id`.
+    pub fn set_multi_send(&mut self, id: u64, on: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
+            && tab.multi_send != on
+        {
+            tab.multi_send = on;
+            cx.notify();
+        }
+    }
+
     /// Update a title supplied by the local process.
     pub fn set_title(&mut self, id: u64, title: SharedString, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
@@ -757,6 +775,19 @@ impl TabStrip {
                     )),
             )
             .child(div().flex_1().min_w_0().truncate().child(title))
+            .when(tab.multi_send, |strip_tab| {
+                strip_tab.child(
+                    div()
+                        .id(("tab-multi-send", id))
+                        .debug_selector(move || format!("tab-multi-send-{id}"))
+                        .role(Role::Image)
+                        .aria_label("Multi-send is on")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .child(Icon::new(IconName::Link, glyph, gpui_color(colors.link))),
+                )
+            })
             .child(self.close_slot(id, close_label, close_side, cx))
             .children(drop.map(|drop| {
                 let line =

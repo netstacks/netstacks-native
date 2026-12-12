@@ -1,9 +1,9 @@
 //! The Terminal page of the session and profile forms (`docs/11` M2-T1).
 //!
-//! Scrollback, terminal colours, font, local echo and the commands sent after
-//! connecting. An empty field inherits: the form shows what it falls back to as
-//! "Default (from Staging: 10 000)", and a change of the profile a session names
-//! changes those texts at once.
+//! Scrollback, terminal colours, font, local echo, automatic reconnection and
+//! the commands sent after connecting. An empty field inherits: the form shows
+//! what it falls back to as "Default (from Staging: 10 000)", and a change of
+//! the profile a session names changes those texts at once.
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, Window};
 use nsn_core::limits;
@@ -20,6 +20,8 @@ use crate::widgets::{Field, Form, Picker, PickerOption, TextField};
 pub(crate) const SCROLLBACK: &str = "Scrollback lines";
 /// The label of the font size row, which a refusal names.
 pub(crate) const FONT_SIZE: &str = "Font size";
+/// The label of the reconnect delay row, which a refusal names.
+pub(crate) const RECONNECT_DELAY: &str = "Reconnect delay";
 
 /// What the Terminal page holds. Each `None` inherits.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -34,6 +36,10 @@ pub(crate) struct TerminalValues {
     pub(crate) font_size: Option<i64>,
     /// Whether typed input is also shown in the terminal.
     pub(crate) local_echo: bool,
+    /// Whether a lost transport reconnects by itself.
+    pub(crate) auto_reconnect: bool,
+    /// Seconds between reconnection attempts.
+    pub(crate) reconnect_delay: Option<i64>,
     /// Commands sent after connecting.
     pub(crate) auto_commands: Vec<String>,
 }
@@ -45,6 +51,8 @@ pub(crate) struct TerminalFields {
     font_family: Entity<Picker>,
     font_size: Entity<TextField>,
     echo: CheckRow,
+    reconnect: CheckRow,
+    reconnect_delay: Entity<TextField>,
     commands: CommandList,
 }
 
@@ -91,6 +99,18 @@ impl TerminalFields {
                 field.set_text(&size.to_string(), field_cx);
             });
         }
+        let reconnect_delay = field(
+            format!("{id}-reconnect-delay"),
+            RECONNECT_DELAY,
+            labels.reconnect_delay.clone(),
+            theme,
+            cx,
+        );
+        if let Some(delay) = values.reconnect_delay {
+            reconnect_delay.update(cx, |field, field_cx| {
+                field.set_text(&delay.to_string(), field_cx);
+            });
+        }
         let theme_picker = cx.new(|picker_cx| {
             Picker::new(
                 format!("{id}-theme"),
@@ -120,6 +140,14 @@ impl TerminalFields {
             font_size,
             echo: CheckRow::new("terminal-local-echo", "Local echo", values.local_echo, cx)
                 .with_hook(hook),
+            reconnect: CheckRow::new(
+                "terminal-auto-reconnect",
+                "Auto-reconnect",
+                values.auto_reconnect,
+                cx,
+            )
+            .with_hook(hook),
+            reconnect_delay,
             commands: CommandList::new(
                 "terminal-auto-commands",
                 values.auto_commands.clone(),
@@ -144,6 +172,12 @@ impl TerminalFields {
             "The font size",
         )
         .map_err(|text| (FONT_SIZE, text))?;
+        let reconnect_delay = parse_inherited(
+            self.reconnect_delay.read(cx).text(),
+            &limits::RECONNECT_DELAY,
+            "The reconnect delay",
+        )
+        .map_err(|text| (RECONNECT_DELAY, text))?;
         let chosen = |picker: &Entity<Picker>| {
             let value = picker.read(cx).selected();
             (!value.is_empty()).then(|| value.to_owned())
@@ -154,6 +188,8 @@ impl TerminalFields {
             font_family: chosen(&self.font_family),
             font_size,
             local_echo: self.echo.is_on(),
+            auto_reconnect: self.reconnect.is_on(),
+            reconnect_delay,
             auto_commands: self.commands.commands(),
         })
     }
@@ -185,6 +221,9 @@ impl TerminalFields {
         self.font_size.update(cx, |field, field_cx| {
             field.set_placeholder(labels.font_size.clone(), field_cx);
         });
+        self.reconnect_delay.update(cx, |field, field_cx| {
+            field.set_placeholder(labels.reconnect_delay.clone(), field_cx);
+        });
         self.theme.update(cx, |picker, picker_cx| {
             picker.set_default_label(labels.theme.clone(), window, picker_cx);
         });
@@ -193,21 +232,31 @@ impl TerminalFields {
         });
     }
 
-    /// The controls in Tab order.
+    /// The controls in Tab order. The delay is skipped while it is not shown.
     pub(crate) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
-        vec![
+        let mut controls = vec![
             self.scrollback.read(cx).focus_handle(cx),
             self.theme.read(cx).focus_handle(cx),
             self.font_family.read(cx).focus_handle(cx),
             self.font_size.read(cx).focus_handle(cx),
             self.echo.focus(),
-            self.commands.input().read(cx).focus_handle(cx),
-        ]
+            self.reconnect.focus(),
+        ];
+        if self.reconnect.is_on() {
+            controls.push(self.reconnect_delay.read(cx).focus_handle(cx));
+        }
+        controls.push(self.commands.input().read(cx).focus_handle(cx));
+        controls
     }
 
     /// The text fields, which report edits and Enter.
-    pub(crate) fn text_fields(&self) -> [&Entity<TextField>; 3] {
-        [&self.scrollback, &self.font_size, self.commands.input()]
+    pub(crate) fn text_fields(&self) -> [&Entity<TextField>; 4] {
+        [
+            &self.scrollback,
+            &self.font_size,
+            &self.reconnect_delay,
+            self.commands.input(),
+        ]
     }
 
     /// The pickers, which report choices.
@@ -245,6 +294,11 @@ impl TerminalFields {
         &self.echo
     }
 
+    /// The reconnect delay field.
+    pub(crate) fn reconnect_delay_field(&self) -> Entity<TextField> {
+        self.reconnect_delay.clone()
+    }
+
     /// The fields of the page, under the page switcher.
     pub(crate) fn render(&self, form: Form, state: &FormState, theme: Theme) -> Form {
         let mut form = form
@@ -257,7 +311,16 @@ impl TerminalFields {
             .field(
                 Field::new(FONT_SIZE, self.font_size.clone()).error(state.field_error(FONT_SIZE)),
             )
-            .checkbox(self.echo.checkbox());
+            .checkbox(self.echo.checkbox())
+            .checkbox(self.reconnect.checkbox());
+        // The delay only means anything while the switch is on (`docs/00` §16.9.8).
+        if self.reconnect.is_on() {
+            form = form.field(
+                Field::new(RECONNECT_DELAY, self.reconnect_delay.clone())
+                    .error(state.field_error(RECONNECT_DELAY))
+                    .help("Seconds between attempts, 1 to 60. Attempts do not stop by themselves."),
+            );
+        }
         for row in self.commands.rows(theme) {
             form = form.field(row);
         }

@@ -7,6 +7,7 @@
 //! only opens a dialog and reacts to its [`DialogEvent`]; the focus, Enter and
 //! inert-page rules are the modal's (`docs/06` §6).
 
+mod broadcast;
 mod change_password;
 mod delete;
 mod files;
@@ -16,6 +17,7 @@ mod highlight;
 mod highlight_import;
 mod host_key;
 mod jump_host;
+mod multisend;
 mod palette;
 mod profile;
 mod quick_connect;
@@ -32,6 +34,7 @@ mod tunnel;
 mod unpin;
 mod vault;
 
+pub use broadcast::{BroadcastDialog, BroadcastDraft, BroadcastResultsDialog, BroadcastRun};
 pub use change_password::ChangePasswordDialog;
 pub use delete::{DeleteDialog, DeleteTarget};
 pub use files::{FilesDialog, FilesQuestion, count_text};
@@ -40,6 +43,7 @@ pub use highlight::HighlightDialog;
 pub use highlight_import::{HighlightImportDialog, ImportGroup};
 pub use host_key::HostKeyDialog;
 pub use jump_host::JumpHostDialog;
+pub use multisend::{MultiSendDialog, MultiSendPlan};
 pub use palette::{PaletteAccessibility, PaletteDialog, PaletteRowAccessibility};
 pub use profile::ProfileDialog;
 pub use quick_connect::QuickConnectDialog;
@@ -111,4 +115,6 @@ pub enum DialogEvent {
     /// Start Session Log asked for a log: start writing the pane's session to
     /// a new file under this request (`docs/11` M2-T11).
     SessionLog(nsn_core::LogRequest),
+    /// Broadcast Command asked to run a command on its targets (`docs/11` M2-T12).
+    Broadcast(BroadcastDraft),
 }

@@ -41,6 +41,8 @@ pub struct TestServer {
     logins: Arc<AtomicUsize>,
     /// Bytes SFTP clients wrote into files.
     pub sftp_written: Arc<AtomicUsize>,
+    /// Most exec commands that ran at the same moment, over all connections.
+    exec_peak: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -56,18 +58,24 @@ impl TestServer {
     }
 
     pub async fn start_with_options(password: String, allow_direct_tcpip: bool) -> Self {
-        Self::start_full(password, allow_direct_tcpip, None).await
+        Self::start_full(password, allow_direct_tcpip, None, false).await
     }
 
     /// A server that also serves the `sftp` subsystem over `root`.
     pub async fn start_with_sftp(root: PathBuf) -> Self {
-        Self::start_full(PASSWORD.to_owned(), false, Some(root)).await
+        Self::start_full(PASSWORD.to_owned(), false, Some(root), false).await
+    }
+
+    /// A server that accepts a login and then never answers an exec request.
+    pub async fn start_hanging_exec() -> Self {
+        Self::start_full(PASSWORD.to_owned(), false, None, true).await
     }
 
     async fn start_full(
         password: String,
         allow_direct_tcpip: bool,
         sftp_root: Option<PathBuf>,
+        hang_exec: bool,
     ) -> Self {
         let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let config = Arc::new(server::Config {
@@ -86,8 +94,11 @@ impl TestServer {
         let password = Arc::new(password);
         let logins = Arc::new(AtomicUsize::new(0));
         let sftp_written = Arc::new(AtomicUsize::new(0));
+        let exec_active = Arc::new(AtomicUsize::new(0));
+        let exec_peak = Arc::new(AtomicUsize::new(0));
         let sftp_root = sftp_root.map(Arc::new);
         let (counted, written) = (Arc::clone(&logins), Arc::clone(&sftp_written));
+        let (active, peak) = (Arc::clone(&exec_active), Arc::clone(&exec_peak));
         let task = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let handler = ServerHandler {
@@ -99,6 +110,9 @@ impl TestServer {
                     logins: Arc::clone(&counted),
                     sftp_root: sftp_root.clone(),
                     sftp_written: Arc::clone(&written),
+                    exec_active: Arc::clone(&active),
+                    exec_peak: Arc::clone(&peak),
+                    hang_exec,
                 };
                 let config = Arc::clone(&config);
                 tokio::spawn(async move {
@@ -113,6 +127,7 @@ impl TestServer {
             events,
             logins,
             sftp_written,
+            exec_peak,
             task,
         }
     }
@@ -120,6 +135,11 @@ impl TestServer {
     /// Logins the server accepted so far.
     pub fn logins(&self) -> usize {
         self.logins.load(Ordering::SeqCst)
+    }
+
+    /// The most exec commands that were running at the same moment.
+    pub fn exec_peak(&self) -> usize {
+        self.exec_peak.load(Ordering::SeqCst)
     }
 
     /// Wait for the next event the server recorded.
@@ -141,6 +161,9 @@ struct ServerHandler {
     logins: Arc<AtomicUsize>,
     sftp_root: Option<Arc<PathBuf>>,
     sftp_written: Arc<AtomicUsize>,
+    exec_active: Arc<AtomicUsize>,
+    exec_peak: Arc<AtomicUsize>,
+    hang_exec: bool,
 }
 
 // The `russh` trait fixes these signatures as `async`; the fixture never awaits.
@@ -249,6 +272,33 @@ impl server::Handler for ServerHandler {
     ) -> Result<(), Self::Error> {
         self.unclaimed.remove(&channel);
         session.channel_success(channel)
+    }
+
+    /// Exec requests: a hanging server never answers, `slow` answers after a pause, and
+    /// anything else prints `ran: <command>` and exits 0.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shell_channels.remove(&channel);
+        self.unclaimed.remove(&channel);
+        let command = String::from_utf8_lossy(data).into_owned();
+        if self.hang_exec {
+            return Ok(());
+        }
+        session.channel_success(channel)?;
+        let running = self.exec_active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.exec_peak.fetch_max(running, Ordering::SeqCst);
+        if command.starts_with("slow") {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        self.exec_active.fetch_sub(1, Ordering::SeqCst);
+        session.data(channel, format!("ran: {command}\n").into_bytes())?;
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)
     }
 
     async fn window_change_request(

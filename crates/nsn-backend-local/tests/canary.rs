@@ -323,6 +323,23 @@ impl server::Handler for Handler {
         session.data(channel, self.accepts.greeting.clone())
     }
 
+    /// Broadcast Command: print the command and the device's greeting, exit 0.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shell_channels.remove(&channel);
+        self.unclaimed.remove(&channel);
+        session.channel_success(channel)?;
+        session.data(channel, data.to_vec())?;
+        session.data(channel, self.accepts.greeting.clone())?;
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)
+    }
+
     async fn data(
         &mut self,
         channel: ChannelId,
@@ -738,6 +755,7 @@ impl Rig {
                 scrollback_lines: Some(1000),
                 local_echo: false,
                 auto_reconnect: false,
+                reconnect_delay: None,
                 console_host: None,
 
                 console_port: None,
@@ -1090,6 +1108,39 @@ impl Rig {
         }
     }
 
+    /// Broadcast a command to the saved session behind the jump host: both hops
+    /// log in with vault passwords inside the runtime, and nothing is asked.
+    async fn broadcast_a_command(&self) {
+        let mut events = self
+            .backend
+            .bulk_exec()
+            .expect("the local backend broadcasts")
+            .run(nsn_core::BulkRequest {
+                sessions: vec!["via-jump".to_owned()],
+                command: "show version".to_owned(),
+                timeout: Duration::from_secs(20),
+            })
+            .await
+            .expect("run");
+        let event = timeout(WAIT, events.recv())
+            .await
+            .expect("in time")
+            .expect("a result");
+        let nsn_core::BulkEvent::Finished(result) = event else {
+            panic!("the session ran");
+        };
+        assert_eq!(result.outcome, nsn_core::BulkOutcome::Success);
+        assert!(
+            result.output.starts_with("show version"),
+            "{}",
+            result.output
+        );
+        // Results are kept by the caller only; the scan below finds none of
+        // them, nor any password, in the logs, the database or the files.
+        assert!(!result.output.contains(&self.markers.password));
+        assert!(!result.output.contains(&self.markers.jump_password));
+    }
+
     /// Record a session in which the device prints its secret and the user
     /// types a password at an echo-off prompt, then check the `.cast` file
     /// holds those moments and neither marker (`docs/11` M2-T8).
@@ -1392,6 +1443,7 @@ async fn no_marker_reaches_a_log_a_clip_or_the_sqlite_files() {
     rig.fail_a_login().await;
     rig.run_sessions().await;
     rig.browse_files().await;
+    rig.broadcast_a_command().await;
     rig.record_a_session().await;
     rig.log_a_session().await;
     rig.check_the_controls().await;

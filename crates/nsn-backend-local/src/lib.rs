@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod bulk_exec;
 mod cast;
 mod catalog;
 mod clips;

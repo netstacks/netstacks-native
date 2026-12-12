@@ -208,6 +208,7 @@ fn saved_session(id: &str, name: &str) -> SavedSession {
         scrollback_lines: Some(10_000),
         local_echo: false,
         auto_reconnect: false,
+        reconnect_delay: None,
         console_host: None,
 
         console_port: None,
