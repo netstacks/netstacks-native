@@ -13,7 +13,7 @@ use gpui::{
 };
 use nsn_core::{BackendIdentity, ConnectTarget};
 use nsn_ui::shell::{ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
-use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome};
+use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, native_menu_bar};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::widgets::{Assets, IconName};
 use nsn_ui::workspace::{Services, Workspace};
@@ -144,7 +144,12 @@ fn icon_buttons_are_drawn_with_their_accessible_names(cx: &mut TestAppContext) {
             "button: Close Local shell",
         ];
         match skin {
-            Skin::MacOs => names.push("button: Find"),
+            Skin::MacOs => {
+                names.push("button: Find");
+                if !native_menu_bar() {
+                    names.push("button: Application menu");
+                }
+            }
             Skin::Windows11 => names.extend([
                 "button: Minimize",
                 "button: Maximize",

@@ -1694,15 +1694,30 @@ fn terminal_shortcut(action: ChromeAction, skin: Skin) -> Option<KeyChord> {
     }
 }
 
-/// Second chords for an action whose first needs Shift on most keyboards:
-/// `⌘+` zooms in as `⌘=` does. Menus show only the first.
+/// Whether the host shows the menu of the macOS skin natively, in its own menu
+/// bar: only macOS does. Elsewhere the skin draws the application menu in its
+/// header and also binds `Ctrl+,` for Settings (`docs/06` §4).
 #[must_use]
-pub fn alias_shortcuts(skin: Skin) -> &'static [(ChromeAction, KeyChord)] {
+pub const fn native_menu_bar() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Second chords for an action whose first needs Shift on most keyboards:
+/// `⌘+` zooms in as `⌘=` does. The macOS skin without a native menu bar
+/// (`native_menu_bar`) also takes `Ctrl+,` for Settings, as the desktop may
+/// keep `Super+,` for itself. Menus show only the first.
+#[must_use]
+pub fn alias_shortcuts(skin: Skin, native_menu_bar: bool) -> &'static [(ChromeAction, KeyChord)] {
     const MAC: [(ChromeAction, KeyChord); 1] = [(ChromeAction::ZoomIn, chord("cmd-+", "⌘+"))];
+    const MAC_DRAWN: [(ChromeAction, KeyChord); 2] = [
+        (ChromeAction::ZoomIn, chord("cmd-+", "⌘+")),
+        (ChromeAction::Settings, chord("ctrl-,", "Ctrl+,")),
+    ];
     const CTRL: [(ChromeAction, KeyChord); 1] = [(ChromeAction::ZoomIn, chord("ctrl-+", "Ctrl++"))];
-    match skin {
-        Skin::MacOs => &MAC,
-        Skin::Windows11 | Skin::Gnome => &CTRL,
+    match (skin, native_menu_bar) {
+        (Skin::MacOs, true) => &MAC,
+        (Skin::MacOs, false) => &MAC_DRAWN,
+        (Skin::Windows11 | Skin::Gnome, _) => &CTRL,
     }
 }
 
@@ -2052,7 +2067,7 @@ pub fn install_chrome(
         .chain(
             text_field_shortcuts(skin)
                 .iter()
-                .chain(alias_shortcuts(skin))
+                .chain(alias_shortcuts(skin, native_menu_bar()))
                 .copied()
                 .filter(|(action, _)| actions.contains(*action)),
         );
@@ -2150,7 +2165,7 @@ impl UserShortcuts {
             .chain(
                 text_field_shortcuts(skin)
                     .iter()
-                    .chain(alias_shortcuts(skin))
+                    .chain(alias_shortcuts(skin, native_menu_bar()))
                     .copied(),
             );
         for (other, bound) in bound {

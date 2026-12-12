@@ -12,7 +12,7 @@
 //! `session-form`, `session-form-terminal`, `session-form-inherit`,
 //! `session-form-telnet`, `session-form-console`, `folder-form`, `profile-form`
 //! (and `-connection`, `-terminal`), `quick-connect`, `quick-connect-telnet`, `password`,
-//! `delete`, `popover` (Session details), `host-key-popover`, `menu`,
+//! `delete`, `popover` (Session details), `host-key-popover`, `menu` (`macos-drawn-menu`: the macOS skin's own, off-Mac),
 //! `vault-create` (the Create Vault modal, on a window with no vault yet),
 //! `context-menu` (the global Edit menu over the terminal, with a disabled item,
 //! shortcuts, a check item and an open submenu), `terminal-menu` (the terminal's
@@ -335,6 +335,10 @@ fn options() -> Options {
             "popover" => scene = Scene::Details,
             "host-key-popover" => scene = Scene::HostKeyPopover,
             "menu" => scene = Scene::Menu,
+            "macos-drawn-menu" => {
+                skin = Skin::MacOs;
+                scene = Scene::Menu;
+            }
             "vault-create" => scene = Scene::VaultCreate,
             "context-menu" => scene = Scene::ContextMenu,
             "terminal-menu" => scene = Scene::TerminalMenu,
@@ -1387,7 +1391,11 @@ fn act(
             shell.perform(ChromeAction::ShowSessionDetails, window, cx);
         }
         Scene::HostKeyPopover => shell.perform(ChromeAction::ShowHostKey, window, cx),
-        Scene::Menu => shell.perform(ChromeAction::OpenMenu, window, cx),
+        Scene::Menu => {
+            // The macOS skin draws this menu where the host has no menu bar.
+            shell.set_native_menu_bar(false, cx);
+            shell.perform(ChromeAction::OpenMenu, window, cx);
+        }
         Scene::VaultCreate => shell.perform(ChromeAction::CreateVault, window, cx),
         Scene::ContextMenu => open_context_menu(skin, shell, window, cx),
         Scene::TerminalMenu | Scene::TerminalMenuLink => {

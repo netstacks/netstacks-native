@@ -22,7 +22,8 @@ use nsn_ui::shell::{
 };
 use nsn_ui::skin::actions::{CopySelection, Cut, NextTab, Paste, SelectAll};
 use nsn_ui::skin::{
-    ActionSet, ActionState, ChromeAction, context_items, install_menus, menu_tree, shortcut,
+    ActionSet, ActionState, ChromeAction, context_items, install_chrome, install_menus, menu_tree,
+    shortcut,
 };
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::widgets::{
@@ -1225,4 +1226,63 @@ fn opening_a_modal_closes_the_shell_context_menu(cx: &mut TestAppContext) {
     cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("a\nb\n".to_owned())));
     h.perform(ChromeAction::Paste, cx);
     assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+}
+
+#[gpui::test]
+fn the_macos_skin_draws_its_menu_where_the_host_has_no_menu_bar(cx: &mut TestAppContext) {
+    let skin = Skin::MacOs;
+    for native in [false, true] {
+        let source = Rc::new(FakeSource::default());
+        let spawner = Rc::new(FakeSpawner {
+            source: Rc::clone(&source),
+            seeds: RefCell::default(),
+            opened: RefCell::default(),
+            settings_opened: Cell::new(0),
+        });
+        let actions = ActionSet::local_shell(skin, false)
+            .with_windows()
+            .with_settings();
+        cx.update(|app| install_chrome(app, skin, &actions).expect("chrome installs"));
+        let (shell_source, shell_spawner) = (Rc::clone(&source), Rc::clone(&spawner));
+        let (shell, vcx) = cx.add_window_view(move |window, cx| {
+            let mut shell = ShellView::new(
+                skin,
+                tokens(skin, Theme::dark()),
+                actions,
+                shell_source,
+                None,
+                window,
+                cx,
+            );
+            shell.set_window_spawner(shell_spawner);
+            shell.set_native_menu_bar(native, cx);
+            shell
+        });
+        flush(vcx);
+        let button = vcx.debug_bounds("button: Application menu");
+        assert_eq!(button.is_some(), !native, "native menu bar: {native}");
+        if native {
+            continue;
+        }
+        // The button opens the whole tree, with Settings… in it.
+        let menu = shell.read_with(vcx, |shell, _| shell.application_menu());
+        let labels = menu.read_with(vcx, |menu, _| {
+            menu.items()
+                .iter()
+                .map(|item| item.label().to_string())
+                .collect::<Vec<_>>()
+        });
+        for label in ["Settings…", "Quit NetStacks"] {
+            assert!(
+                labels.iter().any(|item| item == label),
+                "{label}: {labels:?}"
+            );
+        }
+        vcx.simulate_click(center(button.expect("the button")), Modifiers::none());
+        flush(vcx);
+        assert!(shell.read_with(vcx, ShellView::is_menu_open));
+        // Both chords open Settings: ⌘, and the Ctrl+, a Linux desktop leaves alone.
+        press("ctrl-,", vcx);
+        assert_eq!(spawner.settings_opened.get(), 1);
+    }
 }

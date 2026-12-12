@@ -56,7 +56,8 @@ use crate::settings::{Registry, Settings, SettingsModel, keys as setting_keys};
 use crate::skin::actions;
 use crate::skin::{
     ActionSet, ActionState, ChromeAction, MenuGroup, Sidebar, SidebarEvent, TabConnectionState,
-    TabStrip, TabStripEvent, UserShortcuts, context_items, install_menus, menu_tree, shortcut,
+    TabStrip, TabStripEvent, UserShortcuts, context_items, install_menus, menu_tree,
+    native_menu_bar, shortcut,
 };
 use crate::terminal_settings::TerminalSettings;
 use crate::titles;
@@ -665,6 +666,9 @@ pub struct ShellView {
     /// and are reached through the "…" menu instead.
     overflowed: Vec<ChromeAction>,
     menu_popover: Entity<Popover>,
+    /// Whether the host draws the macOS menu bar; without one the header
+    /// always carries the application menu button.
+    native_menu_bar: bool,
     /// The Split menu of the chrome: the layouts and Close Pane that work now.
     split_menu: Entity<Popover>,
     /// The Session details popover.
@@ -840,6 +844,7 @@ impl ShellView {
             traffic_lights: None,
             overflowed: Vec::new(),
             menu_popover,
+            native_menu_bar: native_menu_bar(),
             split_menu,
             details,
             host_key_popover,
@@ -2339,6 +2344,20 @@ impl ShellView {
             actions = actions.with_serial();
         }
         actions
+    }
+
+    /// Choose whether the host draws the macOS menu bar, which is what the
+    /// running host does by default; without one the macOS header carries the
+    /// application menu button.
+    pub fn set_native_menu_bar(&mut self, native: bool, cx: &mut Context<Self>) {
+        self.native_menu_bar = native;
+        cx.notify();
+    }
+
+    /// Whether the macOS header always shows the application menu button:
+    /// its menu is nowhere else when the host has no native menu bar.
+    fn shows_menu_button(&self) -> bool {
+        self.skin == Skin::MacOs && !self.native_menu_bar
     }
 
     /// What the menus show now: the actions that exist, each enabled when it
@@ -5049,7 +5068,8 @@ impl ShellView {
         let (title, subtitle) = self.heading(cx);
         let anchors = self.clip_history.iter().count()
             + self.snippets.iter().count()
-            + self.pane_controls().len();
+            + self.pane_controls().len()
+            + usize::from(self.shows_menu_button());
         let circle = Look::icon(ButtonVariant::Capsule);
         // The title gives way to the tabs in a narrow window.
         let title_width = f32::from(if self.is_narrow() {
@@ -5122,7 +5142,9 @@ impl ShellView {
             .children(self.clip_history.clone())
             .children(self.snippets.clone())
             .children(self.pane_controls())
-            .when(overflowed, |header| header.child(self.menu_popover.clone()));
+            .when(overflowed || self.shows_menu_button(), |header| {
+                header.child(self.menu_popover.clone())
+            });
         let footer = div()
             .flex()
             .flex_row()
