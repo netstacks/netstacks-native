@@ -62,7 +62,10 @@ impl LocalNetStacksImport {
             acted: nsn_core::Acted::Nothing,
         })?;
         let existing = self.existing().await?;
-        let shortcuts = Self::shortcuts(&database).len();
+        let (kept, left_out) = Self::split_shortcuts(&database);
+        let shortcuts = kept.len();
+        let mut warnings = warnings;
+        warnings.extend(left_out);
         let mut run = Run {
             me: self,
             report: NetStacksReport {

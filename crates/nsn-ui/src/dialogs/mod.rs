@@ -50,6 +50,7 @@ pub use folder::FolderDialog;
 pub use highlight::HighlightDialog;
 pub use highlight_import::{HighlightImportDialog, ImportGroup};
 pub use host_key::HostKeyDialog;
+pub(crate) use import::import_prompt;
 pub use import::{ImportDialog, ImportRequest, ImportStep};
 pub use import_results::ImportResultsDialog;
 pub use jump_host::JumpHostDialog;

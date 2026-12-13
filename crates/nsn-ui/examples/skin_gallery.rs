@@ -81,7 +81,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use gpui::{
@@ -89,14 +89,14 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, WindowBounds, px, size,
 };
 use nsn_backend::{
-    ConflictAnswer, ConflictPrompt, FileEvent, TransferDirection, TransferId, TransferOutcome,
-    TransferRequest,
+    ActiveForward, DeviceKeyAvailability, EnrichRequest, EnrichSource, Fact, GuardAnswer,
+    GuardPrompt, HostKeyPrompt, HostKeyPromptKind, Outcome, SecretPrompt, SecretPromptKind,
+    SessionCatalogSnapshot, SessionPrompt, SessionStats, Snippet, SnippetDraft, SourceAnswer,
+    VaultFailure, VaultState,
 };
 use nsn_backend::{
-    DeviceKeyAvailability, EnrichRequest, EnrichSource, Fact, GuardAnswer, GuardPrompt,
-    HostKeyPrompt, HostKeyPromptKind, Outcome, SecretPrompt, SecretPromptKind,
-    SessionCatalogSnapshot, SessionPrompt, Snippet, SnippetDraft, SourceAnswer, VaultFailure,
-    VaultState,
+    ConflictAnswer, ConflictPrompt, FileEvent, TransferDirection, TransferId, TransferOutcome,
+    TransferRequest,
 };
 use nsn_core::{
     BackendIdentity, BulkEvent, BulkOutcome, BulkRequest, BulkResult, ConnectTarget, FileEntry,
@@ -425,10 +425,7 @@ fn options() -> Options {
             "palette-query" => scene = Scene::PaletteQuery,
             "palette-history" => scene = Scene::PaletteHistory,
             "palette-settings-hit" => scene = Scene::PaletteSettingsHit,
-            "menu-tools" => {
-                skin = Skin::MacOs;
-                scene = Scene::MenuTools;
-            }
+            "menu-tools" => scene = Scene::MenuTools,
             "settings-general-data" => scene = Scene::Settings(SettingsScene::Data),
             "factory-reset" => scene = Scene::Settings(SettingsScene::FactoryReset),
             "import-dialog" => scene = Scene::ImportDialog,
@@ -615,6 +612,21 @@ impl TabSource for FakeTabs {
             request.model.lock().feed(OUTPUT.as_bytes());
             // A device's own title never renames a saved session's tab.
             events.send(TabEvent::Title("RP/0/RP0/CPU0:core-rtr-01".to_owned()));
+            if self.scene == Scene::StatusFwdDots {
+                // Two per-session port forwards ride on the session.
+                let stats = Arc::new(SessionStats::default());
+                stats.set_forwards(vec![
+                    ActiveForward {
+                        name: "Web UI".to_owned(),
+                        spec: "L 127.0.0.1:8443 -> 10.0.0.9:443".to_owned(),
+                    },
+                    ActiveForward {
+                        name: "Syslog".to_owned(),
+                        spec: "R 0.0.0.0:5140 -> 127.0.0.1:514".to_owned(),
+                    },
+                ]);
+                events.send(TabEvent::Stats(stats));
+            }
             if self.scene == Scene::TerminalDropUpload {
                 // Where the device's shell says it is: dropped files go there.
                 events.send(TabEvent::WorkingDirectory(
@@ -869,6 +881,8 @@ impl SessionsSource for FakeCatalog {
                     SavedSession {
                         // The reconnect-banner scene needs a session that reconnects.
                         auto_reconnect: true,
+                        // Long enough that the banner is still up when the scene is looked at.
+                        reconnect_delay: Some(60),
                         ..saved("s1", "core-rtr-01", Some("core"), "core-rtr-01.example.net")
                     },
                     SavedSession {
@@ -1301,7 +1315,7 @@ fn act(
             shell.perform(ChromeAction::EditSelection, window, cx);
             if let Some(dialog) = shell.session_dialog() {
                 dialog.update(cx, |dialog, _| {
-                    let _ = dialog.pages().select(1);
+                    assert!(dialog.pages().select_label("Connection"));
                 });
             }
         }
@@ -1316,7 +1330,7 @@ fn act(
             shell.perform(ChromeAction::EditSelection, window, cx);
             if let Some(dialog) = shell.session_dialog() {
                 dialog.update(cx, |dialog, _| {
-                    let _ = dialog.pages().select(4);
+                    assert!(dialog.pages().select_label("Forwards"));
                 });
             }
         }
@@ -1342,7 +1356,7 @@ fn act(
             shell.perform(ChromeAction::EditSelection, window, cx);
             if let Some(dialog) = shell.session_dialog() {
                 dialog.update(cx, |dialog, cx| {
-                    let _ = dialog.pages().select(3);
+                    assert!(dialog.pages().select_label("Console"));
                     dialog
                         .console_host_field()
                         .update(cx, |field, cx| field.set_text("oob-ts-01.example.net", cx));
@@ -1366,16 +1380,16 @@ fn act(
                             picker.choose("serial", picker_cx);
                         });
                     // Show the Serial page, where the line settings live.
-                    let _ = dialog.pages().select(4);
+                    assert!(dialog.pages().select_label("Serial"));
                 });
             }
         }
         Scene::ProfileForm | Scene::ProfileFormConnection | Scene::ProfileFormTerminal => {
             shell.perform(ChromeAction::NewProfile, window, cx);
             let page = match scene {
-                Scene::ProfileFormConnection => 1,
-                Scene::ProfileFormTerminal => 2,
-                _ => 0,
+                Scene::ProfileFormConnection => "Connection",
+                Scene::ProfileFormTerminal => "Terminal",
+                _ => "General",
             };
             show_profile_page(page, shell, cx);
         }
@@ -1443,7 +1457,7 @@ fn act(
         | Scene::SidebarEmptyMenu => {
             let (row, at) = match scene {
                 Scene::SidebarFolderMenu => (Some("folder:lab"), sidebar_point(skin, true)),
-                Scene::SidebarRecentMenu => (Some("recent:s1"), sidebar_point(skin, false)),
+                Scene::SidebarRecentMenu => (Some("recent:s1"), recent_point(skin)),
                 Scene::SidebarEmptyMenu => (None, sidebar_point(skin, true)),
                 _ => (Some("session:s4"), sidebar_point(skin, false)),
             };
@@ -1460,22 +1474,6 @@ fn act(
             }
         }
         Scene::SidebarHidden => shell.perform(ChromeAction::ToggleSidebar, window, cx),
-        Scene::SidebarAutoHide => {
-            // Auto-hide on, and the sidebar shown over the content.
-            let actions = ActionSet::local_shell(skin, false).with_sessions();
-            let model = cx.new(|cx| {
-                SettingsModel::new(
-                    Rc::new(Registry::new(skin, &actions)),
-                    Some(Rc::new(FakeSettings::default()) as Rc<dyn SettingsSource>),
-                    cx,
-                )
-            });
-            shell.set_settings(model.clone(), cx);
-            model.update(cx, |model, cx| {
-                let _ = model.set(keys::SIDEBAR_AUTO_HIDE, &Value::Bool(true), cx);
-            });
-            shell.perform(ChromeAction::ShowSessions, window, cx);
-        }
         Scene::SidebarCollapsed => {
             if let Some(sidebar) = shell.sidebar() {
                 sidebar.update(cx, |sidebar, cx| sidebar.toggle_section("recent", cx));
@@ -1569,18 +1567,9 @@ fn act(
             }
         }
         Scene::FirstRunImport => shell.show_netstacks_offer(NETSTACKS_DATABASE.into(), window, cx),
-        Scene::PaletteSettingsHit => {
+        // The palette opens once the layouts have been asked for, so its query is typed later.
+        Scene::PaletteSettingsHit | Scene::PaletteQuery => {
             shell.perform(ChromeAction::CommandPalette, window, cx);
-            if let Some(palette) = shell.palette_dialog() {
-                palette.update(cx, |palette, cx| palette.set_query("text size", cx));
-            }
-        }
-        Scene::PaletteQuery => {
-            shell.perform(ChromeAction::CommandPalette, window, cx);
-            if let Some(palette) = shell.palette_dialog() {
-                let field = palette.read(cx).search_field();
-                field.update(cx, |field, cx| field.set_text("ne", cx));
-            }
         }
         Scene::Snippets | Scene::SnippetForm => shell.perform(ChromeAction::Snippets, window, cx),
         Scene::PasteReviewPresets => {
@@ -1643,6 +1632,7 @@ fn act(
         | Scene::Drop
         | Scene::SidebarDrag
         | Scene::SidebarHover
+        | Scene::SidebarAutoHide
         | Scene::TabDrop
         | Scene::HostKeyChanged
         | Scene::HostKeyNew
@@ -1667,11 +1657,11 @@ fn confirm_multi_send(
     }
 }
 
-/// Show page `page` of the open profile form.
-fn show_profile_page(page: usize, shell: &ShellView, cx: &mut gpui::Context<ShellView>) {
+/// Show the page labelled `page` of the open profile form.
+fn show_profile_page(page: &str, shell: &ShellView, cx: &mut gpui::Context<ShellView>) {
     if let Some(dialog) = shell.profile_dialog() {
         dialog.update(cx, |dialog, _| {
-            let _ = dialog.pages().select(page);
+            assert!(dialog.pages().select_label(page));
         });
     }
 }
@@ -1682,7 +1672,7 @@ fn fill_session_form(inherit: bool, shell: &ShellView, cx: &mut gpui::Context<Sh
         return;
     };
     dialog.update(cx, |dialog, cx| {
-        let _ = dialog.pages().select(2);
+        assert!(dialog.pages().select_label("Terminal"));
         if inherit {
             dialog
                 .auth_picker()
@@ -1784,6 +1774,16 @@ fn sidebar_point(skin: Skin, folder: bool) -> gpui::Point<gpui::Pixels> {
     gpui::point(px(110.), px(if folder { lab } else { session }))
 }
 
+/// Where the first Recent row ("core-rtr-01") is, for the scene that opens its menu.
+fn recent_point(skin: Skin) -> gpui::Point<gpui::Pixels> {
+    let y = match skin {
+        Skin::MacOs => 222.,
+        Skin::Windows11 => 218.,
+        Skin::Gnome => 257.,
+    };
+    gpui::point(px(110.), px(y))
+}
+
 /// Press on a session row and drag it over a folder, leaving the button down.
 fn drag_sidebar_row(skin: Skin, window: &mut gpui::Window, cx: &mut App) {
     let from = sidebar_point(skin, false);
@@ -1817,7 +1817,7 @@ const fn tab_points(skin: Skin) -> ((f32, f32), (f32, f32)) {
     match skin {
         Skin::MacOs => ((763., 31.), (558., 31.)),
         Skin::Windows11 => ((440., 23.), (153., 23.)),
-        Skin::Gnome => ((808., 68.), (363., 68.)),
+        Skin::Gnome => ((675., 24.), (365., 24.)),
     }
 }
 
@@ -2128,6 +2128,11 @@ fn main() {
                 .with_broadcast()
                 .with_settings()
                 .with_workspace();
+            let actions = if scene == Scene::HostKeyPopover {
+                actions.with_host_keys()
+            } else {
+                actions
+            };
             let files = Rc::new(FakeFiles {
                 scene,
                 events: RefCell::default(),
@@ -2186,6 +2191,15 @@ fn main() {
                             ..Served::default()
                         });
                         shell.set_paste_presets_source(Rc::new(FakePastePresets), window, cx);
+                        if scene == Scene::HostKeyPopover {
+                            shell.set_host_key_source(Rc::new(FakeTrust));
+                        }
+                        if matches!(
+                            scene,
+                            Scene::TunnelsPopover | Scene::TunnelMenu | Scene::StatusFwdDots
+                        ) {
+                            shell.set_tunnels_source(Rc::new(FakeTunnels), window, cx);
+                        }
                         if matches!(scene, Scene::TerminalHighlight | Scene::HighlightTooltip) {
                             shell.set_highlights_source(
                                 Rc::new(FakeHighlights::sample()),
@@ -2290,6 +2304,58 @@ fn main() {
                         });
                     }
                 }
+                if matches!(scene, Scene::PaletteQuery | Scene::PaletteSettingsHit) {
+                    // The palette is up; type into its search.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    let query = if scene == Scene::PaletteQuery {
+                        "ne"
+                    } else {
+                        "text size"
+                    };
+                    let _ = window.update(cx, |shell, _window, cx| {
+                        if let Some(palette) = shell.palette_dialog() {
+                            palette.update(cx, |palette, cx| palette.set_query(query, cx));
+                        }
+                    });
+                }
+                if scene == Scene::TunnelMenu {
+                    // The popover has its rows; open the menu of the first, as its row action does.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        open_tunnel_menu(shell, window, cx);
+                    });
+                }
+                if scene == Scene::SidebarAutoHide {
+                    // Auto-hide goes on once the settings model has read its (empty)
+                    // table; then the pointer reaches the edge and the sidebar shows
+                    // over the content.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let _ = window.update(cx, |shell, _window, cx| {
+                        give_settings(skin, shell, cx);
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let _ = window.update(cx, |shell, _window, cx| {
+                        if let Some(model) = shell.settings_model() {
+                            model.update(cx, |model, cx| {
+                                let _ = model.set(keys::SIDEBAR_AUTO_HIDE, &Value::Bool(true), cx);
+                            });
+                        }
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        shell.perform(ChromeAction::ShowSessions, window, cx);
+                    });
+                }
                 if scene == Scene::SessionDetailsLog {
                     // The log has landed; open the details over it.
                     cx.background_executor()
@@ -2310,6 +2376,13 @@ fn main() {
                 }
                 if scene == Scene::HighlightTooltip {
                     // The first move marks the stretch, the second reaches its tooltip.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let at = window
+                        .update(cx, |shell, _window, cx| highlight_point(shell, cx))
+                        .ok()
+                        .flatten();
                     for _ in 0..2 {
                         cx.background_executor()
                             .timer(Duration::from_millis(400))
@@ -2318,7 +2391,7 @@ fn main() {
                         let _ = any.update(cx, |_root, window, cx| {
                             window.dispatch_event(
                                 PlatformInput::MouseMove(MouseMoveEvent {
-                                    position: highlight_point(skin),
+                                    position: at.unwrap_or_default(),
                                     pressed_button: None,
                                     modifiers: Modifiers::none(),
                                 }),
@@ -2379,6 +2452,10 @@ fn main() {
                         files_scene(scene, skin, shell, window, cx);
                     });
                     if matches!(scene, Scene::FilesDrop | Scene::TerminalDropUpload) {
+                        // The browser has been laid out, so the rows can be hit.
+                        cx.background_executor()
+                            .timer(Duration::from_millis(400))
+                            .await;
                         let any: AnyWindowHandle = window.into();
                         let _ = any.update(cx, |_root, window, cx| {
                             drop_files(scene, skin, window, cx);
@@ -2582,9 +2659,13 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         paste_presets: Some(Rc::new(FakePastePresets)),
         clips: Some(Rc::new(FakeClips)),
         workspace: Some(Rc::new(sample_workspace())),
-        data: Some(Rc::new(FakeDataSource::new(
-            "/home/casey/.local/share/netstacks-native/store.db",
-        ))),
+        // The Layouts scene scrolls to the end of the page, so the Data group
+        // that follows Layouts is left out of it.
+        data: (scene != SettingsScene::Layouts).then(|| {
+            Rc::new(FakeDataSource::new(
+                "/home/casey/.local/share/netstacks-native/store.db",
+            )) as Rc<dyn nsn_ui::data_source::DataSource>
+        }),
     };
     let mut options = window_options(skin);
     let (width, height) = match skin {
@@ -2869,14 +2950,31 @@ impl nsn_ui::highlights_source::HighlightsSource for FakeHighlights {
     }
 }
 
-/// A point over a highlighted word of the recorded output, for the tooltip
-/// scene: the `Idle` neighbour state of the BGP table.
-fn highlight_point(skin: Skin) -> gpui::Point<gpui::Pixels> {
-    match skin {
-        Skin::MacOs => gpui::point(px(903.), px(395.)),
-        Skin::Windows11 => gpui::point(px(844.), px(428.)),
-        Skin::Gnome => gpui::point(px(905.), px(427.)),
-    }
+/// A point over the first highlighted stretch of the recorded output that is no
+/// address (an address opens its lookup card instead), for the tooltip scene:
+/// where the terminal painted it, from the cells of an address it also shows.
+fn highlight_point(shell: &ShellView, cx: &gpui::App) -> Option<gpui::Point<gpui::Pixels>> {
+    let terminal = shell.active_terminal(cx)?;
+    let snapshot = terminal.read(cx).model().lock().snapshot();
+    let span = snapshot.highlights.iter().find(|span| {
+        snapshot
+            .token_at(span.line, span.start, Matchers::all())
+            .is_none()
+    })?;
+    let template = (0..snapshot.lines.len()).find_map(|line| {
+        (0..snapshot.columns).find_map(|column| snapshot.token_at(line, column, Matchers::all()))
+    })?;
+    let cell = nsn_term::Token {
+        extent: nsn_term::Extent {
+            line: span.line,
+            start: span.start,
+            end_line: span.line,
+            end: span.start,
+        },
+        ..template
+    };
+    let anchor = terminal.read(cx).token_target(cell).anchor;
+    Some(anchor.origin + gpui::point(anchor.size.width * 0.5, anchor.size.height * 0.5))
 }
 
 /// A device's home folder held in memory, for the Files scenes.
@@ -3111,12 +3209,13 @@ fn files_scene(
 }
 
 /// Where row `row` of the Files list is in the gallery's window, as the skin
-/// lays it out.
+/// lays it out: the centre of the row, measured from the skin's header, tab
+/// strip and path bar above the list.
 fn files_row_point(skin: Skin, row: f32) -> (f32, f32) {
     let (x, top, height): (f32, f32, f32) = match skin {
         Skin::MacOs => (520., 132., 24.),
         Skin::Windows11 => (560., 182., 32.),
-        Skin::Gnome => (560., 187., 34.),
+        Skin::Gnome => (560., 146., 34.),
     };
     (x, height.mul_add(row, top))
 }
@@ -3310,4 +3409,43 @@ fn sample_workspace() -> FakeWorkspaceSource {
     source.seed_layout("Core site", "{}");
     source.seed_layout("Branch rollout", "{}");
     source
+}
+
+/// Open the context menu of the first tunnel in the Tunnels popover.
+fn open_tunnel_menu(
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    let Some(view) = shell.tunnels_view() else {
+        return;
+    };
+    let Some(snapshot) = view.read(cx).snapshots().first().cloned() else {
+        return;
+    };
+    let items = view.read(cx).context_menu_items(&snapshot, cx);
+    let viewport = window.viewport_size();
+    let at = gpui::point(viewport.width * 0.5, viewport.height * 0.6);
+    shell.context_menu().update(cx, |menu, cx| {
+        menu.open(
+            snapshot.tunnel.name.clone(),
+            items,
+            MenuPlacement::Pointer(at),
+            window,
+            cx,
+        );
+    });
+}
+
+/// Give the window a settings model over an empty table.
+fn give_settings(skin: Skin, shell: &mut ShellView, cx: &mut gpui::Context<ShellView>) {
+    let actions = ActionSet::local_shell(skin, false).with_sessions();
+    let model = cx.new(|cx| {
+        SettingsModel::new(
+            Rc::new(Registry::new(skin, &actions)),
+            Some(Rc::new(FakeSettings::default()) as Rc<dyn SettingsSource>),
+            cx,
+        )
+    });
+    shell.set_settings(model, cx);
 }

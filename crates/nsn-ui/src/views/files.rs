@@ -1557,14 +1557,11 @@ impl FilesView {
 
     // The system's file dialogs.
 
-    /// Pick local files and folders and upload them into `folder`.
-    pub fn pick_upload(&self, folder: String, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
-            multiple: true,
-            prompt: Some("Upload".into()),
-        });
+    /// Pick local files, or with `folders` local folders, and upload them into
+    /// `folder`. Never both at once: the Linux portal chooser then accepts
+    /// folders only.
+    pub fn pick_upload(&self, folder: String, folders: bool, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(upload_prompt(folders));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
                 let _ = this.update(cx, |this, cx| this.upload_paths(paths, &folder, cx));
@@ -1629,7 +1626,14 @@ impl FilesView {
                     "files-upload",
                     "Upload Files…",
                     act(|view, _window, cx| {
-                        view.pick_upload(view.cwd.clone(), cx);
+                        view.pick_upload(view.cwd.clone(), false, cx);
+                    }),
+                ),
+                ContextMenuItem::entry(
+                    "files-upload-folder",
+                    "Upload Folder…",
+                    act(|view, _window, cx| {
+                        view.pick_upload(view.cwd.clone(), true, cx);
                     }),
                 ),
                 ContextMenuItem::entry(
@@ -1707,11 +1711,21 @@ impl FilesView {
                             this.update(cx, |view, cx| view.ask_new_folder(new_folder.clone(), cx));
                     }
                 }),
-                ContextMenuItem::entry("files-upload-here", "Upload Here…", {
+                ContextMenuItem::entry("files-upload-here", "Upload Files Here…", {
+                    let this = self.this.clone();
+                    let upload_here = upload_here.clone();
+                    move |_window: &mut Window, cx: &mut gpui::App| {
+                        let _ = this.update(cx, |view, cx| {
+                            view.pick_upload(upload_here.clone(), false, cx);
+                        });
+                    }
+                }),
+                ContextMenuItem::entry("files-upload-folder-here", "Upload Folder Here…", {
                     let this = self.this.clone();
                     move |_window: &mut Window, cx: &mut gpui::App| {
-                        let _ =
-                            this.update(cx, |view, cx| view.pick_upload(upload_here.clone(), cx));
+                        let _ = this.update(cx, |view, cx| {
+                            view.pick_upload(upload_here.clone(), true, cx);
+                        });
                     }
                 }),
                 ContextMenuItem::separator(),
@@ -1774,12 +1788,25 @@ impl FilesView {
             )
             .child(self.path_bar.clone())
             .child(
-                Button::icon_label("files-upload", IconName::Upload, "Upload…", theme)
+                Button::icon_label("files-upload", IconName::Upload, "Upload Files…", theme)
                     .variant(ButtonVariant::Quiet)
                     .enabled(ready)
                     .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.pick_upload(this.cwd.clone(), cx);
+                        this.pick_upload(this.cwd.clone(), false, cx);
                     })),
+            )
+            .child(
+                Button::icon_label(
+                    "files-upload-folder",
+                    IconName::Upload,
+                    "Upload Folder…",
+                    theme,
+                )
+                .variant(ButtonVariant::Quiet)
+                .enabled(ready)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.pick_upload(this.cwd.clone(), true, cx);
+                })),
             )
             .child(
                 Button::icon_label(
@@ -2158,5 +2185,29 @@ impl Render for FilesView {
             .child(self.body())
             .children(transfers)
             .child(self.context_menu.clone())
+    }
+}
+
+/// The system chooser for an upload: local files, or local folders when
+/// `folders`. Never both (the Linux portal chooser then takes folders only).
+fn upload_prompt(folders: bool) -> PathPromptOptions {
+    PathPromptOptions {
+        files: !folders,
+        directories: folders,
+        multiple: true,
+        prompt: Some("Upload".into()),
+    }
+}
+
+#[cfg(test)]
+mod upload_prompt_tests {
+    use super::upload_prompt;
+
+    #[test]
+    fn an_upload_chooser_asks_for_files_or_folders_never_both() {
+        let files = upload_prompt(false);
+        assert!(files.files && !files.directories && files.multiple);
+        let folders = upload_prompt(true);
+        assert!(!folders.files && folders.directories && folders.multiple);
     }
 }

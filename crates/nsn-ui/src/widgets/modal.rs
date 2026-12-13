@@ -320,6 +320,19 @@ impl Modal {
         self
     }
 
+    /// Change the description under the title, or remove it with `None`
+    /// (a dialog whose last step no longer asks the question it described).
+    pub fn set_description(&mut self, description: Option<SharedString>, cx: &mut Context<Self>) {
+        self.description = description;
+        cx.notify();
+    }
+
+    /// The description under the title, if any.
+    #[must_use]
+    pub fn description(&self) -> Option<&SharedString> {
+        self.description.as_ref()
+    }
+
     /// Keep the modal open when its confirm action is activated.
     ///
     /// [`ModalEvent::Confirmed`] is emitted as before, but the owner decides when

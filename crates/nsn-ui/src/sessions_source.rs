@@ -391,14 +391,18 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
         folder_id: draft.folder_id.clone(),
         position,
         protocol: draft.protocol,
-        host: match draft.protocol {
-            SessionProtocol::Ssh => Some(draft.host.clone()),
-            _ => None,
-        },
+        host: matches!(
+            draft.protocol,
+            SessionProtocol::Ssh | SessionProtocol::Telnet
+        )
+        .then(|| draft.host.clone()),
         port: draft.port.map(i64::from),
-        credential_profile_id: (draft.protocol == SessionProtocol::Ssh)
-            .then(|| draft.credential_profile_id.clone())
-            .flatten(),
+        credential_profile_id: matches!(
+            draft.protocol,
+            SessionProtocol::Ssh | SessionProtocol::Telnet
+        )
+        .then(|| draft.credential_profile_id.clone())
+        .flatten(),
         credential_override_id: None,
         jump_host_id: (draft.protocol == SessionProtocol::Ssh)
             .then_some(())
@@ -784,5 +788,32 @@ impl SessionsSource for BackendSessionsSource {
     fn delete_jump_host(&self, id: &str) -> SourceReply<()> {
         let (backend, id) = (self.backend(), id.to_owned());
         self.reply(async move { backend.sessions().delete_jump_host(&id).await.map(|_| ()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(protocol: SessionProtocol) -> SessionDraft {
+        let mut draft =
+            SessionDraft::inheriting("127.0.0.1".to_owned(), Some(2324), Some("p1".to_owned()));
+        draft.name = "lab".to_owned();
+        draft.protocol = protocol;
+        draft
+    }
+
+    #[test]
+    fn a_telnet_session_keeps_its_host_port_and_login_profile() {
+        let created = create_session("s1".to_owned(), &draft(SessionProtocol::Telnet), 0);
+        assert_eq!(created.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(created.port, Some(2324));
+        assert_eq!(created.credential_profile_id.as_deref(), Some("p1"));
+    }
+
+    #[test]
+    fn a_serial_session_has_no_host() {
+        let created = create_session("s1".to_owned(), &draft(SessionProtocol::Serial), 0);
+        assert_eq!(created.host, None);
     }
 }

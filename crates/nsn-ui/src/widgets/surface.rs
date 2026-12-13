@@ -17,6 +17,16 @@ fn chrome_fill(color: Color, alpha: u8) -> Hsla {
     gpui_color(color.with_alpha(alpha))
 }
 
+/// A sidebar's fill: `bg.panel_tint` at the chrome alpha, or solid when it
+/// overlays content.
+fn sidebar_fill(theme: Theme, solid: bool) -> Hsla {
+    if solid {
+        gpui_color(theme.colors.bg.panel_tint)
+    } else {
+        chrome_fill(theme.colors.bg.panel_tint, theme.material.chrome)
+    }
+}
+
 /// Which surface to draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Surface {
@@ -55,9 +65,15 @@ pub enum Surface {
     DialogPanel,
     /// The floating macOS sidebar: `bg.panel_tint`, `radius.panel`, a hairline
     /// border and the popover elevation.
-    FloatingSidebar,
+    FloatingSidebar {
+        /// Opaque fill: the sidebar overlays content (auto-hide reveal).
+        solid: bool,
+    },
     /// A docked sidebar with a hairline on its right (Windows, GNOME).
-    DockedSidebar,
+    DockedSidebar {
+        /// Opaque fill: the sidebar overlays content (auto-hide reveal).
+        solid: bool,
+    },
     /// A floating capsule: the tab capsule, the macOS status capsule.
     Capsule,
     /// The strip under a tab whose session ended.
@@ -116,14 +132,14 @@ pub fn surface(surface: Surface, theme: Theme) -> Div {
             .border_1()
             .border_color(gpui_color(theme.glass.border))
             .shadow(gpui_glass_shadows(theme.elevation.modal, theme.glass.sheen)),
-        Surface::FloatingSidebar => base
-            .bg(chrome_fill(colors.bg.panel_tint, theme.material.chrome))
+        Surface::FloatingSidebar { solid } => base
+            .bg(sidebar_fill(theme, solid))
             .rounded(px(f32::from(theme.radius.panel)))
             .border_1()
             .border_color(gpui_color(colors.border.normal))
             .shadow(vec![gpui_shadow(theme.elevation.popover)]),
-        Surface::DockedSidebar => base
-            .bg(chrome_fill(colors.bg.panel_tint, theme.material.chrome))
+        Surface::DockedSidebar { solid } => base
+            .bg(sidebar_fill(theme, solid))
             .border_r_1()
             .border_color(gpui_color(colors.border.normal)),
         Surface::Capsule => base

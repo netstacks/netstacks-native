@@ -222,6 +222,7 @@ impl ShellView {
             | ChromeAction::ImportSessions
             | ChromeAction::ImportSecureCrt
             | ChromeAction::ImportPutty
+            | ChromeAction::ImportPuttyFolder
             | ChromeAction::ImportOpenSshConfig
             | ChromeAction::DownloadCsvTemplate
             | ChromeAction::SortSessions
@@ -993,6 +994,7 @@ impl ShellView {
             }
             ChromeAction::ImportSecureCrt
             | ChromeAction::ImportPutty
+            | ChromeAction::ImportPuttyFolder
             | ChromeAction::ImportOpenSshConfig => self.perform_foreign_import(action, window, cx),
             ChromeAction::DownloadCsvTemplate => self.choose_template(window, cx),
             ChromeAction::ImportSessions => {

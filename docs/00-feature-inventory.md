@@ -200,25 +200,25 @@ From `bugs/TRACKER.md` and the audits: `Option<Option<T>>` never clearing nullab
 
 > Added 2026-11-30 from a read of `frontend/src` of netstacks-terminal at `~/netstacks-terminal` (read-only), checked against `docs/06-ui.md`, `docs/05-plan.md` §1, `docs/09-m1-packet.md` and `crates/nsn-ui/src/skin/actions.rs`. Source paths are relative to `frontend/src` unless they start with `../`; a few line numbers are approximate. Verdicts follow the feature area's verdict in §§2 to 14; areas §12 drops appear only in the **Dropped** tables at the end of each group.
 
-**Target** values: `M1-done` the new app already has it; `M1.5-done` built in M1.5 (`docs/10`), with the task in the row where it matters; `M1.5` core terminal, session and tab UI proposed for the next slice (the "first-class terminal UI" set below); `M2` to `M6` per `docs/05` §1; `Dropped` not built. In 16.15 the Target cell reads `New settings section / milestone`.
+**Target** values: `M1-done` the new app already has it; `M1.5-done` built in M1.5 (`docs/10`), with the task in the row where it matters; `M1.5` core terminal, session and tab UI proposed for the next slice (the "first-class terminal UI" set below); `M2-done` built in M2 (`docs/11`), with the task in the row (plain `M2` no longer appears); `M3` to `M6` per `docs/05` §1; `Dropped` not built. In 16.15 the Target cell reads `New settings section / milestone`.
 
 ### Summary
 
-Recounted after M1.5-T8 (2026-12-01): no row reads plain `M1.5`; each one is `M1.5-done` or names the milestone it moved to and why.
+Recounted at M2-T18 (2026-12-12): no row reads plain `M1.5` or plain `M2`; each one is `M1-done`, `M1.5-done`, `M2-done` or names the milestone it moved to and why. The counts are made by script (the Target cell with its parentheses removed, last milestone named), and the totals, 801 and 239, are unchanged from the earlier count.
 
 | Target | 16.1 to 16.14 | 16.15 Settings | Rows |
 |---|---|---|---|
-| M1-done | 135 | 0 | 135 |
-| M1.5-done | 134 | 42 | 176 |
-| M2 | 187 | 117 | 304 |
-| M3 | 180 | 35 | 215 |
+| M1-done | 135 | 2 | 137 |
+| M1.5-done | 140 | 44 | 184 |
+| M2-done | 164 | 105 | 269 |
+| M3 | 182 | 35 | 217 |
 | M4 | 8 | 0 | 8 |
 | M5 | 40 | 10 | 50 |
 | M6 | 3 | 0 | 3 |
-| Dropped | 114 | 35 | 149 |
+| Dropped | 129 | 43 | 172 |
 | Total classified rows | 801 | 239 | 1040 |
 
-Counts are of rows in the per-surface tables, by the milestone the Target cell ends with (in 16.15 the part after the section name; `M2 if kept` counts as M2); the closing "Dropped, excluded from this group" tables and 16.15.26 are extra, and a gesture listed in two surfaces counts twice. The earlier summary (759 rows) was counted before M1.5 added and split rows.
+Counts are of rows in the per-surface tables, by the milestone the Target cell ends with (in 16.15 the part after the section name; `M2 if kept` counts as M2); the closing "Dropped, excluded from this group" tables and 16.15.26 are extra, and a gesture listed in two surfaces counts twice. The first summary (759 rows) was counted before M1.5 added and split rows. Since the M1.5 count, M2 closed (T1 to T17), the rows that open questions 9 to 11 settled became Dropped (tab groups, custom command items, the profile CLI flavour), and the stale M1 and M1.5 rows got their real value.
 
 ### Proposed M1.5: first-class terminal UI (129 rows)
 
@@ -268,7 +268,7 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | NetStacks > About NetStacks | macOS app menu only. Opens About dialog. On Windows/Linux it sits in Help. | Keep | M4 | `../src-tauri/src/main.rs:1338` |
-| NetStacks > Settings... (Cmd+,) | macOS app menu only. Opens the Settings tab. On Windows/Linux it sits in File. | Change | M2 | `../src-tauri/src/main.rs:1340` |
+| NetStacks > Settings... (Cmd+,) | macOS app menu only. Opens the Settings tab. On Windows/Linux it sits in File. | Change | M1.5-done (T7): opens the settings window | `../src-tauri/src/main.rs:1340` |
 | NetStacks > Services, Hide, Hide Others, Show All | macOS predefined OS items. | Keep | M1-done | `../src-tauri/src/main.rs:1349` |
 | NetStacks > Quit NetStacks (Cmd+Q) | Predefined quit. HTML bar uses File > Exit (close-requested prompt about live sessions). | Keep | M1-done | `../src-tauri/src/main.rs:1355` |
 | File > New Session (Cmd+N) | Opens the Quick Connect dialog (same as Quick Connect). | Change | M1-done | `App.tsx:6161` |
@@ -277,7 +277,7 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | File > Quick Connect... (Cmd+Shift+Q) | Opens Quick Connect dialog. New app chord is Cmd+Shift+K. | Keep | M1-done | `App.tsx:6176` |
 | File > Save (Cmd+S) | Saves the active document, script, SFTP editor or MOP tab; disabled on other tabs. | Drop | Dropped | `App.tsx:6214` |
 | File > Close Tab (Cmd+W) | Closes the active tab; disabled when no tab. | Keep | M1-done | `App.tsx:6227` |
-| File > Settings... (Cmd+,) (Windows/Linux) | Opens the Settings tab. | Change | M2 | `../src-tauri/src/main.rs:1394` |
+| File > Settings... (Cmd+,) (Windows/Linux) | Opens the Settings tab. | Change | M1.5-done (T7): opens the settings window | `../src-tauri/src/main.rs:1394` |
 | File > Exit (Windows/Linux) | Window close request. | Keep | M1-done | `../src-tauri/src/main.rs:1401` |
 | Edit > Undo | Predefined OS undo (execCommand on HTML bar). | Drop | Dropped | `../src-tauri/src/main.rs:1412` |
 | Edit > Redo | Predefined OS redo. | Drop | Dropped | `../src-tauri/src/main.rs:1413` |
@@ -331,7 +331,7 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | Menu bar Alt mnemonics (HTML bar) | Alt+letter opens a menu (first unused letter of each title); bare Alt press opens File; arrows move between menus and items; Esc closes. Blocked inside xterm, Monaco and modals. | Keep | M1-done | `components/MenuBar.tsx:20` |
 | Native popup context menus (macOS) | `popupNativeMenu` shows NSMenu popups with accelerator, check, submenu, disabled items; ids are namespaced so they never fire menu-bar items. New app: the drawn `ContextMenu` on every skin, with the same items, keys and states; GPUI has no native popup menu at the pin (docs/02 §7). | Change | M1.5-done | `lib/nativeMenu.ts:42` |
 | Menu enable/disable by context | Each item greyed by the command's `when` predicate on every tab switch. | Keep | M1-done | `commands/menuBridge.tsx:90` |
-| Menu accelerator follows rebinds (macOS) | Menu chords re-pushed whenever the user rebinds an action. | Keep | M2 | `commands/menuBridge.tsx:124` |
+| Menu accelerator follows rebinds (macOS) | Menu chords re-pushed whenever the user rebinds an action. | Keep | M1.5-done (T7): a rebind re-installs the menus | `commands/menuBridge.tsx:124` |
 | Panes, Sessions (folder, credential profile), Vault (create/unlock/lock) menus | Do not exist in the old app. New app already has them. | New | M1-done | docs/06-ui.md |
 
 ### 16.2 Keyboard shortcuts
@@ -361,7 +361,7 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Go to Last Tab (Cmd+9 / Ctrl+9) | Jumps to the last tab (browser convention). New app: Cmd+9, Ctrl+9 since M1.5-T1 (it mapped 9 to tab 9 before). | Change | M1.5-done | `App.tsx:6581` |
 | Toggle Multi-Send (Cmd+Shift+M) | Toggles multi-send for the tab. | Keep | M2-done (T12) | `hooks/useKeyboard.ts:102` |
 | Reconnect Session (Cmd+Shift+R) | Reconnects the active terminal. No chord in new app yet (menu item only). | Keep | M1-done | `hooks/useKeyboard.ts:103` |
-| Open Settings (Cmd+,) | Opens Settings tab. Becomes the settings window. | Change | M2 | `hooks/useKeyboard.ts:104` |
+| Open Settings (Cmd+,) | Opens Settings tab. Becomes the settings window. | Change | M1.5-done (T7): opens the settings window | `hooks/useKeyboard.ts:104` |
 | Zoom In (Cmd+=) | Increases terminal zoom step. | Keep | M1.5-done | `hooks/useKeyboard.ts:105` |
 | Zoom Out (Cmd+-) | Decreases zoom step. | Keep | M1.5-done | `hooks/useKeyboard.ts:106` |
 | Actual Size (Cmd+0) | Resets zoom. | Keep | M1.5-done | `hooks/useKeyboard.ts:107` |
@@ -375,10 +375,10 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Copy Selection (Cmd+Shift+C / Ctrl+Shift+C) | Copies terminal selection without sending SIGINT. Fixed alias Ctrl+Insert. New app: Cmd+C, Ctrl+Shift+C. | Keep | M1-done | `hooks/useKeyboard.ts:124` |
 | Paste, preset + confirm dialog (Cmd+V / Ctrl+V) | Paste with hygiene preset and review. Fixed alias Shift+Insert. New app: Cmd+V, Ctrl+Shift+V. | Keep | M1-done | `hooks/useKeyboard.ts:125` |
 | Paste Passthrough, raw (Cmd+Shift+V / Ctrl+Shift+V) | Raw paste, no dialog. New app: Cmd+Shift+V, Ctrl+Alt+Shift+V. | Keep | M1-done | `hooks/useKeyboard.ts:126` |
-| Group Selected Tabs (Cmd+G) | Groups the selected tabs. docs/00: groups fold into folders of saved sessions. | Change | M2 | `hooks/useKeyboard.ts:127` |
-| Save Tabs as Group (Cmd+Shift+D) | Saves open tabs as a named group; standalone only. Conflicts with new app split-vertical chord. | Change | M2 | `hooks/useKeyboard.ts:129` |
-| Fixed reserved chords (Cmd+Alt+N new window, Cmd+C/X/A/Z, Cmd+Shift+Z, Cmd+Q or Alt+F4, Cmd+H, Cmd+M) | Offered to the rebind editor so a new chord cannot silently lose. | Keep | M2 | `hooks/useKeyboard.ts:158` |
-| Settings > Keyboard page | Search box, actions grouped Terminal/Navigation/View/Sessions/AI/Documents, per-row chord kbd, Edit (press keys, Save/Cancel, conflict error), Reset, Reset All. Enterprise hides standalone-only rows. | Keep | M2 | `components/KeyboardSettings.tsx:127` |
+| Group Selected Tabs (Cmd+G) | Groups the selected tabs. docs/00: groups fold into folders of saved sessions. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `hooks/useKeyboard.ts:127` |
+| Save Tabs as Group (Cmd+Shift+D) | Saves open tabs as a named group; standalone only. Conflicts with new app split-vertical chord. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `hooks/useKeyboard.ts:129` |
+| Fixed reserved chords (Cmd+Alt+N new window, Cmd+C/X/A/Z, Cmd+Shift+Z, Cmd+Q or Alt+F4, Cmd+H, Cmd+M) | Offered to the rebind editor so a new chord cannot silently lose. | Keep | M1.5-done (T7): the fixed chords (New Window, clipboard, Select All, Quit, Minimize) count as holders, so a rebind onto one is refused | `hooks/useKeyboard.ts:158` |
+| Settings > Keyboard page | Search box, actions grouped Terminal/Navigation/View/Sessions/AI/Documents, per-row chord kbd, Edit (press keys, Save/Cancel, conflict error), Reset, Reset All. Enterprise hides standalone-only rows. | Keep | M1.5-done (T7); Mapped Keys group M2-done (T13) | `components/KeyboardSettings.tsx:127` |
 | Settings > Mapped Keys page | List chord to command (optionally vault secret, Reveal/Hide), Edit, Delete confirm, add form with chord capture; duplicates refused. | Keep | M2-done (T13) | `components/SettingsMappedKeys.tsx:216` |
 | Mapped key firing in terminal | Matching chord in xterm sends the saved command plus Enter instead of the key; secret commands fetched from vault on demand (toast if locked). | Keep | M2-done (T13): a locked vault shows "Unlock the vault to use <chord>" in the status line, with Unlock. | `components/Terminal.tsx:2486` |
 | Ctrl/Cmd+mouse wheel in terminal | Changes the terminal font size 8 to 32 px, per terminal. | Keep | M1.5-done | `components/Terminal.tsx:2668` |
@@ -416,7 +416,7 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 | Search hits: settings pages and trusted hosts | Not in old hits; docs/00 adds them to the new palette. | New | M2-done (T14): settings pages and rows, trusted hosts and saved layouts; not recorded in the history. | docs/00-feature-inventory.md:142 |
 | Commands: File group | New Session, New Terminal Tab, Quick Connect..., Close Tab. | Keep | M1.5-done | `App.tsx:6161` |
 | Commands: Edit group | Find..., Clipboard: History..., Clipboard: Paste with preview..., Clipboard: Import from OS clipboard (records the OS clipboard in history). | Keep | M1.5-done | `App.tsx:6244` |
-| Commands: View group | Settings..., Command Palette..., Toggle Sidebar, Redraw Terminal, Actual Size, Zoom In, Zoom Out. Settings is M2, others M1.5. | Keep | M1.5-done | `App.tsx:6237` |
+| Commands: View group | Settings..., Command Palette..., Toggle Sidebar, Redraw Terminal, Actual Size, Zoom In, Zoom Out. Settings is M1.5-done (T7), like the others. | Keep | M1.5-done | `App.tsx:6237` |
 | Commands: Session group | Reconnect, Toggle Multi-Send, Connect Selected Sessions. | Keep | M1.5-done | `App.tsx:6327` |
 | Commands: Window group | Show Next Tab, Show Previous Tab, Close All Tabs, Close Tabs to the Right, Reopen Closed Tab. | Keep | M1.5-done | `App.tsx:6368` |
 | Commands: Navigation group | Go to Tab 1..8 and Go to Last Tab (only when that many tabs exist). | Keep | M1.5-done | `App.tsx:6531` |
@@ -468,7 +468,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Right-click menu: Start / Stop Recording | Only with capability local_session_recording; asciicast recording; REC badge while on | Keep (output only: typed input is never recorded, `docs/03` §3) | M2-done (T8) | `components/Terminal.tsx:3834` |
 | Right-click menu: Save Output to Docs... (Cmd/Ctrl+Shift+S) | Opens path dialog and saves buffer as a document | Drop (documents dropped) | Dropped | `components/Terminal.tsx:3858` |
 | Right-click menu: Visualize Traceroute / MTR | Only when selection parses as traceroute output; opens topology view of hops | Keep (Traceroute dialog) | M3 | `components/Terminal.tsx:3879` |
-| Right-click menu: custom command items | Divider then user-defined custom commands (static ones always, detection ones on match); needs local_integrations | Keep (as saved commands) | M2 | `components/ContextMenu.tsx:677` |
+| Right-click menu: custom command items | Divider then user-defined custom commands (static ones always, detection ones on match); needs local_integrations | Drop (owner, open question 10: the Custom Actions tab is Dropped, 16.15.26; the Snippets submenu covers the need) | Dropped | `components/ContextMenu.tsx:677` |
 | Right-click on detected token: Ping (value) | IPv4/IPv6/hostname: types ping into the session; label shows Private/Multicast/Loopback badge | Keep (typed at the prompt **without Return**, as snippets are; the old app sent CR. The badge is dropped: the card says what an address is) | M2-done (T4) | `components/ContextMenu.tsx:1020` |
 | Right-click on detected token: Traceroute | IP, hostname, CIDR-less: runs traceroute in the session | Keep (typed without Return) | M2-done (T4) | `components/ContextMenu.tsx:1026` |
 | Right-click on detected token: MTR | IP or hostname: runs mtr in the session | Keep (typed without Return) | M2-done (T4) | `components/ContextMenu.tsx:1032` |
@@ -515,8 +515,8 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Scrollback size | Per session scrollbackLines, default 1000 | Keep | M1-done | `components/Terminal.tsx:231` |
 | Scroll to top/bottom, page keys | No custom handling; xterm defaults (Shift+PageUp/PageDown, wheel) | Keep (add scroll-to-top and bottom shortcuts) | M1.5-done | `components/Terminal.tsx:2415` |
 | Line numbers gutter | Setting terminal.lineNumbers; gutter beside terminal | Drop | Dropped | `components/Terminal.tsx:3118` |
-| Cursor | Blinking block, fixed; no setting in terminal | Keep (cursor style and blink are settings keys read live since M1.5-T3; their UI is M1.5-T7) | M1.5-done (keys), M1.5-T7 (UI) | `components/Terminal.tsx:2420` |
-| Bell | No bell handling | Change (owner: none or visual flash, default visual; a system beep needs a platform call GPUI lacks, so it is v2, `docs/05` section 5) | M1.5-done (key), M1.5-T7 (UI) | `components/Terminal.tsx:2415` |
+| Cursor | Blinking block, fixed; no setting in terminal | Keep (cursor style and blink are settings keys read live since M1.5-T3; their UI is M1.5-T7) | M1.5-done (T3 keys, T7 settings) | `components/Terminal.tsx:2420` |
+| Bell | No bell handling | Change (owner: none or visual flash, default visual; a system beep needs a platform call GPUI lacks, so it is v2, `docs/05` section 5) | M1.5-done (T3 key, T7 settings) | `components/Terminal.tsx:2415` |
 | OSC 52 clipboard write | Handler decodes base64 and copies; ignores read requests | Keep (opt-in per session) | M2-done (T1: "Allow programs to copy to the clipboard (OSC 52)" on the session Terminal page writes `osc52_policy`) | `components/Terminal.tsx:2447` |
 | Mouse reporting to apps | Mouse tracking modes forwarded by xterm | Keep | M1-done | `components/Terminal.tsx:2658` |
 | Force Touch (macOS force click) | Popover with Search the Web, Copy and custom actions | Drop (macOS only gesture; platform code) | Dropped | `components/Terminal.tsx:2700` |
@@ -548,7 +548,7 @@ Tab strip is a div row in `App.tsx` (no TabStrip component). Overflow is a hidde
 | Tab: click | Activates; Shift+click range-selects, Cmd/Ctrl+click toggles multi-selection | Change (activate only) | M1-done | `App.tsx:7631` |
 | Tab: Enter/Space | Keyboard activate | Keep | M1-done | `App.tsx:7642` |
 | Tab icon and status dot | Icon by kind (terminal, console, topology, settings, others); status dot by connection state | Keep | M1-done | `App.tsx:7648` |
-| Tab: multi-send indicator | Link icon when multi-send enabled | Keep | M2 | `App.tsx:7702` |
+| Tab: multi-send indicator | Link icon when multi-send enabled | Keep | M2-done (T12) | `App.tsx:7702` |
 | Tab: share indicator and viewer count | Click manages sharing; badge shows viewers | Change (controller brokered) | M5 | `App.tsx:7710` |
 | Tab: close button (x) | Always shown, tooltip with Close Tab chord | Keep (hover close) | M1-done | `App.tsx:7734` |
 | Tab: middle-click close | Not present in old app | Keep (add) | M1.5-done | `App.tsx:7630` |
@@ -631,7 +631,7 @@ Bottom bar `StatusBar.tsx` (left, empty centre, right). Whole bar: right-click s
 | Active session (name as profile) | Shows active tab session | Keep (status line) | M1-done | `components/StatusBar.tsx:702` |
 | Session tunnel dots (fwd) | Dots per session forward with status tooltip | Keep | M2-done (T9) | `components/StatusBar.tsx:710` |
 | SFTP button (count) | Terminal focused and SFTP allowed; toggles file browser | Keep | M2-done (T10): "SFTP (N)" while an SSH or Files tab is selected; switches between the two | `components/StatusBar.tsx:726` |
-| Troubleshoot button (Cmd/Ctrl+Shift+K) | Starts troubleshooting session (recording of commands and AI) | Change (recordings, session logs) | M2 | `components/StatusBar.tsx:741` |
+| Troubleshoot button (Cmd/Ctrl+Shift+K) | Starts troubleshooting session (recording of commands and AI) | Change (recordings, session logs) | M2-done (T8, T11): no troubleshooting dialog (dropped above); the REC and LOG pills and the status capsule show recording and logging | `components/StatusBar.tsx:741` |
 | Troubleshooting indicator and popover | Active session: Recording Session, duration, commands, AI messages, terminals; Attach Topology; End and Generate Report | Drop (report generation and AI session capture) | Dropped | `components/TroubleshootingIndicator.tsx:98` |
 | Quick Look: Notes, Templates, Outputs (Cmd/Ctrl+Shift+E, L, U) | Three icon buttons for docs categories | Drop (documents dropped) | Dropped | `components/StatusBar.tsx:772` |
 | Tunnels button (count or failed badge) | Standalone; opens tunnel popover | Keep | M2-done (T9) | `components/StatusBar.tsx:801` |
@@ -817,7 +817,7 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 | Drag preview | Floating chip with the item name following the pointer. | Keep | M1.5-done | `components/SessionPanel.tsx:1973` |
 | Drop insertion lines | Top/bottom line and inside highlight on the target. | Keep | M1.5-done | `components/SessionPanel.tsx:1347` |
 | Drag a session onto the terminal area | Not in the old app (only tabs drag onto a group row). | Change | M1.5-done | `components/GroupsPanel.tsx:133` |
-| Drag a tab onto a group row | Adds the tab to that saved group (MIME application/x-tab-id). | Change | M2 | `components/GroupsPanel.tsx:145` |
+| Drag a tab onto a group row | Adds the tab to that saved group (MIME application/x-tab-id). | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:145` |
 
 **How M1.5-T5 built the rows marked `M1.5-done` above** (differences from the old behaviour, each deliberate):
 
@@ -834,16 +834,16 @@ Verdict note: docs/00 says groups fold into folders and saved window layouts sta
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Search groups field | Filters by group name or tab title. | Change | M2 | `components/GroupsPanel.tsx:154` |
-| + Save current button | Saves all open tabs as a group (shortcut shown). | Change | M2 | `components/GroupsPanel.tsx:161` |
-| Group row click | Opens the launch dialog for the group. | Change | M2 | `components/GroupsPanel.tsx:187` |
-| Group row: live dot | Marks the group launched in this window. | Change | M2 | `components/GroupsPanel.tsx:195` |
-| Group row: ... button | Opens the group menu. | Change | M2 | `components/GroupsPanel.tsx:217` |
-| Group menu: Rename | Inline rename; Enter or blur saves, Esc cancels. | Change | M2 | `components/GroupsPanel.tsx:105` |
+| Search groups field | Filters by group name or tab title. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:154` |
+| + Save current button | Saves all open tabs as a group (shortcut shown). | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:161` |
+| Group row click | Opens the launch dialog for the group. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:187` |
+| Group row: live dot | Marks the group launched in this window. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:195` |
+| Group row: ... button | Opens the group menu. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:217` |
+| Group menu: Rename | Inline rename; Enter or blur saves, Esc cancels. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:105` |
 | Group menu: Run topology discovery | Starts discovery from the group's tabs. | Drop | Dropped | `components/GroupsPanel.tsx:112` |
-| Group menu: Delete group | Deletes immediately, no confirm. | Change | M2 | `components/GroupsPanel.tsx:114` |
+| Group menu: Delete group | Deletes immediately, no confirm. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:114` |
 | Group row: Discover topology / topology badge | Pill starts discovery; badge opens the group's topology tab. | Drop | Dropped | `components/GroupsPanel.tsx:233` |
-| Group row: tab chips | Hover reveals chips naming each tab. | Change | M2 | `components/GroupsPanel.tsx:260` |
+| Group row: tab chips | Hover reveals chips naming each tab. | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/GroupsPanel.tsx:260` |
 
 #### 16.9.7 Quick Connect dialog
 
@@ -885,7 +885,7 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | Terminal: Scrollback Lines (number 100-100000) | History lines. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1126` |
 | Terminal: Local Echo (switch) | Echo typed characters locally. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1141` |
 | Terminal: Auto Commands on Connect (list + text + Add) | Ordered commands sent after login; Enter adds; remove buttons. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1149` |
-| Terminal: CLI Flavor (select) | Auto-detect, Linux, Cisco IOS/IOS-XE, IOS-XR, NX-OS, Juniper, Arista, Palo Alto, Fortinet. | Keep | M2 | `components/SessionSettingsDialog.tsx:1212` |
+| Terminal: CLI Flavor (select) | Auto-detect, Linux, Cisco IOS/IOS-XE, IOS-XR, NX-OS, Juniper, Arista, Palo Alto, Fortinet. | Keep | M2-done (T2) | `components/SessionSettingsDialog.tsx:1212` |
 | Terminal: Terminal Theme (select) | Default or a built-in theme. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1233` |
 | Terminal: Font Family (select) | Default plus 11 monospace stacks. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1251` |
 | Terminal: Font Size (slider 8-32) | Live preview in open terminal. | Keep | M2-done (T1; a number field 8 to 32 with live preview in the open tabs, not a slider) | `components/SessionSettingsDialog.tsx:1268` |
@@ -1255,12 +1255,12 @@ Notes: docs/06 §6 modal list: Quick connect, New or edit session, Unknown host 
 | Vault gate: Sign in to a Controller instead | Switches the gate to a Controller URL form (Controller URL field, Connect, Back to local vault) | Change (Sign in to controller modal; controller profiles, not a mode switch) | M5 | `components/VaultUnlockGate.tsx:487` |
 | Vault settings: Lock Vault, Unlocked/Locked badge | Locks vault; badge shows state | Keep (Vault menu: Lock) | M1-done | `components/VaultSettings.tsx:276` |
 | Vault settings: Master Password create and unlock forms | Password (min 8) and Confirm; unlock field | Keep (min is 12 in docs/00 §7) | M1-done | `components/VaultSettings.tsx:293` |
-| Vault settings: Change Master Password | Fields Current, New (at least 8), Confirm; Change Password button; re-encrypts everything | Keep (Change password modal) | M2 | `components/VaultSettings.tsx:352` |
+| Vault settings: Change Master Password | Fields Current, New (at least 8), Confirm; Change Password button; re-encrypts everything | Keep (Change password modal) | M1.5-done (T7) | `components/VaultSettings.tsx:352` |
 | Vault settings: Touch ID Unlock Enable / Disable | macOS only; confirm master password to enrol | Drop | Dropped | `components/VaultSettings.tsx:420` |
 | Vault settings: Wipe Vault | Confirm with master password, then alert "Wipe the vault?" with Wipe everything (danger) | Keep (Vault wipe modal) | M1-done | `components/VaultSettings.tsx:466` |
 | Onboarding wizard | Five steps: Welcome, Set up the AI assistant (provider select, API key or base URL, model with live list, Save & test), Connect NetBox (optional), A few concepts, You're all set; buttons Back, Next, Skip setup, Finish | Change (first run is the importer prompt; only the AI step survives, in the assistant popover or Settings) | M3 | `components/OnboardingWizard.tsx:146` |
 | Onboarding: Connect NetBox step, concepts step | NetBox setup, API Resources explainer | Drop | Dropped | `components/OnboardingWizard.tsx:229` |
-| Launch dialog | "Launch Group": options Open alongside, Replace current tabs, Open in new window, checkbox "Don't ask again", Cancel | Keep (session group launch; not on docs/06 list) | M2 | `components/LaunchDialog.tsx:35` |
+| Launch dialog | "Launch Group": options Open alongside, Replace current tabs, Open in new window, checkbox "Don't ask again", Cancel | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/LaunchDialog.tsx:35` |
 | About modal | Version, "Built with" list, Open Source Licenses accordions; Close button autofocused | Keep (needs a Rust crates and licences list) | M4 | `components/AboutModal.tsx:50` |
 | SecureCRT import dialog: choose XML file | File picker for .xml export | Keep (docs/00 §7 importers: SecureCRT, PuTTY, OpenSSH) | M2-done (T16) | `components/SecureCRTImportDialog.tsx:534` |
 | SecureCRT import: Credential Profile select | Profile applied to imported sessions | Keep | M2-done (T16) | `components/SecureCRTImportDialog.tsx:564` |
@@ -1316,7 +1316,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Old tab | New section | Verdict | Target | Source |
 |---|---|---|---|---|
-| General (Appearance + Terminal option groups, Status Bar, Panels, Hostname Display, Onboarding, Reset) | General, Terminal, Appearance (split) | Change | Terminal opts, theme, palette button and restore windows M1.5-done (T7); rest M2 | `components/SettingsPanel.tsx:548` |
+| General (Appearance + Terminal option groups, Status Bar, Panels, Hostname Display, Onboarding, Reset) | General, Terminal, Appearance (split) | Change | Terminal opts, theme, palette button and restore windows M1.5-done (T7); the rest M2-done (T14, T15, T16, T17) | `components/SettingsPanel.tsx:548` |
 | AI | AI | Change | AI / M3 (controller-managed in M5) | `components/AISettingsTab.tsx:1225` |
 | AI Engineer | AI | Keep (engineer profile) | AI / M3 | `components/AIEngineerSettingsTab.tsx:181` |
 | Prompts | AI (quick prompts only) | Change | AI / M3 | `components/PromptsSettingsTab.tsx:445` |
@@ -1328,15 +1328,15 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Jump Hosts | Jump hosts | Keep | Jump hosts / M2-done (T5) | `components/JumpHostsTab.tsx:232` |
 | Tunnels | Tunnels | Change | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:286` |
 | Highlighting | Highlighting | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:701` |
-| Enrichment | Enrichment | Change | Enrichment / M2 | `components/SettingsEnrichment.tsx:173` |
+| Enrichment | Enrichment | Change | Enrichment / M2-done (T4) | `components/SettingsEnrichment.tsx:173` |
 | Documents | none | Drop | Dropped | `components/SettingsDocuments.tsx:66` |
 | Security (vault) | Security | Keep / Change | Security / M1.5-done (T7: idle lock, lock now, change master password, remember on this device; wipe M2-done (T14)) | `components/VaultSettings.tsx:268` |
 | Trusted Hosts | Trusted hosts | Keep | Trusted hosts / M1.5-done (T7: list, unpin, clear all with typed confirm; T8: filter) | `components/HostKeysTab.tsx:124` |
 | Recordings | Recordings | Keep | Recordings / M2-done (T8) | `components/RecordingsTab.tsx:167` |
 | Layouts | General (saved layouts list) | Change | General / M2-done (T14) | `components/LayoutsTab.tsx:127` |
-| Session Logs | Logs | Keep (files, not documents) | Logs / M2 | `components/SessionLogsTab.tsx:151` |
+| Session Logs | Logs | Keep (files, not documents) | Logs / M2-done (T11) | `components/SessionLogsTab.tsx:151` |
 | Workspaces | none | Drop | Dropped | `components/WorkspaceSettingsTab.tsx:107` |
-| Integrations (NetBox, LibreNMS, Crawler, session import/export, Backup and Seed, SMTP) | General (import/export/backup only) | Change | General / M2; sources Dropped | `components/IntegrationsTab.tsx:649,830,845` |
+| Integrations (NetBox, LibreNMS, Crawler, session import/export, Backup and Seed, SMTP) | General (import/export/backup only) | Change | General / M2-done (T15, T16, T17); sources Dropped | `components/IntegrationsTab.tsx:649,830,845` |
 | Troubleshooting | none | Drop (AI documents) | Dropped | `components/SettingsTroubleshooting.tsx:78` |
 | Clipboard | Clipboard | Keep | Clipboard / M1.5-done (T7: retention count and age, scrubbing shown; the rest M2-done (T13)) | `components/ClipboardSettingsTab.tsx:126` |
 | Enterprise (controller connection, TLS) | Controllers | Change | Controllers / M5 | `components/SettingsConnection.tsx:151` |
@@ -1415,10 +1415,10 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Per-action row: label, current chord, Edit button | Edit captures the next key chord (text input); conflicting chord is refused; Save applies | Keep (per-skin defaults, docs/06 §4) | Keyboard / M1.5-done (T7: record a chord, a conflict is refused with a warning) | `components/KeyboardSettings.tsx:148-172` |
 | Per-action Reset (button, shows default chord in tooltip) | Restores one binding; shown only when changed | Keep | Keyboard / M1.5-done (T7: shown only when changed) | `components/KeyboardSettings.tsx:158` |
 | Platform hint (description) | Notes modifier names (Cmd vs Ctrl) | Keep | Keyboard / M1.5-done (T7) | `components/KeyboardSettings.tsx:131` |
-| Terminal category: New Terminal (Mod+T), Close Tab (Mod+W), Reconnect Session (Mod+Shift+R), Toggle Multi-Send (Mod+Shift+M), Find in Terminal (Mod+F), Clipboard History (Mod+Shift+H), Copy Selection (Mod+Shift+C), Paste with preset and confirm (Mod+V), Paste Passthrough raw (Mod+Shift+V) | Rebindable terminal actions; Mod is Cmd on macOS, Ctrl elsewhere | Keep | Keyboard / M1.5-done (T7 rebinding; multi-send M2) | `hooks/useKeyboard.ts:128-137` |
+| Terminal category: New Terminal (Mod+T), Close Tab (Mod+W), Reconnect Session (Mod+Shift+R), Toggle Multi-Send (Mod+Shift+M), Find in Terminal (Mod+F), Clipboard History (Mod+Shift+H), Copy Selection (Mod+Shift+C), Paste with preset and confirm (Mod+V), Paste Passthrough raw (Mod+Shift+V) | Rebindable terminal actions; Mod is Cmd on macOS, Ctrl elsewhere | Keep | Keyboard / M1.5-done (T7 rebinding; multi-send M2-done (T12)) | `hooks/useKeyboard.ts:128-137` |
 | Terminal category: Save Terminal Output to Docs (Mod+Shift+S) | Saves output as a document | Drop (documents dropped) | Dropped | `hooks/useKeyboard.ts:132` |
 | Navigation category: Command Palette (Mod+Shift+P), Toggle Sidebar (Mod+B), Next Tab (Mod+Shift+]), Previous Tab (Mod+Shift+[), Close All Tabs (Mod+Shift+W), Reopen Closed Tab (Mod+Shift+T) | Rebindable navigation | Keep | Keyboard / M1.5-done (T7) | `hooks/useKeyboard.ts:140-145` |
-| Navigation: Group Selected Tabs (Mod+G), Save Tabs as Group (Mod+Shift+D; standalone only) | Tab groups | Change (groups fold into folders; Mod+Shift+D is split in the new app) | Keyboard / M2 | `hooks/useKeyboard.ts:146-148` |
+| Navigation: Group Selected Tabs (Mod+G), Save Tabs as Group (Mod+Shift+D; standalone only) | Tab groups | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `hooks/useKeyboard.ts:146-148` |
 | View category: Open Settings (Mod+,), Zoom In (Mod+=), Zoom Out (Mod+-), Actual Size (Mod+0) | Rebindable view actions | Keep | Keyboard / M1.5-done (zoom T3, Settings and rebinding T7) | `hooks/useKeyboard.ts:151-154` |
 | View: Quick Look Notes (Mod+Shift+E), Templates (Mod+Shift+L), Outputs (Mod+Shift+U), Open Scratchpad (Mod+Shift+J) | Quick look and scratchpad | Drop | Dropped | `hooks/useKeyboard.ts:155-158` |
 | Sessions category: New Session (Mod+N), Quick Connect (Mod+Shift+Q), Connect Selected Sessions (Mod+Shift+Enter) | Rebindable session actions | Keep (new app quick connect is Cmd+Shift+K) | Keyboard / M1.5-done (T7) | `hooks/useKeyboard.ts:161-163` |
@@ -1469,7 +1469,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Editor: Auto-Reconnect (toggle, default on), Reconnect Delay (seconds, default 5) | Reconnect on drop | Keep | Profiles / M2-done (T12) | `components/ProfileEditorDialog.tsx:646-660` |
 | Editor: Scrollback Lines (number, default 10000) | Terminal history length | Keep | Profiles / M2-done (T1; moved from M1.5, a page of the paged profile editor) | `components/ProfileEditorDialog.tsx:666` |
 | Editor: Local Echo (toggle, default off) | Echo typed characters locally | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:685` |
-| Editor: CLI Flavor (select, default auto) | Drives paste preset, highlighting, guard | Keep | Profiles / M2 | `components/ProfileEditorDialog.tsx:690` |
+| Editor: CLI Flavor (select, default auto) | Drives paste preset, highlighting, guard | Drop (the CLI flavour is a session field, M2-T2; a profile spans devices of several flavours, and the NetStacks importer reports it as not carried, T17) | Dropped | `components/ProfileEditorDialog.tsx:690` |
 | Editor: Terminal Theme (select: Default or one of 12) | Per-profile theme | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:712` |
 | Editor: Font Family (select), Font Size (slider 8-32, null = inherit) | Per-profile font | Keep | Profiles / M2-done (T1; moved from M1.5, with live preview in the open tabs of the sessions that inherit it) | `components/ProfileEditorDialog.tsx:730-760` |
 | Editor: Auto Commands on Connect (list with text field, Add, remove) | Commands run after connect | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:773-827` |
@@ -1542,8 +1542,8 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | Status badge Unlocked or Locked; Lock Vault (button) | Shows state; locks vault | Keep (Vault menu lock M1-done) | Security / M1.5-done (T7: state, Lock Now, Unlock…) | `components/VaultSettings.tsx:272-280` |
-| Create: Master Password, Confirm Password (password fields; no master yet) | Sets master password (old min 8; new design 12+) | Keep (12+ chars) | Security / M2 (modal M1-done) | `components/VaultSettings.tsx:293-308` |
-| Unlock: Master Password (password), Unlock Vault (button) | Unlocks vault | Keep | Security / M2 (modal M1-done) | `components/VaultSettings.tsx:327,340` |
+| Create: Master Password, Confirm Password (password fields; no master yet) | Sets master password (old min 8; new design 12+) | Keep (12+ chars) | Security / M1-done (modal) | `components/VaultSettings.tsx:293-308` |
+| Unlock: Master Password (password), Unlock Vault (button) | Unlocks vault | Keep | Security / M1-done (modal) | `components/VaultSettings.tsx:327,340` |
 | Change Master Password: Current, New, Confirm New (password fields) | Re-encrypts everything under new key | Keep | Security / M1.5-done (T7: re-wraps the key; secrets are not re-encrypted) | `components/VaultSettings.tsx:356-393` |
 | Touch ID Unlock: Enable (needs master password confirm), Enabled badge, Disable | Stores master password in OS keychain for biometric unlock | Change (OS key with ACL; macOS only) | Security / M1.5-done (T7: Remember on this device, the OS keychain device key on every OS where it exists) | `components/VaultSettings.tsx:421-445` |
 | Wipe Vault (danger button, confirm) | Deletes all secrets and master password | Keep (wipe) | Security / M2-done (T14) | `components/VaultSettings.tsx:470` |
@@ -1570,9 +1570,9 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Filter by name or date (search field) | Filters list | Keep | Logs / M2 | `components/SessionLogsTab.tsx:167` |
-| Row: name, date; View (modal), Download .log, Delete | Logs were stored as documents under Logs folder | Change (plain log files, not documents) | Logs / M2 | `components/SessionLogsTab.tsx:175-210` |
-| (gap) Log directory, naming, timestamps options | Not in old tab; Start Log is a tab action | Undecided | Logs / M2 | `components/SessionLogging.tsx` |
+| Filter by name or date (search field) | Filters list | Keep | Logs / M2-done (T11) | `components/SessionLogsTab.tsx:167` |
+| Row: name, date; View (modal), Download .log, Delete | Logs were stored as documents under Logs folder | Change (plain log files, not documents) | Logs / M2-done (T11): Open, Export… and Delete…; no View modal, the system app opens the file | `components/SessionLogsTab.tsx:175-210` |
+| (gap) Log directory, naming, timestamps options | Not in old tab; Start Log is a tab action | Undecided | Logs / M2-done (T11): directory, format (plain, raw, HTML) and timestamps are settings | `components/SessionLogging.tsx` |
 
 #### 16.15.17 Layouts tab
 
@@ -1676,9 +1676,9 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Terminal themes: NetStacks Light, Default Dark, Monokai, Dracula, Solarized Dark, Solarized Light, Nord, Gruvbox Dark, Cisco Blue, Matrix Green, Retro Amber, SunNight | The 12 built-in colour themes (id default = Default Dark); chosen globally, per profile, per session | Keep (same list) | Terminal / M2 | `lib/terminalThemes.ts:12-312` |
-| Custom terminal theme (colors merged over a base theme) | `buildCustomTheme` for user colors; no editor seen in Settings | Keep (custom themes as JSON) | Terminal / M2 | `lib/terminalThemes.ts:345-353` |
-| App themes: System (default), Light, Light (Deep), Dark | `data-theme`; Deep adds `data-theme-variant="deep"` | Change (light, dark, system follow; Deep not in docs) | Appearance / M2 | `lib/appTheme.ts:9-47` |
+| Terminal themes: NetStacks Light, Default Dark, Monokai, Dracula, Solarized Dark, Solarized Light, Nord, Gruvbox Dark, Cisco Blue, Matrix Green, Retro Amber, SunNight | The 12 built-in colour themes (id default = Default Dark); chosen globally, per profile, per session | Keep (same list) | Terminal / M1.5-done (T7) | `lib/terminalThemes.ts:12-312` |
+| Custom terminal theme (colors merged over a base theme) | `buildCustomTheme` for user colors; no editor seen in Settings | Keep (custom themes as JSON) | Terminal / M1.5-done (T7): a JSON text area over a base theme | `lib/terminalThemes.ts:345-353` |
+| App themes: System (default), Light, Light (Deep), Dark | `data-theme`; Deep adds `data-theme-variant="deep"` | Change (light, dark, system follow; Deep not in docs) | Appearance / M1.5-done (T7): System, Light and Dark; Light (Deep) was never built | `lib/appTheme.ts:9-47` |
 | Status bar themes: VS Code Blue, Dark, Minimal, Custom | Bar color scheme | Drop (see 16.15.3) | Dropped | `api/statusBarSettings.ts:70-93` |
 
 #### 16.15.26 Dropped settings areas
@@ -1694,7 +1694,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Integrations: NetStacks-Crawler Sources | Name, API resource, Test, Edit, Delete | Drop (crawler retired, D-023) | Dropped | `components/IntegrationsTab.tsx:759` |
 | Integrations: Email Notifications (SMTP) | SMTP host, port, username, password, from email, from name | Drop (SMTP goes with email tool; docs/00 §7) | Dropped | `components/SmtpSettingsSection.tsx:224-308` |
 | Backup History (Config Backups) | Config backups, diff, timeline, notes (opened from device views, not a settings tab) | Drop (config management dropped) | Dropped | `components/BackupHistoryTab.tsx:440` |
-| Enrichment: API-resource sources and TOML backup | Custom HTTP sources | Drop (see 16.15.12) | Dropped | `components/SettingsEnrichment.tsx:692` |
+| Enrichment: API-resource sources and TOML backup | Custom HTTP sources | Drop (see 16.15.12); the built-in Crawler and NetBox sources were added read-only (T4 addendum, `docs/11`) | Dropped | `components/SettingsEnrichment.tsx:692` |
 | AI Agents, AI Tools, Bash Deny List, AI Overlord, AI Config Mode, AI Terminal Mode, topology edit | See 16.15.20 | Drop | Dropped | `components/AISettingsTab.tsx:1700-2230` |
 | Re-run Setup Wizard, Editor Font Size, Sidebar Navigation List, GPU rendering, AI Panel Pinned, Sidebar Overlay, Hot Edges, Scratchpad and Quick Calls and Quick Look status items | Misc General options | Drop | Dropped | `components/SettingsPanel.tsx:233-261`, `components/PanelSettings.tsx:64-84` |
 

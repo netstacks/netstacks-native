@@ -799,6 +799,33 @@ impl ContextMenu {
         row.into_any_element()
     }
 
+    /// A thin thumb along the panel's right edge while the panel scrolls (it is
+    /// taller than the window allows), so a menu cut at the window's edge reads
+    /// as one to scroll. It is set against the scroll so it stays in view.
+    fn scroll_thumb(&self, level: usize) -> Option<AnyElement> {
+        let handle = &self.panels[level];
+        let hidden = handle.max_offset().y;
+        let view = handle.bounds().size.height;
+        if hidden <= px(0.) || view <= px(0.) {
+            return None;
+        }
+        let colors = self.theme.colors;
+        let thumb = (view * (view / (view + hidden))).max(px(24.));
+        let progress = (-handle.offset().y / hidden).clamp(0., 1.);
+        let top = (view - thumb) * progress - handle.offset().y;
+        Some(
+            div()
+                .absolute()
+                .right(px(2.))
+                .top(top)
+                .w(px(4.))
+                .h(thumb)
+                .rounded(px(2.))
+                .bg(gpui_color(colors.fg.muted.with_alpha(160)))
+                .into_any_element(),
+        )
+    }
+
     fn panel(&self, level: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let colors = theme.colors;
@@ -841,6 +868,7 @@ impl ContextMenu {
             .max_w((viewport.width - margin * 2.).max(px(0.)))
             .max_h((viewport.height - margin * 2.).max(px(0.)))
             .overflow_y_scroll()
+            .relative()
             .p(px(f32::from(theme.spacing.space_1)))
             .rounded(px(f32::from(theme.radius.menu)))
             .border_1()
@@ -854,7 +882,8 @@ impl ContextMenu {
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key_down))
             })
-            .children(rows);
+            .children(rows)
+            .children(self.scroll_thumb(level));
         let placed = if level == 0 {
             match self.placement {
                 MenuPlacement::Pointer(position) => anchored().attach(

@@ -1289,8 +1289,21 @@ impl SessionDialog {
 
     /// The General page's port placeholder follows the protocol: 22 or the
     /// profile's default for SSH, 23 for Telnet.
+    ///
+    /// A port that still holds the other protocol's well-known default moves
+    /// to this one's, so a saved SSH session switched to Telnet is not left on 22.
     fn relabel_port(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.protocol.read(cx).selected() == "telnet" {
+        let protocol = self.protocol.read(cx).selected().to_owned();
+        let (from, to) = match protocol.as_str() {
+            "telnet" => ("22", "23"),
+            "ssh" => ("23", "22"),
+            _ => ("", ""),
+        };
+        if !from.is_empty() && self.port.read(cx).text() == from {
+            self.port
+                .update(cx, |field, field_cx| field.set_text(to, field_cx));
+        }
+        if protocol == "telnet" {
             self.port.update(cx, |field, field_cx| {
                 field.set_placeholder("23", field_cx);
             });

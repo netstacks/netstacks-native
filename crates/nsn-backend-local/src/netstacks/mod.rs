@@ -219,24 +219,64 @@ impl LocalNetStacksImport {
     /// The old shortcuts that have a counterpart here, by action id: the old
     /// action's `{mac, windows}` spellings.
     pub(super) fn shortcuts(database: &OldDatabase) -> Vec<(&'static str, String, String)> {
+        Self::split_shortcuts(database).0
+    }
+
+    /// The old shortcuts that have a counterpart here and may be written, and
+    /// one warning for each that is left out on purpose: a rebinding of an
+    /// action whose chord must stay (Settings keeps `Ctrl+,` so it can always
+    /// be reached), and a chord an earlier imported action already takes on
+    /// the same keyboard.
+    pub(super) fn split_shortcuts(
+        database: &OldDatabase,
+    ) -> (Vec<(&'static str, String, String)>, Vec<String>) {
         let Some(json) = database
             .settings
             .iter()
             .find(|(key, _)| key == "keybindings")
             .and_then(|(_, value)| serde_json::from_str::<serde_json::Value>(value).ok())
         else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
-        OLD_KEYBINDING_ACTIONS
-            .iter()
-            .filter_map(|(old, action)| {
-                let entry = json.get(*old)?;
-                let mac = entry.get("mac")?.as_str()?.to_owned();
-                let windows = entry.get("windows")?.as_str()?.to_owned();
-                Some((*action, mac, windows))
-            })
-            .collect()
+        let mut kept: Vec<(&'static str, String, String)> = Vec::new();
+        let mut warnings = Vec::new();
+        for (old, action) in OLD_KEYBINDING_ACTIONS {
+            let Some(entry) = json.get(old) else {
+                continue;
+            };
+            let (Some(mac), Some(windows)) = (
+                entry.get("mac").and_then(serde_json::Value::as_str),
+                entry.get("windows").and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            if KEPT_CHORD_ACTIONS.contains(&action) {
+                warnings.push(format!(
+                    "The shortcut for {action} was not imported: this app keeps its own so that {action} can always be reached"
+                ));
+                continue;
+            }
+            let taken = kept.iter().find(|(_, other_mac, other_windows)| {
+                same_chord(other_mac, mac) || same_chord(other_windows, windows)
+            });
+            if let Some((other, _, _)) = taken {
+                warnings.push(format!(
+                    "The shortcut for {action} was not imported: {mac} / {windows} is already {other}'s"
+                ));
+                continue;
+            }
+            kept.push((action, mac.to_owned(), windows.to_owned()));
+        }
+        (kept, warnings)
     }
+}
+
+/// The actions whose chord an import never changes.
+const KEPT_CHORD_ACTIONS: [&str; 1] = ["OpenSettings"];
+
+/// Whether two old binding spellings are one chord.
+fn same_chord(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 /// The identifiers that exist in the store, by table.
@@ -304,7 +344,7 @@ fn not_imported(database: &OldDatabase, shortcuts: usize) -> Vec<String> {
         .unwrap_or(0);
     if bindings > shortcuts {
         lines.push(format!(
-            "{} changed keyboard shortcut{} are for actions this app does not have or does not let you rebind",
+            "{} changed keyboard shortcut{} are for actions this app does not have or does not let you rebind, or for a key another action uses",
             bindings - shortcuts,
             if bindings - shortcuts == 1 { "" } else { "s" },
         ));
@@ -457,4 +497,48 @@ pub(crate) fn scratch_for(store_path: Option<&Path>) -> PathBuf {
     store_path
         .and_then(Path::parent)
         .map_or_else(std::env::temp_dir, Path::to_path_buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_bindings(json: &str) -> OldDatabase {
+        OldDatabase {
+            settings: vec![("keybindings".to_owned(), json.to_owned())],
+            ..OldDatabase::default()
+        }
+    }
+
+    #[test]
+    fn the_settings_chord_is_never_rebound_by_an_import() {
+        let database = with_bindings(
+            r#"{"settings":{"mac":"Cmd+.","windows":"Ctrl+."},"quickConnect":{"mac":"Cmd+Shift+K","windows":"Ctrl+Shift+K"}}"#,
+        );
+        let (kept, warnings) = LocalNetStacksImport::split_shortcuts(&database);
+        assert_eq!(
+            kept.iter()
+                .map(|(action, _, _)| *action)
+                .collect::<Vec<_>>(),
+            ["QuickConnect"]
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("OpenSettings"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_chord_an_earlier_imported_action_takes_is_left_out_and_reported() {
+        let database = with_bindings(
+            r#"{"newTerminal":{"mac":"Cmd+J","windows":"Ctrl+J"},"newSession":{"mac":"Cmd+K","windows":"ctrl+j"}}"#,
+        );
+        let (kept, warnings) = LocalNetStacksImport::split_shortcuts(&database);
+        assert_eq!(
+            kept.iter()
+                .map(|(action, _, _)| *action)
+                .collect::<Vec<_>>(),
+            ["NewTab"]
+        );
+        assert!(warnings[0].contains("NewSession"), "{warnings:?}");
+        assert!(warnings[0].contains("NewTab"), "{warnings:?}");
+    }
 }

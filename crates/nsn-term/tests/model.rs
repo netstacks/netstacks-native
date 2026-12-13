@@ -766,3 +766,49 @@ fn a_tinted_background_blends_with_the_cell_background() {
         rgb(0xff0000)
     );
 }
+
+#[test]
+fn a_highlight_colour_is_kept_readable_on_the_themes_background() {
+    let pale_yellow = rgb(0xffcc00);
+    let rule = || {
+        HighlightRule::new(
+            "up",
+            HighlightStyle {
+                foreground: Some(pale_yellow),
+                ..HighlightStyle::default()
+            },
+        )
+        .expect("valid regex")
+    };
+    let styled = |theme: TerminalTheme| {
+        let mut terminal = TerminalModel::new(20, 2, 0);
+        terminal.set_theme(theme);
+        terminal.feed(b"link up");
+        terminal.set_highlight_rules(vec![rule()]);
+        run_containing(&terminal.snapshot(), "up").style.clone()
+    };
+    let dark = styled(TerminalTheme::default());
+    assert_eq!(
+        dark.foreground, pale_yellow,
+        "a colour that reads is not touched"
+    );
+    let light = styled(TerminalTheme {
+        background: rgb(0xffffff),
+        foreground: rgb(0x222222),
+        ..TerminalTheme::default()
+    });
+    assert_ne!(light.foreground, pale_yellow);
+    assert!(
+        light.foreground.r < pale_yellow.r,
+        "it is darkened on white: {:?}",
+        light.foreground
+    );
+    assert_eq!(
+        (
+            light.foreground.r > light.foreground.b,
+            light.foreground.g > light.foreground.b
+        ),
+        (true, true),
+        "and keeps its hue"
+    );
+}

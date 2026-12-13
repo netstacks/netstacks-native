@@ -850,7 +850,7 @@ impl SettingsWindow {
             .flex_row()
             .size_full()
             .child(
-                surface(Surface::DockedSidebar, theme)
+                surface(Surface::DockedSidebar { solid: false }, theme)
                     .id("settings-sidebar")
                     .window_control_area(WindowControlArea::Drag)
                     .flex()
@@ -1036,7 +1036,7 @@ impl SettingsWindow {
             .flex_row()
             .size_full()
             .child(
-                surface(Surface::DockedSidebar, theme)
+                surface(Surface::DockedSidebar { solid: false }, theme)
                     .flex()
                     .flex_col()
                     .flex_none()

@@ -29,6 +29,18 @@ use crate::widgets::{
     PickerEvent, PickerOption, ProgressBar, Tone,
 };
 
+/// The system chooser for an import: one file, or one folder when `folder`.
+/// Never both at once, because the Linux portal chooser then accepts folders
+/// only.
+pub(crate) fn import_prompt(folder: bool) -> gpui::PathPromptOptions {
+    gpui::PathPromptOptions {
+        files: !folder,
+        directories: folder,
+        multiple: false,
+        prompt: Some("Import".into()),
+    }
+}
+
 /// Where the dialog is in its steps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImportStep {
@@ -382,6 +394,7 @@ impl ImportDialog {
         self.modal.update(cx, |modal, modal_cx| {
             modal.set_focusables([], modal_cx);
             modal.set_body_actions([], modal_cx);
+            modal.set_description(None, modal_cx);
             modal.set_buttons("Cancel", None, modal_cx);
             modal.set_dismiss_keeps_open(true, modal_cx);
             modal.refocus(window, modal_cx);
@@ -501,6 +514,7 @@ impl ImportDialog {
         }
         self.modal.update(cx, |modal, modal_cx| {
             modal.set_busy(false, modal_cx);
+            modal.set_description(None, modal_cx);
             modal.set_dismiss_keeps_open(false, modal_cx);
             modal.set_buttons("Close", None, modal_cx);
             modal.refocus(window, modal_cx);
@@ -687,5 +701,19 @@ impl EventEmitter<DialogEvent> for ImportDialog {}
 impl Render for ImportDialog {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.modal.clone()
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::import_prompt;
+
+    #[test]
+    fn an_import_chooser_never_asks_for_files_and_folders_at_once() {
+        let file = import_prompt(false);
+        assert!(file.files && !file.directories);
+        let folder = import_prompt(true);
+        assert!(!folder.files && folder.directories);
+        assert!(!file.multiple && !folder.multiple);
     }
 }

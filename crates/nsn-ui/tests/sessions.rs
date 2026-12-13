@@ -2018,10 +2018,15 @@ fn edit_session_is_in_the_tab_and_terminal_menus_of_a_saved_session_only(cx: &mu
     });
     flush(cx);
     right_click_at("terminal-view".to_owned(), cx);
+    let rows = menu_rows(&h, cx);
     assert_eq!(
-        menu_rows(&h, cx).last(),
-        Some(&("Send Break".to_owned(), false)),
-        "the terminal menu ends with Send Break, shown disabled for a tab that cannot send one"
+        rows.iter().filter(|(name, _)| name == "Send Break").count(),
+        1,
+        "the terminal menu has Send Break once"
+    );
+    assert!(
+        rows.contains(&("Send Break".to_owned(), false)),
+        "Send Break is shown disabled for a tab that cannot send one"
     );
     menu.update_in(cx, nsn_ui::widgets::ContextMenu::close);
     right_click_at(format!("terminal-tab-{saved}"), cx);
@@ -2877,4 +2882,124 @@ fn the_console_form_refuses_a_host_without_a_port(cx: &mut TestAppContext) {
         "the refusal is on the Console page"
     );
     assert_eq!(h.tabs.targets().len(), 2, "the refusal opens nothing");
+}
+
+fn with_telnet_and_serial() -> CatalogData {
+    let mut data = seeded();
+    let mut telnet = saved("t1", "lab-telnet", None, "127.0.0.1", 2324);
+    telnet.protocol = SessionProtocol::Telnet;
+    telnet.telnet_auto_login = true;
+    let mut serial = saved("r1", "lab-console", None, "", 22);
+    serial.protocol = SessionProtocol::Serial;
+    serial.host = None;
+    serial.port = None;
+    serial.serial_device = Some("/dev/ttyUSB0".to_owned());
+    serial.serial_baud_rate = Some(115_200);
+    serial.serial_data_bits = Some(7);
+    serial.serial_parity = Some(nsn_core::SerialParity::Even);
+    serial.serial_stop_bits = Some(2);
+    serial.serial_flow_control = Some(nsn_core::SerialFlowControl::Hardware);
+    data.snapshot.sessions.extend([telnet, serial]);
+    data
+}
+
+#[gpui::test]
+fn a_saved_telnet_session_can_be_edited_and_keeps_its_fields(cx: &mut TestAppContext) {
+    let (h, cx) = harness(with_telnet_and_serial(), cx);
+    h.select("session:t1", cx);
+    assert!(h.available(cx).contains(ChromeAction::EditSelection));
+    h.perform(ChromeAction::EditSelection, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("open");
+    let (host, port) = dialog.read_with(cx, |d, _| (d.host_field(), d.port_field()));
+    assert_eq!(host.read_with(cx, |f, _| f.text().to_owned()), "127.0.0.1");
+    assert_eq!(port.read_with(cx, |f, _| f.text().to_owned()), "2324");
+    assert!(dialog.read_with(cx, |d, _| d.telnet_auto_login()));
+    set_text(&port, "2325", cx);
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    confirm(&modal, cx);
+    let session = h.sessions.session("t1");
+    assert_eq!(session.protocol, SessionProtocol::Telnet);
+    assert_eq!(session.host.as_deref(), Some("127.0.0.1"));
+    assert_eq!(session.port, Some(2325));
+    assert!(session.telnet_auto_login);
+}
+
+#[gpui::test]
+fn a_saved_serial_session_can_be_edited_and_keeps_its_line_settings(cx: &mut TestAppContext) {
+    let (h, cx) = harness(with_telnet_and_serial(), cx);
+    let serial = Rc::new(nsn_ui::serial_source::FakeSerialPortSource::seeded());
+    let ports = nsn_ui::serial_source::FakeSerialPortSource::seeded_list();
+    h.shell.update_in(cx, |shell, _window, _cx| {
+        shell.set_serial_source(serial, ports);
+    });
+    h.select("session:r1", cx);
+    assert!(h.available(cx).contains(ChromeAction::EditSelection));
+    h.perform(ChromeAction::EditSelection, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("open");
+    assert!(dialog.read_with(cx, SessionDialog::is_serial_session));
+    let name = dialog.read_with(cx, |d, _| d.name_field());
+    set_text(&name, "lab-console-2", cx);
+    let modal = dialog.read_with(cx, |d, _| d.modal());
+    confirm(&modal, cx);
+    let session = h.sessions.session("r1");
+    assert_eq!(session.name, "lab-console-2");
+    assert_eq!(session.protocol, SessionProtocol::Serial);
+    assert_eq!(session.serial_device.as_deref(), Some("/dev/ttyUSB0"));
+    assert_eq!(session.serial_baud_rate, Some(115_200));
+    assert_eq!(session.serial_data_bits, Some(7));
+    assert_eq!(session.serial_parity, Some(nsn_core::SerialParity::Even));
+    assert_eq!(session.serial_stop_bits, Some(2));
+    assert_eq!(
+        session.serial_flow_control,
+        Some(nsn_core::SerialFlowControl::Hardware)
+    );
+}
+
+#[gpui::test]
+fn f2_after_a_mouse_click_on_a_row_starts_the_rename_in_the_shell(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    cx.update(|_, app| {
+        install_chrome(
+            app,
+            SKIN,
+            &ActionSet::local_shell(SKIN, false)
+                .with_vault()
+                .with_sessions(),
+        )
+        .expect("chrome installs");
+    });
+    let row = cx.debug_bounds("sidebar-row:session:s1").expect("the row");
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    flush(cx);
+    press("f2", cx);
+    let renaming = h
+        .sidebar(cx)
+        .read_with(cx, |sidebar, _| sidebar.renaming().map(ToString::to_string));
+    assert_eq!(renaming.as_deref(), Some("session:s1"));
+}
+
+#[gpui::test]
+fn switching_a_session_between_ssh_and_telnet_moves_a_default_port(cx: &mut TestAppContext) {
+    let (h, cx) = harness(seeded(), cx);
+    h.perform(ChromeAction::NewSession, cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.session_dialog())
+        .expect("open");
+    let (port, protocol) = dialog.read_with(cx, |d, _| (d.port_field(), d.protocol_picker()));
+    let text = |cx: &mut VisualTestContext| port.read_with(cx, |f, _| f.text().to_owned());
+    set_text(&port, "22", cx);
+    protocol.update(cx, |picker, cx| picker.choose("telnet", cx));
+    assert_eq!(text(cx), "23", "the SSH default becomes the Telnet one");
+    protocol.update(cx, |picker, cx| picker.choose("ssh", cx));
+    assert_eq!(text(cx), "22", "and back");
+    set_text(&port, "2222", cx);
+    protocol.update(cx, |picker, cx| picker.choose("telnet", cx));
+    assert_eq!(text(cx), "2222", "a port the user chose stays");
 }

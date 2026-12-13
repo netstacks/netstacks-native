@@ -273,8 +273,10 @@ actions!(
         ImportSessions,
         /// Import sessions from a SecureCRT XML export.
         ImportSecureCrt,
-        /// Import sessions from PuTTY session files or a .reg export.
+        /// Import sessions from a PuTTY .reg export.
         ImportPutty,
+        /// Import sessions from PuTTY's sessions folder.
+        ImportPuttyFolder,
         /// Import sessions from an OpenSSH client configuration.
         ImportOpenSshConfig,
         /// Import sessions, credentials and settings from NetStacks Terminal.
@@ -538,8 +540,10 @@ pub enum ChromeAction {
     ImportSessions,
     /// Import sessions from a `SecureCRT` XML export, through the Import dialog.
     ImportSecureCrt,
-    /// Import sessions from `PuTTY` session files or a `.reg` export.
+    /// Import sessions from a `PuTTY` `.reg` export, through the Import dialog.
     ImportPutty,
+    /// Import sessions from `PuTTY`'s sessions folder, through the Import dialog.
+    ImportPuttyFolder,
     /// Import sessions from an OpenSSH client configuration.
     ImportOpenSshConfig,
     /// Import sessions, credentials and settings from `NetStacks Terminal`, the old application.
@@ -677,7 +681,8 @@ impl ChromeAction {
             Self::ExportSessionsCsv => "Export Sessions as CSV…",
             Self::ImportSessions => "Import Sessions…",
             Self::ImportSecureCrt => "Import from SecureCRT…",
-            Self::ImportPutty => "Import from PuTTY…",
+            Self::ImportPutty => "Import from PuTTY .reg File…",
+            Self::ImportPuttyFolder => "Import from PuTTY Sessions Folder…",
             Self::ImportOpenSshConfig => "Import from OpenSSH Config…",
             Self::ImportNetStacks => "Import from NetStacks Terminal…",
             Self::DownloadCsvTemplate => "Download Example CSV Template…",
@@ -802,6 +807,7 @@ impl ChromeAction {
         Self::ImportSessions,
         Self::ImportSecureCrt,
         Self::ImportPutty,
+        Self::ImportPuttyFolder,
         Self::ImportOpenSshConfig,
         Self::ImportNetStacks,
         Self::DownloadCsvTemplate,
@@ -1022,6 +1028,7 @@ impl ChromeAction {
             Self::ImportSessions => Box::new(ImportSessions),
             Self::ImportSecureCrt => Box::new(ImportSecureCrt),
             Self::ImportPutty => Box::new(ImportPutty),
+            Self::ImportPuttyFolder => Box::new(ImportPuttyFolder),
             Self::ImportOpenSshConfig => Box::new(ImportOpenSshConfig),
             Self::ImportNetStacks => Box::new(ImportNetStacks),
             Self::DownloadCsvTemplate => Box::new(DownloadCsvTemplate),
@@ -1268,6 +1275,7 @@ impl ActionSet {
             ChromeAction::ImportSessions,
             ChromeAction::ImportSecureCrt,
             ChromeAction::ImportPutty,
+            ChromeAction::ImportPuttyFolder,
             ChromeAction::ImportOpenSshConfig,
             ChromeAction::DownloadCsvTemplate,
             ChromeAction::ExportSession,
@@ -2119,6 +2127,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 vec![
                     ChromeAction::ImportSecureCrt,
                     ChromeAction::ImportPutty,
+                    ChromeAction::ImportPuttyFolder,
                     ChromeAction::ImportOpenSshConfig,
                     ChromeAction::ImportNetStacks,
                 ],

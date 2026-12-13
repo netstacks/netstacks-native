@@ -144,7 +144,7 @@ impl InfoPopover {
 
 fn body_form(content: &InfoContent) -> Form {
     let rows = content.rows.iter().fold(Form::new(), |form, row| {
-        form.value(row.label.clone(), row.value.clone())
+        form.short_value(row.label.clone(), row.value.clone())
     });
     let form = Form::new().section(content.heading.clone(), rows);
     match &content.notice {

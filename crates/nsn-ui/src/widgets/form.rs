@@ -456,6 +456,21 @@ impl Pages {
         self.shared.current.replace(index) != index
     }
 
+    /// Show the page labelled `label`. Returns whether there is one.
+    #[must_use]
+    pub fn select_label(&self, label: &str) -> bool {
+        let Some(index) = self
+            .shared
+            .labels
+            .iter()
+            .position(|page| page.as_ref() == label)
+        else {
+            return false;
+        };
+        self.shared.current.set(index);
+        true
+    }
+
     /// Show the next page, or the previous one, wrapping at either end.
     pub fn step(&self, forward: bool) {
         let count = self.len();
@@ -608,6 +623,17 @@ impl Form {
     #[must_use]
     pub fn value(self, label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
         self.field(Field::new(label, Control::Value(value.into())))
+    }
+
+    /// A read-only value row on one line: a value too long for the row ends in
+    /// an ellipsis, and its tooltip has the whole text.
+    #[must_use]
+    pub fn short_value(
+        self,
+        label: impl Into<SharedString>,
+        value: impl Into<SharedString>,
+    ) -> Self {
+        self.field(Field::new(label, Control::Short(value.into())))
     }
 
     /// A read-only monospace value row that wraps.

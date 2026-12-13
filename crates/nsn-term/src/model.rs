@@ -1297,15 +1297,60 @@ fn blend(under: Rgb, over: Rgb, alpha: u8) -> Rgb {
     }
 }
 
-fn apply_highlight(style: &mut CellStyle, overlay: HighlightStyle) {
-    if let Some(foreground) = overlay.foreground {
-        style.foreground = foreground;
+/// The least contrast a rule's colour keeps against the cell it paints on (WCAG
+/// non-text contrast).
+const MIN_HIGHLIGHT_CONTRAST: f64 = 3.0;
+
+fn linear(channel: u8) -> f64 {
+    let value = f64::from(channel) / 255.;
+    if value <= 0.039_28 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
     }
+}
+
+fn luminance(colour: Rgb) -> f64 {
+    0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b)
+}
+
+fn contrast(first: Rgb, second: Rgb) -> f64 {
+    let (first, second) = (luminance(first), luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+/// `colour`, or the nearest shade of it toward black (on a light `background`)
+/// or white (on a dark one) that reads on `background`.
+fn readable_on(colour: Rgb, background: Rgb) -> Rgb {
+    if contrast(colour, background) >= MIN_HIGHLIGHT_CONTRAST {
+        return colour;
+    }
+    let toward = if luminance(background) > 0.179 {
+        Rgb { r: 0, g: 0, b: 0 }
+    } else {
+        Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        }
+    };
+    (1..=u8::MAX)
+        .map(|alpha| blend(colour, toward, alpha))
+        .find(|shade| contrast(*shade, background) >= MIN_HIGHLIGHT_CONTRAST)
+        .unwrap_or(toward)
+}
+
+fn apply_highlight(style: &mut CellStyle, overlay: HighlightStyle) {
     if let Some(background) = overlay.background {
         style.background = match overlay.background_tint {
             Some(tint) => blend(style.background, background, tint),
             None => background,
         };
+    }
+    if let Some(foreground) = overlay.foreground {
+        // A rule is written once for every theme: a colour that suits a dark
+        // background (a pale yellow) is darkened on a light one, and the other way round.
+        style.foreground = readable_on(foreground, style.background);
     }
     if let Some(bold) = overlay.bold {
         style.bold = bold;

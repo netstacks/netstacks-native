@@ -8,7 +8,9 @@ use gpui::{AppContext, Context, Entity, PathPromptOptions, Window};
 use nsn_import::Source;
 
 use super::{Hosted, SettingsWindow};
-use crate::dialogs::{ImportDialog, ImportRequest, KnownHostsImportDialog, NetStacksImportDialog};
+use crate::dialogs::{
+    ImportDialog, ImportRequest, KnownHostsImportDialog, NetStacksImportDialog, import_prompt,
+};
 use crate::widgets::{Button, Field, Form};
 
 impl SettingsWindow {
@@ -19,33 +21,45 @@ impl SettingsWindow {
         }
         let theme = self.theme;
         let mut rows = Form::new();
-        for (source, id, help) in [
+        for (source, folder, id, label, help) in [
             (
                 Source::SecureCrt,
+                false,
                 "import-securecrt",
+                "SecureCRT\u{2026}",
                 "Read a SecureCRT XML export: folders, hosts, ports and protocols. Passwords are never read.",
             ),
             (
                 Source::Putty,
+                false,
                 "import-putty",
-                "Read PuTTY session files (~/.putty/sessions) or a .reg export from any system.",
+                "PuTTY .reg File\u{2026}",
+                "Read a PuTTY .reg export from any system.",
+            ),
+            (
+                Source::Putty,
+                true,
+                "import-putty-folder",
+                "PuTTY Sessions Folder\u{2026}",
+                "Read PuTTY session files, normally ~/.putty/sessions.",
             ),
             (
                 Source::OpenSsh,
+                false,
                 "import-openssh",
+                "OpenSSH Config\u{2026}",
                 "Read an OpenSSH client configuration: Host blocks, ProxyJump chains and Include files.",
             ),
         ] {
-            let label = match source {
-                Source::SecureCrt => "SecureCRT\u{2026}",
-                Source::Putty => "PuTTY\u{2026}",
-                Source::OpenSsh => "OpenSSH Config\u{2026}",
-            };
-            rows = rows.field(Field::row(source.name()).help(help).accessory(
-                Button::new(id, label, theme).on_click(cx.listener(
-                    move |_this, _event, window, cx| Self::choose_import(source, window, cx),
-                )),
-            ));
+            rows = rows.field(
+                Field::row(label.trim_end_matches('\u{2026}'))
+                    .help(help)
+                    .accessory(Button::new(id, label, theme).on_click(cx.listener(
+                        move |_this, _event, window, cx| {
+                            Self::choose_import(source, folder, window, cx);
+                        },
+                    ))),
+            );
         }
         if self
             .services
@@ -91,13 +105,8 @@ impl SettingsWindow {
     }
 
     /// Ask for a file or folder of `source`'s sessions, then preview it.
-    fn choose_import(source: Source, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: source != Source::OpenSsh,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
+    fn choose_import(source: Source, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(import_prompt(folder));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;

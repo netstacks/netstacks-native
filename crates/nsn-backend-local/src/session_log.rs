@@ -275,8 +275,10 @@ impl<W: Write> LogWriter<W> {
                 style: Style::default(),
                 current: String::new(),
                 theme: &self.theme,
+                held_space: false,
             };
             parser.advance(&mut collector, line);
+            collector.restore_held_space();
             collector.flush();
         }
         chunks
@@ -316,9 +318,37 @@ struct LineCollector<'a> {
     current: String,
     /// The session's theme, which resolves the palette colours.
     theme: &'a TerminalTheme,
+    /// A space taken off the end of the text by a carriage return. A shell
+    /// that wraps a long line writes the last character, a space and a carriage
+    /// return to push the cursor onto the next row; the space is no text. It
+    /// is put back when nothing follows on the line.
+    held_space: bool,
 }
 
 impl LineCollector<'_> {
+    /// Take the space that ends the text so far off it, when there is one.
+    fn take_trailing_space(&mut self) -> bool {
+        if self.current.is_empty()
+            && let Some((_, last)) = self.chunks.last_mut()
+            && last.ends_with(' ')
+        {
+            last.pop();
+            return true;
+        }
+        if self.current.ends_with(' ') {
+            self.current.pop();
+            return true;
+        }
+        false
+    }
+
+    /// Put back a held space that nothing followed.
+    fn restore_held_space(&mut self) {
+        if std::mem::take(&mut self.held_space) {
+            self.current.push(' ');
+        }
+    }
+
     /// Close the style open now, if it holds text.
     fn flush(&mut self) {
         if !self.current.is_empty() {
@@ -363,7 +393,14 @@ impl Handler for LineCollector<'_> {
         // end at the newline, so a CRLF writes one line ending, and Raw —
         // which does not pass through the parser — keeps its own bytes.
         if c != '\r' {
+            self.held_space = false;
             self.current.push(c);
+        }
+    }
+
+    fn carriage_return(&mut self) {
+        if self.take_trailing_space() {
+            self.held_space = true;
         }
     }
 
@@ -1081,6 +1118,25 @@ mod tests {
         writer.tick(after(start, 4_600)).unwrap();
         writer.output(b"#", after(start, 4_700)).unwrap();
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn a_space_that_forces_a_wrap_is_not_part_of_the_word() {
+        let (mut writer, start) = golden_writer(SessionLogFormat::Plain, "wrap");
+        // A shell wrapping a long line: the last column's character, then a
+        // space and a carriage return, then the rest of the word.
+        writer
+            .output(b"interface GigabitE \rthernet0/1\r\n", after(start, 10))
+            .unwrap();
+        // A space before a carriage return that ends the line is kept.
+        writer.output(b"trailing \r\n", after(start, 20)).unwrap();
+        writer.finish().unwrap();
+        let written = String::from_utf8(writer.into_inner()).expect("UTF-8");
+        assert!(
+            written.contains("interface GigabitEthernet0/1\n"),
+            "{written:?}"
+        );
+        assert!(written.contains("trailing \n"), "{written:?}");
     }
 
     #[test]

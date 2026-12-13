@@ -2606,7 +2606,8 @@ fn the_import_group_lists_the_three_importers_when_files_are_served(cx: &mut Tes
     flush(cx);
     for name in [
         "button: SecureCRT…",
-        "button: PuTTY…",
+        "button: PuTTY .reg File…",
+        "button: PuTTY Sessions Folder…",
         "button: OpenSSH Config…",
     ] {
         assert!(cx.debug_bounds(name).is_some(), "{name} is drawn");
@@ -2617,7 +2618,7 @@ fn the_import_group_lists_the_three_importers_when_files_are_served(cx: &mut Tes
     h.view.update(cx, |view, _| view.scroll_page_to_end());
     flush(cx);
     assert!(cx.debug_bounds("button: SecureCRT…").is_none());
-    assert!(cx.debug_bounds("button: PuTTY…").is_none());
+    assert!(cx.debug_bounds("button: PuTTY .reg File…").is_none());
 }
 
 #[gpui::test]

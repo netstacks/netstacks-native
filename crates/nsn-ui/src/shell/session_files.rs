@@ -14,7 +14,7 @@ use nsn_import::{Preview, Source};
 
 use super::{DialogKind, ShellView};
 use crate::data_source::DataSource;
-use crate::dialogs::{ImportDialog, ImportRequest, ImportResultsDialog};
+use crate::dialogs::{ImportDialog, ImportRequest, ImportResultsDialog, import_prompt};
 
 /// The name an export of JSON suggests.
 pub const JSON_NAME: &str = "netstacks-sessions.json";
@@ -107,6 +107,7 @@ impl ShellView {
     pub(super) fn choose_foreign_import(
         &mut self,
         source: Source,
+        folder: bool,
         into_folder: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -114,12 +115,7 @@ impl ShellView {
         if self.data.is_none() {
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: source != Source::OpenSsh,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
+        let picked = cx.prompt_for_paths(import_prompt(folder));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
@@ -206,12 +202,13 @@ impl ShellView {
         use crate::skin::ChromeAction;
         let source = match action {
             ChromeAction::ImportSecureCrt => Source::SecureCrt,
-            ChromeAction::ImportPutty => Source::Putty,
+            ChromeAction::ImportPutty | ChromeAction::ImportPuttyFolder => Source::Putty,
             ChromeAction::ImportOpenSshConfig => Source::OpenSsh,
             _ => return,
         };
+        let folder = action == ChromeAction::ImportPuttyFolder;
         let into = self.import_folder(cx);
-        self.choose_foreign_import(source, into, window, cx);
+        self.choose_foreign_import(source, folder, into, window, cx);
     }
 
     /// The open Import dialog, for tests and tools.

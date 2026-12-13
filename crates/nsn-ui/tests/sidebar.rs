@@ -1829,3 +1829,19 @@ fn the_favorites_recent_and_credentials_headings_hide_and_show_their_rows(cx: &m
     h.perform(ChromeAction::ExpandAll, cx);
     assert!(h.ids(cx).iter().any(|id| id.starts_with("profile:")));
 }
+
+#[gpui::test]
+fn f2_renames_the_row_that_a_mouse_click_selected(cx: &mut TestAppContext) {
+    for skin in [Skin::Windows11, Skin::Gnome] {
+        let mut app = cx.clone();
+        let (h, cx) = harness(skin, catalogue(), &[], &mut app);
+        click(row_bounds("session:s4", cx).center(), NONE, cx);
+        press("f2", cx);
+        assert_eq!(
+            h.sidebar(cx)
+                .read_with(cx, |sidebar, _| sidebar.renaming().map(ToString::to_string)),
+            Some("session:s4".to_owned()),
+            "{skin:?}: F2 after a click renames the clicked row"
+        );
+    }
+}

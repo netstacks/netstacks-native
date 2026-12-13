@@ -1287,6 +1287,10 @@ fn pages_step_and_select_within_their_bounds_and_wrap() {
     assert!(!pages.select(1), "unchanged");
     assert!(pages.select(99));
     assert_eq!(pages.current(), 2, "clamped to the last page");
+    assert!(pages.select_label("B"));
+    assert_eq!(pages.current(), 1, "a page is chosen by its label");
+    assert!(!pages.select_label("Nope"), "no such page");
+    assert_eq!(pages.current(), 1, "and the page stays");
 }
 
 /// The playback slider's keys (`docs/11` M2-T8): arrows by the step, `PageUp`

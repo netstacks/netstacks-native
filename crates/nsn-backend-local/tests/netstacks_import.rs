@@ -236,7 +236,7 @@ async fn every_secret_table_round_trips_into_the_new_vault() {
         (ImportItem::HighlightRules, 2),
         (ImportItem::MappedKeys, 2),
         (ImportItem::ApiKeys, 2),
-        (ImportItem::Shortcuts, 2),
+        (ImportItem::Shortcuts, 1),
         (ImportItem::HostKeys, 2),
     ] {
         assert_eq!(created(&report, item), count, "{item:?}");
@@ -507,19 +507,26 @@ async fn rows_keep_their_ids_hierarchy_references_and_settings() {
         .collect();
     assert_eq!(shortcuts["keyboard.macos.QuickConnect"], "shift-cmd-k");
     assert_eq!(shortcuts["keyboard.windows.QuickConnect"], "ctrl-shift-k");
-    assert_eq!(shortcuts["keyboard.gnome.OpenSettings"], "ctrl-.");
+    assert!(
+        !shortcuts.keys().any(|key| key.ends_with(".OpenSettings")),
+        "Settings keeps Ctrl+, so it can always be opened"
+    );
     assert_eq!(
         shortcuts.len(),
-        6,
+        3,
         "the unmapped saveDocument is not written"
     );
     let notes = report.not_imported.join("\n");
     assert!(notes.contains("local storage"));
     assert!(notes.contains("1 recording"));
     assert!(notes.contains("ai.terminal_mode"));
-    assert!(notes.contains("saveDocument") || notes.contains("1 changed keyboard shortcut"));
+    assert!(notes.contains("2 changed keyboard shortcuts"), "{notes}");
     let warnings = report.warnings.join("\n");
     assert!(warnings.contains("unknown-theme-xyz"));
+    assert!(
+        warnings.contains("shortcut for OpenSettings was not imported"),
+        "a skipped shortcut is reported: {warnings}"
+    );
     assert!(warnings.contains("no-profile-box"));
     assert!(warnings.contains("id_lab_missing"));
     assert!(!warnings.contains("OLDSECRET"));

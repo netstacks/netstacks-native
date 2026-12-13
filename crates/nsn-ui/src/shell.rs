@@ -385,7 +385,7 @@ const FALLBACK_MENU: [ChromeAction; 4] = [
 /// The terminal's context menu, in sections. The link actions join it, after
 /// the first section, when the right-click was over a link; Edit Session… is
 /// there only for a saved session's tab (`ShellView::tab_menu_state`).
-const TERMINAL_MENU: [&[ChromeAction]; 7] = [
+const TERMINAL_MENU: [&[ChromeAction]; 6] = [
     &[
         ChromeAction::Copy,
         ChromeAction::Paste,
@@ -404,7 +404,6 @@ const TERMINAL_MENU: [&[ChromeAction]; 7] = [
     &[ChromeAction::StartRecording, ChromeAction::StopRecording],
     &[ChromeAction::StartSessionLog, ChromeAction::StopSessionLog],
     &[ChromeAction::EditSession],
-    &[ChromeAction::SendBreak],
 ];
 
 /// The tab context menu, in sections (`docs/00` §16.5). Choosing the tab's
@@ -1766,6 +1765,7 @@ impl ShellView {
             | ChromeAction::ImportSessions
             | ChromeAction::ImportSecureCrt
             | ChromeAction::ImportPutty
+            | ChromeAction::ImportPuttyFolder
             | ChromeAction::ImportOpenSshConfig
             | ChromeAction::DownloadCsvTemplate
             | ChromeAction::ExportSession
@@ -2331,6 +2331,7 @@ impl ShellView {
             | ChromeAction::ImportSessions
             | ChromeAction::ImportSecureCrt
             | ChromeAction::ImportPutty
+            | ChromeAction::ImportPuttyFolder
             | ChromeAction::ImportOpenSshConfig
             | ChromeAction::ImportNetStacks
             | ChromeAction::DownloadCsvTemplate
@@ -2520,7 +2521,10 @@ impl ShellView {
                 RowRef::Session(_) | RowRef::Favorite(_) | RowRef::Recent(_) => row
                     .saved_session(self.catalog().unwrap_or(&CatalogData::default()))
                     .and_then(|id| self.session(id))
-                    .is_some_and(|session| session.protocol == nsn_core::SessionProtocol::Ssh),
+                    .is_some_and(|session| {
+                        use nsn_core::SessionProtocol::{Serial, Ssh, Telnet};
+                        matches!(session.protocol, Ssh | Telnet | Serial)
+                    }),
                 RowRef::Folder(_) => true,
                 RowRef::Profile(id) => self
                     .profile(id)
@@ -5015,6 +5019,66 @@ impl ShellView {
         let message = self.banner_text(cx)?;
         let spacing = self.theme.spacing;
         let look = Look::labelled(ButtonVariant::Secondary);
+        // The message keeps its natural width; the buttons wrap below it when
+        // the bar is too narrow for both.
+        let buttons = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap(px(f32::from(spacing.space_2)))
+            .ml_auto()
+            .when(offered.contains(&ChromeAction::Reconnect), |row| {
+                row.child(self.action_button(
+                    ChromeAction::Reconnect,
+                    IconName::Reconnect,
+                    look,
+                    cx,
+                ))
+            })
+            .when(offered.contains(&ChromeAction::CancelReconnect), |row| {
+                row.child(self.action_button(
+                    ChromeAction::CancelReconnect,
+                    IconName::Close,
+                    look,
+                    cx,
+                ))
+            })
+            .when(
+                offered.contains(&ChromeAction::DisableAutoReconnect),
+                |row| {
+                    row.child(self.action_button(
+                        ChromeAction::DisableAutoReconnect,
+                        IconName::Close,
+                        look,
+                        cx,
+                    ))
+                },
+            )
+            .when(offered.contains(&ChromeAction::UnlockVault), |row| {
+                row.child(self.action_button(ChromeAction::UnlockVault, IconName::Unlock, look, cx))
+            });
+        let status = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(f32::from(spacing.space_2)))
+            .min_w_0()
+            .max_w_full()
+            .child(Icon::token(
+                tab.state.icon(),
+                icon_size(self.theme.typography.body),
+                tab.state.color(&self.theme),
+            ))
+            .child(text(
+                if tab.state == TabConnectionState::Failed {
+                    TextRole::Danger
+                } else {
+                    TextRole::Body
+                },
+                self.theme,
+                message,
+            ));
         Some(
             surface(Surface::Banner, self.theme)
                 .id("tab-banner")
@@ -5022,60 +5086,15 @@ impl ShellView {
                 .aria_label("Session ended")
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
-                .gap(px(f32::from(spacing.space_2)))
+                .gap(px(f32::from(spacing.space_1)))
+                .gap_x(px(f32::from(spacing.space_2)))
                 .flex_none()
                 .px(px(f32::from(spacing.space_3)))
                 .py(px(f32::from(spacing.space_1)))
-                .child(Icon::token(
-                    tab.state.icon(),
-                    icon_size(self.theme.typography.body),
-                    tab.state.color(&self.theme),
-                ))
-                .child(div().flex_1().min_w_0().child(text(
-                    if tab.state == TabConnectionState::Failed {
-                        TextRole::Danger
-                    } else {
-                        TextRole::Body
-                    },
-                    self.theme,
-                    message,
-                )))
-                .when(offered.contains(&ChromeAction::Reconnect), |banner| {
-                    banner.child(self.action_button(
-                        ChromeAction::Reconnect,
-                        IconName::Reconnect,
-                        look,
-                        cx,
-                    ))
-                })
-                .when(offered.contains(&ChromeAction::CancelReconnect), |banner| {
-                    banner.child(self.action_button(
-                        ChromeAction::CancelReconnect,
-                        IconName::Close,
-                        look,
-                        cx,
-                    ))
-                })
-                .when(
-                    offered.contains(&ChromeAction::DisableAutoReconnect),
-                    |banner| {
-                        banner.child(self.action_button(
-                            ChromeAction::DisableAutoReconnect,
-                            IconName::Close,
-                            look,
-                            cx,
-                        ))
-                    },
-                )
-                .when(offered.contains(&ChromeAction::UnlockVault), |banner| {
-                    banner.child(self.action_button(
-                        ChromeAction::UnlockVault,
-                        IconName::Unlock,
-                        look,
-                        cx,
-                    ))
-                })
+                .child(status)
+                .child(buttons)
                 .into_any_element(),
         )
     }
@@ -5634,35 +5653,40 @@ impl ShellView {
         .children(banner)
         .child(footer);
         let sidebar = sidebar_shown.then(|| {
-            surface(Surface::FloatingSidebar, theme)
-                .id("sidebar-panel")
-                .occlude()
-                .on_hover(cx.listener(|this, hovered, window, cx| {
-                    this.sidebar_hover(*hovered, window, cx);
-                }))
-                .absolute()
-                .left(px(inset))
-                .top(px(inset))
-                .bottom(px(inset))
-                .w(px(self.sidebar_px()))
-                .child(self.sidebar_handle(cx))
-                .flex()
-                .flex_col()
-                .px(px(f32::from(spacing.space_2 + 2)))
-                .pb(px(f32::from(spacing.space_2 + 2)))
-                .child(
-                    // The traffic lights are drawn by the system in this header's left end.
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_none()
-                        .items_center()
-                        .justify_end()
-                        .h(px(f32::from(theme.size.header)))
-                        .px(px(f32::from(spacing.space_2)))
-                        .child(self.sidebar_toggle(true, false, cx)),
-                )
-                .children(self.sidebar_tree(cx))
+            surface(
+                Surface::FloatingSidebar {
+                    solid: self.auto_hide(),
+                },
+                theme,
+            )
+            .id("sidebar-panel")
+            .occlude()
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                this.sidebar_hover(*hovered, window, cx);
+            }))
+            .absolute()
+            .left(px(inset))
+            .top(px(inset))
+            .bottom(px(inset))
+            .w(px(self.sidebar_px()))
+            .child(self.sidebar_handle(cx))
+            .flex()
+            .flex_col()
+            .px(px(f32::from(spacing.space_2 + 2)))
+            .pb(px(f32::from(spacing.space_2 + 2)))
+            .child(
+                // The traffic lights are drawn by the system in this header's left end.
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .h(px(f32::from(theme.size.header)))
+                    .px(px(f32::from(spacing.space_2)))
+                    .child(self.sidebar_toggle(true, false, cx)),
+            )
+            .children(self.sidebar_tree(cx))
         });
         div()
             .relative()
@@ -5803,7 +5827,7 @@ impl ShellView {
         let overlay = sidebar_shown && !docked;
         let navigation = sidebar_shown.then(|| {
             let panel = if overlay {
-                surface(Surface::DockedSidebar, theme)
+                surface(Surface::DockedSidebar { solid: true }, theme)
                     .absolute()
                     .top_0()
                     .left_0()
@@ -5962,7 +5986,7 @@ impl ShellView {
             .child(self.terminal_content(cx))
             .children(banner)
             .children(self.status_line_shown().then(|| self.status_bar(cx)));
-        let panel = surface(Surface::DockedSidebar, theme)
+        let panel = surface(Surface::DockedSidebar { solid: overlay }, theme)
             .id("sidebar-panel")
             .on_hover(cx.listener(|this, hovered, window, cx| {
                 this.sidebar_hover(*hovered, window, cx);
@@ -6344,4 +6368,19 @@ fn dropped(
         .map(|(action, _)| *action)
         .filter(|action| !shown.iter().any(|(kept, _)| kept == action))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChromeAction, TERMINAL_MENU};
+
+    #[test]
+    fn the_terminal_menu_lists_each_action_once() {
+        let mut seen = Vec::new();
+        for action in TERMINAL_MENU.iter().flat_map(|section| section.iter()) {
+            assert!(!seen.contains(action), "{action:?} is listed twice");
+            seen.push(*action);
+        }
+        assert!(seen.contains(&ChromeAction::SendBreak));
+    }
 }

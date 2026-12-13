@@ -249,6 +249,11 @@ fn import_creates_one_row_at_a_time_with_the_profile_and_ends_in_the_results(
             DataCall::ImportRows(vec!["lab1".into()], None, Some("prof".into())),
         ]
     );
+    assert!(
+        rig.modal
+            .read_with(cx, |modal, _| modal.description().is_none()),
+        "the results step drops the subtitle about choosing sessions"
+    );
     let report = rig.dialog.read_with(cx, |d, _| d.report());
     assert_eq!(report.sessions_created, 3);
     assert_eq!(report.folders_created, 3);
@@ -288,6 +293,11 @@ fn cancel_finishes_the_row_under_way_and_stops_before_the_next(cx: &mut TestAppC
     assert_eq!(rig.dialog.read_with(cx, |d, _| d.progress()), (1, 4));
     assert_eq!(rig.data.calls().len(), 2);
     assert_eq!(labels(&rig, cx), ("Cancel".to_owned(), None));
+    assert!(
+        rig.modal
+            .read_with(cx, |modal, _| modal.description().is_none()),
+        "the progress step drops the subtitle about choosing sessions"
+    );
 
     rig.modal.update_in(cx, Modal::dismiss);
     flush(cx);
@@ -439,7 +449,8 @@ fn the_tools_menu_lists_the_importers_only_when_session_files_are_served() {
     );
     for expected in [
         "Import from SecureCRT\u{2026}",
-        "Import from PuTTY\u{2026}",
+        "Import from PuTTY .reg File\u{2026}",
+        "Import from PuTTY Sessions Folder\u{2026}",
         "Import from OpenSSH Config\u{2026}",
     ] {
         assert!(with.iter().any(|label| label == expected), "{with:?}");

@@ -17,7 +17,7 @@ If a task cannot be done as specified, merge what is done, record here what is b
 
 ## State, 2026-12-12
 
-`main` holds **M2-T1 to T16**. T17 is built on its branch and waits to be merged, and T18 is not started. The
+`main` holds **M2-T1 to T18**. M2 is at its stop line: the exit evidence is in `docs/05` §1, the smoke runs in `docs/design/m2-evidence/smoke/`, every gallery scene was captured on the three skins, dark and light, and looked at, and the four local gates pass (1487 tests). M2 ends when the owner has checked it on their Mac (`./terminal-dev.sh --pull`). The
 2026-12-11 handoff that this section replaces is spent: both tasks it listed as
 unverified snapshots were finished and merged (`M2-T8: Recordings and playback`
 `c64108f`, `M2-T7: Serial` `43feb14`, each with the `fix:` commits CI asked
@@ -791,7 +791,7 @@ The owner's open item "the SFTP UI (M2)" (`docs/00` §16, Owner decisions) is an
   The old app's connection dropdown is gone, since there is one tab per connection.
 - **Layout,** following the Finder list view, the Explorer details view and the Nautilus list view, built from the shared table and list rows:
   - **Path bar:** a breadcrumb. `⌘L` (Ctrl+L elsewhere) turns it into an editable path; Enter loads and Escape restores.
-  - **Toolbar:** Up, Refresh, Upload…, New Folder…, and Show Hidden Files (`⇧⌘.` on macOS as in Finder, Ctrl+H on Windows and GNOME as in Nautilus).
+  - **Toolbar:** Up, Refresh, Upload Files…, Upload Folder…, New Folder…, and Show Hidden Files (`⇧⌘.` on macOS as in Finder, Ctrl+H on Windows and GNOME as in Nautilus).
   - **Columns:** Name, Size, Modified, Permissions. Sort by header click, with folders first.
   - **Folders** expand with a disclosure triangle, loading lazily ("Loading…", "Empty folder").
 - **Selection and keys:**
@@ -1434,6 +1434,33 @@ T17 gates: 1473 tests pass, clippy pedantic, fmt and `cargo deny check` clean.
   - macOS and Windows CI;
   - the owner's Mac check with `./terminal-dev.sh --pull`.
 - **Stop.** M2 ends when the owner has checked it on their Mac.
+
+**Status, 2026-12-12 (documentation half):**
+- **`docs/05` §1, "M2 exit evidence (2026-12-12)".** 67 rows cover every Keep and Change row of `docs/00` §§2 to 7, 9, 11 and 13 that has a Standalone backend. 65 name tests, each checked to exist with `grep -rn "fn <name>"`, and 19 of those also cite a smoke run. Two rest on the milestone that owns them: API keys (M3) and auto-update (M4). Notifications (none in M2, open question 14) and no telemetry give their reason beside the tests. The blocked and owed items are listed under the table, and the "Smoke runs" sub-heading is left for the smoke run to fill.
+- **`docs/00` §16.** No row reads plain `M2` or plain `M1.5` now, and `M2-done` is in the Target legend. The summary table was recounted by script and the totals, 801 and 239, did not change; M2-done is 269 rows (164 + 105). 41 rows were edited: 15 stale rows got their M1 or M1.5 value (both Settings… rows, Open Settings, menu accelerator follows rebinds, fixed reserved chords, Settings > Keyboard page, Change Master Password, Vault Create and Unlock, the two terminal-theme rows and the app-theme row, and the Cursor and Bell rows), 11 rows read `M2-done` with their task, and 15 became Dropped.
+- **Dropped by open questions 9 to 11:** 13 tab-group rows, the custom command items in the terminal menu, and the profile editor's CLI flavour. The last one is my reading, not an owner answer: the flavour is a session field (T2), the profile has none, and T17's importer already reports it as not carried; if the owner wants it on profiles, it is a new task. Q11's proposals were already followed by T14 and the earlier tasks.
+- **Rows I found already marked.** Legacy SSH Algorithms and the profile name and username already read `M2-done`. "Light (Deep)" was never built, so the app-theme row names System, Light and Dark.
+- **Enrichment rows:** 16.15.12 (custom sources and TOML backup) and 16.15.19 (NetBox and LibreNMS device-import sources) stay Dropped: T4's 2026-12-11 addendum built only the fixed, read-only Crawler and NetBox enrichment sources and no editor for custom sources. Row 16.15.19 "API-resource sources" now says so.
+- **`docs/05` §5:** Finder, Explorer and Files reveal is out of the v2 list, because `App::reveal_path` serves it (T15, open question 12).
+
+**Smoke-run fixes (2026-12-13).** The smoke run (`docs/design/m2-evidence/smoke/README.md`, "Bugs found") found five faults; each is fixed with a regression test:
+- **Edit** is enabled for saved SSH, Telnet and Serial sessions, every protocol the session dialog edits (`selection_is_editable`; tests `a_saved_telnet_session_can_be_edited_and_keeps_its_fields`, `a_saved_serial_session_can_be_edited_and_keeps_its_line_settings`).
+- **A Telnet session** made in the dialog keeps its host and login profile; `create_session` stored the host for SSH only (test `a_telnet_session_keeps_its_host_port_and_login_profile`).
+- **File choosers never ask for files and folders at once**, because the Linux portal chooser then accepts folders only. SFTP has Upload Files… and Upload Folder… (toolbar, empty-area menu; Upload Files Here… and Upload Folder Here… on a folder row). Import has two entries for PuTTY, Import from PuTTY .reg File… and Import from PuTTY Sessions Folder… (File menu and Settings > General > Import); SecureCRT asks for its XML file, OpenSSH for its config file (tests `an_upload_chooser_asks_for_files_or_folders_never_both`, `an_import_chooser_never_asks_for_files_and_folders_at_once`).
+- **The NetStacks import never rebinds Settings** (it keeps its platform chord, so Settings can always be opened) and leaves out a shortcut whose chord an earlier imported action already takes; each is a warning in the results (tests `the_settings_chord_is_never_rebound_by_an_import`, `a_chord_an_earlier_imported_action_takes_is_left_out_and_reported`, and the fixture test `rows_keep_their_ids_hierarchy_references_and_settings`).
+- **Gallery-review fixes (2026-12-13).** From the visual review of the skin gallery:
+  - Switching a session between SSH and Telnet moves a port that still holds the other protocol's default (22 to 23 and back); a port the user chose stays (test `switching_a_session_between_ssh_and_telnet_moves_a_default_port`). Before, an edited SSH session on port 22 stayed on 22 as Telnet.
+  - A highlight rule's colour is kept at 3:1 contrast against the cell it paints on, darkened toward black on a light theme and lightened toward white on a dark one, so the presets' pale yellow reads on white (`nsn-term`, test `a_highlight_colour_is_kept_readable_on_the_themes_background`). Rules are still written once for every theme.
+  - Session details (and every `InfoPopover`) show a value on one line with an ellipsis and a tooltip of the whole text (`Form::short_value`), so a long log file name no longer runs past the popover.
+  - A context menu taller than the window already moved up and scrolled; it now draws a thin scroll thumb on its right edge so the cut at the window edge reads as scrollable (`docs/06` §10).
+  - `Pages::select_label` selects a form page by its label (test `pages_step_and_select_within_their_bounds_and_wrap`); the gallery uses it, so adding a page cannot shift the scenes.
+  - The Import dialog's progress step drops the "Choose the sessions…" subtitle too (test `cancel_finishes_the_row_under_way_and_stops_before_the_next`).
+  - The revealed auto-hide sidebar is opaque on every skin (`Surface::FloatingSidebar { solid }`, `Surface::DockedSidebar { solid }`: `bg.panel_tint` at full alpha while it overlays content), so terminal text no longer shows through it on macOS and Windows.
+  - The terminal context menu listed Send Break twice (after Reset Terminal and again after Edit Session…); it is now only in the scrollback group (test `the_terminal_menu_lists_each_action_once`).
+  - The reconnect banner keeps the message at its natural width and wraps the button row below it when the bar is too narrow, so the countdown is no longer cut on GNOME.
+  - Gallery `files-drop` on GNOME pointed at the "configs" row; its row position is corrected so all three skins outline "backups".
+  - Gallery scenes fixed (scene set-up only, no app change): `session-form-forwards`, `settings-layouts` (the Data group is left out so the page ends at Layouts), `palette-query` and `palette-settings-hit` (typed once the palette is open), `tunnels-popover`, `tunnel-menu`, `status-fwd-dots`, `host-key-popover` (their sources and actions are given), `reconnect-banner` (the 5 s auto-reconnect had finished before the capture; the delay is 60 s), `highlight-tooltip` and the tab drags on GNOME (positions are read from the terminal, or follow the header-bar tabs), `sidebar-auto-hide` (the setting is set after the settings model has loaded; before, the load overwrote it), `sidebar-recent-menu` (opened at the Recent row), `menu-tools` (no longer forces the macOS skin; every skin shows its own menu), `files-drop` (waits for the listing; the drop mark is the outline on the folder row).
+- **Minor:** the Import dialog's results step drops its "Choose the sessions…" subtitle; the plain session log drops the space a shell writes before a carriage return to force a wrap (`a_space_that_forces_a_wrap_is_not_part_of_the_word`); F2 after a mouse click renames the row in the tests (`f2_after_a_mouse_click_on_a_row_starts_the_rename_in_the_shell`), so the smoke run's failure is not reproduced in our code and is recorded as a driving-tool timing issue.
 
 ## Owner decisions (2026-12-01)
 
