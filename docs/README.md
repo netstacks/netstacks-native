@@ -14,6 +14,6 @@
 | [09 M1 packet](09-m1-packet.md) | The M1 Connect tasks, their order, dependency decisions and stop line (complete) |
 | [10 M1.5 packet](10-m1_5-packet.md) | First-class terminal UI from the old app's interaction inventory (`docs/00` §16), and the settings framework (complete) |
 | [11 M2 packet](11-m2-packet.md) | The M2 Parity tasks, their waves, dependency decisions, open questions for the owner and stop line |
-| [12 M3 packet](12-m3-packet.md) | The M3 Assistant and topology tasks, dependency decisions (SNMP client, layout, draw.io export), open questions for the owner and stop line (draft, awaiting approval) |
+| [12 M3 packet](12-m3-packet.md) | The M3 Assistant and topology tasks, dependency decisions (SNMP client, layout, draw.io export), open questions for the owner and stop line (approved 2026-12-13; M3 under way) |
 
 Spikes and their measurements live in `../spikes/` (`README.md` there explains how to run them on a laptop).
