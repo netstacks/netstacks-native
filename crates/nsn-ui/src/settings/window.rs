@@ -19,6 +19,7 @@
 //! application's dialogs.
 
 mod clipboard;
+mod data;
 mod highlighting;
 mod layouts;
 mod lists;
@@ -27,6 +28,7 @@ mod recordings;
 mod rows;
 mod session_logs;
 
+pub use data::{BACKUP_NAME, FINISH_NOTE, RESET_CONFIRMATION, SEED_NAME, reveal_label};
 pub use highlighting::{EXPORT_NAME, ImportFormat};
 pub use layouts::WIPE_CONFIRMATION;
 pub use lists::CLEAR_CONFIRMATION;
@@ -46,6 +48,7 @@ use nsn_core::{
 
 use super::{Section, Served, SettingsModel, SettingsTarget};
 use crate::clip_source::ClipSource;
+use crate::data_source::DataSource;
 use crate::dialogs::{
     ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, JumpHostDialog,
     MappedKeyDialog, PastePresetDialog, ProfileDialog, SnippetDialog, TunnelDialog, UnpinDialog,
@@ -99,6 +102,8 @@ pub struct SettingsServices {
     pub paste_presets: Option<Rc<dyn PastePresetsSource>>,
     /// The saved layouts (`docs/11` M2-T14).
     pub workspace: Option<Rc<dyn WorkspaceSource>>,
+    /// Where the database is, and its backup, seed, import and reset (`docs/11` M2-T15).
+    pub data: Option<Rc<dyn DataSource>>,
     /// The clipboard history, for Clear History….
     pub clips: Option<Rc<dyn ClipSource>>,
     /// The vault.
@@ -673,7 +678,10 @@ impl SettingsWindow {
                 form = self.security_extras(form, cx);
                 form = self.wipe_extras(form, cx);
             }
-            Section::General => form = self.layouts_extras(form, cx),
+            Section::General => {
+                form = self.layouts_extras(form, cx);
+                form = self.data_extras(form, cx);
+            }
             Section::SessionLogs => form = self.session_logs_extras(form, cx),
             Section::Keyboard => form = self.mapped_keys_extras(form, cx),
             _ => {}

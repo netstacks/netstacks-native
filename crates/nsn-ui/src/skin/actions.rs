@@ -265,6 +265,18 @@ actions!(
         OpenLayout,
         /// Open the settings window on the status line's switches.
         CustomizeStatusBar,
+        /// Write every saved session and folder to a JSON file.
+        ExportSessionsJson,
+        /// Write every saved session and folder to a CSV file.
+        ExportSessionsCsv,
+        /// Read sessions from a CSV or JSON file.
+        ImportSessions,
+        /// Write the example CSV.
+        DownloadCsvTemplate,
+        /// Write the selected session to a file.
+        ExportSession,
+        /// Write the selected folder to a file.
+        ExportFolder,
     ]
 );
 
@@ -510,6 +522,18 @@ pub enum ChromeAction {
     /// Open the settings window on the status line's switches. It is in the
     /// status line's context menu only, never in a menu bar.
     CustomizeStatusBar,
+    /// Write every saved session and folder to a JSON file.
+    ExportSessionsJson,
+    /// Write every saved session and folder to a CSV file.
+    ExportSessionsCsv,
+    /// Read sessions from a CSV or JSON file, into the selected folder or the root.
+    ImportSessions,
+    /// Write the example CSV that shows the columns an import reads.
+    DownloadCsvTemplate,
+    /// Write the selected session to a file.
+    ExportSession,
+    /// Write the selected folder and everything in it to a file.
+    ExportFolder,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -633,6 +657,12 @@ impl ChromeAction {
             Self::SaveLayout => "Save Layout…",
             Self::OpenLayout => "Open Layout…",
             Self::CustomizeStatusBar => "Customize Status Bar…",
+            Self::ExportSessionsJson => "Export Sessions as JSON…",
+            Self::ExportSessionsCsv => "Export Sessions as CSV…",
+            Self::ImportSessions => "Import Sessions…",
+            Self::DownloadCsvTemplate => "Download Example CSV Template…",
+            Self::ExportSession => "Export Session…",
+            Self::ExportFolder => "Export Folder…",
         }
     }
 
@@ -747,6 +777,12 @@ impl ChromeAction {
         Self::SaveLayout,
         Self::OpenLayout,
         Self::CustomizeStatusBar,
+        Self::ExportSessionsJson,
+        Self::ExportSessionsCsv,
+        Self::ImportSessions,
+        Self::DownloadCsvTemplate,
+        Self::ExportSession,
+        Self::ExportFolder,
     ];
 
     /// Every action, with each tab number from 1 through [`GO_TO_TAB_COUNT`].
@@ -957,6 +993,12 @@ impl ChromeAction {
             Self::SaveLayout => Box::new(SaveLayout),
             Self::OpenLayout => Box::new(OpenLayout),
             Self::CustomizeStatusBar => Box::new(CustomizeStatusBar),
+            Self::ExportSessionsJson => Box::new(ExportSessionsJson),
+            Self::ExportSessionsCsv => Box::new(ExportSessionsCsv),
+            Self::ImportSessions => Box::new(ImportSessions),
+            Self::DownloadCsvTemplate => Box::new(DownloadCsvTemplate),
+            Self::ExportSession => Box::new(ExportSession),
+            Self::ExportFolder => Box::new(ExportFolder),
         };
         Some(action)
     }
@@ -1177,6 +1219,21 @@ impl ActionSet {
     #[must_use]
     pub fn with_mapped_keys(mut self) -> Self {
         self.actions.insert(ChromeAction::MappedKeysSettings);
+        self
+    }
+
+    /// The session file actions, for a backend that serves them: Import
+    /// Sessions…, the exports and the example CSV.
+    #[must_use]
+    pub fn with_data_files(mut self) -> Self {
+        self.actions.extend([
+            ChromeAction::ExportSessionsJson,
+            ChromeAction::ExportSessionsCsv,
+            ChromeAction::ImportSessions,
+            ChromeAction::DownloadCsvTemplate,
+            ChromeAction::ExportSession,
+            ChromeAction::ExportFolder,
+        ]);
         self
     }
 
@@ -1878,6 +1935,12 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::DuplicateTab,
                     ChromeAction::OpenFileBrowser,
                 ],
+                vec![
+                    ChromeAction::ImportSessions,
+                    ChromeAction::ExportSessionsJson,
+                    ChromeAction::ExportSessionsCsv,
+                    ChromeAction::DownloadCsvTemplate,
+                ],
                 vec![ChromeAction::CloseTab],
             ],
         ),
@@ -1987,6 +2050,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::RemoveRecent,
                     ChromeAction::DeleteSelection,
                 ],
+                vec![ChromeAction::ExportSession, ChromeAction::ExportFolder],
                 vec![
                     ChromeAction::ExpandAll,
                     ChromeAction::CollapseAll,

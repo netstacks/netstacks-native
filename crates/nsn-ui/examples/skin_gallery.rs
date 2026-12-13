@@ -68,6 +68,8 @@
 //! `broadcast-dialog` (the Broadcast Command modal over seven sessions) and
 //! `broadcast-results` (its results, one row open)
 //! and `tab-multisend` (tabs with the multi-send link).
+//! `settings-general-data` (the Data group), `factory-reset` (its typed-confirmation
+//! alert) and `import-results` (the import results modal with warnings).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -82,8 +84,8 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, WindowBounds, px, size,
 };
 use nsn_backend::{
-    ConflictAnswer, ConflictPrompt, FileEvent, TransferDirection, TransferId, TransferOutcome,
-    TransferRequest,
+    ConflictAnswer, ConflictPrompt, FileEvent, ImportReport, TransferDirection, TransferId,
+    TransferOutcome, TransferRequest,
 };
 use nsn_backend::{
     DeviceKeyAvailability, EnrichRequest, EnrichSource, Fact, GuardAnswer, GuardPrompt,
@@ -103,6 +105,7 @@ use nsn_core::{
 use nsn_term::{Matchers, SelectionSide, TokenKind};
 use nsn_ui::bulk_source::BulkSource;
 use nsn_ui::cosmic_theme::CosmicTheme;
+use nsn_ui::data_source::FakeDataSource;
 use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::files_source::{FilesEvent, FilesSource};
 use nsn_ui::host_key_source::HostKeySource as TrustStore;
@@ -221,6 +224,8 @@ enum Scene {
     PaletteHistory,
     /// The macOS drawn menu, with the Tools group.
     MenuTools,
+    /// The results of a session import, with some warnings.
+    ImportResults,
     PaletteSettingsHit,
     Snippets,
     SnippetForm,
@@ -309,6 +314,8 @@ enum SettingsScene {
     StatusBar,
     AppearanceText,
     VaultWipe,
+    Data,
+    FactoryReset,
 }
 
 struct Options {
@@ -404,6 +411,9 @@ fn options() -> Options {
                 skin = Skin::MacOs;
                 scene = Scene::MenuTools;
             }
+            "settings-general-data" => scene = Scene::Settings(SettingsScene::Data),
+            "factory-reset" => scene = Scene::Settings(SettingsScene::FactoryReset),
+            "import-results" => scene = Scene::ImportResults,
             "vault-wipe" => scene = Scene::Settings(SettingsScene::VaultWipe),
             "settings-layouts" => scene = Scene::Settings(SettingsScene::Layouts),
             "settings-general-statusbar" => scene = Scene::Settings(SettingsScene::StatusBar),
@@ -1501,6 +1511,20 @@ fn act(
             }
             shell.perform(ChromeAction::CommandPalette, window, cx);
         }
+        Scene::ImportResults => shell.show_import_results(
+            ImportReport {
+                sessions_created: 12,
+                folders_created: 3,
+                warnings: vec![
+                    "Row 4: skipped, it has no name or no host".to_owned(),
+                    "core-sw-3: the profile \"Lab\" was not found, so the default is used"
+                        .to_owned(),
+                    "core-sw-3: mapped keys and snippets were left out".to_owned(),
+                ],
+            },
+            window,
+            cx,
+        ),
         Scene::PaletteSettingsHit => {
             shell.perform(ChromeAction::CommandPalette, window, cx);
             if let Some(palette) = shell.palette_dialog() {
@@ -2058,6 +2082,9 @@ fn main() {
                         shell.set_session_logs_source(Rc::new(FakeSessionLogs), window, cx);
                         shell.set_bulk_source(Rc::new(FakeBulk), window, cx);
                         shell.set_workspace_source(Rc::new(sample_workspace()), window, cx);
+                        shell.set_data_source(Rc::new(FakeDataSource::new(
+                            "/home/casey/.local/share/netstacks-native/store.db",
+                        )));
                         shell.set_served(Served {
                             sessions: true,
                             vault: true,
@@ -2432,6 +2459,9 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         paste_presets: Some(Rc::new(FakePastePresets)),
         clips: Some(Rc::new(FakeClips)),
         workspace: Some(Rc::new(sample_workspace())),
+        data: Some(Rc::new(FakeDataSource::new(
+            "/home/casey/.local/share/netstacks-native/store.db",
+        ))),
     };
     let mut options = window_options(skin);
     let (width, height) = match skin {
@@ -2493,7 +2523,11 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
                 let preset = view.paste_presets().first().cloned();
                 view.open_paste_preset(preset, window, cx);
             }
-            SettingsScene::Layouts => {
+            SettingsScene::FactoryReset => {
+                view.select(Section::General, window, cx);
+                view.confirm_factory_reset(window, cx);
+            }
+            SettingsScene::Layouts | SettingsScene::Data => {
                 view.select(Section::General, window, cx);
                 view.scroll_page_to_end();
             }

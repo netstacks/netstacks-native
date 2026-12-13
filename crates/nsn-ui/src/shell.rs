@@ -36,9 +36,9 @@ use crate::command_safety::CommandWatch;
 use crate::dialogs::{
     BroadcastDialog, BroadcastDraft, BroadcastResultsDialog, CommandWarningDialog, DeleteDialog,
     DialogEvent, FilesDialog, FilesQuestion, FolderDialog, GuardHoldDialog, HostKeyDialog,
-    LayoutNameDialog, MultiSendDialog, PaletteDialog, PreviewTarget, ProfileDialog,
-    QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog, SessionLogDialog,
-    SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
+    ImportResultsDialog, LayoutNameDialog, MultiSendDialog, PaletteDialog, PreviewTarget,
+    ProfileDialog, QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog,
+    SessionLogDialog, SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::files_source::FilesSource;
 use crate::host_key_source::HostKeySource;
@@ -84,6 +84,7 @@ mod files;
 mod groups;
 mod highlights;
 mod mapped_keys;
+mod session_files;
 mod status_line;
 mod workspace;
 pub use workspace::restore_palette_history;
@@ -256,6 +257,8 @@ enum DialogKind {
     ),
     /// What each target of a broadcast answered.
     BroadcastResults(Entity<BroadcastResultsDialog>),
+    /// What an import of sessions created and skipped (`docs/11` M2-T15).
+    ImportResults(Entity<ImportResultsDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -699,6 +702,8 @@ pub struct ShellView {
     mapped: Option<mapped_keys::MappedKeyState>,
     /// Saved layouts and what the palette remembers.
     workspace: Option<Rc<dyn crate::workspace_source::WorkspaceSource>>,
+    /// Session files and database transfers (`docs/11` M2-T15).
+    data: Option<Rc<dyn crate::data_source::DataSource>>,
     /// Which settings pages exist, for the palette.
     served: crate::settings::Served,
     /// What the status line says about a mapped key waiting for the vault.
@@ -896,6 +901,7 @@ impl ShellView {
             session_logs: None,
             mapped: None,
             workspace: None,
+            data: None,
             served: crate::settings::Served::default(),
             mapped_hint: None,
             bulk: None,
@@ -1748,6 +1754,12 @@ impl ShellView {
             | ChromeAction::RemoveRecent
             | ChromeAction::SortSessions
             | ChromeAction::RefreshSessions
+            | ChromeAction::ExportSessionsJson
+            | ChromeAction::ExportSessionsCsv
+            | ChromeAction::ImportSessions
+            | ChromeAction::DownloadCsvTemplate
+            | ChromeAction::ExportSession
+            | ChromeAction::ExportFolder
             | ChromeAction::OpenSessionFiles => self.perform_tree(action, window, cx),
             ChromeAction::CloseTab | ChromeAction::CloseAllAndExit => {
                 if let Some(active) = self.tab_strip.read(cx).active_id() {
@@ -2303,6 +2315,12 @@ impl ShellView {
             | ChromeAction::StopSessionLog
             | ChromeAction::SessionLogsSettings => self.session_logs.is_some(),
             ChromeAction::BroadcastCommand => self.bulk.is_some(),
+            ChromeAction::ExportSessionsJson
+            | ChromeAction::ExportSessionsCsv
+            | ChromeAction::ImportSessions
+            | ChromeAction::DownloadCsvTemplate
+            | ChromeAction::ExportSession
+            | ChromeAction::ExportFolder => self.data.is_some(),
             ChromeAction::MappedKeysSettings => self.mapped.is_some(),
             ChromeAction::SaveLayout
             | ChromeAction::OpenLayout
@@ -3155,6 +3173,7 @@ impl ShellView {
             Some(DialogKind::MultiSend(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Broadcast(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::BroadcastResults(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::ImportResults(dialog)) => dialog.read(cx).modal(),
             Some(
                 DialogKind::Warning(dialog)
                 | DialogKind::BroadcastWarning(dialog, ..)
@@ -3186,6 +3205,7 @@ impl ShellView {
             Some(DialogKind::MultiSend(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Broadcast(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::BroadcastResults(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::ImportResults(dialog)) => dialog.clone().into_any_element(),
             Some(
                 DialogKind::Warning(dialog)
                 | DialogKind::BroadcastWarning(dialog, ..)

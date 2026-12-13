@@ -16,7 +16,7 @@ use crate::jump::{
 };
 
 /// The settings key that holds recently opened connections, newest first.
-const RECENTS_KEY: &str = "sessions.recents";
+const RECENTS_KEY: &str = nsn_store::RECENTS_SETTING_KEY;
 /// How many recents are kept.
 const RECENTS_LIMIT: usize = 10;
 

@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use nsn_backend::{
-    Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, Enrichment,
-    FileService, HighlightStore, HostKeyStore, LayoutStore, MappedKeyService, PastePresets,
-    RecordingStore, SessionCatalog, SessionLogStore, SettingsStore, SnippetStore, TerminalService,
-    TopologyService, TunnelService, VaultService, WakeHub, WorkspaceState,
+    Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, DataFiles,
+    Enrichment, FileService, HighlightStore, HostKeyStore, LayoutStore, MappedKeyService,
+    PastePresets, RecordingStore, SessionCatalog, SessionLogStore, SettingsStore, SnippetStore,
+    TerminalService, TopologyService, TunnelService, VaultService, WakeHub, WorkspaceState,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -20,6 +20,7 @@ use crate::bulk_exec::LocalBulkExec;
 use crate::catalog::LocalCatalog;
 use crate::clips::LocalClips;
 use crate::credentials::LocalCredentials;
+use crate::data_files::LocalDataFiles;
 use crate::db::Db;
 use crate::enrich::LocalEnrichment;
 use crate::files::{LocalFiles, SftpRegistry};
@@ -73,6 +74,7 @@ pub struct LocalBackend {
     host_keys: LocalHostKeys,
     layouts: LocalLayouts,
     workspace_state: LocalWorkspaceState,
+    data_files: LocalDataFiles,
     settings: LocalSettings,
     highlights: LocalHighlights,
     snippets: LocalSnippets,
@@ -165,6 +167,7 @@ impl LocalBackend {
             Arc::clone(&session_logs),
             mapped_keys.clone(),
         ));
+        let data_files = LocalDataFiles::new(db.clone(), store, catalog.clone(), tunnels.clone());
         let bulk_exec = LocalBulkExec::new(Arc::clone(&terminals));
         let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
         let recordings = LocalRecordings::new(db.clone(), recordings, directory);
@@ -180,6 +183,7 @@ impl LocalBackend {
             host_keys,
             layouts,
             workspace_state,
+            data_files,
             settings,
             snippets,
             mapped_keys,
@@ -259,6 +263,10 @@ impl Backend for LocalBackend {
 
     fn workspace_state(&self) -> Option<&dyn WorkspaceState> {
         Some(&self.workspace_state)
+    }
+
+    fn data_files(&self) -> Option<&dyn DataFiles> {
+        Some(&self.data_files)
     }
 
     fn settings(&self) -> Option<&dyn SettingsStore> {

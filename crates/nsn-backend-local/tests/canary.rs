@@ -28,7 +28,7 @@ use nsn_core::{
     BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialRef, LogRequest,
     Secret, SessionLogFormat, TermSize, UserFacing,
 };
-use nsn_store::{DataDir, NewCredentialProfile};
+use nsn_store::{DataDir, NewCredentialProfile, Store};
 use nsn_term::{FairMutex, TerminalModel};
 use nsn_vault::{KdfParams, Keychain, KeychainError, RecordKind, SharedStore, Vault};
 use russh::keys::ssh_key::LineEnding;
@@ -1410,6 +1410,37 @@ impl Rig {
         assert_eq!(revealed.expose_secret(), &self.markers.mapped_key_command);
     }
 
+    /// Export a backup and a seed into the data directory, where the scan reads
+    /// them: neither may hold a marker, and the seed holds no vault row at all
+    /// (`docs/11` M2-T15).
+    async fn export_a_backup_and_a_seed(&self) {
+        let files = self
+            .backend
+            .data_files()
+            .expect("the local backend has files");
+        let directory = self.data.root().join("exports");
+        std::fs::create_dir_all(&directory).expect("exports directory");
+        let (backup, seed) = (directory.join("backup.db"), directory.join("seed.db"));
+        files.export_backup(backup.clone()).await.expect("backup");
+        files.export_seed(seed.clone()).await.expect("seed");
+
+        let backup = Store::open(&backup).expect("open the backup");
+        assert_eq!(backup.vault_records().list().expect("records").len(), 7);
+        let seed = Store::open(&seed).expect("open the seed");
+        assert_eq!(seed.vault_records().list().expect("records"), vec![]);
+        assert!(seed.vault_meta().get().expect("meta").is_none());
+        assert_eq!(seed.clips().list().expect("clips"), vec![]);
+        assert!(
+            !seed
+                .mapped_keys()
+                .list()
+                .expect("mapped keys")
+                .iter()
+                .any(|key| key.vault_record_id.is_some()),
+            "no mapped key points at a vault record"
+        );
+    }
+
     /// Flush the log, then scan every file and row while the database is open
     /// (its `-wal` and `-shm` exist), close the database, and scan the files again.
     fn scan_everything(mut self) -> Vec<String> {
@@ -1486,6 +1517,7 @@ async fn no_marker_reaches_a_log_a_clip_or_the_sqlite_files() {
     rig.record_a_session().await;
     rig.log_a_session().await;
     rig.keep_a_mapped_key().await;
+    rig.export_a_backup_and_a_seed().await;
     rig.check_the_controls().await;
     let found = rig.scan_everything();
     assert!(found.is_empty(), "markers leaked: {found:#?}");

@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod clips;
 pub mod core;
 pub mod credentials;
+pub mod data_files;
 pub mod enrichment;
 pub mod files;
 pub mod highlighting;
@@ -36,6 +37,7 @@ pub use catalog::*;
 pub use clips::*;
 pub use core::*;
 pub use credentials::*;
+pub use data_files::*;
 pub use enrichment::*;
 pub use files::*;
 pub use highlighting::*;
@@ -190,6 +192,12 @@ pub trait Backend: Send + Sync {
     /// Application state and saved layouts (`docs/11` M2-T14). Local only;
     /// absent for a controller.
     fn workspace_state(&self) -> Option<&dyn WorkspaceState> {
+        None
+    }
+
+    /// Session files, backup, seed and database import (`docs/11` M2-T15).
+    /// Local only; absent for a controller.
+    fn data_files(&self) -> Option<&dyn DataFiles> {
         None
     }
 

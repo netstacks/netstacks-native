@@ -25,6 +25,7 @@ use nsn_core::{
     Acted, CredentialKind, CredentialProfile, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource as TrustSource, LogFile, LogRequest, Secret, SessionId, SessionLog, Tunnel,
 };
+use nsn_ui::data_source::{DataCall, FakeDataSource};
 use nsn_ui::dialogs::MappedKeyDialog;
 use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::highlights_source::HighlightsSource;
@@ -836,6 +837,7 @@ struct Harness {
     clips: Rc<FakeClipHistory>,
     vault: Rc<FakeVault>,
     workspace: Rc<FakeWorkspaceSource>,
+    data: Rc<FakeDataSource>,
 }
 
 fn app_actions(skin: Skin) -> ActionSet {
@@ -862,6 +864,18 @@ fn harness_with<'a>(
     clipboard_served: bool,
     cx: &'a mut TestAppContext,
 ) -> (Harness, &'a mut VisualTestContext) {
+    harness_full(skin, rows, clipboard_served, true, cx)
+}
+
+/// The harness, with the clipboard history, paste presets and the session
+/// files served or not.
+fn harness_full<'a>(
+    skin: Skin,
+    rows: &[(&str, &str)],
+    clipboard_served: bool,
+    files_served: bool,
+    cx: &'a mut TestAppContext,
+) -> (Harness, &'a mut VisualTestContext) {
     let settings = FakeSettings::with(rows);
     let trust = Rc::new(FakeTrust::default());
     trust
@@ -870,6 +884,7 @@ fn harness_with<'a>(
         .extend([host_key("10.0.0.1", "AAA"), host_key("10.0.0.2", "BBB")]);
     let vault = FakeVault::new();
     let workspace = Rc::new(FakeWorkspaceSource::new());
+    let data = Rc::new(FakeDataSource::new("/data/netstacks/store.db"));
     let recordings = Rc::new(FakeRecordings::sample());
     let session_logs = Rc::new(FakeSessionLogs::sample());
     let mapped_keys = Rc::new(FakeMappedKeys::sample());
@@ -896,6 +911,7 @@ fn harness_with<'a>(
         paste_presets: clipboard_served.then(|| presets.clone() as Rc<_>),
         clips: clipboard_served.then(|| clips.clone() as Rc<_>),
         workspace: Some(workspace.clone()),
+        data: files_served.then(|| data.clone() as Rc<_>),
     };
     let window_model = model.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -924,6 +940,7 @@ fn harness_with<'a>(
             clips,
             vault,
             workspace,
+            data,
         },
         cx,
     )
@@ -1191,6 +1208,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             mapped_keys: None,
             paste_presets: None,
             workspace: None,
+            data: None,
             bulk: None,
             serial: None,
         },
@@ -1393,6 +1411,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             mapped_keys: None,
             paste_presets: None,
             workspace: None,
+            data: None,
             bulk: None,
             serial: None,
         },
@@ -1607,6 +1626,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             mapped_keys: None,
             paste_presets: None,
             workspace: None,
+            data: None,
             bulk: None,
             serial: None,
         },
@@ -1967,6 +1987,7 @@ fn window_opacity_applies_on_every_slider_move_to_every_window(cx: &mut TestAppC
             mapped_keys: None,
             paste_presets: None,
             workspace: None,
+            data: None,
         },
         |_| WindowOptions::default(),
     );
@@ -2420,4 +2441,157 @@ fn wiping_the_vault_needs_the_typed_confirmation(cx: &mut TestAppContext) {
     assert_eq!(h.vault.wipes.get(), 0, "Enter in the field never confirms");
     click("button: Wipe Vault", cx);
     assert_eq!(h.vault.wipes.get(), 1);
+}
+
+// ----- Settings > General > Data (M2-T15) -------------------------------------
+
+#[gpui::test]
+fn the_data_group_shows_the_database_and_its_four_actions(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::General, cx);
+    h.view.update(cx, |view, _| view.scroll_page_to_end());
+    flush(cx);
+    for name in [
+        format!("button: {}", nsn_ui::settings::reveal_label()),
+        "button: Export Backup…".to_owned(),
+        "button: Export Seed…".to_owned(),
+        "button: Import Database…".to_owned(),
+        "button: Factory Reset…".to_owned(),
+    ] {
+        assert!(
+            cx.debug_bounds(Box::leak(name.clone().into_boxed_str()))
+                .is_some(),
+            "{name} is drawn"
+        );
+    }
+    assert!(
+        nsn_ui::settings::reveal_label().starts_with("Show in "),
+        "the reveal button names the host's file manager"
+    );
+}
+
+#[gpui::test]
+fn the_data_group_is_hidden_when_the_backend_keeps_no_files(cx: &mut TestAppContext) {
+    let (h, cx) = harness_full(Skin::Gnome, &[], true, false, cx);
+    h.select(Section::General, cx);
+    h.view.update(cx, |view, _| view.scroll_page_to_end());
+    flush(cx);
+    assert!(cx.debug_bounds("button: Export Backup…").is_none());
+    assert!(cx.debug_bounds("button: Factory Reset…").is_none());
+}
+#[gpui::test]
+fn a_backup_and_a_seed_are_written_where_chosen_and_the_status_says_so(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.view.update_in(cx, |view, window, cx| {
+        view.write_backup(std::path::Path::new("/tmp/b.db"), window, cx);
+        view.write_seed(std::path::Path::new("/tmp/s.db"), window, cx);
+    });
+    flush(cx);
+    assert_eq!(
+        h.data.calls(),
+        [
+            DataCall::ExportBackup("/tmp/b.db".into()),
+            DataCall::ExportSeed("/tmp/s.db".into()),
+        ]
+    );
+    let note = h
+        .view
+        .read_with(cx, |view, _| view.note())
+        .expect("a note")
+        .to_string();
+    assert!(note.contains("seed") && note.contains("no vault"), "{note}");
+}
+
+#[gpui::test]
+fn an_imported_database_is_staged_and_the_status_asks_for_a_restart(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.view.update_in(cx, |view, window, cx| {
+        view.stage_database(std::path::Path::new("/tmp/other.db"), window, cx);
+    });
+    flush(cx);
+    assert_eq!(
+        h.data.calls(),
+        [DataCall::StageDatabase("/tmp/other.db".into())]
+    );
+    let note = h
+        .view
+        .read_with(cx, |view, _| view.note())
+        .expect("a note")
+        .to_string();
+    assert!(note.contains("Quit and reopen to finish"), "{note}");
+
+    h.data
+        .refuse_with("The database file (it is schema version 99) was not used.");
+    h.view.update_in(cx, |view, window, cx| {
+        view.stage_database(std::path::Path::new("/tmp/new.db"), window, cx);
+    });
+    flush(cx);
+    let note = h
+        .view
+        .read_with(cx, |view, _| view.note())
+        .expect("a note")
+        .to_string();
+    assert!(note.contains("schema version 99"), "{note}");
+    assert!(!note.contains("Quit and reopen"));
+}
+
+#[gpui::test]
+fn a_factory_reset_needs_the_typed_confirmation_and_stages_an_empty_database(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(Skin::Windows11, &[], cx);
+    h.select(Section::General, cx);
+    h.view.update(cx, |view, _| view.scroll_page_to_end());
+    flush(cx);
+    click("button: Factory Reset…", cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the confirmation");
+    assert!(!alert.read_with(cx, |modal, _| modal.confirm_enabled()));
+    let field = alert
+        .read_with(cx, |modal, _| modal.typed_field())
+        .expect("the alert draws its typed field");
+    let field_focus = field.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, app| window.focus(&field_focus, app));
+    flush(cx);
+    cx.simulate_input("factory");
+    flush(cx);
+    assert!(
+        !alert.read_with(cx, |modal, _| modal.confirm_enabled()),
+        "a partial phrase leaves the button disabled"
+    );
+    cx.simulate_input(&nsn_ui::settings::RESET_CONFIRMATION["factory".len()..]);
+    flush(cx);
+    assert!(alert.read_with(cx, |modal, _| modal.confirm_enabled()));
+    press("enter", cx);
+    assert!(
+        h.data.calls().is_empty(),
+        "Enter in the field never confirms"
+    );
+    click("button: Factory Reset", cx);
+    assert_eq!(h.data.calls(), [DataCall::StageFactoryReset]);
+    let note = h
+        .view
+        .read_with(cx, |view, _| view.note())
+        .expect("a note")
+        .to_string();
+    assert!(note.contains("Quit and reopen to finish"), "{note}");
+}
+
+#[gpui::test]
+fn cancelling_a_factory_reset_stages_nothing(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.view.update_in(cx, |view, window, cx| {
+        view.confirm_factory_reset(window, cx);
+    });
+    flush(cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the confirmation");
+    alert.update_in(cx, nsn_ui::widgets::Modal::dismiss);
+    flush(cx);
+    assert_eq!(h.data.calls(), vec![]);
+    assert!(h.view.read_with(cx, |view, _| view.alert()).is_none());
 }

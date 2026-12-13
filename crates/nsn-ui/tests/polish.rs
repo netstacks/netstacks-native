@@ -316,6 +316,7 @@ fn typing_works_after_launch_and_after_the_window_is_active_again(cx: &mut TestA
             mapped_keys: None,
             paste_presets: None,
             workspace: None,
+            data: None,
             bulk: None,
             serial: None,
         },

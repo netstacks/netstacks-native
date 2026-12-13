@@ -19,6 +19,7 @@ use gpui::{
 use crate::bulk_source::BulkSource;
 use crate::clip_source::ClipSource;
 use crate::cosmic_theme::CosmicTheme;
+use crate::data_source::DataSource;
 use crate::desktop_glass::DesktopGlass;
 use crate::enrichment_source::EnrichmentSource;
 use crate::files_source::FilesSource;
@@ -83,6 +84,8 @@ pub struct Services {
     pub paste_presets: Option<Rc<dyn PastePresetsSource>>,
     /// The application state and the saved layouts (`docs/11` M2-T14).
     pub workspace: Option<Rc<dyn WorkspaceSource>>,
+    /// Session files, the backup, the seed and the database import (`docs/11` M2-T15).
+    pub data: Option<Rc<dyn DataSource>>,
     /// Broadcast Command, when the backend serves it (`docs/11` M2-T12).
     pub bulk: Option<Rc<dyn BulkSource>>,
     /// The application settings.
@@ -564,6 +567,7 @@ impl Workspace {
             mapped_keys: self.services.mapped_keys.clone(),
             paste_presets: self.services.paste_presets.clone(),
             workspace: self.services.workspace.clone(),
+            data: self.services.data.clone(),
             clips: self.services.clips.clone(),
             vault: self.services.vault.clone(),
             tunnels: self.services.tunnels.clone(),
@@ -832,6 +836,9 @@ impl Workspace {
                 }
                 if let Some(session_logs) = &services.session_logs {
                     shell.set_session_logs_source(Rc::clone(session_logs), window, cx);
+                }
+                if let Some(data) = &services.data {
+                    shell.set_data_source(Rc::clone(data));
                 }
                 if let Some(workspace_source) = &services.workspace {
                     shell.set_workspace_source(Rc::clone(workspace_source), window, cx);

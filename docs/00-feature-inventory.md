@@ -166,8 +166,8 @@ These are whole areas the old app carried that the native client will not. Each 
 | Feature | Old implementation | Verdict | Standalone | Enterprise | Notes |
 |---|---|---|---|---|---|
 | Auto-update: check 3 s after launch, banner, download, relaunch; minisign-signed | `UpdateChecker.tsx`, `tauri-plugin-updater` | Change | Local | Local | Signed manifests and in-app download stay; the mechanism is in `docs/01-architecture.md` §9. |
-| Backup and shareable seed (`VACUUM INTO`, secrets stripped) | `db_backup.rs` | Keep | Local | n/a | Same two export kinds; import staged and swapped at next start. |
-| Sessions JSON and CSV export | frontend | Keep | Local | Controller | |
+| Backup and shareable seed (`VACUUM INTO`, secrets stripped) | `db_backup.rs` | Keep | Local | n/a | Same two export kinds; import staged and swapped at next start. M2-done (T15): the seed also drops clipboard history, recents and recordings rows; Factory Reset is staged and backed up by the swap. |
+| Sessions JSON and CSV export | frontend | Keep | Local | Controller | M2-done (T15): JSON 2.0 and CSV with protocol and folder path; the old 1.0 JSON is read. |
 | Tracing with URI logging off to hide tokens | `main.rs` | Change | Local | Controller | No tokens in URIs exist; logs redact through typed secrets (`docs/03` §3). |
 | No telemetry | — | Keep | — | — | Stays that way. |
 | Native menu bar on macOS only; HTML menu elsewhere | `src-tauri/main.rs` | Change | Local | Controller | Native menus on every platform the toolkit supports; the gap list is in `docs/02`. |
@@ -733,9 +733,9 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 | Local Shell button | Opens a local shell tab. | Keep | M2-done (T14): the New Tab action, labelled "New Tab", in the sessions heading. | `components/SessionPanel.tsx:1673` |
 | Refresh button | Reloads sessions, folders, history; disabled while loading. | Keep | M1.5-done | `components/SessionPanel.tsx:1680` |
 | Sort toggle button | Toggles folders-first vs sessions-first at each level; persisted; shows active state when reversed. | Keep | M1.5-done | `components/SessionPanel.tsx:1688` |
-| Export CSV button | Downloads all sessions as netstacks-sessions.csv (name, host, port, folder, profile, console fields). | Keep | M2 | `components/SessionPanel.tsx:1696` |
-| Import CSV/JSON button | File picker (.json, .csv); shows counts and warnings in a toast. | Keep | M2 | `components/SessionPanel.tsx:1703` |
-| Download Example CSV Template button | Saves netstacks-example.csv showing the column set. | Keep | M2 | `components/SessionPanel.tsx:1710` |
+| Export CSV button | Downloads all sessions as netstacks-sessions.csv (name, host, port, folder, profile, console fields). | Keep | M2-done (T15): File menu, Export Sessions as CSV…; the CSV adds `protocol` and the folder as a path `A/B`. | `components/SessionPanel.tsx:1696` |
+| Import CSV/JSON button | File picker (.json, .csv); shows counts and warnings in a toast. | Keep | M2-done (T15): File menu and the sidebar menus, Import Sessions…; ends with a results modal (counts and warnings), not a toast. | `components/SessionPanel.tsx:1703` |
+| Download Example CSV Template button | Saves netstacks-example.csv showing the column set. | Keep | M2-done (T15): File menu, Download Example CSV Template…. | `components/SessionPanel.tsx:1710` |
 | Search field (Search sessions...) | Filters by name or host substring, case-insensitive; auto-expands matching folders; hides Favorites and Recent while active; clear (x) button. | Keep | M1.5-done | `components/SessionPanel.tsx:1720` |
 | Search result footer | Shows "N sessions found" or "No sessions match ...". | Keep | M1.5-done | `components/SessionPanel.tsx:1912` |
 | Empty state | "No sessions configured. Click + to add one." | Keep | M1-done | `components/SessionPanel.tsx:1919` |
@@ -785,15 +785,15 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 | Session menu: Open Remote Window | Only for SSH Linux/auto-flavour sessions; deploys the remote agent and opens a window. | Drop | Dropped | `components/SessionPanel.tsx:1606` |
 | Session menu: Settings... | Opens Session settings for the session (new app: Edit session). | Keep | M1-done | `components/SessionPanel.tsx:1611` |
 | Session menu: Duplicate Session | Creates "<name> (Copy)" with all fields; forwards get fresh ids. | Keep | M1.5-done | `components/SessionPanel.tsx:1612` |
-| Session menu: Export Session... | Downloads the session as JSON. | Keep | M2 | `components/SessionPanel.tsx:1614` |
+| Session menu: Export Session... | Downloads the session as JSON. | Keep | M2-done (T15): Export Session…, JSON or CSV by the chosen file name. | `components/SessionPanel.tsx:1614` |
 | Session menu: Delete Session | Checks jump-host dependents, confirms (lists dependents), deletes. | Keep | M1-done | `components/SessionPanel.tsx:1616` |
 | Folder menu: New Session in Folder | Opens Session settings with the folder preselected. | Keep | M1.5-done | `components/SessionPanel.tsx:1622` |
 | Folder menu: New Subfolder | Creates a child folder, expands parent, starts inline rename. | Keep | M1.5-done | `components/SessionPanel.tsx:1623` |
 | Folder menu: Rename Folder | Starts inline rename. | Keep | M1.5-done | `components/SessionPanel.tsx:1625` |
 | Folder menu: Expand All Folders | Expands every folder. | Keep | M1.5-done | `components/SessionPanel.tsx:1627` |
 | Folder menu: Collapse All Folders | Collapses every folder. | Keep | M1.5-done | `components/SessionPanel.tsx:1628` |
-| Folder menu: Export Folder... | Downloads the folder subtree (sessions and subfolders) as JSON. | Keep | M2 | `components/SessionPanel.tsx:1630` |
-| Folder menu: Import Sessions... | File picker for JSON/CSV. | Keep | M2 | `components/SessionPanel.tsx:1631` |
+| Folder menu: Export Folder... | Downloads the folder subtree (sessions and subfolders) as JSON. | Keep | M2-done (T15): Export Folder…, the subtree. | `components/SessionPanel.tsx:1630` |
+| Folder menu: Import Sessions... | File picker for JSON/CSV. | Keep | M2-done (T15): Import Sessions…, into the folder; the empty-area menu imports at the root. | `components/SessionPanel.tsx:1631` |
 | Folder menu: Delete Folder | Confirms; sessions inside move to root. | Keep | M1-done | `components/SessionPanel.tsx:1633` |
 | Recent item menu | None in the old app (only the x button). | Change | M1.5-done | `components/SessionPanel.tsx:1820` |
 | Favorites item menu | Same session menu as a normal row. | Keep | M1.5-done | `components/SessionPanel.tsx:1770` |
@@ -1592,13 +1592,13 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Import sessions from a file: Import... (button) | JSON or CSV import | Keep | General / M2 | `components/IntegrationsTab.tsx:832` |
+| Import sessions from a file: Import... (button) | JSON or CSV import | Keep | M2-done (T15): File menu and sidebar menus; JSON 2.0 or CSV, the old 1.0 JSON is read. | `components/IntegrationsTab.tsx:832` |
 | Import from SecureCRT: Import... (button) | Reads SecureCRT export | Keep (importers M2) | General / M2 | `components/IntegrationsTab.tsx:835` |
-| Export sessions to a file: Export... (button) | JSON or CSV export | Keep | General / M2 | `components/IntegrationsTab.tsx:838` |
-| Backup and Seed: Database Location (path text, Browse, open folder) | Show or move the database location | Change (one data directory per OS) | General / M2 | `components/IntegrationsTab.tsx:850-870` |
-| Export database (radio Full backup with secrets or Shareable seed without secrets) | Two export kinds | Keep | General / M2 | `components/IntegrationsTab.tsx:880-890` |
-| Import database... (button) | Replaces current data after backup; restart applies | Keep | General / M2 | `components/IntegrationsTab.tsx:897` |
-| Factory reset... (danger button) | Wipes all data after backup | Keep | General / M2 | `components/IntegrationsTab.tsx:900` |
+| Export sessions to a file: Export... (button) | JSON or CSV export | Keep | M2-done (T15): File menu: Export Sessions as JSON… and as CSV…. | `components/IntegrationsTab.tsx:838` |
+| Backup and Seed: Database Location (path text, Browse, open folder) | Show or move the database location | Change (one data directory per OS) | M2-done (T15): shown read-only with Show in Finder, Explorer or Files; moving it is dropped. | `components/IntegrationsTab.tsx:850-870` |
+| Export database (radio Full backup with secrets or Shareable seed without secrets) | Two export kinds | Keep | M2-done (T15): Export Backup… and Export Seed… are two buttons, not radios. | `components/IntegrationsTab.tsx:880-890` |
+| Import database... (button) | Replaces current data after backup; restart applies | Keep | M2-done (T15): staged, applied at the next start after a `store.db.bak-<stamp>` copy. | `components/IntegrationsTab.tsx:897` |
+| Factory reset... (danger button) | Wipes all data after backup | Keep | M2-done (T15): typed "factory reset"; stages an empty database, the current one is backed up at the next start. | `components/IntegrationsTab.tsx:900` |
 | (gap) Importers for PuTTY, OpenSSH config, old NetStacks app | Not in old app; M2 plan | Keep (new) | General / M2 | n/a |
 
 #### 16.15.20 AI tab

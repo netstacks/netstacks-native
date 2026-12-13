@@ -28,8 +28,9 @@ pub use model::{SettingsChanged, SettingsModel};
 pub use theme::{CustomTheme, ThemeError};
 pub use values::{AppTheme, Settings, Value};
 pub use window::{
-    CLEAR_CONFIRMATION, EXPORT_NAME, ImportFormat, SettingsServices, SettingsWindow,
-    SettingsWindowEvent, WIPE_CONFIRMATION,
+    BACKUP_NAME, CLEAR_CONFIRMATION, EXPORT_NAME, FINISH_NOTE, ImportFormat, RESET_CONFIRMATION,
+    SEED_NAME, SettingsServices, SettingsWindow, SettingsWindowEvent, WIPE_CONFIRMATION,
+    reveal_label,
 };
 
 use crate::skin::{ActionSet, ChromeAction, menu_plan, shortcut};

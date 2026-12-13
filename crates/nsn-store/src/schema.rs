@@ -567,6 +567,28 @@ pub(crate) fn schema_version(connection: &Connection) -> Result<u32> {
     Ok(connection.query_row("PRAGMA user_version", [], |row| row.get(0))?)
 }
 
+/// The tables a database at schema `version` has, by name, as a fresh one does.
+pub(crate) fn tables_at(version: u32) -> Result<Vec<String>> {
+    let connection = Connection::open_in_memory()?;
+    for migration in MIGRATIONS
+        .iter()
+        .filter(|migration| migration.version <= version)
+    {
+        connection.execute_batch(migration.sql)?;
+    }
+    table_names(&connection)
+}
+
+/// Every table in `connection`, by name, leaving out SQLite's own.
+pub(crate) fn table_names(connection: &Connection) -> Result<Vec<String>> {
+    let mut statement = connection.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+         ORDER BY name",
+    )?;
+    let names = statement.query_map([], |row| row.get(0))?;
+    Ok(names.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

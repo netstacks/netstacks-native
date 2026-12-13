@@ -1,0 +1,98 @@
+{
+  "version": "1.0",
+  "format": "netstacks-sessions",
+  "exported_at": "2025-11-02T09:30:00.123456Z",
+  "sessions": [
+    {
+      "name": "core-rtr-1",
+      "folder_name": "Lab",
+      "host": "10.1.0.1",
+      "port": 22,
+      "profile_name": "lab-admin",
+      "color": "#3b82f6",
+      "icon": "router",
+      "auto_reconnect": true,
+      "reconnect_delay": 5,
+      "scrollback_lines": 10000,
+      "local_echo": false,
+      "font_size_override": 14,
+      "mapped_keys": [
+        { "key_combo": "ctrl+shift+1", "command": "show version", "description": null, "is_secret": false }
+      ],
+      "snippets": [
+        { "name": "interfaces", "command": "show ip interface brief", "sort_order": 1 }
+      ],
+      "jump_host_name": "bastion",
+      "port_forwards": [
+        {
+          "id": "pf-1",
+          "forward_type": "local",
+          "local_port": 8443,
+          "remote_host": "10.1.0.1",
+          "remote_port": 443,
+          "bind_address": "127.0.0.1",
+          "enabled": true
+        },
+        {
+          "id": "pf-2",
+          "forward_type": "dynamic",
+          "local_port": 1080,
+          "remote_host": null,
+          "remote_port": null,
+          "bind_address": null,
+          "enabled": false
+        }
+      ],
+      "console_host": "oob.example.net",
+      "console_port": 3001,
+      "console_protocol": "telnet",
+      "console_profile_name": null,
+      "console_legacy_ssh": false
+    },
+    {
+      "name": "edge-sw-2",
+      "folder_name": null,
+      "host": "10.1.0.2",
+      "port": 2222,
+      "profile_name": "no-such-profile",
+      "color": null,
+      "icon": null,
+      "auto_reconnect": false,
+      "reconnect_delay": 5,
+      "scrollback_lines": 5000,
+      "local_echo": true,
+      "font_size_override": null,
+      "mapped_keys": [],
+      "snippets": [],
+      "jump_host_name": null,
+      "port_forwards": []
+    },
+    {
+      "name": "core-sw-3",
+      "folder_name": "Core",
+      "host": "10.1.0.3",
+      "port": 22,
+      "profile_name": "lab-admin",
+      "color": null,
+      "icon": null,
+      "auto_reconnect": true,
+      "reconnect_delay": 5,
+      "scrollback_lines": 10000,
+      "local_echo": false,
+      "font_size_override": null,
+      "mapped_keys": [],
+      "snippets": [],
+      "jump_host_name": null,
+      "port_forwards": [],
+      "console_host": "oob.example.net",
+      "console_port": 3003,
+      "console_protocol": "ssh",
+      "console_profile_name": "missing-console-login",
+      "console_legacy_ssh": true
+    }
+  ],
+  "folders": [
+    { "name": "Lab", "parent_name": null },
+    { "name": "Core", "parent_name": "Lab" }
+  ]
+}

@@ -10,6 +10,7 @@ use gpui::{
     App, AppContext, ClipboardItem, Context, DragMoveEvent, KeyDownEvent, Pixels, Point,
     SharedString, Window,
 };
+use nsn_backend::ExportScope;
 use nsn_core::{BackendIdentity, ConnectTarget, CredentialRef, TreeNode};
 
 use super::{DialogKind, EditTarget, PaneDrop, ShellView, console_target_for};
@@ -202,7 +203,16 @@ impl ShellView {
                 .and_then(|data| recent(data, key))
                 .is_some_and(|found| found.saved_session_id.is_none())),
             ChromeAction::RemoveRecent => matches!(row, Some(RowRef::Recent(_))),
-            ChromeAction::SortSessions | ChromeAction::RefreshSessions => true,
+            ChromeAction::ExportSession => {
+                matches!(row, Some(RowRef::Session(_) | RowRef::Favorite(_)))
+            }
+            ChromeAction::ExportFolder => matches!(row, Some(RowRef::Folder(_))),
+            ChromeAction::ExportSessionsJson
+            | ChromeAction::ExportSessionsCsv
+            | ChromeAction::ImportSessions
+            | ChromeAction::DownloadCsvTemplate
+            | ChromeAction::SortSessions
+            | ChromeAction::RefreshSessions => true,
             ChromeAction::OpenSessionFiles => session
                 .as_deref()
                 .is_some_and(|id| self.session_has_files(id)),
@@ -780,6 +790,7 @@ impl ShellView {
         match rows {
             [] => vec![
                 vec![A::NewSession, A::NewFolder, A::QuickConnect],
+                vec![A::ImportSessions],
                 vec![A::ExpandAll, A::CollapseAll],
             ],
             [only] => match RowRef::parse(only) {
@@ -807,6 +818,7 @@ impl ShellView {
                             },
                             A::CopyHost,
                         ],
+                        vec![A::ExportSession],
                         vec![A::DeleteSelection],
                     ]
                 }
@@ -830,6 +842,7 @@ impl ShellView {
                         A::NewSubfolder,
                     ],
                     vec![A::RenameSelection, A::ExpandAll, A::CollapseAll],
+                    vec![A::ExportFolder, A::ImportSessions],
                     vec![A::DeleteSelection],
                 ],
                 Some(RowRef::Profile(_)) => vec![
@@ -952,6 +965,57 @@ impl ShellView {
             ChromeAction::OpenSessionFiles => {
                 if let Some(id) = self.only_session(cx) {
                     self.open_session_files(&id, window, cx);
+                }
+            }
+            ChromeAction::ExportSessionsJson => {
+                self.choose_export(
+                    ExportScope::All,
+                    super::session_files::JSON_NAME,
+                    window,
+                    cx,
+                );
+            }
+            ChromeAction::ExportSessionsCsv => {
+                self.choose_export(ExportScope::All, super::session_files::CSV_NAME, window, cx);
+            }
+            ChromeAction::DownloadCsvTemplate => self.choose_template(window, cx),
+            ChromeAction::ImportSessions => {
+                // A folder that is the only selection takes the import; else the root.
+                let into = self
+                    .only_selected(cx)
+                    .and_then(|id| match RowRef::parse(&id) {
+                        Some(RowRef::Folder(folder)) => Some(folder.to_owned()),
+                        _ => None,
+                    });
+                self.choose_import(into, window, cx);
+            }
+            ChromeAction::ExportSession => {
+                if let Some(id) = self.only_session(cx) {
+                    let name = self.session(&id).map_or_else(
+                        || super::session_files::JSON_NAME.to_owned(),
+                        |session| format!("{}.json", file_stem(&session.name)),
+                    );
+                    self.choose_export(ExportScope::Session(id), &name, window, cx);
+                }
+            }
+            ChromeAction::ExportFolder => {
+                if let Some(id) = self.only_selected(cx)
+                    && let Some(RowRef::Folder(folder)) = RowRef::parse(&id)
+                {
+                    let folder = folder.to_owned();
+                    let name = self
+                        .catalog()
+                        .and_then(|data| {
+                            data.snapshot
+                                .folders
+                                .iter()
+                                .find(|known| known.id == folder)
+                        })
+                        .map_or_else(
+                            || super::session_files::JSON_NAME.to_owned(),
+                            |known| format!("{}.json", file_stem(&known.name)),
+                        );
+                    self.choose_export(ExportScope::Folder(folder), &name, window, cx);
                 }
             }
             _ => {}
@@ -1129,5 +1193,24 @@ impl ShellView {
         cx.stop_propagation();
         self.set_sidebar_width(self.sidebar_width + step, cx);
         self.save_sidebar_width(cx);
+    }
+}
+
+/// `name` as a file name stem: path separators and the characters Windows
+/// refuses become `-`, and a blank name becomes `session`.
+fn file_stem(name: &str) -> String {
+    let stem: String = name
+        .trim()
+        .chars()
+        .map(|character| match character {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            other if other.is_control() => '-',
+            other => other,
+        })
+        .collect();
+    if stem.is_empty() {
+        "session".to_owned()
+    } else {
+        stem
     }
 }

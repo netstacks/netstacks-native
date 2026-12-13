@@ -185,6 +185,14 @@ impl DataDir {
     /// Returns a filesystem, SQLite, or migration error.
     pub fn open_store(&self) -> Result<crate::Store> {
         self.create_all()?;
+        // An import or a factory reset staged by the last run takes effect
+        // here, before anything opens the database (`docs/03` §2.5).
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+            .unwrap_or(0);
+        crate::swap_in_staged(&self.database_path(), now)?;
         crate::Store::open(self.database_path())
     }
 }

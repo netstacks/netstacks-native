@@ -667,6 +667,7 @@ fn workspace(
             mapped_keys: None,
             paste_presets: None,
             workspace: None,
+            data: None,
             bulk: None,
             serial: None,
         },

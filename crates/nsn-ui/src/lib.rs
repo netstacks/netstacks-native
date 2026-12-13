@@ -10,6 +10,7 @@ mod catalog_tree;
 pub mod clip_source;
 mod command_safety;
 pub mod cosmic_theme;
+pub mod data_source;
 pub mod desktop_glass;
 pub mod dialogs;
 pub mod enrichment_source;
@@ -53,6 +54,7 @@ use gpui::App;
 use backend_source::BackendTabSource;
 use bulk_source::{BackendBulkSource, BulkSource};
 use clip_source::{BackendClipSource, ClipSource};
+use data_source::{BackendDataSource, DataSource};
 use enrichment_source::{BackendEnrichmentSource, EnrichmentSource};
 use files_source::{BackendFilesSource, FilesSource};
 use highlights_source::{BackendHighlightsSource, HighlightsSource};
@@ -221,6 +223,7 @@ pub fn run(core: &AppCore) {
                     mapped_keys: optional.mapped_keys,
                     paste_presets: optional.paste_presets,
                     workspace: optional.workspace,
+                    data: optional.data,
                     bulk: optional.bulk,
                     settings,
                     tunnels,
@@ -244,6 +247,7 @@ struct Optional {
     mapped_keys: Option<Rc<dyn MappedKeysSource>>,
     paste_presets: Option<Rc<dyn PastePresetsSource>>,
     workspace: Option<Rc<dyn WorkspaceSource>>,
+    data: Option<Rc<dyn DataSource>>,
     bulk: Option<Rc<dyn BulkSource>>,
 }
 
@@ -254,6 +258,8 @@ impl Optional {
                 .map(|source| Rc::new(source) as Rc<dyn SessionLogSource>),
             mapped_keys: BackendMappedKeysSource::local(core)
                 .map(|source| Rc::new(source) as Rc<dyn MappedKeysSource>),
+            data: BackendDataSource::local(core)
+                .map(|source| Rc::new(source) as Rc<dyn DataSource>),
             workspace: BackendWorkspaceSource::local(core)
                 .map(|source| Rc::new(source) as Rc<dyn WorkspaceSource>),
             paste_presets: BackendPastePresetsSource::local(core)
@@ -270,6 +276,9 @@ impl Optional {
         }
         if self.bulk.is_some() {
             actions = actions.with_broadcast();
+        }
+        if self.data.is_some() {
+            actions = actions.with_data_files();
         }
         if self.workspace.is_some() {
             actions = actions.with_workspace();

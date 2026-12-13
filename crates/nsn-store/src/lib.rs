@@ -13,6 +13,7 @@ mod paths;
 mod repository;
 mod schema;
 mod store;
+mod transfer;
 
 pub use error::{Result, StoreError};
 pub use patch::{Patch, RequiredPatch};
@@ -20,6 +21,10 @@ pub use paths::{DataDir, DataDirEnv, Platform};
 pub use repository::*;
 pub use schema::SCHEMA_VERSION;
 pub use store::Store;
+pub use transfer::{
+    RECENTS_SETTING_KEY, Swap, check_database_file, has_staged, stage_empty, stage_import,
+    staged_path, swap_in_staged,
+};
 
 #[cfg(test)]
 mod test_support {

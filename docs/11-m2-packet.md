@@ -17,7 +17,7 @@ If a task cannot be done as specified, merge what is done, record here what is b
 
 ## State, 2026-12-12
 
-`main` holds **M2-T1 to T14**. T15 is next, and T16 to T18 are not started. The
+`main` holds **M2-T1 to T15**. T16 is next, and T17 and T18 are not started. The
 2026-12-11 handoff that this section replaces is spent: both tasks it listed as
 unverified snapshots were finished and merged (`M2-T8: Recordings and playback`
 `c64108f`, `M2-T7: Serial` `43feb14`, each with the `fix:` commits CI asked
@@ -1189,6 +1189,13 @@ The owner's open item "the SFTP UI (M2)" (`docs/00` §16, Owner decisions) is an
 **Gallery:** `settings-general-data`, `import-results`, `factory-reset`.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T15)`.
+
+**Status, 2026-12-12: built.** `Backend::data_files()` (`DataFiles`: export sessions for all, one session or a folder as JSON 2.0 or CSV, the example CSV, import, database location, backup, seed, stage a database, stage a factory reset) is served by Local. The codec (`nsn-backend-local/src/session_files.rs`) writes JSON 2.0 and CSV (the old ten columns plus `protocol`, the folder as a path `A/B`) with no secret, and reads the old 1.0 JSON (fixture `tests/data/sessions-1.0.json`). `nsn-store` `transfer.rs` makes the 0600 backup and the seed, validates and stages an import, and `DataDir::open_store` swaps a staged file in before the store opens (`docs/01` §3 M2-T15 decisions); no migration, the schema stays 15. The File menu and the sidebar menus hold the import and export entries and Download Example CSV Template…; Settings > General > Data holds the location, Export Backup…, Export Seed…, Import Database… and Factory Reset… (typed "factory reset"); an import ends in a results modal. Gates on this host (Linux): `cargo fmt --check`, `cargo clippy --all-targets -j3 -- -D warnings`, `cargo test -j3` (1369 passed) and `cargo deny check`, all green. Gallery scenes `settings-general-data`, `import-results` and `factory-reset` were captured on the three skins, dark and light. Deviations:
+- **Factory Reset** stages an empty database; the backup of the current one is made by the swap at the next start (`store.db.bak-<stamp>`), not at reset time.
+- **The seed** also drops the recordings' index rows, beyond the packet's clipboard history and recents; recording and log files are in neither export.
+- **Mapped keys and snippets** in an imported sessions file (the old 1.0 per-session lists) are read only to be counted: they are not created, and one warning says how many were left out.
+- The file choosers are GPUI's own prompts and have no automated test; tests call the path-taking methods.
+- No shell-level test drives an import through the sidebar; the menu entries, the source fake and the results modal are covered separately.
 
 ## M2-T16. SecureCRT, PuTTY, OpenSSH and known_hosts import
 
