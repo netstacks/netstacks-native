@@ -12,6 +12,7 @@ use nsn_core::{Secret, UserFacing};
 use nsn_vault::{Vault, VaultError};
 use tokio::sync::broadcast;
 
+use crate::assistant::LocalAssistant;
 use crate::backend::capabilities_for;
 
 /// The vault with its event channel.
@@ -19,6 +20,7 @@ pub(crate) struct LocalVault {
     vault: Vault,
     events: broadcast::Sender<BackendEvent>,
     serial_available: Arc<AtomicBool>,
+    assistant: LocalAssistant,
 }
 
 impl LocalVault {
@@ -26,11 +28,13 @@ impl LocalVault {
         vault: Vault,
         events: broadcast::Sender<BackendEvent>,
         serial_available: Arc<AtomicBool>,
+        assistant: LocalAssistant,
     ) -> Self {
         Self {
             vault,
             events,
             serial_available,
+            assistant,
         }
     }
 
@@ -38,8 +42,10 @@ impl LocalVault {
         self.vault.is_unlocked()
     }
 
-    /// Publish a vault event, then the capabilities it changed.
-    fn announce(&self, event: BackendEvent) {
+    /// Publish a vault event, then the capabilities it changed (the assistant's
+    /// among them: its keys are in the vault).
+    async fn announce(&self, event: BackendEvent) {
+        let assistant_usable = self.assistant.refresh().await;
         // Nobody subscribed yet is fine; a later subscriber reads the state it needs.
         let _ = self.events.send(event);
         let _ = self
@@ -47,12 +53,13 @@ impl LocalVault {
             .send(BackendEvent::CapabilitiesChanged(capabilities_for(
                 self.vault.is_unlocked(),
                 self.serial_available.load(Ordering::Relaxed),
+                assistant_usable,
             )));
     }
 
-    fn unlocked(&self, result: Result<(), VaultError>) -> Result<(), VaultFailure> {
+    async fn unlocked(&self, result: Result<(), VaultError>) -> Result<(), VaultFailure> {
         result.map_err(|error| failure(&error))?;
-        self.announce(BackendEvent::VaultUnlocked);
+        self.announce(BackendEvent::VaultUnlocked).await;
         Ok(())
     }
 }
@@ -99,15 +106,16 @@ impl VaultService for LocalVault {
     }
 
     async fn create(&self, password: &Secret<String>) -> Result<(), VaultFailure> {
-        self.unlocked(self.vault.create(password).await)
+        self.unlocked(self.vault.create(password).await).await
     }
 
     async fn unlock(&self, password: &Secret<String>) -> Result<(), VaultFailure> {
-        self.unlocked(self.vault.unlock(password).await)
+        self.unlocked(self.vault.unlock(password).await).await
     }
 
     async fn unlock_with_device_key(&self) -> Result<(), VaultFailure> {
         self.unlocked(self.vault.unlock_with_device_key().await)
+            .await
     }
 
     async fn change_password(
@@ -124,8 +132,9 @@ impl VaultService for LocalVault {
     async fn lock(&self) {
         let was_unlocked = self.vault.is_unlocked();
         self.vault.lock();
+        self.assistant.forget_secrets();
         if was_unlocked {
-            self.announce(BackendEvent::VaultLocked);
+            self.announce(BackendEvent::VaultLocked).await;
         }
     }
 
@@ -155,10 +164,11 @@ impl VaultService for LocalVault {
     async fn wipe(&self) -> Result<(), VaultFailure> {
         let was_unlocked = self.vault.is_unlocked();
         let outcome = self.vault.wipe().await;
+        self.assistant.forget_secrets();
         // The vault is locked once its data is gone, even when only the
         // keychain item could not be removed.
         if was_unlocked && !self.vault.is_unlocked() {
-            self.announce(BackendEvent::VaultLocked);
+            self.announce(BackendEvent::VaultLocked).await;
         }
         outcome.map_err(|error| failure(&error))
     }

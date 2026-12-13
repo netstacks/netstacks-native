@@ -2,13 +2,14 @@
 //!
 //! [`LocalBackend`] implements `nsn_backend::Backend` over `nsn-store`,
 //! `nsn-vault`, `nsn-ssh` and `nsn-term`, including the SFTP file browser and
-//! session recordings. Topology and the assistant are later milestones and are
+//! session recordings, and the assistant (M3-T3). Topology is a later milestone and is
 //! absent (`None`), never stubbed.
 //! Every SQLite statement and vault operation runs on the blocking pool, and
 //! secrets are resolved inside the session task, never on the UI thread.
 
 #![forbid(unsafe_code)]
 
+mod assistant;
 mod backend;
 mod bulk_exec;
 mod cast;

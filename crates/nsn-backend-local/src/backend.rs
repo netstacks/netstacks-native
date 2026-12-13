@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
+use nsn_ai::KnownSecrets;
 use nsn_backend::{
     Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, DataFiles,
     Enrichment, FileService, HighlightStore, HostKeyStore, LayoutStore, MappedKeyService,
@@ -17,6 +18,7 @@ use nsn_term::Shell;
 use nsn_vault::{SharedStore, Vault};
 use tokio::sync::broadcast;
 
+use crate::assistant::LocalAssistant;
 use crate::bulk_exec::LocalBulkExec;
 use crate::catalog::LocalCatalog;
 use crate::clips::LocalClips;
@@ -48,9 +50,15 @@ const EVENT_BUFFER: usize = 32;
 /// A local shell, host-key pinning, tunnels, SFTP, recordings and multi-send always work.
 /// Credential reveal needs the vault to be unlocked. Serial sessions appear
 /// when the platform reports a port or a saved serial session exists.
+/// The assistant appears when a provider is enabled and usable: its key is in the
+/// unlocked vault, or it needs none.
 /// Everything else is absent until its milestone.
 #[must_use]
-pub fn capabilities_for(vault_unlocked: bool, serial_available: bool) -> Capabilities {
+pub fn capabilities_for(
+    vault_unlocked: bool,
+    serial_available: bool,
+    assistant_usable: bool,
+) -> Capabilities {
     let mut capabilities = Capabilities::LOCAL_SHELL
         | Capabilities::HOST_KEY_PIN
         | Capabilities::TUNNELS
@@ -62,6 +70,9 @@ pub fn capabilities_for(vault_unlocked: bool, serial_available: bool) -> Capabil
     }
     if serial_available {
         capabilities |= Capabilities::SERIAL;
+    }
+    if assistant_usable {
+        capabilities |= Capabilities::ASSISTANT;
     }
     capabilities
 }
@@ -90,6 +101,7 @@ pub struct LocalBackend {
     tunnels: LocalTunnels,
     bulk_exec: LocalBulkExec,
     serial_available: Arc<AtomicBool>,
+    assistant: LocalAssistant,
     events: broadcast::Sender<BackendEvent>,
 }
 
@@ -125,7 +137,9 @@ impl LocalBackend {
         let paste_presets = LocalPastePresets::new(db.clone());
         let highlights = LocalHighlights::new(db.clone());
         let catalog = LocalCatalog::new(db.clone(), Arc::clone(&serial_available));
-        let credentials = LocalCredentials::new(db.clone(), vault.clone());
+        let known = KnownSecrets::new();
+        let credentials = LocalCredentials::new(db.clone(), vault.clone(), known.clone());
+        let assistant = LocalAssistant::new(db.clone(), vault.clone(), known, store);
         let host_keys = LocalHostKeys::new(db.clone());
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let tunnels = LocalTunnels::new(
@@ -134,27 +148,7 @@ impl LocalBackend {
             host_keys.clone(),
             events.subscribe(),
         );
-        // The data directory keeps the database; recordings and session logs
-        // live beside it. An in-memory store has no directory, so those files
-        // use process-private temp folders.
-        let parent = store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .path()
-            .and_then(std::path::Path::parent)
-            .map(std::path::Path::to_path_buf);
-        let directory = match &parent {
-            Some(parent) => parent.join("recordings"),
-            None => {
-                std::env::temp_dir().join(format!("netstacks-recordings-{}", std::process::id()))
-            }
-        };
-        let log_directory = match &parent {
-            Some(parent) => parent.join("session-logs"),
-            None => {
-                std::env::temp_dir().join(format!("netstacks-session-logs-{}", std::process::id()))
-            }
-        };
+        let (directory, log_directory) = side_directories(store);
         let recordings = Arc::new(RecordingHub::default());
         let session_logs = Arc::new(SessionLogHub::default());
         let terminals = Arc::new(LocalTerminals::new(
@@ -191,7 +185,13 @@ impl LocalBackend {
         let serial_available_clone = Arc::clone(&serial_available);
         Self {
             serial_available,
-            vault: LocalVault::new(vault, events.clone(), serial_available_clone),
+            vault: LocalVault::new(
+                vault,
+                events.clone(),
+                serial_available_clone,
+                assistant.clone(),
+            ),
+            assistant,
             catalog,
             clips,
             credentials,
@@ -237,6 +237,7 @@ impl Backend for LocalBackend {
         capabilities_for(
             self.vault.is_unlocked(),
             self.serial_available.load(Ordering::Relaxed),
+            self.assistant.is_usable(),
         )
     }
 
@@ -265,7 +266,7 @@ impl Backend for LocalBackend {
     }
 
     fn assistant(&self) -> Option<&dyn Assistant> {
-        None
+        Some(&self.assistant)
     }
 
     fn recordings(&self) -> Option<&dyn RecordingStore> {
@@ -335,4 +336,25 @@ impl Backend for LocalBackend {
     fn events(&self) -> broadcast::Receiver<BackendEvent> {
         self.events.subscribe()
     }
+}
+
+/// The recordings and session-log folders. The data directory keeps the
+/// database and these live beside it; an in-memory store has no directory, so
+/// those files use process-private temp folders.
+fn side_directories(store: &SharedStore) -> (PathBuf, PathBuf) {
+    let parent = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .path()
+        .and_then(std::path::Path::parent)
+        .map(std::path::Path::to_path_buf);
+    if let Some(parent) = parent {
+        return (parent.join("recordings"), parent.join("session-logs"));
+    }
+    let temp = std::env::temp_dir();
+    let pid = std::process::id();
+    (
+        temp.join(format!("netstacks-recordings-{pid}")),
+        temp.join(format!("netstacks-session-logs-{pid}")),
+    )
 }

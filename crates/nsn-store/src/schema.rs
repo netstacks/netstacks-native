@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 struct Migration {
     version: u32,
@@ -507,6 +507,63 @@ CREATE TABLE app_state (
         sql: r"
 ALTER TABLE saved_sessions DROP COLUMN cli_flavour;
 ALTER TABLE paste_presets DROP COLUMN auto_for;
+",
+    },
+    Migration {
+        // The assistant (M3-T3): providers, conversations with their sanitized
+        // messages, quick prompts, the engineer profile and the system prompt
+        // overrides. No key, header value or unsanitized text is stored: keys
+        // and header values are vault records named `ai.<provider id>` and
+        // `ai.<provider id>:headers`.
+        version: 17,
+        rebuilds_tables: false,
+        sql: r"
+CREATE TABLE ai_providers (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN
+        ('anthropic', 'openai', 'openrouter', 'litellm', 'custom', 'ollama')),
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    default_model TEXT,
+    models TEXT NOT NULL DEFAULT '[]',
+    max_tokens INTEGER CHECK (max_tokens IS NULL OR max_tokens > 0),
+    header_names TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE ai_conversations (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE ai_messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL REFERENCES ai_conversations (id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    proposals TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX ai_messages_by_conversation ON ai_messages (conversation_id, seq);
+CREATE TABLE quick_prompts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE ai_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    text TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE ai_prompts (
+    key TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 ",
     },
 ];
@@ -1100,6 +1157,54 @@ mod tests {
                 .unwrap();
             assert_eq!(present, 0, "{table}.{column} should be gone");
         }
+    }
+
+    #[test]
+    fn version_17_adds_the_assistant_tables_and_keeps_every_row() {
+        let temp = TempDir::new();
+        let path = temp.path().join("v16.db");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for migration in MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 16)
+            {
+                connection.execute_batch(migration.sql).unwrap();
+            }
+            connection
+                .execute_batch("PRAGMA user_version = 16")
+                .unwrap();
+            insert_session(&connection, "old", "ssh", None, None, "disabled").unwrap();
+        }
+        let store = crate::Store::open(&path).unwrap();
+        assert_eq!(schema_version(&store.connection).unwrap(), 17);
+        assert!(store.saved_sessions().get("old").unwrap().is_some());
+        let tables = table_names(&store.connection).unwrap();
+        for table in [
+            "ai_providers",
+            "ai_conversations",
+            "ai_messages",
+            "quick_prompts",
+            "ai_profile",
+            "ai_prompts",
+        ] {
+            assert!(tables.iter().any(|name| name == table), "{table}");
+        }
+        assert_eq!(store.ai().providers().unwrap().len(), 0);
+        // No column can hold a key: the provider row names none.
+        let columns: Vec<String> = store
+            .connection
+            .prepare("SELECT name FROM pragma_table_info('ai_providers')")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(
+            !columns
+                .iter()
+                .any(|name| name.contains("key") || name.contains("secret"))
+        );
     }
 
     #[test]

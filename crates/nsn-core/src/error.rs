@@ -584,6 +584,19 @@ pub enum BackendError {
         /// Why, in the backend's words.
         reason: String,
     },
+    /// A model provider refused or failed a request. The text is the provider
+    /// error's own user-facing text, already scrubbed of credentials.
+    #[error("{title}")]
+    Provider {
+        /// Stable dotted code for logs and support.
+        code: &'static str,
+        /// Short heading.
+        title: &'static str,
+        /// What happened, scrubbed.
+        detail: String,
+        /// The next safe action, if one exists.
+        next: Option<NextAction>,
+    },
     /// A controller API failure.
     #[error(transparent)]
     Controller(#[from] ControllerError),
@@ -599,6 +612,7 @@ impl UserFacing for BackendError {
             Self::VaultLocked => "Vault locked",
             Self::InUse { .. } => "Still in use",
             Self::FileRefused { .. } => "File operation refused",
+            Self::Provider { title, .. } => title,
             Self::Controller(error) => error.title(),
         }
     }
@@ -646,6 +660,7 @@ impl UserFacing for BackendError {
                 path,
                 reason,
             } => format!("{operation} {path} was refused: {reason}."),
+            Self::Provider { detail, .. } => detail.clone(),
             Self::Controller(error) => error.detail(),
         }
     }
@@ -671,6 +686,7 @@ impl UserFacing for BackendError {
             | Self::InUse { .. }
             | Self::FileRefused { .. } => None,
             Self::VaultLocked => Some(NextAction::UnlockVault),
+            Self::Provider { next, .. } => next.clone(),
             Self::Controller(error) => error.next(),
         }
     }
@@ -684,6 +700,7 @@ impl UserFacing for BackendError {
             Self::InUse { .. } => "backend.in_use",
             Self::FileRefused { .. } => "backend.file_refused",
             Self::VaultLocked => "vault.locked",
+            Self::Provider { code, .. } => code,
             Self::Controller(error) => error.code(),
         }
     }

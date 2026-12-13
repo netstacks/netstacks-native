@@ -6,16 +6,24 @@
 //! optional network-identifier rules, custom patterns and the allowlist, and
 //! [`Sanitized`], the type a provider client accepts instead of a raw string.
 //! [`provider`] holds the provider clients (M3-T2): [`Provider`], [`HttpProvider`]
-//! and the streaming types. The read-only classifier arrives with the assistant.
+//! and the streaming types. [`classify`] is the read-only command classifier and
+//! [`assemble`] builds the one request preview and the real call share (M3-T3).
 
 #![forbid(unsafe_code)]
 
+mod classify;
+mod context;
 mod known;
 mod optional;
 mod provider;
 mod sanitizer;
 mod scrub;
 
+pub use classify::{ALLOWED_FIRST_TOKENS, Verdict, classify};
+pub use context::{
+    ContextInput, ContextSettings, DEFAULT_KNOWLEDGE_BUDGET, DEFAULT_MAX_HISTORY, DEFAULT_PROMPT,
+    HistoryTurn, MAX_TERMINAL_CHARS, SAFETY_RULES, assemble,
+};
 pub use known::{KnownSecrets, MIN_SECRET_LEN};
 pub use provider::{
     CancelHandle, ConfigError, Encryption, EventStream, HostedKind, HttpProvider, ModelInfo,

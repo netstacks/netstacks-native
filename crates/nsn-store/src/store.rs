@@ -7,11 +7,11 @@ use rusqlite::Connection;
 
 use crate::error::{Result, StoreError, io};
 use crate::repository::{
-    AppStateRepository, ClipRepository, ControllerProfileRepository, CredentialProfileRepository,
-    FolderRepository, HighlightRuleRepository, HostKeyRepository, JumpHostRepository,
-    MappedKeyRepository, PastePresetRepository, RecordingRepository, SavedSessionRepository,
-    SettingRepository, SnippetRepository, TerminalThemeRepository, TunnelRepository,
-    VaultMetaRepository, VaultRecordRepository, WindowLayoutRepository,
+    AiRepository, AppStateRepository, ClipRepository, ControllerProfileRepository,
+    CredentialProfileRepository, FolderRepository, HighlightRuleRepository, HostKeyRepository,
+    JumpHostRepository, MappedKeyRepository, PastePresetRepository, RecordingRepository,
+    SavedSessionRepository, SettingRepository, SnippetRepository, TerminalThemeRepository,
+    TunnelRepository, VaultMetaRepository, VaultRecordRepository, WindowLayoutRepository,
 };
 use crate::schema;
 
@@ -232,6 +232,12 @@ impl Store {
     #[must_use]
     pub fn paste_presets(&self) -> PastePresetRepository<'_> {
         PastePresetRepository::new(&self.connection)
+    }
+
+    /// Access the assistant's providers, conversations, quick prompts, profile and prompt overrides.
+    #[must_use]
+    pub fn ai(&self) -> AiRepository<'_> {
+        AiRepository::new(&self.connection)
     }
 
     /// Access saved text snippets.

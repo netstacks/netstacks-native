@@ -1,5 +1,6 @@
 //! Typed repositories for each schema table.
 
+mod ai;
 mod app_state;
 mod arrange;
 mod clips;
@@ -20,6 +21,7 @@ mod tunnels;
 mod vault;
 mod window_layouts;
 
+pub use ai::{AiConversation, AiMessage, AiProvider, AiRepository, QuickPromptRow};
 pub use app_state::AppStateRepository;
 pub use clips::{Clip, ClipPatch, ClipRepository, NewClip};
 pub use controller_profiles::{

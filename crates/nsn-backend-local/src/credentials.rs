@@ -1,6 +1,7 @@
 //! Credential profiles in the store and their secrets in the vault.
 
 use async_trait::async_trait;
+use nsn_ai::KnownSecrets;
 use nsn_backend::{CredentialDraft, CredentialSource, SecretChange};
 use nsn_core::{
     BackendError, CredentialKind, CredentialProfile, CredentialRef, Patch, RequiredPatch, Secret,
@@ -22,11 +23,12 @@ const MAX_KEY_FILE: usize = 256 * 1024;
 pub(crate) struct LocalCredentials {
     db: Db,
     vault: Vault,
+    known: KnownSecrets,
 }
 
 impl LocalCredentials {
-    pub(crate) fn new(db: Db, vault: Vault) -> Self {
-        Self { db, vault }
+    pub(crate) fn new(db: Db, vault: Vault, known: KnownSecrets) -> Self {
+        Self { db, vault, known }
     }
 
     /// The profile `id`, or `None` when there is no such profile.
@@ -67,13 +69,25 @@ impl LocalCredentials {
             .ok_or_else(|| BackendError::NotFound {
                 resource: "credential secret".to_owned(),
             })?;
-        self.vault
+        let secret = self
+            .vault
             .get(kind, record)
             .await
             .map_err(|error| vault_error(&error))?
             .ok_or_else(|| BackendError::NotFound {
                 resource: "credential secret".to_owned(),
-            })
+            })?;
+        if kind == RecordKind::CredentialProfile
+            && let Ok(text) = std::str::from_utf8(secret.expose_secret())
+        {
+            // The sanitizer redacts this password wherever a device echoes it
+            // (rule 16), until the vault locks (`docs/03` §4.3).
+            let owner = format!("credential:{}", profile.id);
+            self.known.release(&owner);
+            // A password too short to register is not worth matching.
+            let _ = self.known.register(&owner, text);
+        }
+        Ok(secret)
     }
 
     /// The secret as text, for passwords.

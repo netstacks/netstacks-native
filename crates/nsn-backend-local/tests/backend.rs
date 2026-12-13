@@ -1020,17 +1020,20 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
     } else {
         base
     };
-    assert_eq!(capabilities_for(false, serial), serial_on);
+    assert_eq!(capabilities_for(false, serial, false), serial_on);
     assert_eq!(
-        capabilities_for(true, serial),
+        capabilities_for(true, serial, false),
         serial_on | Capabilities::CREDENTIAL_REVEAL
     );
     assert_eq!(h.backend.identity(), BackendIdentity::Local);
-    assert_eq!(h.backend.capabilities(), capabilities_for(false, serial));
+    assert_eq!(
+        h.backend.capabilities(),
+        capabilities_for(false, serial, false)
+    );
     assert!(h.backend.tunnels().is_some());
     assert!(h.backend.files().is_some());
     assert!(h.backend.topology().is_none());
-    assert!(h.backend.assistant().is_none());
+    assert!(h.backend.assistant().is_some());
     assert!(h.backend.recordings().is_some());
 
     let mut events = h.backend.events();
@@ -1038,25 +1041,31 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
         .create(&Secret::new(MASTER.to_owned()))
         .await
         .expect("create vault");
-    assert_eq!(h.backend.capabilities(), capabilities_for(true, serial));
+    assert_eq!(
+        h.backend.capabilities(),
+        capabilities_for(true, serial, false)
+    );
     assert_eq!(
         events.recv().await.expect("event"),
         BackendEvent::VaultUnlocked
     );
     assert_eq!(
         events.recv().await.expect("event"),
-        BackendEvent::CapabilitiesChanged(capabilities_for(true, serial))
+        BackendEvent::CapabilitiesChanged(capabilities_for(true, serial, false))
     );
 
     h.vault().lock().await;
-    assert_eq!(h.backend.capabilities(), capabilities_for(false, serial));
+    assert_eq!(
+        h.backend.capabilities(),
+        capabilities_for(false, serial, false)
+    );
     assert_eq!(
         events.recv().await.expect("event"),
         BackendEvent::VaultLocked
     );
     assert_eq!(
         events.recv().await.expect("event"),
-        BackendEvent::CapabilitiesChanged(capabilities_for(false, serial))
+        BackendEvent::CapabilitiesChanged(capabilities_for(false, serial, false))
     );
     // Locking a locked vault announces nothing.
     h.vault().lock().await;

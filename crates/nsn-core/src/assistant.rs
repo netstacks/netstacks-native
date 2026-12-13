@@ -11,6 +11,10 @@ pub struct AssistantContext {
     pub engineer_profile: Option<String>,
     /// Optional knowledge-pack system context.
     pub knowledge_pack: Option<String>,
+    /// The name of the session the terminal text came from, when there is one.
+    pub session_label: Option<String>,
+    /// Text describing the topology around the session's device (`docs/12` M3-T12).
+    pub topology_text: Option<String>,
 }
 
 /// One assistant completion request.
@@ -25,21 +29,57 @@ pub struct AssistantRequest {
 }
 
 /// Sanitizer rules and redaction count for one request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SanitizerStatus {
-    /// Version of the mandatory rule table.
-    pub rules_version: String,
+    /// Version of the rule table that ran (`nsn_ai::RULESET_VERSION`).
+    pub rules_version: u32,
     /// Number of redactions made in this request.
     pub redactions: usize,
 }
 
-/// Exact provider-bound payload exposed by the preview action.
+/// One turn of a previewed request.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SanitizedRequest {
-    /// Fully sanitized provider payload; no unresolved secret values.
-    pub payload: String,
+pub struct PreviewTurn {
+    /// Who said it.
+    pub role: AssistantRole,
+    /// The sanitized text.
+    pub text: String,
+}
+
+/// What the preview action shows: a copy of the request exactly as the provider
+/// client received it (`docs/12` M3-T3).
+///
+/// This is display data. Nothing that talks to a provider accepts it: the
+/// request a provider client takes is `nsn_ai::SanitizedRequest`, which can only
+/// be built from sanitized text, so a hand-made `RequestPreview` cannot reach a
+/// provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestPreview {
+    /// The name of the provider the request goes to.
+    pub provider: String,
+    /// The model it asks for.
+    pub model: String,
+    /// The sanitized system text.
+    pub system: Option<String>,
+    /// The sanitized turns, oldest first, the new message last.
+    pub turns: Vec<PreviewTurn>,
     /// Sanitizer metadata shown in the assistant popover.
     pub status: SanitizerStatus,
+}
+
+/// Tokens sent and received since the app started or the counts were last
+/// reset (`docs/12` M3-T3). Kept in memory only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    /// Requests sent to a provider.
+    pub requests: u64,
+    /// Tokens sent.
+    pub input: u64,
+    /// Tokens received.
+    pub output: u64,
+    /// At least one count is an estimate (four characters a token), because a
+    /// provider sent none. An estimated total is never to be shown as exact.
+    pub estimated: bool,
 }
 
 /// A command proposed for insertion into the terminal input line.
@@ -122,6 +162,14 @@ impl fmt::Debug for AssistantContext {
                 "knowledge_pack",
                 &self.knowledge_pack.as_ref().map(|_| "[REDACTED]"),
             )
+            .field(
+                "session_label",
+                &self.session_label.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "topology_text",
+                &self.topology_text.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish()
     }
 }
@@ -163,6 +211,8 @@ mod tests {
                 terminal_text: CANARY.into(),
                 engineer_profile: Some(CANARY.into()),
                 knowledge_pack: Some(CANARY.into()),
+                session_label: Some(CANARY.into()),
+                topology_text: Some(CANARY.into()),
             },
         };
         let prompt = QuickPrompt {

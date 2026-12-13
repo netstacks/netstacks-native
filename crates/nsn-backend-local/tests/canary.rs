@@ -3,7 +3,11 @@
 //! master password and device output; sessions run through `LocalBackend`
 //! against in-process `russh` servers; then the log files, the `clips` rows,
 //! the vault rows, the recordings (`.cast`, M2-T8), the session logs (M2-T11)
-//! and every byte of the SQLite files
+//! and every byte of the SQLite files, plus (M3-T3) the assistant: an API key, a
+//! custom header value, an SNMP community in terminal text, a password the user
+//! typed and a password a device echoed go through full requests to fake
+//! providers, and the requests they received, the stored conversations and the
+//! error text are scanned too
 //! (database, `-wal`, `-shm`) are scanned. A marker may appear nowhere, except
 //! that the vault's ciphertext hides it.
 //!
@@ -13,6 +17,7 @@
 mod sftp_server;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -25,8 +30,8 @@ use nsn_backend::{
 };
 use nsn_backend_local::LocalBackend;
 use nsn_core::{
-    BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialRef, LogRequest,
-    Secret, SessionLogFormat, TermSize, UserFacing,
+    BackendError, BackendIdentity, ConnectError, ConnectTarget, CredentialKind, CredentialRef,
+    LogRequest, Secret, SessionLogFormat, TermSize, UserFacing,
 };
 use nsn_store::{DataDir, NewCredentialProfile, Store};
 use nsn_term::{FairMutex, TerminalModel};
@@ -35,6 +40,7 @@ use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet, Pty};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -82,6 +88,14 @@ struct Markers {
     telnet_password: String,
     /// The command of a secret mapped key, kept in the vault (`docs/11` M2-T13).
     mapped_key_command: String,
+    /// An AI provider's API key, kept in the vault and sent as a header (`docs/12` M3-T3).
+    api_key: String,
+    /// The value of a custom provider header, kept in the vault.
+    provider_header: String,
+    /// An SNMP community the user's terminal text carries into an assistant request.
+    community: String,
+    /// A password the user types into an assistant message.
+    assistant_typed: String,
 }
 
 impl Markers {
@@ -97,10 +111,14 @@ impl Markers {
             sftp_password: marker("SFTPPW"),
             telnet_password: marker("TELNETPW"),
             mapped_key_command: marker("MAPPEDKEY"),
+            api_key: marker("APIKEY"),
+            provider_header: marker("PROVHEADER"),
+            community: marker("COMMUNITY"),
+            assistant_typed: marker("ASSISTANTTYPED"),
         }
     }
 
-    fn all(&self) -> [(&'static str, &str); 10] {
+    fn all(&self) -> [(&'static str, &str); 14] {
         [
             ("ssh password", &self.password),
             ("wrong ssh password", &self.wrong_password),
@@ -112,6 +130,10 @@ impl Markers {
             ("sftp browser password", &self.sftp_password),
             ("telnet auto-login password", &self.telnet_password),
             ("mapped key command", &self.mapped_key_command),
+            ("ai api key", &self.api_key),
+            ("ai provider header", &self.provider_header),
+            ("snmp community in terminal text", &self.community),
+            ("assistant typed password", &self.assistant_typed),
         ]
     }
 }
@@ -543,6 +565,9 @@ struct Rig {
     _directory: TempDir,
     /// The folder the SFTP server serves as its `/`.
     _sftp_root: sftp_server::TempDir,
+    /// What the assistant step saw: the requests a fake provider received, what
+    /// came back to the caller, and the errors, by name.
+    captured: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl Rig {
@@ -803,6 +828,7 @@ impl Rig {
             log: Some(log),
             _directory: directory,
             _sftp_root: sftp_root,
+            captured: Mutex::new(Vec::new()),
         }
     }
 
@@ -1409,6 +1435,214 @@ impl Rig {
         assert_eq!(revealed.expose_secret(), &self.markers.mapped_key_command);
     }
 
+    /// Two custom providers on the fake servers, their keys and one header value in the vault.
+    async fn provision_providers(&self, accepting_url: String, refusing_url: String) {
+        for (id, address, headers) in [
+            ("canary-accepting", accepting_url, "[\"x-canary-header\"]"),
+            ("canary-refusing", refusing_url, "[]"),
+        ] {
+            self.store
+                .lock()
+                .expect("store")
+                .ai()
+                .put_provider(&nsn_store::AiProvider {
+                    id: id.to_owned(),
+                    kind: "custom".to_owned(),
+                    name: id.to_owned(),
+                    base_url: address,
+                    enabled: true,
+                    default_model: Some("canary-model".to_owned()),
+                    models: "[]".to_owned(),
+                    max_tokens: None,
+                    header_names: headers.to_owned(),
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .expect("provider");
+            self.vault
+                .put(
+                    RecordKind::ApiKey,
+                    &format!("ai.{id}"),
+                    &Secret::new(self.markers.api_key.clone().into_bytes()),
+                )
+                .await
+                .expect("store the API key");
+        }
+        self.vault
+            .put(
+                RecordKind::ApiKey,
+                "ai.canary-accepting:headers",
+                &Secret::new(
+                    format!(
+                        "{{\"x-canary-header\":\"{}\"}}",
+                        self.markers.provider_header
+                    )
+                    .into_bytes(),
+                ),
+            )
+            .await
+            .expect("store the header value");
+    }
+
+    /// Run the assistant three times against fake providers on loopback
+    /// (`docs/12` M3-T3, `docs/03` §3): the API key and a header value sit in the
+    /// vault; terminal text carries an SNMP community, the SSH password the
+    /// device echoed (known to the sanitizer since the sessions resolved it) and
+    /// a password the user typed. A second provider refuses with a 401 that
+    /// echoes the key. What each fake provider received, what came back and the
+    /// error text are kept for the scan; the key and header value must be in
+    /// the received headers (the control) and nowhere else.
+    async fn ask_the_assistant(&self) {
+        let accepting = FakeProvider::start(
+            200,
+            "text/event-stream",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Look at the interface.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned(),
+        )
+        .await;
+        let refusing = FakeProvider::start(
+            401,
+            "application/json",
+            format!(
+                "{{\"error\":{{\"message\":\"Incorrect API key provided: {}\"}}}}",
+                self.markers.api_key
+            ),
+        )
+        .await;
+        self.provision_providers(accepting.url(), refusing.url())
+            .await;
+
+        let assistant = self
+            .backend
+            .assistant()
+            .expect("the local backend has an assistant");
+        let request = |conversation: Option<String>| nsn_core::AssistantRequest {
+            conversation_id: conversation,
+            message: format!(
+                "enable password {}\nwhy is Gi0/1 down?",
+                self.markers.assistant_typed
+            ),
+            context: nsn_core::AssistantContext {
+                terminal_text: format!(
+                    "lab-rtr#show run\nsnmp-server community {} RO\nthe device printed {}\nlab-rtr#",
+                    self.markers.community, self.markers.password
+                ),
+                session_label: Some("lab-rtr".to_owned()),
+                ..nsn_core::AssistantContext::default()
+            },
+        };
+        let mut seen = String::new();
+        let first = assistant.complete(request(None)).await.expect("complete");
+        let _ = write!(seen, "{:?}", first.sanitized);
+        let conversation = first.conversation_id.clone();
+        seen.push_str(&drain_assistant(first.events).await);
+        // A second turn in the same conversation sends the stored history again.
+        let second = assistant
+            .complete(request(Some(conversation)))
+            .await
+            .expect("complete again");
+        let _ = write!(seen, "{:?}", second.sanitized);
+        seen.push_str(&drain_assistant(second.events).await);
+        self.captured
+            .lock()
+            .expect("captured")
+            .push(("assistant results".to_owned(), seen.into_bytes()));
+
+        self.store
+            .lock()
+            .expect("store")
+            .settings()
+            .put(&nsn_store::NewSetting {
+                key: "ai.default_provider".to_owned(),
+                value: "canary-refusing".to_owned(),
+                updated_at: 1,
+            })
+            .expect("default provider");
+        let refused = assistant
+            .complete(request(None))
+            .await
+            .err()
+            .expect("the 401");
+        let shown = format!(
+            "{refused:?} {refused} {} {}",
+            refused.title(),
+            refused.detail()
+        );
+        assert!(
+            matches!(
+                refused,
+                BackendError::Provider {
+                    code: "ai.provider.auth",
+                    ..
+                }
+            ),
+            "{shown}"
+        );
+        self.captured
+            .lock()
+            .expect("captured")
+            .push(("provider error".to_owned(), shown.into_bytes()));
+
+        self.check_what_the_providers_saw(&accepting, &refusing);
+    }
+
+    /// The controls: the accepting server saw the key and the header value, as
+    /// headers; its bodies hold none of the markers.
+    fn check_what_the_providers_saw(&self, accepting: &FakeProvider, refusing: &FakeProvider) {
+        let received = accepting.requests();
+        assert_eq!(received.len(), 2, "two requests reached the provider");
+        for text in &received {
+            let (head, body) = text.split_once("\r\n\r\n").expect("a body");
+            assert!(head.contains(&self.markers.api_key), "the key is sent");
+            assert!(
+                head.contains(&self.markers.provider_header),
+                "the header value is sent"
+            );
+            assert!(body.contains("[REDACTED]"), "the sanitizer ran:\n{body}");
+            assert!(body.contains("why is Gi0/1 down?"));
+            self.captured
+                .lock()
+                .expect("captured")
+                .push(("provider body".to_owned(), body.as_bytes().to_vec()));
+            let head_without_credentials = head
+                .replace(&self.markers.api_key, "")
+                .replace(&self.markers.provider_header, "");
+            self.captured.lock().expect("captured").push((
+                "provider headers".to_owned(),
+                head_without_credentials.into_bytes(),
+            ));
+        }
+        assert!(refusing.requests()[0].contains(&self.markers.api_key));
+    }
+
+    /// The assistant's rows and what the step captured.
+    fn scan_assistant(&self, found: &mut Vec<String>) {
+        let store = self.store.lock().expect("store");
+        let ai = store.ai();
+        let mut rows = String::new();
+        for provider in ai.providers().expect("providers") {
+            let _ = writeln!(rows, "{provider:?}");
+        }
+        let conversations = ai.conversations().expect("conversations");
+        assert_eq!(
+            conversations.len(),
+            1,
+            "the two accepted requests are one conversation; the refused one stored nothing"
+        );
+        let mut messages = 0;
+        for conversation in &conversations {
+            let _ = writeln!(rows, "{conversation:?}");
+            for message in ai.messages(&conversation.id, None).expect("messages") {
+                messages += 1;
+                let _ = writeln!(rows, "{message:?}");
+            }
+        }
+        assert_eq!(messages, 4, "two exchanges were stored");
+        found.extend(leaks(&self.markers, "ai rows", rows.as_bytes()));
+        for (name, bytes) in self.captured.lock().expect("captured").iter() {
+            found.extend(leaks(&self.markers, name, bytes));
+        }
+    }
+
     /// Export a backup and a seed into the data directory, where the scan reads
     /// them: neither may hold a marker, and the seed holds no vault row at all
     /// (`docs/11` M2-T15).
@@ -1424,7 +1658,7 @@ impl Rig {
         files.export_seed(seed.clone()).await.expect("seed");
 
         let backup = Store::open(&backup).expect("open the backup");
-        assert_eq!(backup.vault_records().list().expect("records").len(), 7);
+        assert_eq!(backup.vault_records().list().expect("records").len(), 10);
         let seed = Store::open(&seed).expect("open the seed");
         assert_eq!(seed.vault_records().list().expect("records"), vec![]);
         assert!(seed.vault_meta().get().expect("meta").is_none());
@@ -1456,6 +1690,7 @@ impl Rig {
             "the scan saw the database, the log, the recording and the session logs: {scanned:?}"
         );
         self.scan_rows(&mut found);
+        self.scan_assistant(&mut found);
 
         // Closing the database checkpoints the -wal into the main file.
         let Self {
@@ -1476,7 +1711,7 @@ impl Rig {
     fn scan_rows(&self, found: &mut Vec<String>) {
         let store = self.store.lock().expect("store");
         let records = store.vault_records().list().expect("vault records");
-        assert_eq!(records.len(), 7);
+        assert_eq!(records.len(), 10);
         for record in &records {
             found.extend(leaks(
                 &self.markers,
@@ -1516,6 +1751,7 @@ async fn no_marker_reaches_a_log_a_clip_or_the_sqlite_files() {
     rig.record_a_session().await;
     rig.log_a_session().await;
     rig.keep_a_mapped_key().await;
+    rig.ask_the_assistant().await;
     rig.export_a_backup_and_a_seed().await;
     rig.check_the_controls().await;
     let found = rig.scan_everything();
@@ -1536,4 +1772,95 @@ fn scan(data: &DataDir, markers: &Markers, found: &mut Vec<String>) -> Vec<Strin
         names.push(name);
     }
     names
+}
+
+/// A provider on loopback: it records every request (head and body) and
+/// answers each with one scripted reply, then closes the connection.
+struct FakeProvider {
+    addr: SocketAddr,
+    received: Arc<Mutex<Vec<String>>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for FakeProvider {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl FakeProvider {
+    async fn start(status: u16, content_type: &'static str, body: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&received);
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (log, body) = (Arc::clone(&log), body.clone());
+                tokio::spawn(async move {
+                    let mut data = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    loop {
+                        let Ok(read) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        data.extend_from_slice(&chunk[..read]);
+                        let text = String::from_utf8_lossy(&data).into_owned();
+                        if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                            let wanted = head
+                                .lines()
+                                .find_map(|line| {
+                                    line.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|n| n.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if rest.len() >= wanted {
+                                log.lock().expect("log").push(text);
+                                break;
+                            }
+                        }
+                    }
+                    let reply = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        Self {
+            addr,
+            received,
+            task,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.received.lock().expect("log").clone()
+    }
+}
+
+/// Read an assistant stream to its end and return everything it said, as text.
+async fn drain_assistant(
+    mut events: tokio::sync::mpsc::Receiver<
+        Result<nsn_core::AssistantEvent, nsn_core::BackendError>,
+    >,
+) -> String {
+    let mut out = String::new();
+    while let Some(event) = timeout(WAIT, events.recv()).await.expect("event in time") {
+        let last = matches!(event, Ok(nsn_core::AssistantEvent::Finished) | Err(_));
+        let _ = writeln!(out, "{event:?}");
+        if last {
+            break;
+        }
+    }
+    out
 }
