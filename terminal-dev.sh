@@ -104,6 +104,9 @@ case "$OS" in
             # NixOS keeps libraries out of the global search paths; shell.nix
             # provides them. Re-run this same command inside that shell.
             command -v nix-shell >/dev/null 2>&1 || die "nix-shell is missing; it is part of NixOS."
+            # nix-shell sets SHELL to its own bash; keep the user's login shell
+            # so the app's local-shell tabs open what their terminal opens.
+            export NSN_LOGIN_SHELL="${SHELL:-}"
             say "Entering the Nix shell from shell.nix (Linux build libraries)"
             exec nix-shell --run "$(printf '%q ' "./$(basename "$0")" "$@")"
         fi
@@ -197,4 +200,5 @@ PLIST
     ln -f "$built/netstacks-native" "$app/Contents/MacOS/netstacks-native"
     exec "$app/Contents/MacOS/netstacks-native"
 fi
+[ -n "${NSN_LOGIN_SHELL:-}" ] && export SHELL="$NSN_LOGIN_SHELL"
 exec cargo run --profile "$PROFILE" ${FEATURES[@]+"${FEATURES[@]}"}
