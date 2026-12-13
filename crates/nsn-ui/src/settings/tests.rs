@@ -302,3 +302,48 @@ fn an_action_the_application_does_not_have_has_no_shortcut_setting() {
             .is_some()
     );
 }
+
+#[test]
+fn window_opacity_shows_only_where_the_window_has_a_material() {
+    for skin in [Skin::MacOs, Skin::Windows11] {
+        assert!(registry(skin).get(keys::WINDOW_OPACITY).is_some());
+    }
+    let actions = everything(Skin::Gnome);
+    assert!(
+        Registry::new(Skin::Gnome, &actions)
+            .get(keys::WINDOW_OPACITY)
+            .is_none(),
+        "GNOME off COSMIC has no material"
+    );
+    let cosmic = Registry::on_desktop(Skin::Gnome, &actions, true);
+    assert!(cosmic.get(keys::WINDOW_OPACITY).is_some());
+    assert!(cosmic.get(keys::TRANSLUCENT_PANELS).is_none());
+}
+
+#[test]
+fn window_opacity_reads_auto_or_a_step_in_range_and_nothing_else() {
+    let registry = registry(Skin::MacOs);
+    let setting = registry.get(keys::WINDOW_OPACITY).expect("declared");
+    let auto = Value::Text("auto".to_owned());
+    assert_eq!(setting.default, auto);
+    assert_eq!(setting.parse(""), Ok(auto.clone()));
+    assert_eq!(setting.parse("auto"), Ok(auto.clone()));
+    assert_eq!(setting.parse("50"), Ok(Value::Int(50)));
+    assert_eq!(setting.parse("100"), Ok(Value::Int(100)));
+    for refused in ["49", "101", "72", "wide"] {
+        assert!(setting.parse(refused).is_err(), "{refused}");
+    }
+    let read = |stored: &str| {
+        let settings = Settings::from_stored(Rc::clone(&registry), stored_pairs(stored));
+        (settings.window_opacity(), settings.window_alpha())
+    };
+    assert_eq!(read("75"), (Some(75), Some(191)));
+    assert_eq!(read("100"), (Some(100), Some(255)));
+    assert_eq!(read("50"), (Some(50), Some(128)));
+    assert_eq!(read("150"), (None, None), "out of range reads as auto");
+    assert_eq!(read("auto"), (None, None));
+}
+
+fn stored_pairs(value: &str) -> Vec<(String, String)> {
+    stored(&[(keys::WINDOW_OPACITY, value)])
+}

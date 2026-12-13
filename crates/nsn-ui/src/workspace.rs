@@ -172,7 +172,11 @@ impl Workspace {
         if let Some(model) = self.settings.borrow().as_ref() {
             return model.clone();
         }
-        let registry = Rc::new(Registry::new(self.skin, &self.actions));
+        let registry = Rc::new(Registry::on_desktop(
+            self.skin,
+            &self.actions,
+            self.glass.is_some(),
+        ));
         let source = self.services.settings.clone();
         let model = cx.new(|cx| SettingsModel::new(registry, source, cx));
         let this = Rc::clone(self);
@@ -186,6 +190,7 @@ impl Workspace {
             }
             if event.keys.contains(setting_keys::APP_THEME)
                 || event.keys.contains(setting_keys::TRANSLUCENT_PANELS)
+                || event.keys.contains(setting_keys::WINDOW_OPACITY)
             {
                 this.apply_theme(cx);
                 this.recheck_glass(cx);
@@ -260,12 +265,26 @@ impl Workspace {
     }
 
     /// Whether windows opened now have a material that shows through the
-    /// chrome: the Translucent Panels setting, which the skin may not offer.
+    /// chrome: the Translucent Panels setting, which the skin may not offer
+    /// (GNOME frosts by the desktop's own switch, so it is on there).
     fn translucent(&self, cx: &App) -> bool {
+        self.settings.borrow().as_ref().is_some_and(|model| {
+            let settings = model.read(cx).settings();
+            settings
+                .registry()
+                .get(setting_keys::TRANSLUCENT_PANELS)
+                .is_none()
+                || settings.translucent_panels()
+        })
+    }
+
+    /// The opacity alpha the user chose for the window root, if any, where the
+    /// window has a material to set.
+    fn chosen_alpha(&self, cx: &App) -> Option<u8> {
         self.settings
             .borrow()
             .as_ref()
-            .is_some_and(|model| model.read(cx).settings().translucent_panels())
+            .and_then(|model| model.read(cx).settings().window_alpha())
     }
 
     /// The Appearance setting's choice.
@@ -325,9 +344,12 @@ impl Workspace {
                 .frosted
                 .filter(|_| cosmic.frosted_maximized || !maximized)
         });
+        let chosen = self.chosen_alpha(cx);
         if !self.translucent(cx) {
             theme.without_material()
         } else if let Some(alpha) = frosted {
+            theme.frosted(chosen.unwrap_or(alpha))
+        } else if let Some(alpha) = chosen.filter(|_| self.skin != Skin::Gnome) {
             theme.frosted(alpha)
         } else {
             theme
@@ -405,13 +427,28 @@ impl Workspace {
         let Some(handle) = self.settings_window() else {
             return;
         };
-        let place = handle
-            .update(cx, |view, window, _cx| {
-                (view.theme() != theme).then(|| (window.window_bounds(), view.section()))
+        let material_only = handle
+            .update(cx, |view, window, cx| {
+                let mut same = theme;
+                same.material = view.theme().material;
+                if view.theme() == theme {
+                    return None;
+                }
+                if view.theme() == same {
+                    // Only the material moved, as on every tick of the Window
+                    // opacity slider: restyle in place, no flicker.
+                    window.set_background_appearance(window_background(
+                        self.skin,
+                        theme.has_material(),
+                    ));
+                    view.set_material(theme.material, cx);
+                    return None;
+                }
+                Some((window.window_bounds(), view.section()))
             })
             .ok()
             .flatten();
-        let Some((bounds, section)) = place else {
+        let Some((bounds, section)) = material_only else {
             return;
         };
         let _ = handle.update(cx, |_view, window, _cx| window.remove_window());

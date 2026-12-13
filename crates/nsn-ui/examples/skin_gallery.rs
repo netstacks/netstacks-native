@@ -34,7 +34,9 @@
 //! drop zone), `quick-connect-recent` (Quick connect with its recent list),
 //! `sidebar-folder-menu`, `sidebar-recent-menu` and `sidebar-empty-menu` (the
 //! menus of a folder, a recent connection and the empty area),
-//! `sidebar-collapsed` (the Recent section collapsed behind its heading) and
+//! `sidebar-collapsed` (the Recent section collapsed behind its heading),
+//! `sidebar-hidden` (the sidebar hidden, with the Show sidebar button),
+//! `sidebar-auto-hide` (auto-hide on, the sidebar shown over the content) and
 //! `idle-countdown` (the status line counting down to the vault's idle lock),
 //! `command-warning` (the alert for a reload), `command-warning-indicator` (its
 //! badge while the line is typed), `guard-hold` (Session Guard's hold),
@@ -107,7 +109,9 @@ use nsn_ui::sessions_source::{
     CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceFailure,
     SourceReply,
 };
-use nsn_ui::settings::{Registry, Section, SettingsModel, SettingsServices, SettingsWindow, keys};
+use nsn_ui::settings::{
+    Registry, Section, SettingsModel, SettingsServices, SettingsWindow, Value, keys,
+};
 use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{
     ShellView, TabCommand, TabEvent, TabEventSender, TabGuardHold, TabPrompt, TabRequest, TabSource,
@@ -223,6 +227,8 @@ enum Scene {
     SidebarRecentMenu,
     SidebarEmptyMenu,
     SidebarCollapsed,
+    SidebarHidden,
+    SidebarAutoHide,
     SidebarConsoleIcon,
     TabConsolePill,
     IdleCountdown,
@@ -398,6 +404,8 @@ fn options() -> Options {
             "sidebar-recent-menu" => scene = Scene::SidebarRecentMenu,
             "sidebar-empty-menu" => scene = Scene::SidebarEmptyMenu,
             "sidebar-collapsed" => scene = Scene::SidebarCollapsed,
+            "sidebar-hidden" => scene = Scene::SidebarHidden,
+            "sidebar-auto-hide" => scene = Scene::SidebarAutoHide,
             "sidebar-console-icon" => scene = Scene::SidebarConsoleIcon,
             "tab-console-pill" => scene = Scene::TabConsolePill,
             "idle-countdown" => scene = Scene::IdleCountdown,
@@ -1376,6 +1384,23 @@ fn act(
                     });
                 });
             }
+        }
+        Scene::SidebarHidden => shell.perform(ChromeAction::ToggleSidebar, window, cx),
+        Scene::SidebarAutoHide => {
+            // Auto-hide on, and the sidebar shown over the content.
+            let actions = ActionSet::local_shell(skin, false).with_sessions();
+            let model = cx.new(|cx| {
+                SettingsModel::new(
+                    Rc::new(Registry::new(skin, &actions)),
+                    Some(Rc::new(FakeSettings::default()) as Rc<dyn SettingsSource>),
+                    cx,
+                )
+            });
+            shell.set_settings(model.clone(), cx);
+            model.update(cx, |model, cx| {
+                let _ = model.set(keys::SIDEBAR_AUTO_HIDE, &Value::Bool(true), cx);
+            });
+            shell.perform(ChromeAction::ShowSessions, window, cx);
         }
         Scene::SidebarCollapsed => {
             if let Some(sidebar) = shell.sidebar() {

@@ -1675,3 +1675,102 @@ fn the_log_directory_row_chooses_a_folder_and_writes_what_is_typed(cx: &mut Test
         Some(Value::Text("/tmp/logs".to_owned()))
     );
 }
+
+// ----- window opacity ----------------------------------------------------------
+
+#[gpui::test]
+fn window_opacity_applies_on_every_slider_move_to_every_window(cx: &mut TestAppContext) {
+    let skin = Skin::Windows11;
+    let settings = FakeSettings::with(&[]);
+    let actions = ActionSet::local_shell(skin, false)
+        .with_windows()
+        .with_settings();
+    cx.update(|app| install_chrome(app, skin, &actions).expect("chrome installs"));
+    let source: Rc<dyn SettingsSource> = settings.clone();
+    let workspace = Workspace::new(
+        skin,
+        tokens(skin, Theme::dark()),
+        actions,
+        Services {
+            tabs: Rc::new(FakeTabs::default()),
+            clips: None,
+            snippets: None,
+            highlights: None,
+            vault: None,
+            sessions: None,
+            host_keys: None,
+            layouts: None,
+            settings: Some(source),
+            enrichment: None,
+            tunnels: None,
+            files: None,
+            recordings: None,
+            session_logs: None,
+            bulk: None,
+            serial: None,
+        },
+        |_| WindowOptions::default(),
+    );
+    cx.update(|app| workspace.start(app));
+    cx.run_until_parked();
+    let shell = workspace.windows()[0];
+    let material = |cx: &mut TestAppContext| {
+        cx.update(|app| {
+            shell
+                .read_with(app, |shell, _| shell.theme().material)
+                .expect("the shell")
+        })
+    };
+    let root = |cx: &mut TestAppContext| material(cx).root;
+    assert_eq!(root(cx), 204, "Match desktop keeps the skin's 80 %");
+    cx.update(|app| workspace.show_settings_section(Section::Appearance, app));
+    cx.run_until_parked();
+    let opened = workspace.settings_window().expect("the settings window");
+    let slider = cx
+        .update(|app| opened.read_with(app, |view, _| view.percent_slider(keys::WINDOW_OPACITY)))
+        .expect("the settings window")
+        .expect("the slider");
+    let mut window = VisualTestContext::from_window(opened.into(), cx);
+    window.update(|window, app| {
+        let focus = slider.read(app).focus_handle();
+        window.focus(&focus, app);
+    });
+    assert_eq!(
+        slider.read_with(&window, |slider, _| slider.position()),
+        6,
+        "Match desktop shows the effective 80 %"
+    );
+    // Each move is a tick of a drag: the windows follow before any release.
+    window.simulate_keystrokes("end left");
+    window.run_until_parked();
+    assert_eq!(root(cx), 242, "95 % of 255");
+    assert_eq!(material(cx).chrome, 181, "three quarters of the root");
+    window.simulate_keystrokes("left left");
+    window.run_until_parked();
+    assert_eq!(root(cx), 217, "85 %");
+    let same = workspace.settings_window().expect("the settings window");
+    assert_eq!(same.window_id(), opened.window_id(), "restyled in place");
+    assert_eq!(
+        cx.update(|app| same.read_with(app, |view, _| view.theme().material.root))
+            .expect("the settings window"),
+        217
+    );
+    // Translucent Panels off wins, and the slider is inert.
+    let model = cx.update(|app| workspace.settings_model(app));
+    cx.update(|app| {
+        model.update(app, |model, cx| {
+            model
+                .set(keys::TRANSLUCENT_PANELS, &Value::Bool(false), cx)
+                .expect("a flag");
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(root(cx), 255);
+    window.simulate_keystrokes("left");
+    window.run_until_parked();
+    assert_eq!(
+        cx.update(|app| model.read(app).settings().window_opacity()),
+        Some(85),
+        "a disabled slider stores nothing"
+    );
+}

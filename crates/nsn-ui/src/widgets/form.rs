@@ -163,6 +163,7 @@ pub struct Checkbox {
     on: bool,
     focus: FocusHandle,
     toggle: ToggleHandler,
+    disabled: bool,
 }
 
 impl Checkbox {
@@ -180,7 +181,15 @@ impl Checkbox {
             on,
             focus: focus.clone(),
             toggle: Rc::new(toggle),
+            disabled: false,
         }
+    }
+
+    /// Grey the checkbox out: it shows its state and ignores clicks.
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 }
 
@@ -1407,6 +1416,7 @@ impl Painter {
         let theme = self.theme;
         let colors = theme.colors;
         let toggle = checkbox.toggle;
+        let disabled = checkbox.disabled;
         let box_side = Self::px(theme.spacing.space_4);
         let selector = checkbox.label.clone();
         div()
@@ -1426,8 +1436,12 @@ impl Painter {
             .rounded(Self::px(theme.radius.control))
             .focus_visible(move |style| style.shadow(gpui_focus_ring(theme)))
             .cursor_pointer()
+            .when(disabled, |row| row.opacity(0.5))
             .hover(move |style| style.bg(gpui_color(colors.bg.hover)))
             .on_click(move |_event, window, cx| {
+                if disabled {
+                    return;
+                }
                 toggle(window, cx);
                 window.refresh();
             })
@@ -1463,6 +1477,7 @@ impl Painter {
         let theme = self.theme;
         let colors = theme.colors;
         let toggle = checkbox.toggle;
+        let disabled = checkbox.disabled;
         let height = theme.spacing.space_4 + 4;
         let width = height * 2 - height / 4;
         let knob = height - 6;
@@ -1495,7 +1510,11 @@ impl Painter {
             }))
             .focus_visible(move |style| style.shadow(gpui_focus_ring(theme)))
             .cursor_pointer()
+            .when(disabled, |row| row.opacity(0.5))
             .on_click(move |_event, window, cx| {
+                if disabled {
+                    return;
+                }
                 toggle(window, cx);
                 window.refresh();
             })

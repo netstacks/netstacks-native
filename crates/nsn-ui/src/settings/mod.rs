@@ -240,6 +240,17 @@ pub enum Kind {
         /// The largest value.
         max: i64,
     },
+    /// A percentage from `min` to `max` in steps of `step`, or `auto` for the
+    /// skin's own value: a slider with a **Match desktop** switch above it.
+    /// Stored as the whole percent, or `auto`.
+    Percent {
+        /// The smallest percentage.
+        min: i64,
+        /// The largest percentage.
+        max: i64,
+        /// What one slider step moves.
+        step: i64,
+    },
     /// One of a fixed list: a picker.
     Choice(&'static [Choice]),
     /// Any text, or empty: a text field. An API token or other secret-like
@@ -356,6 +367,12 @@ pub mod keys {
     pub const APP_SKIN: &str = "appearance.skin";
     /// Whether the window material shows through the chrome: translucent panels.
     pub const TRANSLUCENT_PANELS: &str = "appearance.translucent_panels";
+    /// How opaque the window material is, in percent, or `auto` to match the
+    /// desktop.
+    pub const WINDOW_OPACITY: &str = "appearance.window_opacity";
+    /// Whether the sidebar stays hidden and shows over the content when the
+    /// pointer touches the window's left edge.
+    pub const SIDEBAR_AUTO_HIDE: &str = "appearance.sidebar_auto_hide";
     /// The terminal colour theme of tabs that name none.
     pub const TERMINAL_THEME: &str = "terminal.theme";
     /// The custom terminal theme, as JSON.
@@ -674,6 +691,28 @@ fn fixed_declarations() -> Vec<Setting> {
         )
         .keywords(&["transparency", "blur", "vibrancy", "mica", "glass", "opaque"]),
         declare(
+            keys::WINDOW_OPACITY,
+            Kind::Percent {
+                min: 50,
+                max: 100,
+                step: 5,
+            },
+            text("auto"),
+            (Appearance, "Application"),
+            "Window opacity",
+            "How much of the window is solid, where the desktop frosts it: macOS, Windows and GNOME on COSMIC. Match desktop follows the desktop's own and the slider shows it; moving the slider unchecks Match desktop and stores your own. The sidebar and title bar are a quarter more see-through. Every window changes as you move it.",
+        )
+        .keywords(&["transparency", "alpha", "blur", "frosted", "glass", "opaque"]),
+        declare(
+            keys::SIDEBAR_AUTO_HIDE,
+            Kind::Bool,
+            Value::Bool(false),
+            (Appearance, "Application"),
+            "Auto-hide sidebar",
+            "Keep the sessions sidebar out of the way: it shows over the content when the pointer touches the window's left edge or the Show sidebar button, and hides a moment after the pointer leaves it. Off keeps it docked until you hide it. Every window changes at once.",
+        )
+        .keywords(&["sessions", "panel", "hover", "overlay", "collapse"]),
+        declare(
             keys::TERMINAL_THEME,
             Kind::TerminalTheme,
             text(""),
@@ -874,15 +913,25 @@ pub struct Registry {
 
 impl Registry {
     /// The declarations for `skin`: the fixed ones and the shortcuts of the
-    /// application's `actions` on the skin. An action the application does
-    /// not have has no shortcut setting.
+    /// application's `actions` on the skin, for a desktop that is not COSMIC.
+    /// An action the application does not have has no shortcut setting.
     #[must_use]
     pub fn new(skin: Skin, actions: &ActionSet) -> Self {
+        Self::on_desktop(skin, actions, false)
+    }
+
+    /// Like [`Registry::new`], told whether the desktop probe says COSMIC: the
+    /// GNOME skin has a window material (and so **Window opacity**) only there.
+    #[must_use]
+    pub fn on_desktop(skin: Skin, actions: &ActionSet, cosmic: bool) -> Self {
         let mut settings = fixed_declarations();
         settings.extend(enrichment::declarations());
         // GNOME frosts its window by the desktop's own switch, not by a setting.
         if skin == Skin::Gnome {
             settings.retain(|setting| setting.key != keys::TRANSLUCENT_PANELS);
+            if !cosmic {
+                settings.retain(|setting| setting.key != keys::WINDOW_OPACITY);
+            }
         }
         settings.extend(chord_declarations(skin, actions));
         Self { skin, settings }

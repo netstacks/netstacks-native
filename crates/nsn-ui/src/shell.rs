@@ -9,7 +9,7 @@ use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
@@ -338,6 +338,20 @@ struct ClosedTabs(VecDeque<ClosedTab>);
 impl gpui::Global for ClosedTabs {}
 
 /// How many closed tabs Reopen Closed Tab remembers.
+/// What the auto-hidden sidebar is doing.
+#[derive(Clone, Copy, Default)]
+struct Peek {
+    /// It is showing over the content.
+    shown: bool,
+    /// The pointer is over it.
+    hovered: bool,
+}
+
+/// How long the auto-hidden sidebar stays after the pointer leaves it.
+const PEEK_DELAY: Duration = Duration::from_millis(300);
+/// The width of the window-edge strip that shows the auto-hidden sidebar.
+const HOT_ZONE: f32 = 6.;
+
 const CLOSED_TAB_LIMIT: usize = 10;
 
 /// The Edit actions of the global context menu, for any surface without a
@@ -658,6 +672,10 @@ pub struct ShellView {
     sidebar_visible: bool,
     /// The user opened the sidebar while the window is narrower than the breakpoint.
     sidebar_opened_narrow: bool,
+    /// The auto-hidden sidebar: shown over the content, and under the pointer.
+    peek: Peek,
+    /// The loop that hides the shown sidebar once nothing keeps it open.
+    peek_close: Option<Task<()>>,
     /// The window's size at the last render, for the responsive layout.
     viewport: Size<Pixels>,
     /// Where the macOS traffic lights were last put.
@@ -840,6 +858,8 @@ impl ShellView {
             sessions: None,
             sidebar_visible: true,
             sidebar_opened_narrow: false,
+            peek: Peek::default(),
+            peek_close: None,
             viewport: gpui::DEFAULT_WINDOW_SIZE,
             traffic_lights: None,
             overflowed: Vec::new(),
@@ -1042,6 +1062,11 @@ impl ShellView {
         let highlighting_changed = self.current.flag(setting_keys::HIGHLIGHT_ENABLED)
             != settings.flag(setting_keys::HIGHLIGHT_ENABLED);
         self.current = settings;
+        if !self.auto_hide() {
+            // Back to the pinned sidebar, at once.
+            self.peek.shown = false;
+            self.peek_close = None;
+        }
         self.apply_terminal_settings(terminal, cx);
         if highlighting_changed {
             self.apply_highlights(cx);
@@ -1723,7 +1748,9 @@ impl ShellView {
                 }
             }
             ChromeAction::ShowSessions => {
-                if !self.sidebar_shown(cx) {
+                if self.auto_hide() {
+                    self.set_peek(self.sessions.is_some(), window, cx);
+                } else if !self.sidebar_shown(cx) {
                     if self.is_narrow() {
                         self.sidebar_opened_narrow = true;
                     } else {
@@ -1735,6 +1762,14 @@ impl ShellView {
                     window.focus(&handle, cx);
                 }
                 cx.notify();
+            }
+            ChromeAction::ToggleSidebar if self.auto_hide() => {
+                let open = !self.peek.shown && self.sessions.is_some();
+                self.set_peek(open, window, cx);
+                if open && let Some(sidebar) = self.sidebar() {
+                    let handle = sidebar.read(cx).focus_handle();
+                    window.focus(&handle, cx);
+                }
             }
             ChromeAction::ToggleSidebar => {
                 if self.is_narrow() {
@@ -3245,12 +3280,124 @@ impl ShellView {
         &self.overflowed
     }
 
+    /// Whether the sidebar auto-hides: it shows over the content, not beside it.
+    fn auto_hide(&self) -> bool {
+        self.current.flag(setting_keys::SIDEBAR_AUTO_HIDE)
+    }
+
+    /// Whether the sidebar takes room from the content: shown and not over it.
+    fn sidebar_docked(&self, cx: &App) -> bool {
+        self.sidebar_shown(cx) && !self.auto_hide()
+    }
+
+    /// Show or hide the auto-hidden sidebar. Showing starts the countdown that
+    /// hides it again once nothing keeps it open.
+    fn set_peek(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open == self.peek.shown {
+            return;
+        }
+        self.peek.shown = open;
+        if open {
+            self.watch_peek(window, cx);
+        } else {
+            self.peek_close = None;
+            if self
+                .sidebar()
+                .is_some_and(|sidebar| sidebar.read(cx).owns_focus(window, cx))
+            {
+                self.focus_active_terminal_unchecked(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The pointer entered or left the sidebar: entering cancels the
+    /// countdown, leaving starts it.
+    fn sidebar_hover(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek.hovered = hovered;
+        if !self.auto_hide() || !self.peek.shown {
+            return;
+        }
+        if hovered {
+            self.peek_close = None;
+        } else {
+            self.watch_peek(window, cx);
+        }
+    }
+
+    /// Check every [`PEEK_DELAY`] whether the shown sidebar may hide.
+    fn watch_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.peek_close = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PEEK_DELAY).await;
+                let done = this
+                    .update_in(cx, ShellView::hide_peek_if_idle)
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Hide the auto-hidden sidebar unless the pointer, the keyboard, a menu,
+    /// a dialog or a drag still has it; whether it is now hidden.
+    fn hide_peek_if_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.peek.shown {
+            return true;
+        }
+        let keeps_open = self.peek.hovered
+            || self
+                .sidebar()
+                .is_some_and(|sidebar| sidebar.read(cx).owns_focus(window, cx))
+            || self.context_menu.read(cx).is_open()
+            || self.menu_popover.read(cx).is_open()
+            || self.paste_modal.read(cx).is_open()
+            || self.dialog.is_some()
+            || cx.has_active_drag();
+        if keeps_open {
+            return false;
+        }
+        self.peek.shown = false;
+        cx.notify();
+        true
+    }
+
+    /// The window-edge strip and the Show sidebar button show the auto-hidden
+    /// sidebar when the pointer reaches them.
+    fn peek_on_hover(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if hovered && self.auto_hide() && self.sessions.is_some() {
+            self.set_peek(true, window, cx);
+        }
+    }
+
+    /// The strip along the window's left edge, below the title area, that
+    /// shows the auto-hidden sidebar; `None` while it is shown, off, or
+    /// without a catalogue.
+    fn hot_zone(&self, top: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (self.auto_hide() && !self.sidebar_shown(cx) && self.sessions.is_some()).then(|| {
+            div()
+                .id("sidebar-hot-zone")
+                .absolute()
+                .left_0()
+                .top(px(top))
+                .bottom_0()
+                .w(px(HOT_ZONE))
+                .on_hover(cx.listener(|this, hovered, window, cx| {
+                    this.peek_on_hover(*hovered, window, cx);
+                }))
+                .into_any_element()
+        })
+    }
+
     /// Whether the sidebar is drawn: the window has a catalogue and the
     /// sidebar has not been collapsed. An empty catalogue shows the sidebar's
     /// empty state (`docs/06` §10).
     #[must_use]
     pub fn sidebar_shown(&self, _cx: &App) -> bool {
-        let wanted = if self.is_narrow() {
+        let wanted = if self.auto_hide() {
+            self.peek.shown
+        } else if self.is_narrow() {
             self.sidebar_opened_narrow
         } else {
             self.sidebar_visible
@@ -4378,6 +4525,49 @@ impl ShellView {
         button.into_any_element()
     }
 
+    /// The Hide sidebar button, or the Show sidebar button while it is
+    /// hidden: the same control in the same place on every skin. While the
+    /// sidebar auto-hides, the pointer on the Show button shows it.
+    fn sidebar_toggle(&self, shown: bool, on_chrome: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (id, label) = if shown {
+            ("hide-sidebar", "Hide sidebar")
+        } else {
+            ("show-sidebar", "Show sidebar")
+        };
+        let button = Button::icon(id, IconName::Sidebar, label, self.theme)
+            .variant(ButtonVariant::Quiet)
+            .on_chrome(on_chrome)
+            .height(px(f32::from(self.theme.size.button)))
+            .shortcut(
+                self.menu_state
+                    .chord(ChromeAction::ToggleSidebar, self.skin)
+                    .map(|chord| chord.display),
+            )
+            .on_click(cx.listener(|this, _event, window, cx| {
+                this.perform(ChromeAction::ToggleSidebar, window, cx);
+            }));
+        // The GNOME header starts a window move on a press; the button is not
+        // part of the drag area.
+        let held = div()
+            .id(if shown {
+                "hide-sidebar-hold"
+            } else {
+                "show-sidebar-hover"
+            })
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            })
+            .child(button);
+        if shown {
+            return held.into_any_element();
+        }
+        held.on_hover(cx.listener(|this, hovered, window, cx| {
+            this.peek_on_hover(*hovered, window, cx);
+        }))
+        .into_any_element()
+    }
+
     /// A caption button of the Windows title bar, for the system's own
     /// minimize, maximize and close behaviour.
     fn windows_control(
@@ -5051,16 +5241,17 @@ impl ShellView {
         let theme = self.theme;
         let spacing = theme.spacing;
         let sidebar_shown = self.sidebar_shown(cx);
-        self.place_traffic_lights(sidebar_shown, window);
+        let docked = self.sidebar_docked(cx);
+        self.place_traffic_lights(docked, window);
         let inset = f32::from(spacing.space_2);
-        let content_left = if sidebar_shown {
+        let content_left = if docked {
             inset * 2. + self.sidebar_px()
         } else {
             0.
         };
         // While the sidebar is hidden the traffic lights sit in the header's
         // left end; the header's content starts after them.
-        let header_left = if sidebar_shown {
+        let header_left = if docked {
             f32::from(spacing.space_4)
         } else {
             f32::from(spacing.space_4 + spacing.space_6 * 2 + spacing.space_4)
@@ -5099,14 +5290,8 @@ impl ShellView {
         let background = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).background());
-        let show_sidebar = (!sidebar_shown && self.sessions.is_some()).then(|| {
-            Button::icon("show-sidebar", IconName::Sidebar, "Show sidebar", theme)
-                .variant(ButtonVariant::Quiet)
-                .height(px(f32::from(theme.size.button)))
-                .on_click(cx.listener(|this, _event, window, cx| {
-                    this.perform(ChromeAction::ToggleSidebar, window, cx);
-                }))
-        });
+        let show_sidebar =
+            (!docked && self.sessions.is_some()).then(|| self.sidebar_toggle(false, false, cx));
         let header = div()
             .id("macos-header")
             .flex()
@@ -5172,6 +5357,11 @@ impl ShellView {
         .child(footer);
         let sidebar = sidebar_shown.then(|| {
             surface(Surface::FloatingSidebar, theme)
+                .id("sidebar-panel")
+                .occlude()
+                .on_hover(cx.listener(|this, hovered, window, cx| {
+                    this.sidebar_hover(*hovered, window, cx);
+                }))
                 .absolute()
                 .left(px(inset))
                 .top(px(inset))
@@ -5192,14 +5382,7 @@ impl ShellView {
                         .justify_end()
                         .h(px(f32::from(theme.size.header)))
                         .px(px(f32::from(spacing.space_2)))
-                        .child(
-                            Button::icon("hide-sidebar", IconName::Sidebar, "Hide sidebar", theme)
-                                .variant(ButtonVariant::Quiet)
-                                .height(px(f32::from(theme.size.button)))
-                                .on_click(cx.listener(|this, _event, window, cx| {
-                                    this.perform(ChromeAction::ToggleSidebar, window, cx);
-                                })),
-                        ),
+                        .child(self.sidebar_toggle(true, false, cx)),
                 )
                 .children(self.sidebar_tree(cx))
                 .children(self.status_card(cx))
@@ -5210,6 +5393,7 @@ impl ShellView {
             .min_h_0()
             .child(content)
             .children(sidebar)
+            .children(self.hot_zone(f32::from(theme.size.header) + inset * 2., cx))
             .into_any_element()
     }
 
@@ -5218,6 +5402,11 @@ impl ShellView {
         let theme = self.theme;
         let spacing = theme.spacing;
         let sidebar_shown = self.sidebar_shown(cx);
+        let docked = self.sidebar_docked(cx);
+        let toggle = self
+            .sessions
+            .is_some()
+            .then(|| self.sidebar_toggle(sidebar_shown, true, cx));
         let titlebar = surface(Surface::Chrome, theme)
             .id("windows-titlebar")
             .window_control_area(WindowControlArea::Drag)
@@ -5232,6 +5421,7 @@ impl ShellView {
                     .px(px(f32::from(spacing.space_3)))
                     .child(text(TextRole::Caption, theme, "NetStacks")),
             )
+            .children(toggle)
             .child(
                 div()
                     .flex_1()
@@ -5263,7 +5453,7 @@ impl ShellView {
             ));
         let (title, subtitle) = self.heading(cx);
         let content_width =
-            f32::from(self.viewport.width) - if sidebar_shown { self.sidebar_px() } else { 0. };
+            f32::from(self.viewport.width) - if docked { self.sidebar_px() } else { 0. };
         let mut commands = vec![
             (ChromeAction::NewTab, IconName::Plus),
             (ChromeAction::QuickConnect, IconName::QuickConnect),
@@ -5333,12 +5523,27 @@ impl ShellView {
             .child(self.terminal_content(cx))
             .children(banner)
             .child(self.status_bar(cx));
+        let overlay = sidebar_shown && !docked;
         let navigation = sidebar_shown.then(|| {
-            div()
+            let panel = if overlay {
+                surface(Surface::DockedSidebar, theme)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .bottom_0()
+                    .occlude()
+            } else {
+                div()
+            };
+            panel
+                .id("sidebar-panel")
+                .on_hover(cx.listener(|this, hovered, window, cx| {
+                    this.sidebar_hover(*hovered, window, cx);
+                }))
                 .flex()
                 .flex_col()
                 .flex_none()
-                .relative()
+                .when(!overlay, gpui::Styled::relative)
                 .w(px(self.sidebar_px()))
                 .h_full()
                 .child(self.sidebar_handle(cx))
@@ -5347,6 +5552,11 @@ impl ShellView {
                 .children(self.sidebar_tree(cx))
                 .children(self.status_card(cx))
         });
+        let (navigation, navigation_over) = if overlay {
+            (None, navigation)
+        } else {
+            (navigation, None)
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -5358,9 +5568,12 @@ impl ShellView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .relative()
                     .flex_row()
                     .children(navigation)
-                    .child(content),
+                    .child(content)
+                    .children(navigation_over)
+                    .children(self.hot_zone(0., cx)),
             )
             .into_any_element()
     }
@@ -5372,6 +5585,11 @@ impl ShellView {
         let theme = self.theme;
         let spacing = theme.spacing;
         let sidebar_shown = self.sidebar_shown(cx);
+        let docked = self.sidebar_docked(cx);
+        let overlay = sidebar_shown && !docked;
+        let show_sidebar = (!sidebar_shown && self.sessions.is_some())
+            .then(|| self.sidebar_toggle(false, false, cx));
+        let hide_sidebar = sidebar_shown.then(|| self.sidebar_toggle(true, false, cx));
         let controls = cx.button_layout().unwrap_or(WindowButtonLayout {
             left: [None; 3],
             right: [None, None, Some(WindowButton::Close)],
@@ -5422,6 +5640,7 @@ impl ShellView {
                     .map(|button| self.gnome_control(button, cx))
                     .collect::<Vec<_>>(),
             )
+            .children(show_sidebar)
             .child(self.action_button(
                 ChromeAction::NewTab,
                 IconName::Plus,
@@ -5476,23 +5695,40 @@ impl ShellView {
             .child(self.terminal_content(cx))
             .children(banner)
             .child(self.status_bar(cx));
+        let panel = surface(Surface::DockedSidebar, theme)
+            .id("sidebar-panel")
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                this.sidebar_hover(*hovered, window, cx);
+            }))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(self.sidebar_px()))
+            .h_full();
+        let panel = if overlay {
+            panel.absolute().top_0().left_0().bottom_0().occlude()
+        } else {
+            panel.relative()
+        };
         let sidebar = sidebar_shown.then(|| {
-            surface(Surface::DockedSidebar, theme)
-                .flex()
-                .flex_col()
-                .flex_none()
-                .relative()
-                .w(px(self.sidebar_px()))
-                .h_full()
+            panel
                 .child(self.sidebar_handle(cx))
                 .child(
                     move_window(div().id("gnome-sidebar-header"))
                         .flex()
                         .flex_none()
                         .items_center()
-                        .justify_center()
+                        .gap(px(f32::from(spacing.space_1)))
+                        .px(px(f32::from(spacing.space_1)))
                         .h(px(f32::from(theme.size.header)))
-                        .child(text(TextRole::Strong, theme, "NetStacks")),
+                        .children(hide_sidebar)
+                        .child(div().flex_1().min_w_0().flex().justify_center().child(text(
+                            TextRole::Strong,
+                            theme,
+                            "NetStacks",
+                        )))
+                        // As wide as the button, so the title stays centred.
+                        .child(div().flex_none().w(px(f32::from(theme.size.button)))),
                 )
                 .children(self.sidebar_tree(cx))
                 .children(self.status_card(cx).map(|card| {
@@ -5502,13 +5738,21 @@ impl ShellView {
                         .child(card)
                 }))
         });
+        let (docked_sidebar, over_sidebar) = if overlay {
+            (None, sidebar)
+        } else {
+            (sidebar, None)
+        };
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_row()
-            .children(sidebar)
+            .children(docked_sidebar)
             .child(content)
+            .children(over_sidebar)
+            .children(self.hot_zone(f32::from(theme.size.header), cx))
             .into_any_element()
     }
 }

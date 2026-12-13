@@ -52,7 +52,7 @@ use crate::sessions_source::{CatalogData, SessionsSource};
 use crate::skin::actions::{CloseWindow, OpenSettings, Quit};
 use crate::skin::{ActionSet, ChromeAction};
 use crate::snippets_source::SnippetsSource;
-use crate::tokens::{Skin, Theme};
+use crate::tokens::{MaterialTokens, Skin, Theme};
 use crate::tunnels_source::TunnelsSource;
 use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::resolve_font_family;
@@ -373,6 +373,14 @@ impl SettingsWindow {
         this
     }
 
+    /// Show the window material `material` without rebuilding the window:
+    /// the Window opacity slider restyles it on every tick, and a slider on
+    /// Match desktop follows it.
+    pub fn set_material(&mut self, material: MaterialTokens, cx: &mut Context<Self>) {
+        self.theme.material = material;
+        self.show_percents(cx);
+        cx.notify();
+    }
     /// The section on show.
     #[must_use]
     pub const fn section(&self) -> Section {

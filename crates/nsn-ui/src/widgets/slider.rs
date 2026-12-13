@@ -47,6 +47,7 @@ pub struct Slider {
     page: u64,
     theme: Theme,
     focus: FocusHandle,
+    disabled: bool,
     /// Where the track was drawn, for turning a click into a position.
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -73,6 +74,7 @@ impl Slider {
             page: page.max(1),
             theme,
             focus: cx.focus_handle(),
+            disabled: false,
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
     }
@@ -99,8 +101,20 @@ impl Slider {
         }
     }
 
+    /// Grey the slider out, or bring it back: a disabled slider ignores the
+    /// pointer and the keys.
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            cx.notify();
+        }
+    }
+
     /// Move the thumb as the user asked, and report it.
     fn move_to(&mut self, position: u64, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         self.position = position.min(self.max);
         cx.emit(SliderEvent::Changed(self.position));
         cx.notify();
@@ -202,7 +216,8 @@ impl Render for Slider {
             .h(height)
             .w_full()
             .min_w(px(80.))
-            .cursor_pointer()
+            .when(!self.disabled, gpui::Styled::cursor_pointer)
+            .when(self.disabled, |slider| slider.opacity(0.5))
             .rounded(px(f32::from(theme.radius.capsule)))
             .when(focused, |slider| slider.shadow(gpui_focus_ring(theme)))
             .child(

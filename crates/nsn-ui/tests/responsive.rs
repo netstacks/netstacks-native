@@ -6,13 +6,17 @@
 use std::io;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::Duration;
 
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
 use nsn_backend::SessionCatalogSnapshot;
 use nsn_core::{Folder, Osc52Policy, SavedSession, SessionProtocol};
+use nsn_ui::inbox::EventSender;
 use nsn_ui::sessions_source::{
     CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceReply,
 };
+use nsn_ui::settings::{Registry, SettingsModel, Value, keys};
+use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{ShellView, TabCommand, TabEventSender, TabRequest, TabSource};
 use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, menu_tree};
 use nsn_ui::tokens::{Skin, Theme, tokens};
@@ -308,4 +312,143 @@ fn icon_only_buttons_carry_their_accessible_name() {
     assert_eq!(labelled.name().as_ref(), "Clipboard history");
     let plain = Button::new("save", "Save", theme);
     assert_eq!(plain.name().as_ref(), "Save");
+}
+
+// ----- the sidebar's buttons and auto-hide ------------------------------------------
+
+#[gpui::test]
+fn every_skin_has_a_visible_control_that_hides_and_shows_the_sidebar(cx: &mut TestAppContext) {
+    for skin in SKINS {
+        let mut app = cx.clone();
+        let (shell, cx) = shell(skin, 1440., 900., &mut app);
+        let shown = |cx: &mut VisualTestContext| shell.read_with(cx, ShellView::sidebar_shown);
+        let click = |selector: &'static str, cx: &mut VisualTestContext| {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{skin:?}: {selector} is drawn"))
+                .center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            flush(cx);
+        };
+        assert!(shown(cx));
+        click("button: Hide sidebar", cx);
+        assert!(!shown(cx), "{skin:?}: the sidebar's own button hides it");
+        click("button: Show sidebar", cx);
+        assert!(shown(cx), "{skin:?}: the header's button shows it again");
+        // A narrow window keeps the same buttons.
+        resize(760., 600., cx);
+        assert!(!shown(cx));
+        click("button: Show sidebar", cx);
+        assert!(shown(cx), "{skin:?}: and opens it while narrow");
+        click("button: Hide sidebar", cx);
+        assert!(!shown(cx));
+    }
+}
+
+#[derive(Default)]
+struct MemorySettings {
+    rows: std::cell::RefCell<Vec<(String, String)>>,
+}
+
+impl SettingsSource for MemorySettings {
+    fn with_prefix(&self, prefix: &str) -> SourceReply<Vec<(String, String)>> {
+        reply(Ok(self
+            .rows
+            .borrow()
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .cloned()
+            .collect()))
+    }
+
+    fn set(&self, key: &str, value: &str) -> SourceReply<()> {
+        self.rows
+            .borrow_mut()
+            .push((key.to_owned(), value.to_owned()));
+        reply(Ok(()))
+    }
+
+    fn reset(&self, _keys: Vec<String>) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn watch(&self, _changes: EventSender<Vec<String>>) {}
+}
+
+fn auto_hide(model: &Entity<SettingsModel>, on: bool, cx: &mut VisualTestContext) {
+    model.update(cx, |model, model_cx| {
+        model
+            .set(keys::SIDEBAR_AUTO_HIDE, &Value::Bool(on), model_cx)
+            .expect("a flag");
+    });
+    flush(cx);
+}
+
+fn move_to(x: f32, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(gpui::point(px(x), px(450.)), None, gpui::Modifiers::none());
+    flush(cx);
+}
+
+fn wait(millis: u64, cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(millis));
+    flush(cx);
+}
+
+#[gpui::test]
+fn the_auto_hidden_sidebar_shows_over_the_content_and_hides_after_the_pointer_leaves(
+    cx: &mut TestAppContext,
+) {
+    for skin in SKINS {
+        let mut app = cx.clone();
+        let (shell, cx) = shell(skin, 1440., 900., &mut app);
+        let source: Rc<dyn SettingsSource> = Rc::new(MemorySettings::default());
+        let actions = ActionSet::local_shell(skin, false).with_sessions();
+        let model = cx.update(|_, app| {
+            app.new(|cx| {
+                SettingsModel::new(Rc::new(Registry::new(skin, &actions)), Some(source), cx)
+            })
+        });
+        shell.update(cx, |shell, shell_cx| {
+            shell.set_settings(model.clone(), shell_cx);
+        });
+        flush(cx);
+        let shown = |cx: &mut VisualTestContext| shell.read_with(cx, ShellView::sidebar_shown);
+        assert!(shown(cx), "{skin:?}: pinned while the setting is off");
+
+        auto_hide(&model, true, cx);
+        assert!(!shown(cx), "{skin:?}: hidden by default with it on");
+
+        // The edge strip shows it; the pointer inside keeps it.
+        move_to(2., cx);
+        assert!(shown(cx), "{skin:?}: the hot zone shows it");
+        move_to(100., cx);
+        wait(1000, cx);
+        assert!(shown(cx), "{skin:?}: the pointer on it keeps it");
+
+        // Leaving hides it after the delay, and coming back cancels that.
+        move_to(900., cx);
+        wait(100, cx);
+        assert!(shown(cx), "{skin:?}: not before the delay");
+        move_to(100., cx);
+        wait(1000, cx);
+        assert!(shown(cx), "{skin:?}: re-entering cancelled the hide");
+        move_to(900., cx);
+        wait(400, cx);
+        assert!(!shown(cx), "{skin:?}: it hides after the delay");
+
+        // The keyboard keeps it open while the sidebar has the focus.
+        perform(&shell, ChromeAction::ShowSessions, cx);
+        assert!(shown(cx));
+        wait(1000, cx);
+        assert!(shown(cx), "{skin:?}: focus in the sidebar keeps it open");
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        assert!(!shown(cx), "{skin:?}: Toggle Sidebar hides it");
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        assert!(shown(cx), "{skin:?}: and shows it");
+
+        auto_hide(&model, false, cx);
+        assert!(shown(cx), "{skin:?}: off restores the pinned sidebar");
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        assert!(!shown(cx), "{skin:?}: the pinned sidebar toggles as before");
+    }
 }

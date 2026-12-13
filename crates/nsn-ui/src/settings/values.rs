@@ -72,6 +72,17 @@ impl Setting {
                 .filter(|number| (min..=max).contains(number))
                 .map(Value::Int)
                 .ok_or_else(|| format!("Enter a whole number from {min} to {max}.")),
+            Kind::Percent { min, max, step } => {
+                if trimmed.is_empty() || trimmed == "auto" {
+                    return Ok(Value::Text("auto".to_owned()));
+                }
+                trimmed
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|percent| (min..=max).contains(percent) && (percent - min) % step == 0)
+                    .map(Value::Int)
+                    .ok_or_else(|| format!("Choose a percentage from {min} to {max}, or auto."))
+            }
             Kind::Choice(choices) => choices
                 .iter()
                 .find(|choice| choice.value == trimmed)
@@ -261,6 +272,24 @@ impl Settings {
     #[must_use]
     pub fn translucent_panels(&self) -> bool {
         self.flag(keys::TRANSLUCENT_PANELS)
+    }
+
+    /// The window opacity the user chose, in percent; `None` matches the
+    /// desktop.
+    #[must_use]
+    pub fn window_opacity(&self) -> Option<u8> {
+        match self.get(keys::WINDOW_OPACITY) {
+            Some(Value::Int(percent)) => u8::try_from(percent).ok(),
+            _ => None,
+        }
+    }
+
+    /// The alpha of the window root the user chose: the opacity's percent of
+    /// 255, rounded; `None` matches the desktop.
+    #[must_use]
+    pub fn window_alpha(&self) -> Option<u8> {
+        self.window_opacity()
+            .and_then(|percent| u8::try_from((u32::from(percent) * 255 + 50) / 100).ok())
     }
 
     /// The stored custom terminal theme, when there is a readable one.

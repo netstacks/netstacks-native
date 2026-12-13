@@ -16,8 +16,8 @@ use crate::terminal_settings::font_family_options;
 use crate::tokens::{Color, Skin};
 use crate::widgets::{
     Button, ButtonVariant, Checkbox, Code, ColourEvent, ColourField, Control, Field, Form,
-    IconName, Modal, ModalEvent, Picker, PickerEvent, PickerOption, TextArea, TextAreaEvent,
-    TextField, TextFieldEvent,
+    IconName, Modal, ModalEvent, Picker, PickerEvent, PickerOption, Slider, SliderEvent, TextArea,
+    TextAreaEvent, TextField, TextFieldEvent,
 };
 
 /// A setting row's control, kept between frames.
@@ -36,6 +36,13 @@ pub(super) enum RowControl {
         field: Entity<TextField>,
         error: Option<String>,
         _subscriptions: [Subscription; 2],
+    },
+    /// A percentage: a slider, and the focus of the **Match desktop** switch
+    /// that stands for the setting's automatic value.
+    Percent {
+        slider: Entity<Slider>,
+        auto: FocusHandle,
+        _subscription: Subscription,
     },
     /// A picker of the setting's values.
     Choice {
@@ -90,6 +97,28 @@ impl SettingsWindow {
         }
     }
 
+    /// Move every percentage slider to its setting's value.
+    pub(super) fn show_percents(&mut self, cx: &mut Context<Self>) {
+        let settings = self.model.read(cx).settings().clone();
+        for setting in settings.registry().all() {
+            if let Some(RowControl::Percent { slider, .. }) = self.controls.get(&setting.key) {
+                let notch = percent_notch(setting, &settings, self.theme.material.root);
+                slider.update(cx, |slider, slider_cx| {
+                    slider.show_position(notch, slider_cx);
+                });
+            }
+        }
+    }
+
+    /// The slider of the percentage setting `key`, so a test can drive it.
+    #[must_use]
+    pub fn percent_slider(&self, key: &str) -> Option<Entity<Slider>> {
+        match self.controls.get(key)? {
+            RowControl::Percent { slider, .. } => Some(slider.clone()),
+            _ => None,
+        }
+    }
+
     fn control_for(
         &self,
         setting: &Setting,
@@ -108,6 +137,9 @@ impl SettingsWindow {
                 self.choice_control(setting, settings, window, cx)
             }
             Kind::Path => self.path_control(setting, settings, window, cx),
+            Kind::Percent { min, max, step } => {
+                self.percent_control(setting, settings, (min, max, step), window, cx)
+            }
         }
     }
 
@@ -370,6 +402,97 @@ impl SettingsWindow {
         }
     }
 
+    /// A percentage slider, one step of `step` per notch, written on every
+    /// move; the switch beside it (see [`Self::match_field`]) stores `auto`.
+    fn percent_control(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        (min, max, step): (i64, i64, i64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        let theme = self.theme;
+        let key = setting.key.clone();
+        let notches = u64::try_from((max - min) / step).unwrap_or(0);
+        let shown = percent_notch(setting, settings, self.theme.material.root);
+        let slider = cx.new(|slider_cx| {
+            let mut slider = Slider::new(
+                id("setting", &key),
+                setting.label.clone(),
+                notches,
+                1,
+                2,
+                theme,
+                slider_cx,
+            );
+            slider.show_position(shown, slider_cx);
+            slider
+        });
+        let subscription = cx.subscribe_in(
+            &slider,
+            window,
+            move |this, _slider, event: &SliderEvent, _window, cx| {
+                let SliderEvent::Changed(notch) = *event;
+                let percent = min + i64::try_from(notch).unwrap_or(0) * step;
+                this.write(&key, &Value::Int(percent), cx);
+            },
+        );
+        RowControl::Percent {
+            slider,
+            auto: cx.focus_handle().tab_stop(true),
+            _subscription: subscription,
+        }
+    }
+
+    /// The **Match desktop** row above a percentage slider: on while the
+    /// setting is `auto`; switching it off keeps the slider's percentage.
+    pub(super) fn match_field(&self, setting: &Setting, cx: &Context<Self>) -> Option<Field> {
+        let Some(RowControl::Percent { slider, auto, .. }) = self.controls.get(&setting.key) else {
+            return None;
+        };
+        let Kind::Percent { min, step, .. } = setting.kind else {
+            return None;
+        };
+        let settings = self.model.read(cx).settings();
+        let on = matches!(settings.value(setting), Value::Text(_));
+        let (model, slider, key) = (self.model.clone(), slider.clone(), setting.key.clone());
+        let label = SharedString::new_static("Match desktop");
+        Some(Field::new(
+            label.clone(),
+            Control::Toggle(
+                Checkbox::new(
+                    id("setting-auto", &key),
+                    label,
+                    on,
+                    auto,
+                    move |_window, cx| {
+                        let value = if on {
+                            let notch = i64::try_from(slider.read(cx).position()).unwrap_or(0);
+                            Value::Int(min + notch * step)
+                        } else {
+                            Value::Text("auto".to_owned())
+                        };
+                        let refused = model
+                            .update(cx, |model, model_cx| model.set(&key, &value, model_cx))
+                            .err();
+                        if let Some(reason) = refused {
+                            nsn_log::warn!(setting = %key, reason = %reason, "a setting was refused");
+                        }
+                    },
+                )
+                .disabled(Self::material_off(settings)),
+            ),
+        ))
+    }
+
+    /// Whether the Translucent Panels switch exists on this skin and is off:
+    /// the window has no material for a percentage to apply to.
+    fn material_off(settings: &Settings) -> bool {
+        settings.registry().get(keys::TRANSLUCENT_PANELS).is_some()
+            && !settings.translucent_panels()
+    }
+
     /// Store `value` for `key`; a refusal is logged, as the controls only
     /// offer values their declarations accept.
     pub(super) fn write(&mut self, key: &str, value: &Value, cx: &mut Context<Self>) {
@@ -557,6 +680,12 @@ impl SettingsWindow {
                         field.update(cx, |field, field_cx| field.set_text(&value, field_cx));
                     }
                 }
+                Some(RowControl::Percent { slider, .. }) => {
+                    let notch = percent_notch(setting, &settings, self.theme.material.root);
+                    slider.update(cx, |slider, slider_cx| {
+                        slider.show_position(notch, slider_cx);
+                    });
+                }
                 Some(RowControl::Toggle(_) | RowControl::Chord(_)) | None => {}
             }
         }
@@ -608,6 +737,12 @@ impl SettingsWindow {
             ) => Field::new(label.clone(), field.clone()).error(error.clone()),
             (Some(RowControl::Choice { picker, .. }), _) => {
                 Field::new(label.clone(), picker.clone())
+            }
+            (Some(RowControl::Percent { slider, .. }), _) => {
+                let slider = slider.clone();
+                let off = Self::material_off(self.model.read(cx).settings());
+                slider.update(cx, |slider, slider_cx| slider.set_disabled(off, slider_cx));
+                Field::new(label.clone(), Control::View(slider.into()))
             }
             (Some(RowControl::Colour { field, .. }), _) => Field::new(label.clone(), field.clone()),
             (Some(RowControl::Path { field, .. }), _) => {
@@ -671,6 +806,9 @@ impl SettingsWindow {
         for (group, members) in groups {
             let mut rows = Form::new();
             for setting in &members {
+                if let Some(auto) = self.match_field(setting, cx) {
+                    rows = rows.field(auto);
+                }
                 rows = rows.field(self.setting_field(setting, cx));
             }
             form = form.section(Some(group), rows);
@@ -1015,6 +1153,20 @@ impl SettingsWindow {
 }
 
 /// The options of a picker setting, in the order they are offered.
+/// Where the slider of a percentage setting stands: the stored percent, or
+/// under `auto` the window's own opacity (`root` alpha) rounded to the step.
+fn percent_notch(setting: &Setting, settings: &Settings, root: u8) -> u64 {
+    let Kind::Percent { min, max, step } = setting.kind else {
+        return 0;
+    };
+    let percent = match settings.value(setting) {
+        Value::Int(percent) => percent,
+        _ => (i64::from(root) * 100 + 127) / 255,
+    };
+    let notch = ((percent - min) + step / 2).div_euclid(step);
+    u64::try_from(notch.clamp(0, (max - min) / step)).unwrap_or(0)
+}
+
 fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec<PickerOption> {
     match setting.kind {
         Kind::Choice(choices) => choices
@@ -1046,6 +1198,7 @@ fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec
         | Kind::ThemeJson
         | Kind::Chord(_)
         | Kind::Colour
+        | Kind::Percent { .. }
         | Kind::Path => Vec::new(),
     }
 }
