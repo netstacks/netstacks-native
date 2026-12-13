@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, KeyUpEvent, Keystroke, Render, Role, TestAppContext,
-    VisualTestContext, Window, WindowBackgroundAppearance, WindowDecorations, div, point,
-    prelude::*, px,
+    Bounds, Context, Entity, FocusHandle, Focusable, KeyUpEvent, Keystroke, Render, Role,
+    TestAppContext, VisualTestContext, Window, WindowBackgroundAppearance, WindowDecorations, div,
+    point, prelude::*, px, size,
 };
 use nsn_term::{FairMutex, TerminalModel};
 use nsn_ui::shell::{
@@ -23,7 +23,7 @@ use nsn_ui::skin::{
 };
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::views::TerminalView;
-use nsn_ui::widgets::{Form, IconName, Modal};
+use nsn_ui::widgets::{ContextMenuItem, Form, IconName, MenuPlacement, Modal};
 
 const SKINS: [Skin; 3] = [Skin::MacOs, Skin::Windows11, Skin::Gnome];
 
@@ -478,6 +478,38 @@ fn shell_hamburger_and_f10_open_the_gnome_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_on_the_menu_button_closes_the_open_menu(cx: &mut TestAppContext) {
+    let actions = ActionSet::local_shell(Skin::Gnome, false);
+    cx.update(|app| install_chrome(app, Skin::Gnome, &actions).expect("valid keymap"));
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        ShellView::new(
+            Skin::Gnome,
+            theme(Skin::Gnome),
+            actions,
+            Rc::new(FakeSource::default()),
+            None,
+            window,
+            cx,
+        )
+    });
+    cx.focus(&shell);
+    cx.run_until_parked();
+    let button = cx
+        .debug_bounds("button: Application menu")
+        .expect("the menu button is drawn")
+        .center();
+    cx.simulate_click(button, gpui::Modifiers::none());
+    assert!(shell.read_with(cx, ShellView::is_menu_open));
+    cx.simulate_click(button, gpui::Modifiers::none());
+    assert!(
+        !shell.read_with(cx, ShellView::is_menu_open),
+        "the press closes it and the click does not open it again"
+    );
+    cx.simulate_click(button, gpui::Modifiers::none());
+    assert!(shell.read_with(cx, ShellView::is_menu_open));
+}
+
+#[gpui::test]
 fn windows_alt_opens_the_command_overflow(cx: &mut TestAppContext) {
     let actions = ActionSet::local_shell(Skin::Windows11, false);
     cx.update(|app| install_chrome(app, Skin::Windows11, &actions).expect("valid keymap"));
@@ -609,7 +641,7 @@ fn menu_selection_restores_terminal_focus_but_escape_restores_the_anchor(cx: &mu
         shell.perform(ChromeAction::OpenMenu, window, cx);
     });
     flush(cx);
-    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("down right");
     press_enter(cx);
 
     assert!(!shell.read_with(cx, ShellView::is_menu_open));
@@ -1201,5 +1233,80 @@ fn an_attached_session_model_replaces_the_placeholder_and_is_what_renders(cx: &m
     assert!(
         output.contains("from-the-session"),
         "terminal output was {output:?}"
+    );
+}
+
+#[gpui::test]
+fn the_application_menu_cascades_by_keyboard(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_window(cx);
+    flush(cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::OpenMenu, window, cx);
+    });
+    flush(cx);
+    let menu = shell.read_with(cx, |shell, _| shell.application_menu());
+    // Nothing is highlighted until a key moves it; Down then Right reaches
+    // the first group's first entry.
+    cx.simulate_keystrokes("down right");
+    flush(cx);
+    let levels = menu.read_with(cx, |menu, _| menu.accessibility().levels);
+    assert_eq!(levels.len(), 2, "a submenu is open");
+    assert!(levels[0][0].highlighted);
+    assert_eq!(levels[0][0].submenu, Some(true));
+    assert!(levels[1].iter().any(|item| item.highlighted));
+    // Expanding a group by name shows its entries too.
+    menu.update(cx, |menu, cx| assert!(menu.expand("File", cx)));
+    flush(cx);
+    assert_eq!(menu.read_with(cx, |menu, _| menu.panel_bounds().len()), 2);
+    cx.simulate_keystrokes("escape escape");
+    flush(cx);
+    assert!(!shell.read_with(cx, ShellView::is_menu_open));
+}
+
+#[gpui::test]
+fn a_menu_under_a_button_at_the_right_edge_stays_in_the_window(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_window(cx);
+    flush(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let button = Bounds::new(
+        point(viewport.width - px(40.), px(4.)),
+        size(px(32.), px(32.)),
+    );
+    let menu = shell.read_with(cx, |shell, _| shell.application_menu());
+    let items = vec![ContextMenuItem::submenu(
+        "File",
+        "File",
+        [ContextMenuItem::entry(
+            "open",
+            "Open the long entry",
+            |_, _| {},
+        )],
+    )];
+    cx.update(|window, app| {
+        menu.update(app, |menu, cx| {
+            menu.open(
+                "Application menu",
+                items,
+                MenuPlacement::Below(button),
+                window,
+                cx,
+            );
+            assert!(menu.expand("File", cx));
+        });
+    });
+    flush(cx);
+    let panels = menu.read_with(cx, |menu, _| menu.panel_bounds());
+    assert_eq!(panels.len(), 2);
+    for bounds in &panels {
+        assert!(bounds.left() >= px(0.) && bounds.right() <= viewport.width);
+    }
+    let (menu_panel, submenu) = (panels[0], panels[1]);
+    assert!(
+        (submenu.right() - menu_panel.left()).abs() <= px(2.),
+        "with no room on the right the submenu opens on the menu's left: {menu_panel:?} {submenu:?}"
+    );
+    assert!(
+        submenu.top() >= menu_panel.top() - px(8.) && submenu.top() < menu_panel.bottom(),
+        "level with the row that opened it: {menu_panel:?} {submenu:?}"
     );
 }

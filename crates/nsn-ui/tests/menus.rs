@@ -931,20 +931,37 @@ fn the_shell_menus_agree_and_follow_the_state(cx: &mut TestAppContext) {
     h.perform(ChromeAction::NewTab, cx);
     let state = h.state(cx);
     let tree = menu_tree(&state, SKIN);
-    // The drawn application menu lists the same items, chords and states.
+    // The drawn application menu lists the same items, chords and states:
+    // one submenu row per group, a separator between sections.
+    h.perform(ChromeAction::OpenMenu, cx);
     let menu = h.shell.read_with(cx, |shell, _| shell.application_menu());
-    let drawn = menu.read_with(cx, |menu, _| {
-        menu.items()
+    let (rows, drawn) = menu.read_with(cx, |menu, _| {
+        let rows = menu
+            .items()
             .iter()
+            .map(|item| item.label().map(ToString::to_string))
+            .collect::<Vec<_>>();
+        let drawn = menu
+            .items()
+            .iter()
+            .filter_map(ContextMenuItem::submenu_items)
+            .flatten()
+            .filter(|item| !item.is_separator())
             .map(|item| {
                 (
-                    item.label().to_string(),
+                    item.label().expect("a label").to_string(),
                     item.accelerator().map(ToString::to_string),
                     item.is_enabled(),
                 )
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (rows, drawn)
     });
+    let groups = tree
+        .iter()
+        .map(|group| Some(group.name.to_string()))
+        .collect::<Vec<_>>();
+    assert_eq!(rows, groups);
     let expected = tree
         .iter()
         .flat_map(|group| &group.items)
@@ -957,6 +974,8 @@ fn the_shell_menus_agree_and_follow_the_state(cx: &mut TestAppContext) {
         })
         .collect::<Vec<_>>();
     assert_eq!(drawn, expected);
+    h.perform(ChromeAction::OpenMenu, cx);
+    assert!(!h.shell.read_with(cx, ShellView::is_menu_open));
     // So does the native menu bar, kept in step as the state changes.
     let native = |cx: &mut VisualTestContext, label: &str| {
         cx.update(|_, app| {
@@ -1265,11 +1284,16 @@ fn the_macos_skin_draws_its_menu_where_the_host_has_no_menu_bar(cx: &mut TestApp
             continue;
         }
         // The button opens the whole tree, with Settings… in it.
+        vcx.simulate_click(center(button.expect("the button")), Modifiers::none());
+        flush(vcx);
+        assert!(shell.read_with(vcx, ShellView::is_menu_open));
         let menu = shell.read_with(vcx, |shell, _| shell.application_menu());
         let labels = menu.read_with(vcx, |menu, _| {
             menu.items()
                 .iter()
-                .map(|item| item.label().to_string())
+                .filter_map(ContextMenuItem::submenu_items)
+                .flatten()
+                .filter_map(|item| item.label().map(ToString::to_string))
                 .collect::<Vec<_>>()
         });
         for label in ["Settings…", "Quit NetStacks"] {
@@ -1278,9 +1302,8 @@ fn the_macos_skin_draws_its_menu_where_the_host_has_no_menu_bar(cx: &mut TestApp
                 "{label}: {labels:?}"
             );
         }
-        vcx.simulate_click(center(button.expect("the button")), Modifiers::none());
-        flush(vcx);
-        assert!(shell.read_with(vcx, ShellView::is_menu_open));
+        vcx.simulate_keystrokes("escape");
+        assert!(!shell.read_with(vcx, ShellView::is_menu_open));
         // Both chords open Settings: ⌘, and the Ctrl+, a Linux desktop leaves alone.
         press("ctrl-,", vcx);
         assert_eq!(spawner.settings_opened.get(), 1);

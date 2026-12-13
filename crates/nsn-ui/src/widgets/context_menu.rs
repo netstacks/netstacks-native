@@ -405,6 +405,21 @@ impl ContextMenu {
         cx.notify();
     }
 
+    /// Open the submenu of the first-level row named `id`, as the pointer
+    /// resting on it does. Returns whether the row exists, is enabled and has
+    /// a submenu.
+    pub fn expand(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let index = self.items.iter().position(|item| {
+            item.id().is_some_and(|row| row == id) && item.submenu_items().is_some()
+        });
+        let Some(index) = index else {
+            return false;
+        };
+        self.open_submenu(0, index, false);
+        cx.notify();
+        self.path.first() == Some(&index)
+    }
+
     /// Restyle with `theme`, as when the application's theme changes.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
@@ -852,6 +867,13 @@ impl ContextMenu {
             let parent = &self.panels[level - 1];
             let row = self.path[level - 1];
             let panel = parent.bounds();
+            if panel.size.width <= px(0.) {
+                // The parent opened in this frame too and has no bounds yet:
+                // hide the submenu for one frame rather than draw it in a
+                // corner, and place it beside its row in the next.
+                window.request_animation_frame();
+                return div().into_any_element();
+            }
             // Beside the parent panel's edge, level with the row that opened it.
             let bounds = parent.bounds_for_item(row).map_or(panel, |row| {
                 let top = row.top() + parent.offset().y;

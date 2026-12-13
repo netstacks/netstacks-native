@@ -1455,7 +1455,6 @@ fn act(
         Scene::Menu => {
             // The macOS skin draws this menu where the host has no menu bar.
             shell.set_native_menu_bar(false, cx);
-            shell.perform(ChromeAction::OpenMenu, window, cx);
         }
         Scene::VaultCreate => shell.perform(ChromeAction::CreateVault, window, cx),
         Scene::ContextMenu => open_context_menu(skin, shell, window, cx),
@@ -2213,6 +2212,19 @@ fn main() {
                                 window.dispatch_keystroke(keystroke, cx);
                             }
                         }
+                    });
+                }
+                if scene == Scene::Menu {
+                    // The button has a place now: open the menu under it, with
+                    // the File submenu cascaded, as resting the pointer on it does.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        shell.perform(ChromeAction::OpenMenu, window, cx);
+                        shell
+                            .application_menu()
+                            .update(cx, |menu, cx| menu.expand("File", cx));
                     });
                 }
                 if scene == Scene::ContextMenu {

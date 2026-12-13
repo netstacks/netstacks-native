@@ -1,6 +1,6 @@
 //! Skinned application shell backed by real local-shell tabs.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle,
     Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
-    SharedString, Size, Subscription, Task, WeakEntity, Window, WindowButton, WindowButtonLayout,
-    WindowControlArea, WindowHandle, div, point, prelude::*, px, size,
+    ScrollHandle, SharedString, Size, Subscription, Task, WeakEntity, Window, WindowButton,
+    WindowButtonLayout, WindowControlArea, WindowHandle, div, point, prelude::*, px, size,
 };
 use nsn_backend::{
     ClipCopy, ClipOrigin, GuardPrompt, HostKeyPromptKind, SessionPrompt, SessionStats, TermSignal,
@@ -661,7 +661,16 @@ pub struct ShellView {
     /// The header or command-row actions that did not fit at the last render
     /// and are reached through the "…" menu instead.
     overflowed: Vec<ChromeAction>,
-    menu_popover: Entity<Popover>,
+    /// The drawn application menu: a cascading context menu, rebuilt from the
+    /// menu state each time it opens.
+    app_menu: Entity<ContextMenu>,
+    /// The keyboard focus of the hamburger or overflow button that opens it.
+    app_menu_anchor: FocusHandle,
+    /// The button's bounds in the window, where the menu hangs from.
+    app_menu_bounds: ScrollHandle,
+    /// Whether the menu was open when the pointer went down on its button:
+    /// that press already closed it, so the click must not open it again.
+    app_menu_pressed_open: Rc<Cell<bool>>,
     /// Whether the host draws the macOS menu bar; without one the header
     /// always carries the application menu button.
     native_menu_bar: bool,
@@ -759,6 +768,7 @@ pub struct ShellView {
     _activation_subscription: Subscription,
     _appearance_subscription: Subscription,
     _context_menu_subscription: Subscription,
+    _app_menu_subscription: Subscription,
 }
 
 impl ShellView {
@@ -798,7 +808,9 @@ impl ShellView {
                 this.on_tab_strip_event(event, window, cx);
             });
         let weak_shell = cx.weak_entity();
-        let menu_popover = build_menu_popover(skin, theme, &actions, &weak_shell, cx);
+        let app_menu = cx.new(|menu_cx| ContextMenu::new("application-menu", theme, menu_cx));
+        // The button shows the menu open; it follows the menu closing.
+        let app_menu_subscription = cx.subscribe(&app_menu, |_this, _menu, _event, cx| cx.notify());
         let split_menu = build_split_menu(skin, theme, cx);
         let (details, host_key_popover) = build_info_popovers(skin, theme, &weak_shell, cx);
         let action_focus = actions
@@ -859,7 +871,10 @@ impl ShellView {
             viewport: gpui::DEFAULT_WINDOW_SIZE,
             traffic_lights: None,
             overflowed: Vec::new(),
-            menu_popover,
+            app_menu,
+            app_menu_anchor: cx.focus_handle().tab_stop(true),
+            app_menu_bounds: ScrollHandle::new(),
+            app_menu_pressed_open: Rc::new(Cell::new(false)),
             native_menu_bar: native_menu_bar(),
             split_menu,
             details,
@@ -917,6 +932,7 @@ impl ShellView {
             _activation_subscription: activation_subscription,
             _appearance_subscription: appearance_subscription,
             _context_menu_subscription: context_menu_subscription,
+            _app_menu_subscription: app_menu_subscription,
         };
         shell.refresh_actions(window, cx);
         shell
@@ -1114,9 +1130,10 @@ impl ShellView {
         if let Some(sidebar) = self.sidebar() {
             sidebar.update(cx, |sidebar, cx| sidebar.set_theme(theme, cx));
         }
-        for popover in [&self.menu_popover, &self.split_menu] {
-            popover.update(cx, |popover, cx| popover.set_theme(theme, cx));
-        }
+        self.split_menu
+            .update(cx, |popover, cx| popover.set_theme(theme, cx));
+        self.app_menu
+            .update(cx, |menu, cx| menu.set_theme(theme, cx));
         self.details.set_theme(theme, cx);
         self.host_key_popover.set_theme(theme, cx);
         if let Some(history) = &self.clip_history {
@@ -1566,8 +1583,13 @@ impl ShellView {
         if self.paste_modal.read(cx).is_open() || self.dialog.is_some() {
             return false;
         }
-        let menu = self.menu_popover.read(cx);
-        if menu.focused_item(window).is_some() || menu.anchor_focus_handle() == focused {
+        if self
+            .app_menu
+            .read(cx)
+            .focus_handle()
+            .contains_focused(window, cx)
+            || self.app_menu_anchor == focused
+        {
             return true;
         }
         self.tabs.iter().any(|tab| {
@@ -1581,20 +1603,91 @@ impl ShellView {
     /// Whether the drawn Windows or GNOME application menu is open.
     #[must_use]
     pub fn is_menu_open(&self, cx: &App) -> bool {
-        self.menu_popover.read(cx).is_open()
+        self.app_menu.read(cx).is_open()
     }
 
-    /// The drawn application menu of the Windows overflow and the GNOME
-    /// hamburger, with the whole menu tree.
+    /// The drawn application menu of the Windows overflow, the macOS "…" and
+    /// the GNOME hamburger. Open, it has one submenu row per menu group.
     #[must_use]
-    pub fn application_menu(&self) -> Entity<Popover> {
-        self.menu_popover.clone()
+    pub fn application_menu(&self) -> Entity<ContextMenu> {
+        self.app_menu.clone()
     }
 
     /// Focus handle for the drawn hamburger or overflow button.
     #[must_use]
-    pub fn menu_anchor_focus_handle(&self, cx: &App) -> FocusHandle {
-        self.menu_popover.read(cx).anchor_focus_handle()
+    pub fn menu_anchor_focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.app_menu_anchor.clone()
+    }
+
+    /// Open the application menu under its button, built from what works now,
+    /// or close it when it is open. The keyboard moves to the button first, so
+    /// Escape gives it back there.
+    fn toggle_app_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_menu.read(cx).is_open() {
+            self.app_menu.update(cx, |menu, cx| menu.close(window, cx));
+            return;
+        }
+        self.refresh_actions(window, cx);
+        let state = self.menu_state(window, cx);
+        let items = menu_items(menu_tree(&state, self.skin), &cx.weak_entity());
+        let anchor = self.app_menu_bounds.bounds();
+        window.focus(&self.app_menu_anchor, cx);
+        self.app_menu.update(cx, |menu, cx| {
+            menu.open(
+                "Application menu",
+                items,
+                MenuPlacement::Below(anchor),
+                window,
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    /// The hamburger (GNOME) or "…" (Windows, macOS) button that opens the
+    /// application menu.
+    fn app_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (icon, variant) = match self.skin {
+            Skin::MacOs => (IconName::More, ButtonVariant::Capsule),
+            Skin::Windows11 => (IconName::More, ButtonVariant::Quiet),
+            Skin::Gnome => (IconName::Menu, ButtonVariant::Quiet),
+        };
+        let open = self.app_menu.read(cx).is_open();
+        let bounds = self.app_menu_bounds.clone();
+        let shell = cx.weak_entity();
+        let pressed_open = self.app_menu_pressed_open.clone();
+        let at_press = pressed_open.clone();
+        let menu = self.app_menu.downgrade();
+        let button = Button::icon("application-menu", icon, "Application menu", self.theme)
+            .variant(variant)
+            .focus(&self.app_menu_anchor)
+            .selected(open)
+            .on_click(move |_event, window, cx| {
+                // A press on the button closes an open menu (a press outside
+                // it); the click that follows leaves it closed.
+                if pressed_open.replace(false) {
+                    return;
+                }
+                let _ = shell.update(cx, |shell, cx| shell.toggle_app_menu(window, cx));
+            })
+            .hook(move |element| {
+                element
+                    .aria_expanded(open)
+                    .track_scroll(&bounds)
+                    // Capture runs before the menu's own press-outside close.
+                    .capture_any_mouse_down(move |_event, _window, cx| {
+                        at_press.set(menu.upgrade().is_some_and(|menu| menu.read(cx).is_open()));
+                    })
+            });
+        // The GNOME header starts a window move on a press; the button is not
+        // part of the drag area.
+        div()
+            .id("application-menu-hold")
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            })
+            .child(button)
     }
 
     /// Perform an available action from a button, shortcut, or menu.
@@ -1824,11 +1917,7 @@ impl ShellView {
             ChromeAction::EditSelection => self.edit_selection(window, cx),
             ChromeAction::DeleteSelection => self.delete_selection(window, cx),
             ChromeAction::OpenMenu => {
-                // The drawn menu shows the enabled states of this moment.
-                self.refresh_actions(window, cx);
-                self.menu_popover.update(cx, |popover, cx| {
-                    popover.toggle(window, cx);
-                });
+                self.toggle_app_menu(window, cx);
             }
         }
     }
@@ -2537,11 +2626,6 @@ impl ShellView {
         let weak = cx.weak_entity();
         if state != self.menu_state {
             self.menu_state = state.clone();
-            let tree = menu_tree(&state, self.skin);
-            self.menu_popover.update(cx, |popover, popover_cx| {
-                let items = menu_items(tree, &weak, popover_cx);
-                popover.set_items(items, window, popover_cx);
-            });
             install_menus(cx, self.skin, &state);
         }
         let split_items = split_items(&available, self.skin, &weak, cx);
@@ -3370,7 +3454,7 @@ impl ShellView {
                 .sidebar()
                 .is_some_and(|sidebar| sidebar.read(cx).owns_focus(window, cx))
             || self.context_menu.read(cx).is_open()
-            || self.menu_popover.read(cx).is_open()
+            || self.app_menu.read(cx).is_open()
             || self.paste_modal.read(cx).is_open()
             || self.dialog.is_some()
             || cx.has_active_drag();
@@ -5349,7 +5433,7 @@ impl ShellView {
             .children(self.snippets.clone())
             .children(self.pane_controls())
             .when(overflowed || self.shows_menu_button(), |header| {
-                header.child(self.menu_popover.clone())
+                header.child(self.app_menu_button(cx))
             });
         let footer = div()
             .flex()
@@ -5531,7 +5615,7 @@ impl ShellView {
             .children(self.pane_controls())
             // The "…" menu holds the whole menu tree, so an action that does not
             // fit in the row is always there.
-            .child(self.menu_popover.clone());
+            .child(self.app_menu_button(cx));
         let banner = self.tab_banner(cx);
         let content = surface(Surface::ContentCard, theme)
             .flex_1()
@@ -5690,7 +5774,7 @@ impl ShellView {
             .children(self.clip_history.clone())
             .children(self.snippets.clone())
             .children(self.pane_controls())
-            .child(self.menu_popover.clone())
+            .child(self.app_menu_button(cx))
             .children(
                 right_controls
                     .into_iter()
@@ -5837,13 +5921,6 @@ impl Render for ShellView {
             )
             .on_drop(cx.listener(|this, _drag: &ResizeDrag, _window, cx| {
                 this.save_sidebar_width(cx);
-            }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.menu_popover.read(cx).is_open() {
-                    this.menu_popover.update(cx, |popover, cx| {
-                        popover.close(window, cx);
-                    });
-                }
             }));
         // A handler exists only for an action that is enabled now, so a chord
         // of a disabled action does nothing and macOS greys its menu item (it
@@ -5889,51 +5966,9 @@ impl Render for ShellView {
             .child(self.paste_modal.clone())
             .child(self.dialog_element())
             .child(self.context_menu.clone())
+            .child(self.app_menu.clone())
             .children(self.enrich.clone())
     }
-}
-
-fn build_menu_popover(
-    skin: Skin,
-    theme: Theme,
-    actions: &ActionSet,
-    shell: &WeakEntity<ShellView>,
-    cx: &mut Context<ShellView>,
-) -> Entity<Popover> {
-    let shell = shell.clone();
-    let tree = menu_tree(actions, skin);
-    let item_count = tree
-        .iter()
-        .map(|group| group.items.len() + 1)
-        .sum::<usize>();
-    let height = u16::try_from(item_count)
-        .unwrap_or(1)
-        .saturating_mul(theme.spacing.space_5);
-    cx.new(|popover_cx| {
-        let items = menu_items(tree, &shell, popover_cx);
-        Popover::new(
-            "application-menu",
-            "Application menu",
-            "NetStacks application menu",
-            size(
-                px(f32::from(theme.spacing.space_4 * 18)),
-                px(f32::from(height)),
-            ),
-            theme,
-            popover_cx,
-        )
-        .with_kind(PopoverKind::Menu)
-        .with_anchor_icon(match skin {
-            // The overflow of the macOS header and of the Windows command row.
-            Skin::MacOs | Skin::Windows11 => IconName::More,
-            Skin::Gnome => IconName::Menu,
-        })
-        .with_anchor_variant(match skin {
-            Skin::MacOs => ButtonVariant::Capsule,
-            Skin::Windows11 | Skin::Gnome => ButtonVariant::Quiet,
-        })
-        .with_items(items)
-    })
 }
 
 /// The entries of the Split menu, in order.
@@ -6064,31 +6099,39 @@ fn split_items(
         .collect()
 }
 
-/// The drawn application menu: the menu tree, item for item, with each
-/// item's enabled state (`docs/06` §10).
-fn menu_items(groups: Vec<MenuGroup>, shell: &WeakEntity<ShellView>, cx: &App) -> Vec<PopoverItem> {
-    let mut items = Vec::new();
-    for group in groups {
-        for entry in group.items {
-            let action = entry.action;
-            let mut item = PopoverItem::new(entry.label, cx, {
-                let shell = shell.clone();
-                move |window, cx| {
-                    let _ = shell.update(cx, |shell, cx| {
-                        shell.perform(action, window, cx);
-                        shell.focus_active_terminal(window, cx);
-                    });
+/// The drawn application menu: one submenu row per menu group, each cascading
+/// to the group's entries with their chords and enabled states, a separator
+/// between its sections (`docs/06` §10).
+fn menu_items(groups: Vec<MenuGroup>, shell: &WeakEntity<ShellView>) -> Vec<ContextMenuItem> {
+    groups
+        .into_iter()
+        .map(|group| {
+            let mut entries = Vec::new();
+            for entry in group.items {
+                if entry.separated {
+                    entries.push(ContextMenuItem::separator());
                 }
-            })
-            .with_group(group.name.clone())
-            .with_enabled(entry.enabled);
-            if let Some(accelerator) = entry.accelerator {
-                item = item.with_accelerator(accelerator.display);
+                let action = entry.action;
+                let shell = shell.clone();
+                let mut item = ContextMenuItem::entry(
+                    format!("{action:?}"),
+                    entry.label,
+                    move |window, cx| {
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.perform(action, window, cx);
+                            shell.focus_active_terminal(window, cx);
+                        });
+                    },
+                )
+                .with_enabled(entry.enabled);
+                if let Some(accelerator) = entry.accelerator {
+                    item = item.with_accelerator(accelerator.display);
+                }
+                entries.push(item);
             }
-            items.push(item);
-        }
-    }
-    items
+            ContextMenuItem::submenu(group.name.clone(), group.name, entries)
+        })
+        .collect()
 }
 
 /// How a chrome action's button looks in one place of one skin.
