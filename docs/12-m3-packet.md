@@ -394,7 +394,7 @@ T1, T2 and T9 are the risky foundations: the corpus gate, streaming against thre
 
 ## M3-T10. Layout and export
 
-**Rows:** §16.12 "Toolbar: Auto-layout dropdown" (re-scoped: a **Layout direction** choice, not four algorithms), "Toolbar: Save topology", and "Toolbar: Export > Export as PNG", "Export as SVG" and "Export as JSON". New, from the owner direction: Export as draw.io and Export as GraphML. `docs/00` §10 "2D topology canvas … auto-layouts, export png/svg/json" (the export half).
+**Rows:** §16.12 "Toolbar: Auto-layout dropdown" (re-scoped: a **Layout direction** choice, not four algorithms), "Toolbar: Save topology", and "Toolbar: Export > Export as PNG", "Export as SVG" and "Export as JSON". New, from the owner direction: Export as draw.io. `docs/00` §10 "2D topology canvas … auto-layouts, export png/svg/json" (the export half).
 
 **Old app:**
 - `frontend/src/lib/topologyLayout.ts:12-295` (the four layouts);
