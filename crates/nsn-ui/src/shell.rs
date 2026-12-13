@@ -36,10 +36,10 @@ use crate::command_safety::CommandWatch;
 use crate::dialogs::{
     BroadcastDialog, BroadcastDraft, BroadcastResultsDialog, CommandWarningDialog, DeleteDialog,
     DialogEvent, FilesDialog, FilesQuestion, FolderDialog, GuardHoldDialog, HostKeyDialog,
-    ImportDialog, ImportResultsDialog, LayoutNameDialog, MultiSendDialog, PaletteDialog,
-    PreviewTarget, ProfileDialog, QuickConnectDialog, SaveSessionDialog, SecretDialog,
-    SessionDialog, SessionLogDialog, SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog,
-    VaultDialogKind,
+    ImportDialog, ImportResultsDialog, LayoutNameDialog, MultiSendDialog, NetStacksImportDialog,
+    NetStacksOfferDialog, PaletteDialog, PreviewTarget, ProfileDialog, QuickConnectDialog,
+    SaveSessionDialog, SecretDialog, SessionDialog, SessionLogDialog, SnippetDialog,
+    TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::files_source::FilesSource;
 use crate::host_key_source::HostKeySource;
@@ -85,6 +85,7 @@ mod files;
 mod groups;
 mod highlights;
 mod mapped_keys;
+mod netstacks;
 mod session_files;
 mod status_line;
 mod workspace;
@@ -261,6 +262,10 @@ enum DialogKind {
     /// What an import of sessions created and skipped (`docs/11` M2-T15).
     ImportResults(Entity<ImportResultsDialog>),
     Import(Entity<ImportDialog>),
+    /// Import from `NetStacks` Terminal (`docs/11` M2-T17).
+    NetStacksImport(Entity<NetStacksImportDialog>),
+    /// The first-start offer of that import.
+    NetStacksOffer(Entity<NetStacksOfferDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -1766,6 +1771,7 @@ impl ShellView {
             | ChromeAction::ExportSession
             | ChromeAction::ExportFolder
             | ChromeAction::OpenSessionFiles => self.perform_tree(action, window, cx),
+            ChromeAction::ImportNetStacks => self.open_netstacks_import(window, cx),
             ChromeAction::CloseTab | ChromeAction::CloseAllAndExit => {
                 if let Some(active) = self.tab_strip.read(cx).active_id() {
                     self.tab_strip
@@ -2326,6 +2332,7 @@ impl ShellView {
             | ChromeAction::ImportSecureCrt
             | ChromeAction::ImportPutty
             | ChromeAction::ImportOpenSshConfig
+            | ChromeAction::ImportNetStacks
             | ChromeAction::DownloadCsvTemplate
             | ChromeAction::ExportSession
             | ChromeAction::ExportFolder => self.data.is_some(),
@@ -3050,11 +3057,17 @@ impl ShellView {
                 | DialogKind::Profile(_)
                 | DialogKind::Delete(_)
                 | DialogKind::SaveSession(_)
-                | DialogKind::Import(_),
+                | DialogKind::Import(_)
+                | DialogKind::NetStacksImport(_),
                 DialogEvent::Answered { note },
             ) => {
                 self.note = note.clone().map(SharedString::from);
                 self.reload_sessions(window, cx);
+            }
+            (DialogKind::NetStacksOffer(dialog), event) => {
+                let path = dialog.read(cx).path().to_owned();
+                let imports = matches!(event, DialogEvent::Answered { .. });
+                self.on_netstacks_offer_answer(path, imports, window, cx);
             }
             (DialogKind::QuickConnect(_), DialogEvent::ConnectAndSave { target, title }) => {
                 self.save_and_connect(target, title, window, cx);
@@ -3108,6 +3121,10 @@ impl ShellView {
             if let DialogKind::Profile(profile) = &parked.kind {
                 profile.update(cx, |profile, profile_cx| {
                     profile.resume(opened, window, profile_cx);
+                });
+            } else if let DialogKind::NetStacksImport(import) = &parked.kind {
+                import.update(cx, |import, import_cx| {
+                    import.resume(opened, window, import_cx);
                 });
             }
             self.dialog = Some(parked);
@@ -3184,6 +3201,8 @@ impl ShellView {
             Some(DialogKind::BroadcastResults(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::ImportResults(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Import(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::NetStacksImport(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::NetStacksOffer(dialog)) => dialog.read(cx).modal(),
             Some(
                 DialogKind::Warning(dialog)
                 | DialogKind::BroadcastWarning(dialog, ..)
@@ -3217,6 +3236,8 @@ impl ShellView {
             Some(DialogKind::BroadcastResults(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::ImportResults(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Import(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::NetStacksImport(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::NetStacksOffer(dialog)) => dialog.clone().into_any_element(),
             Some(
                 DialogKind::Warning(dialog)
                 | DialogKind::BroadcastWarning(dialog, ..)

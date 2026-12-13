@@ -52,8 +52,8 @@ use crate::clip_source::ClipSource;
 use crate::data_source::DataSource;
 use crate::dialogs::{
     ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, ImportDialog,
-    JumpHostDialog, KnownHostsImportDialog, MappedKeyDialog, PastePresetDialog, ProfileDialog,
-    SnippetDialog, TunnelDialog, UnpinDialog, VaultDialog,
+    JumpHostDialog, KnownHostsImportDialog, MappedKeyDialog, NetStacksImportDialog,
+    PastePresetDialog, ProfileDialog, SnippetDialog, TunnelDialog, UnpinDialog, VaultDialog,
 };
 use crate::enrichment_source::EnrichmentSource;
 use crate::highlights_source::HighlightsSource;
@@ -155,6 +155,7 @@ enum Hosted {
     HighlightImport(Entity<HighlightImportDialog>),
     Import(Entity<ImportDialog>),
     KnownHostsImport(Entity<KnownHostsImportDialog>),
+    NetStacksImport(Entity<NetStacksImportDialog>),
     Unpin(Entity<UnpinDialog>),
     Alert(Entity<Modal>),
     Password(Entity<ChangePasswordDialog>),
@@ -618,6 +619,7 @@ impl SettingsWindow {
             Hosted::HighlightImport(dialog) => dialog.read(cx).modal(),
             Hosted::Import(dialog) => dialog.read(cx).modal(),
             Hosted::KnownHostsImport(dialog) => dialog.read(cx).modal(),
+            Hosted::NetStacksImport(dialog) => dialog.read(cx).modal(),
             Hosted::Unpin(dialog) => dialog.read(cx).modal(),
             Hosted::Alert(modal) => modal.clone(),
             Hosted::Password(dialog) => dialog.read(cx).modal(),
@@ -638,6 +640,7 @@ impl SettingsWindow {
             Hosted::HighlightImport(dialog) => dialog.clone().into_any_element(),
             Hosted::Import(dialog) => dialog.clone().into_any_element(),
             Hosted::KnownHostsImport(dialog) => dialog.clone().into_any_element(),
+            Hosted::NetStacksImport(dialog) => dialog.clone().into_any_element(),
             Hosted::Unpin(dialog) => dialog.clone().into_any_element(),
             Hosted::Alert(modal) => modal.clone().into_any_element(),
             Hosted::Password(dialog) => dialog.clone().into_any_element(),

@@ -1,0 +1,11 @@
+[package]
+name = "old-vault-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+netstacks-credential-vault = { git = "https://github.com/netstacks/netstacks-crypto.git", tag = "v0.1.0" }
+rusqlite = { version = "0.31", features = ["bundled"] }
+
+[workspace]

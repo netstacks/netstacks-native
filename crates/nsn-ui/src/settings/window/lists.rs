@@ -235,6 +235,7 @@ impl SettingsWindow {
                         | Hosted::Highlight(_)
                         | Hosted::HighlightImport(_)
                         | Hosted::Import(_)
+                        | Hosted::NetStacksImport(_)
                         | Hosted::MappedKey(_)
                         | Hosted::PastePreset(_)
                 )
@@ -253,6 +254,10 @@ impl SettingsWindow {
             if let Hosted::Profile(profile) = &parked.kind {
                 profile.update(cx, |profile, profile_cx| {
                     profile.resume(opened, window, profile_cx);
+                });
+            } else if let Hosted::NetStacksImport(import) = &parked.kind {
+                import.update(cx, |import, import_cx| {
+                    import.resume(opened, window, import_cx);
                 });
             }
             self.dialog = Some(parked);

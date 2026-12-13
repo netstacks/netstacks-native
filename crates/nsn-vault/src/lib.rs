@@ -12,6 +12,7 @@ mod crypto;
 mod envelope;
 mod error;
 mod keychain;
+mod old_format;
 mod password;
 mod throttle;
 mod vault;
@@ -19,6 +20,7 @@ mod vault;
 pub use crypto::KdfParams;
 pub use error::{Result, VaultError, WeakPassword};
 pub use keychain::{Keychain, KeychainError, OsKeychain};
+pub use old_format::{OldVault, OldVaultError};
 pub use vault::{DeviceKeyAvailability, RecordInfo, RecordKind, SharedStore, Vault, VaultStatus};
 
 #[cfg(test)]

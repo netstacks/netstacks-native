@@ -8,7 +8,7 @@ use gpui::{AppContext, Context, Entity, PathPromptOptions, Window};
 use nsn_import::Source;
 
 use super::{Hosted, SettingsWindow};
-use crate::dialogs::{ImportDialog, ImportRequest, KnownHostsImportDialog};
+use crate::dialogs::{ImportDialog, ImportRequest, KnownHostsImportDialog, NetStacksImportDialog};
 use crate::widgets::{Button, Field, Form};
 
 impl SettingsWindow {
@@ -46,6 +46,24 @@ impl SettingsWindow {
                     move |_this, _event, window, cx| Self::choose_import(source, window, cx),
                 )),
             ));
+        }
+        if self
+            .services
+            .data
+            .as_ref()
+            .is_some_and(|data| data.can_import_netstacks())
+        {
+            rows = rows.field(
+                Field::row("NetStacks Terminal")
+                    .help("Bring sessions, credentials, snippets and shortcuts from the old application. Its files are only read; secrets move into the vault.")
+                    .accessory(
+                        Button::new("import-netstacks", "NetStacks Terminal\u{2026}", theme).on_click(
+                            cx.listener(|this, _event, window, cx| {
+                                this.open_netstacks_import(window, cx);
+                            }),
+                        ),
+                    ),
+            );
         }
         form.section(Some("Import"), rows)
     }
@@ -161,11 +179,76 @@ impl SettingsWindow {
         );
     }
 
+    /// Open Import from `NetStacks` Terminal… on the old database the backend
+    /// finds, or on the file the user chooses when it finds none.
+    pub fn open_netstacks_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(data) = self.services.data.clone() else {
+            return;
+        };
+        let found = data.find_netstacks_database();
+        cx.spawn_in(window, async move |this, cx| {
+            let path = if let Ok(Ok(Some(path))) = found.await {
+                Some(path)
+            } else {
+                let Ok(picked) = this.update(cx, |_this, cx| {
+                    cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Choose netstacks.db".into()),
+                    })
+                }) else {
+                    return;
+                };
+                match picked.await {
+                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                    _ => None,
+                }
+            };
+            let Some(path) = path else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.show_netstacks_import(path, data, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn show_netstacks_import(
+        &mut self,
+        path: std::path::PathBuf,
+        data: std::rc::Rc<dyn crate::data_source::DataSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let dialog =
+            cx.new(|dialog_cx| NetStacksImportDialog::new(path, data, theme, window, dialog_cx));
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(&dialog, Hosted::NetStacksImport(dialog.clone()), window, cx);
+    }
+
     /// The open Import dialog, for tests.
     #[must_use]
     pub fn import_dialog(&self) -> Option<Entity<ImportDialog>> {
         match self.dialog.as_ref().map(|hosted| &hosted.kind) {
             Some(Hosted::Import(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open Import from `NetStacks` Terminal dialog, for tests.
+    #[must_use]
+    pub fn netstacks_import_dialog(&self) -> Option<Entity<NetStacksImportDialog>> {
+        match self.dialog.as_ref().map(|hosted| &hosted.kind) {
+            Some(Hosted::NetStacksImport(dialog)) => Some(dialog.clone()),
             _ => None,
         }
     }

@@ -839,6 +839,7 @@ impl Workspace {
                 }
                 if let Some(data) = &services.data {
                     shell.set_data_source(Rc::clone(data));
+                    shell.offer_netstacks_import(window, cx);
                 }
                 if let Some(workspace_source) = &services.workspace {
                     shell.set_workspace_source(Rc::clone(workspace_source), window, cx);

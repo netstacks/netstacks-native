@@ -30,6 +30,9 @@ pub enum FailureKind {
     VaultLocked,
     /// A secret was to be saved and no vault exists yet.
     VaultMissing,
+    /// The old master password did not open the old app's database
+    /// (`docs/11` M2-T17); the password field says so.
+    OldPasswordWrong,
     /// Anything else; the text says what happened.
     Other,
 }

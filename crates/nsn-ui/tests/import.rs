@@ -742,4 +742,112 @@ mod window {
         let status = shell.read_with(cx, |shell, cx| shell.status_text(cx).to_string());
         assert!(status.contains("Imported 4 sessions"), "{status}");
     }
+
+    fn netstacks_shell<'a>(
+        data: &Rc<FakeDataSource>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ShellView>, &'a mut VisualTestContext) {
+        let actions = ActionSet::local_shell(SKIN, false)
+            .with_sessions()
+            .with_data_files()
+            .with_netstacks_import();
+        let (shell_data, chrome) = (Rc::clone(data), actions.clone());
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            let mut shell = ShellView::new(
+                SKIN,
+                tokens(SKIN, Theme::dark()),
+                chrome,
+                Rc::new(NoTabs),
+                None,
+                window,
+                cx,
+            );
+            shell.set_sessions_source(Rc::new(Counting::default()), window, cx);
+            shell.set_data_source(shell_data);
+            shell
+        });
+        cx.update(|_, app| install_chrome(app, SKIN, &actions).expect("chrome installs"));
+        flush(cx);
+        (shell, cx)
+    }
+
+    fn old_database() -> PathBuf {
+        PathBuf::from("/home/casey/.local/share/netstacks/netstacks.db")
+    }
+
+    #[gpui::test]
+    fn the_offer_on_a_first_start_opens_on_not_now_and_declining_is_remembered(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Rc::new(FakeDataSource::new("/data/store.db"));
+        data.netstacks_first_run(Some(old_database()));
+        let (shell, cx) = netstacks_shell(&data, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.offer_netstacks_import(window, cx);
+        });
+        flush(cx);
+        let offer = shell
+            .read_with(cx, |shell, _| shell.netstacks_offer_dialog())
+            .expect("the first-start sheet opens");
+        assert_eq!(
+            offer.read_with(cx, |offer, _| offer.path().to_owned()),
+            old_database()
+        );
+        let modal = offer.read_with(cx, |offer, _| offer.modal());
+        let focus = modal.read_with(cx, |modal, _| modal.initial_focus_handle());
+        cx.update(|window, _| assert!(focus.is_focused(window), "opens on Not Now"));
+        press("escape", cx);
+        assert!(
+            shell
+                .read_with(cx, |shell, _| shell.netstacks_offer_dialog())
+                .is_none()
+        );
+        assert!(data.calls().contains(&DataCall::DeclineNetStacksOffer));
+        assert!(
+            !data
+                .calls()
+                .iter()
+                .any(|call| matches!(call, DataCall::PreviewNetStacks(_)))
+        );
+    }
+
+    #[gpui::test]
+    fn import_on_the_offer_opens_the_import_dialog_on_the_found_database(cx: &mut TestAppContext) {
+        let data = Rc::new(FakeDataSource::new("/data/store.db"));
+        let (shell, cx) = netstacks_shell(&data, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.show_netstacks_offer(old_database(), window, cx);
+        });
+        flush(cx);
+        let offer = shell
+            .read_with(cx, |shell, _| shell.netstacks_offer_dialog())
+            .expect("the sheet");
+        let modal = offer.read_with(cx, |offer, _| offer.modal());
+        modal.update_in(cx, Modal::confirm);
+        flush(cx);
+        assert!(
+            shell
+                .read_with(cx, |shell, _| shell.netstacks_import_dialog())
+                .is_some(),
+            "Import… opens the dialog"
+        );
+        assert!(!data.calls().contains(&DataCall::DeclineNetStacksOffer));
+    }
+
+    #[gpui::test]
+    fn the_command_opens_the_dialog_on_the_database_the_backend_finds(cx: &mut TestAppContext) {
+        let data = Rc::new(FakeDataSource::new("/data/store.db"));
+        data.netstacks_database(Some(old_database()));
+        let (shell, cx) = netstacks_shell(&data, cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.perform(nsn_ui::skin::ChromeAction::ImportNetStacks, window, cx);
+        });
+        flush(cx);
+        assert!(
+            shell
+                .read_with(cx, |shell, _| shell.netstacks_import_dialog())
+                .is_some()
+        );
+        assert!(data.calls().contains(&DataCall::FindNetStacksDatabase));
+    }
 }

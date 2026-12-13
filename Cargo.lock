@@ -4252,6 +4252,7 @@ dependencies = [
  "nsn-vault",
  "rand 0.10.4",
  "reqwest",
+ "rusqlite",
  "russh",
  "russh-sftp",
  "serde",
@@ -4323,6 +4324,7 @@ version = "0.0.0"
 dependencies = [
  "nsn-core",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]
@@ -4368,6 +4370,7 @@ version = "0.0.0"
 name = "nsn-vault"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "apple-native-keyring-store",
  "argon2",
  "chacha20poly1305",

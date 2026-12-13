@@ -16,7 +16,7 @@ mod openssh;
 mod putty;
 mod securecrt;
 
-pub use known_hosts::{KnownHostKey, KnownHosts, parse_known_hosts};
+pub use known_hosts::{KnownHostKey, KnownHosts, parse_known_hosts, parse_old_app_known_hosts};
 pub use load::{Source, default_path, load, read_known_hosts};
 pub use model::{
     ImportError, ImportRow, ImportSession, Parity, Preview, SerialLine, StopBits, Target,

@@ -27,6 +27,7 @@ mod jump;
 mod layouts;
 mod local_shell;
 mod mapped_keys;
+mod netstacks;
 mod paste_presets;
 mod recordings;
 mod serial;
@@ -43,3 +44,4 @@ mod vault_service;
 mod workspace_state;
 
 pub use backend::{LocalBackend, capabilities_for};
+pub use netstacks::ImportPlaces;

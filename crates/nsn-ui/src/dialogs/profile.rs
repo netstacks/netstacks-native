@@ -994,7 +994,9 @@ impl Saving for ProfileDialog {
                     .refuse("There is no vault yet. Create one to save this secret.");
                 cx.emit(DialogEvent::NeedsVault(VaultDialogKind::Create));
             }
-            FailureKind::Other => self.form.borrow_mut().refuse(failure.text),
+            FailureKind::Other | FailureKind::OldPasswordWrong => {
+                self.form.borrow_mut().refuse(failure.text);
+            }
         }
         self.redraw(cx);
     }

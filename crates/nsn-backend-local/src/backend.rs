@@ -8,8 +8,9 @@ use async_trait::async_trait;
 use nsn_backend::{
     Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, DataFiles,
     Enrichment, FileService, HighlightStore, HostKeyStore, LayoutStore, MappedKeyService,
-    PastePresets, RecordingStore, SessionCatalog, SessionLogStore, SettingsStore, SnippetStore,
-    TerminalService, TopologyService, TunnelService, VaultService, WakeHub, WorkspaceState,
+    NetStacksImport, PastePresets, RecordingStore, SessionCatalog, SessionLogStore, SettingsStore,
+    SnippetStore, TerminalService, TopologyService, TunnelService, VaultService, WakeHub,
+    WorkspaceState,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -28,6 +29,7 @@ use crate::highlights::LocalHighlights;
 use crate::host_keys::LocalHostKeys;
 use crate::layouts::LocalLayouts;
 use crate::mapped_keys::LocalMappedKeys;
+use crate::netstacks::{ImportPlaces, LocalNetStacksImport, scratch_for};
 use crate::paste_presets::LocalPastePresets;
 use crate::recordings::{LocalRecordings, RecordingHub};
 use crate::session_log::{LocalSessionLogs, SessionLogHub};
@@ -76,6 +78,7 @@ pub struct LocalBackend {
     workspace_state: LocalWorkspaceState,
     data_files: LocalDataFiles,
     settings: LocalSettings,
+    netstacks_import: LocalNetStacksImport,
     highlights: LocalHighlights,
     snippets: LocalSnippets,
     mapped_keys: LocalMappedKeys,
@@ -168,6 +171,19 @@ impl LocalBackend {
             mapped_keys.clone(),
         ));
         let data_files = LocalDataFiles::new(db.clone(), store, catalog.clone(), tunnels.clone());
+        let netstacks_import = LocalNetStacksImport::new(
+            db.clone(),
+            vault.clone(),
+            catalog.clone(),
+            settings.clone(),
+            host_keys.clone(),
+            ImportPlaces::current(scratch_for(
+                store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .path(),
+            )),
+        );
         let bulk_exec = LocalBulkExec::new(Arc::clone(&terminals));
         let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
         let recordings = LocalRecordings::new(db.clone(), recordings, directory);
@@ -184,6 +200,7 @@ impl LocalBackend {
             layouts,
             workspace_state,
             data_files,
+            netstacks_import,
             settings,
             snippets,
             mapped_keys,
@@ -197,6 +214,16 @@ impl LocalBackend {
             bulk_exec,
             events,
         }
+    }
+}
+
+impl LocalBackend {
+    /// Look for `NetStacks Terminal`'s files in `places` instead of where this
+    /// process and operating system say (`docs/11` M2-T17). For tests.
+    #[must_use]
+    pub fn with_import_places(mut self, places: ImportPlaces) -> Self {
+        self.netstacks_import.set_places(places);
+        self
     }
 }
 
@@ -267,6 +294,10 @@ impl Backend for LocalBackend {
 
     fn data_files(&self) -> Option<&dyn DataFiles> {
         Some(&self.data_files)
+    }
+
+    fn netstacks_import(&self) -> Option<&dyn NetStacksImport> {
+        Some(&self.netstacks_import)
     }
 
     fn settings(&self) -> Option<&dyn SettingsStore> {

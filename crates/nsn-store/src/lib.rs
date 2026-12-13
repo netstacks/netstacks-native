@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod old_terminal;
 mod patch;
 mod paths;
 mod repository;
@@ -16,6 +17,11 @@ mod store;
 mod transfer;
 
 pub use error::{Result, StoreError};
+pub use old_terminal::{
+    OldBlob, OldDatabase, OldFolder, OldHighlight, OldJumpHost, OldMappedKey, OldProfile,
+    OldSession, OldSnippet, OldTunnel, find_terminal_database, read_terminal_database,
+    terminal_data_dir,
+};
 pub use patch::{Patch, RequiredPatch};
 pub use paths::{DataDir, DataDirEnv, Platform};
 pub use repository::*;

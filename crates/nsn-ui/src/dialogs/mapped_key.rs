@@ -654,7 +654,7 @@ impl Saving for MappedKeyDialog {
         let text = match failure.kind {
             FailureKind::VaultLocked => "Unlock the vault to save a secret command.".to_owned(),
             FailureKind::VaultMissing => "Create the vault to save a secret command.".to_owned(),
-            FailureKind::Other => failure.text,
+            FailureKind::Other | FailureKind::OldPasswordWrong => failure.text,
         };
         self.form.borrow_mut().refuse(text);
         self.redraw(cx);

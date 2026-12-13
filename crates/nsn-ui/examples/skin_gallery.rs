@@ -71,7 +71,10 @@
 //! `settings-general-data` (the Data group), `factory-reset` (its typed-confirmation
 //! alert), `import-dialog` (the shared Import dialog over a `SecureCRT` export),
 //! `import-progress` (it part-way through, with Cancel), `import-results` (it
-//! finished, with warnings) and `trusted-hosts-import` (Import from `known_hosts`).
+//! finished, with warnings) and `trusted-hosts-import` (Import from `known_hosts`),
+//! `import-netstacks-password`, `import-netstacks-preview` and
+//! `import-netstacks-results` (Import from `NetStacks` Terminal, at each step) and
+//! `first-run-import` (the first-start offer).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -232,6 +235,14 @@ enum Scene {
     ImportProgress,
     /// The Import dialog's results of a session import, with some warnings.
     ImportResults,
+    /// Import from `NetStacks` Terminal, asking for the old master password.
+    NetStacksPassword,
+    /// Import from `NetStacks` Terminal, showing what the old database holds.
+    NetStacksPreview,
+    /// Import from `NetStacks` Terminal, showing what was created.
+    NetStacksResults,
+    /// The first-start offer to import from `NetStacks` Terminal.
+    FirstRunImport,
     PaletteSettingsHit,
     Snippets,
     SnippetForm,
@@ -423,6 +434,10 @@ fn options() -> Options {
             "import-dialog" => scene = Scene::ImportDialog,
             "import-progress" => scene = Scene::ImportProgress,
             "import-results" => scene = Scene::ImportResults,
+            "import-netstacks-password" => scene = Scene::NetStacksPassword,
+            "import-netstacks-preview" => scene = Scene::NetStacksPreview,
+            "import-netstacks-results" => scene = Scene::NetStacksResults,
+            "first-run-import" => scene = Scene::FirstRunImport,
             "trusted-hosts-import" => scene = Scene::Settings(SettingsScene::TrustedHostsImport),
             "vault-wipe" => scene = Scene::Settings(SettingsScene::VaultWipe),
             "settings-layouts" => scene = Scene::Settings(SettingsScene::Layouts),
@@ -1538,6 +1553,22 @@ fn act(
                 dialog.update(cx, |dialog, dialog_cx| dialog.start(window, dialog_cx));
             }
         }
+        Scene::NetStacksPassword | Scene::NetStacksPreview | Scene::NetStacksResults => {
+            shell.show_netstacks_import(NETSTACKS_DATABASE.into(), window, cx);
+            if scene != Scene::NetStacksPassword
+                && let Some(dialog) = shell.netstacks_import_dialog()
+            {
+                dialog.update(cx, |dialog, dialog_cx| {
+                    dialog
+                        .password_field()
+                        .update(dialog_cx, |field, field_cx| {
+                            field.set_text(NETSTACKS_PASSWORD, field_cx);
+                        });
+                    dialog.submit(window, dialog_cx);
+                });
+            }
+        }
+        Scene::FirstRunImport => shell.show_netstacks_offer(NETSTACKS_DATABASE.into(), window, cx),
         Scene::PaletteSettingsHit => {
             shell.perform(ChromeAction::CommandPalette, window, cx);
             if let Some(palette) = shell.palette_dialog() {
@@ -1985,6 +2016,51 @@ fn print_identifiers(shell: &mut ShellView, cx: &mut gpui::Context<ShellView>) {
 
 /// The pointer is on the first identifier of the scene's kind: the card opens
 /// as the hover delay would open it, or the menu as a right-click does.
+/// Where the invented old database is, and the password that opens it.
+const NETSTACKS_DATABASE: &str = "/home/casey/.local/share/netstacks/netstacks.db";
+const NETSTACKS_PASSWORD: &str = "invented-old-password";
+
+/// What the fake old database holds and what importing it creates.
+fn netstacks_answers(data: &FakeDataSource) {
+    use nsn_backend::{ImportItem, NetStacksPreview, NetStacksReport};
+    let not_imported = vec![
+        "Session colours and icons are dropped".to_owned(),
+        "Documents, scripts, change records, topologies and the other areas this app does not have are not imported".to_owned(),
+    ];
+    data.netstacks_password(NETSTACKS_PASSWORD);
+    data.netstacks_answers(
+        NetStacksPreview {
+            path: NETSTACKS_DATABASE.into(),
+            found: vec![
+                (ImportItem::Folders, 3),
+                (ImportItem::CredentialProfiles, 4),
+                (ImportItem::Sessions, 12),
+                (ImportItem::Snippets, 5),
+                (ImportItem::ApiKeys, 2),
+                (ImportItem::Shortcuts, 6),
+            ],
+            existing: 2,
+            not_imported: not_imported.clone(),
+        },
+        NetStacksReport {
+            created: vec![
+                (ImportItem::Folders, 3),
+                (ImportItem::CredentialProfiles, 4),
+                (ImportItem::Sessions, 12),
+                (ImportItem::Snippets, 5),
+                (ImportItem::ApiKeys, 2),
+                (ImportItem::Shortcuts, 6),
+            ],
+            skipped: 2,
+            not_imported,
+            warnings: vec![
+                "Profile 'Lab Admin': the key file /home/casey/.ssh/id_lab was not found; no key was saved".to_owned(),
+                "Session 'Edge 3': the theme 'Solarized Nova' is not here; the default theme is used".to_owned(),
+            ],
+        },
+    );
+}
+
 fn point_at_identifier(scene: Scene, shell: &mut ShellView, cx: &mut gpui::Context<ShellView>) {
     let (Some(kind), Some(terminal)) = (token_scene(scene), shell.active_terminal(cx)) else {
         return;
@@ -2098,6 +2174,7 @@ fn main() {
                         let data = Rc::new(FakeDataSource::new(
                             "/home/casey/.local/share/netstacks-native/store.db",
                         ));
+                        netstacks_answers(&data);
                         if scene == Scene::ImportProgress {
                             // Two sessions are made and the third is under way.
                             data.hold_rows_after(2);
@@ -2143,6 +2220,17 @@ fn main() {
                     // Restyle the open window, as switching the theme in Settings does.
                     let _ = window.update(cx, |shell, window, cx| {
                         shell.set_theme(tokens(skin, Theme::light()), window, cx);
+                    });
+                }
+                if scene == Scene::NetStacksResults {
+                    // The old password was checked; import what the preview showed.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        if let Some(dialog) = shell.netstacks_import_dialog() {
+                            dialog.update(cx, |dialog, dialog_cx| dialog.submit(window, dialog_cx));
+                        }
                     });
                 }
                 if scene == Scene::SessionDetailsRecording {

@@ -277,6 +277,8 @@ actions!(
         ImportPutty,
         /// Import sessions from an OpenSSH client configuration.
         ImportOpenSshConfig,
+        /// Import sessions, credentials and settings from NetStacks Terminal.
+        ImportNetStacks,
         /// Write the example CSV.
         DownloadCsvTemplate,
         /// Write the selected session to a file.
@@ -540,6 +542,8 @@ pub enum ChromeAction {
     ImportPutty,
     /// Import sessions from an OpenSSH client configuration.
     ImportOpenSshConfig,
+    /// Import sessions, credentials and settings from `NetStacks Terminal`, the old application.
+    ImportNetStacks,
     /// Write the example CSV that shows the columns an import reads.
     DownloadCsvTemplate,
     /// Write the selected session to a file.
@@ -675,6 +679,7 @@ impl ChromeAction {
             Self::ImportSecureCrt => "Import from SecureCRT…",
             Self::ImportPutty => "Import from PuTTY…",
             Self::ImportOpenSshConfig => "Import from OpenSSH Config…",
+            Self::ImportNetStacks => "Import from NetStacks Terminal…",
             Self::DownloadCsvTemplate => "Download Example CSV Template…",
             Self::ExportSession => "Export Session…",
             Self::ExportFolder => "Export Folder…",
@@ -798,6 +803,7 @@ impl ChromeAction {
         Self::ImportSecureCrt,
         Self::ImportPutty,
         Self::ImportOpenSshConfig,
+        Self::ImportNetStacks,
         Self::DownloadCsvTemplate,
         Self::ExportSession,
         Self::ExportFolder,
@@ -1017,6 +1023,7 @@ impl ChromeAction {
             Self::ImportSecureCrt => Box::new(ImportSecureCrt),
             Self::ImportPutty => Box::new(ImportPutty),
             Self::ImportOpenSshConfig => Box::new(ImportOpenSshConfig),
+            Self::ImportNetStacks => Box::new(ImportNetStacks),
             Self::DownloadCsvTemplate => Box::new(DownloadCsvTemplate),
             Self::ExportSession => Box::new(ExportSession),
             Self::ExportFolder => Box::new(ExportFolder),
@@ -1240,6 +1247,14 @@ impl ActionSet {
     #[must_use]
     pub fn with_mapped_keys(mut self) -> Self {
         self.actions.insert(ChromeAction::MappedKeysSettings);
+        self
+    }
+
+    /// Import from `NetStacks` Terminal…, for a backend that can read the old
+    /// application's database.
+    #[must_use]
+    pub fn with_netstacks_import(mut self) -> Self {
+        self.actions.insert(ChromeAction::ImportNetStacks);
         self
     }
 
@@ -2105,6 +2120,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::ImportSecureCrt,
                     ChromeAction::ImportPutty,
                     ChromeAction::ImportOpenSshConfig,
+                    ChromeAction::ImportNetStacks,
                 ],
             ],
         ),

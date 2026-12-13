@@ -80,7 +80,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | Feature | Old implementation | Verdict | Standalone | Enterprise | Notes |
 |---|---|---|---|---|---|
 | Master password (12+), unlock, lock, change, wipe | `providers/local.rs:2860-3250` | Keep | Local | n/a (controller vault) | Scheme in `docs/03-security.md` §2. |
-| Flat key: one Argon2id key, one salt copied into every AES-GCM blob | `netstacks-credential-vault` crate | Change | Local | — | Key hierarchy with a wrapped data key; migration importer reads the old blobs (`docs/03` §2.6). |
+| Flat key: one Argon2id key, one salt copied into every AES-GCM blob | `netstacks-credential-vault` crate | Change | Local | — | Key hierarchy with a wrapped data key; migration importer reads the old blobs (`docs/03` §2.6). M2-done (T17): `nsn-vault` `OldVault` reads the old blobs. |
 | Five failed unlocks, 60 s cooldown; idle lock | `local.rs`, `useIdleTimeout.ts` | Keep | Local | — | |
 | Touch ID unlock storing the raw master password in Keychain without an ACL | `biometric.rs` | Change | Local (macOS) | — | The OS keychain holds a wrapping key, not the password, through the `keyring` crate; biometric gating is v2 (needs platform code). |
 | Credential profiles (password, key path, passphrase, SNMP communities, auto commands, jump) | `credential_profiles`, `profile_credentials` | Keep | Local | Controller profiles (`/profiles/accessible`, gap G-04) | |
@@ -173,7 +173,7 @@ These are whole areas the old app carried that the native client will not. Each 
 | Native menu bar on macOS only; HTML menu elsewhere | `src-tauri/main.rs` | Change | Local | Controller | Native menus on every platform the toolkit supports; the gap list is in `docs/02`. |
 | No tray, no notifications | — | Change | Local | Controller | OS notifications for disconnects and finished transfers where the toolkit exposes them; tray is v2. |
 | Window state restore (main window only) | `tauri-plugin-window-state` | Keep | Local | Controller | Every window. |
-| Two data directories (`netstacks/`, `net.netstacks.Terminal/`) | `dirs` crate | Change | Local | Controller | One directory per OS (`docs/01` §8). |
+| Two data directories (`netstacks/`, `net.netstacks.Terminal/`) | `dirs` crate | Change | Local | Controller | One directory per OS (`docs/01` §8). M2-done (T17): what the old directories really are. `netstacks/` under `data_local` (`~/.local/share`, `~/Library/Application Support`, `%LOCALAPPDATA%`) is the old app's data: `netstacks.db` (and its `-wal` and `-shm`), `config.json` with an optional `db_path`, and `NETSTACKS_DB_PATH` overrides both. The second directory (the bundle identifier, which the old config spells `com.netstacks.terminal` and this row `net.netstacks.Terminal`) holds only the webview's runtime files, no database and nothing to import, so the importer never reads it; settings that lived in the webview's local storage are therefore reported as not imported. This app uses one directory per OS and never touches either. |
 | Accessibility: ARIA on ~520 elements, no audit | frontend | Change | Local | Controller | First-class criterion with screen-reader testing (`docs/02` §4). |
 | i18n | none | Drop (v1) | — | — | English only in v1; strings are kept in one place so a v2 can translate. |
 
@@ -425,7 +425,7 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 | Commands: Tools group (Snippets, Mapped Keys, Credential Vault, Recordings, Saved Layouts, Session Logs, Trusted Host Keys) | Each opens a Settings tab. Become settings-window pages. | Change | M2-done (T14) | `App.tsx:6404` |
 | Commands: AI group (Toggle AI Assistant, AI Settings, AI Memory, AI: Open Chat, AI: Open Chat Tab) | Open AI surfaces. Become the popover. | Change | M3 | `App.tsx:6481` |
 | Commands: Help group | NetStacks Documentation, About NetStacks. | Keep | M4 | `App.tsx:6646` |
-| Commands: Setup Wizard (standalone only) | Opens first-run setup wizard for AI and integrations. | Change | M2 | `App.tsx:5504` |
+| Commands: Setup Wizard (standalone only) | Opens first-run setup wizard for AI and integrations. | Change | M2-done (T17): the first-run offer "Bring your sessions from NetStacks Terminal?" | `App.tsx:5504` |
 | Commands: Deploy Remote Agent..., Open Remote Window... | Remote agent over SSH; only with active SSH tab. | Drop | Dropped | `App.tsx:6181` |
 | Commands: Documents, scripts, MOPs, API client, scratchpad, agents, workspaces | New Document, New Script, New MOP, Save MOP, Start/Run Next/Abort/Complete Execution, API Client..., API Client: New Request, Scratchpad..., Show Documents/MOPs/Agents/Workspaces, AI: Generate Script. | Drop | Dropped | `App.tsx:6450` |
 
@@ -1599,7 +1599,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Export database (radio Full backup with secrets or Shareable seed without secrets) | Two export kinds | Keep | M2-done (T15): Export Backup… and Export Seed… are two buttons, not radios. | `components/IntegrationsTab.tsx:880-890` |
 | Import database... (button) | Replaces current data after backup; restart applies | Keep | M2-done (T15): staged, applied at the next start after a `store.db.bak-<stamp>` copy. | `components/IntegrationsTab.tsx:897` |
 | Factory reset... (danger button) | Wipes all data after backup | Keep | M2-done (T15): typed "factory reset"; stages an empty database, the current one is backed up at the next start. | `components/IntegrationsTab.tsx:900` |
-| (gap) Importers for PuTTY, OpenSSH config, old NetStacks app | Not in old app; M2 plan | Keep (new) | General / M2-done (T16) | n/a |
+| (gap) Importers for PuTTY, OpenSSH config, old NetStacks app | Not in old app; M2 plan | Keep (new) | General / M2-done (T16, T17) | n/a |
 
 #### 16.15.20 AI tab
 

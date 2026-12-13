@@ -130,6 +130,38 @@ pub fn parse_known_hosts(text: &str) -> KnownHosts {
     result
 }
 
+/// Parse the host keys `NetStacks Terminal` wrote into `~/.ssh/known_hosts`
+/// (`docs/11` M2-T17). It wrote `host:port key-type key` lines, which OpenSSH does
+/// not read as a host and port; each is read here as `[host]:port`. Every other
+/// line, whatever tool wrote it, is left out: the file is shared with other
+/// tools and only the old app's own lines are its to import.
+#[must_use]
+pub fn parse_old_app_known_hosts(text: &str) -> KnownHosts {
+    let converted = text
+        .lines()
+        .filter_map(old_app_line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    parse_known_hosts(&converted)
+}
+
+/// `host:port key-type key` as `[host]:port key-type key`, or none for a line of
+/// any other shape.
+fn old_app_line(line: &str) -> Option<String> {
+    let mut fields = line.split_whitespace();
+    let first = fields.next()?;
+    if first.starts_with(['[', '|', '@', '#']) || first.contains([',', '*', '?', '!']) {
+        return None;
+    }
+    let (host, port) = first.rsplit_once(':')?;
+    let port: u16 = port.parse().ok().filter(|port| *port != 0)?;
+    if host.is_empty() {
+        return None;
+    }
+    let rest = fields.collect::<Vec<_>>().join(" ");
+    Some(format!("[{host}]:{port} {rest}"))
+}
+
 /// `host` or `[host]:port`, as a lower-cased host and a port.
 fn endpoint(pattern: &str) -> Option<(String, u16)> {
     let (host, port) = if let Some(inner) = pattern.strip_prefix('[') {
@@ -177,6 +209,33 @@ mod tests {
             "{hosts} {key_type} {}",
             STANDARD.encode(blob(key_type, body))
         )
+    }
+
+    #[test]
+    fn the_old_apps_host_port_lines_are_read_and_other_lines_are_left_alone() {
+        let text = [
+            line("192.0.2.9:22", "ssh-ed25519", b"one"),
+            line("core.example.com:2222", "ssh-ed25519", b"two"),
+            line("[switch.example.com]:2222", "ssh-ed25519", b"standard"),
+            line("plain.example.com", "ssh-ed25519", b"plain"),
+            line("|1|abc|def", "ssh-ed25519", b"hashed"),
+            line("a.example.com:notaport", "ssh-ed25519", b"bad"),
+        ]
+        .join("\n");
+        let parsed = parse_old_app_known_hosts(&text);
+        let endpoints: Vec<(String, u16)> = parsed
+            .keys
+            .iter()
+            .map(|key| (key.host.clone(), key.port))
+            .collect();
+        assert_eq!(
+            endpoints,
+            [
+                ("192.0.2.9".to_owned(), 22),
+                ("core.example.com".to_owned(), 2222)
+            ]
+        );
+        assert_eq!(parsed.hashed, 0);
     }
 
     #[test]

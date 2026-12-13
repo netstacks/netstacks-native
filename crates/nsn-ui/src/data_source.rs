@@ -15,13 +15,16 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nsn_backend::{AppCore, Backend, ExportScope, ImportReport, ImportRow, SessionFileFormat};
-use nsn_core::{BackendError, BackendIdentity};
+use nsn_backend::{
+    AppCore, Backend, ExportScope, ImportReport, ImportRow, NetStacksPreview, NetStacksReport,
+    OLD_PASSWORD_FIELD, SessionFileFormat,
+};
+use nsn_core::{BackendError, BackendIdentity, Secret};
 use nsn_import::{Preview, Source};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use crate::sessions_source::{SourceFailure, SourceReply};
+use crate::sessions_source::{FailureKind, SourceFailure, SourceReply};
 
 /// The largest sessions file the UI reads, in bytes.
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -71,6 +74,35 @@ pub trait DataSource {
 
     /// Stage an empty database for the next start.
     fn stage_factory_reset(&self) -> SourceReply<()>;
+
+    /// Whether the backend can import from `NetStacks` Terminal, the old
+    /// application (`docs/11` M2-T17). When it cannot, nothing of it is shown.
+    fn can_import_netstacks(&self) -> bool;
+
+    /// Where the old application keeps its database, when it is there.
+    fn find_netstacks_database(&self) -> SourceReply<Option<PathBuf>>;
+
+    /// Whether to offer the import on a first start: the old database is found,
+    /// the new catalogue is empty and the offer was not declined.
+    fn netstacks_offer(&self) -> SourceReply<Option<PathBuf>>;
+
+    /// Remember that the offer was declined.
+    fn decline_netstacks_offer(&self) -> SourceReply<()>;
+
+    /// Check the old master password against the database at `path` and count
+    /// what an import would create. Nothing is written.
+    fn preview_netstacks(
+        &self,
+        path: &Path,
+        password: Secret<String>,
+    ) -> SourceReply<NetStacksPreview>;
+
+    /// Import from the database at `path`, decrypting with `password`.
+    fn import_netstacks(
+        &self,
+        path: &Path,
+        password: Secret<String>,
+    ) -> SourceReply<NetStacksReport>;
 }
 
 /// The format a file name asks for: CSV for `.csv`, JSON otherwise.
@@ -139,6 +171,25 @@ fn failure(error: &BackendError) -> SourceFailure {
 
 fn unavailable() -> SourceFailure {
     SourceFailure::other("Session files are unavailable")
+}
+
+fn unavailable_import() -> SourceFailure {
+    SourceFailure::other("Importing from NetStacks Terminal is unavailable")
+}
+
+/// The text of a failed import from the old application. A wrong old master
+/// password is its own kind, so the password field can say so.
+fn old_failure(error: &BackendError) -> SourceFailure {
+    match error {
+        BackendError::InvalidInput { field } if field == OLD_PASSWORD_FIELD => SourceFailure {
+            kind: FailureKind::OldPasswordWrong,
+            text: "That is not the master password of NetStacks Terminal.".to_owned(),
+        },
+        BackendError::InvalidInput { field } => {
+            SourceFailure::other(format!("The {field} was not used. Nothing was changed."))
+        }
+        other => SourceFailure::from_backend(other),
+    }
 }
 
 fn io_failure(what: &str, path: &Path, error: &std::io::Error) -> SourceFailure {
@@ -290,6 +341,70 @@ impl DataSource for BackendDataSource {
             files.stage_factory_reset().await
         })
     }
+
+    fn can_import_netstacks(&self) -> bool {
+        self.backend.netstacks_import().is_some()
+    }
+
+    fn find_netstacks_database(&self) -> SourceReply<Option<PathBuf>> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move {
+            let import = backend.netstacks_import().ok_or_else(unavailable_import)?;
+            Ok(import.find_database().await)
+        })
+    }
+
+    fn netstacks_offer(&self) -> SourceReply<Option<PathBuf>> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move {
+            let import = backend.netstacks_import().ok_or_else(unavailable_import)?;
+            import
+                .first_run_offer()
+                .await
+                .map_err(|error| failure(&error))
+        })
+    }
+
+    fn decline_netstacks_offer(&self) -> SourceReply<()> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move {
+            let import = backend.netstacks_import().ok_or_else(unavailable_import)?;
+            import
+                .decline_offer()
+                .await
+                .map_err(|error| failure(&error))
+        })
+    }
+
+    fn preview_netstacks(
+        &self,
+        path: &Path,
+        password: Secret<String>,
+    ) -> SourceReply<NetStacksPreview> {
+        let (backend, path) = (Arc::clone(&self.backend), path.to_owned());
+        self.reply(async move {
+            let import = backend.netstacks_import().ok_or_else(unavailable_import)?;
+            import
+                .preview(path, password)
+                .await
+                .map_err(|error| old_failure(&error))
+        })
+    }
+
+    fn import_netstacks(
+        &self,
+        path: &Path,
+        password: Secret<String>,
+    ) -> SourceReply<NetStacksReport> {
+        let (backend, path) = (Arc::clone(&self.backend), path.to_owned());
+        self.reply(async move {
+            let import = backend.netstacks_import().ok_or_else(unavailable_import)?;
+            import
+                .import(path, password)
+                .await
+                .map_err(|error| old_failure(&error))
+        })
+    }
 }
 
 /// What a [`FakeDataSource`] was asked, in order.
@@ -313,6 +428,16 @@ pub enum DataCall {
     StageDatabase(PathBuf),
     /// `stage_factory_reset`.
     StageFactoryReset,
+    /// `find_netstacks_database`.
+    FindNetStacksDatabase,
+    /// `netstacks_offer`.
+    NetStacksOffer,
+    /// `decline_netstacks_offer`.
+    DeclineNetStacksOffer,
+    /// `preview_netstacks`, with the path. The password is never recorded.
+    PreviewNetStacks(PathBuf),
+    /// `import_netstacks`, with the path. The password is never recorded.
+    ImportNetStacks(PathBuf),
 }
 
 /// A row whose answer a [`FakeDataSource`] is holding.
@@ -331,6 +456,18 @@ pub struct FakeDataSource {
     held: RefCell<VecDeque<HeldRow>>,
     refusal: RefCell<Option<String>>,
     calls: RefCell<Vec<DataCall>>,
+    old: RefCell<FakeOldApp>,
+}
+
+/// What a [`FakeDataSource`] knows of the old application.
+struct FakeOldApp {
+    available: bool,
+    database: Option<PathBuf>,
+    offer: Option<PathBuf>,
+    password: String,
+    preview: NetStacksPreview,
+    report: NetStacksReport,
+    next_import_kind: Option<FailureKind>,
 }
 
 impl FakeDataSource {
@@ -345,6 +482,15 @@ impl FakeDataSource {
             held: RefCell::new(VecDeque::new()),
             refusal: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
+            old: RefCell::new(FakeOldApp {
+                available: true,
+                database: None,
+                offer: None,
+                password: String::new(),
+                preview: NetStacksPreview::default(),
+                report: NetStacksReport::default(),
+                next_import_kind: None,
+            }),
         }
     }
 
@@ -374,6 +520,38 @@ impl FakeDataSource {
         }
     }
 
+    /// Whether the backend offers the import from `NetStacks` Terminal at all.
+    pub fn netstacks_available(&self, available: bool) {
+        self.old.borrow_mut().available = available;
+    }
+
+    /// The old application's database is at `path`; `None` when it is not found.
+    pub fn netstacks_database(&self, path: Option<PathBuf>) {
+        self.old.borrow_mut().database = path;
+    }
+
+    /// The first-run offer is for the database at `path`; `None` for no offer.
+    pub fn netstacks_first_run(&self, path: Option<PathBuf>) {
+        self.old.borrow_mut().offer = path;
+    }
+
+    /// The old master password that opens the old database; any other is wrong.
+    pub fn netstacks_password(&self, password: &str) {
+        password.clone_into(&mut self.old.borrow_mut().password);
+    }
+
+    /// What a preview and an import of the old database answer.
+    pub fn netstacks_answers(&self, preview: NetStacksPreview, report: NetStacksReport) {
+        let mut old = self.old.borrow_mut();
+        old.preview = preview;
+        old.report = report;
+    }
+
+    /// The next import fails as a locked or a missing vault, once.
+    pub fn netstacks_vault_needed(&self, kind: FailureKind) {
+        self.old.borrow_mut().next_import_kind = Some(kind);
+    }
+
     /// Refuse every call with `text`.
     pub fn refuse_with(&self, text: &str) {
         *self.refusal.borrow_mut() = Some(text.to_owned());
@@ -383,6 +561,15 @@ impl FakeDataSource {
     #[must_use]
     pub fn calls(&self) -> Vec<DataCall> {
         self.calls.borrow().clone()
+    }
+
+    fn wrong_old_password<T>(&self, call: DataCall) -> SourceReply<T> {
+        self.calls.borrow_mut().push(call);
+        let (reply, receiver) = oneshot::channel();
+        let _ = reply.send(Err(old_failure(&BackendError::InvalidInput {
+            field: OLD_PASSWORD_FIELD.to_owned(),
+        })));
+        receiver
     }
 
     fn answer<T>(&self, call: DataCall, value: T) -> SourceReply<T> {
@@ -479,6 +666,68 @@ impl DataSource for FakeDataSource {
 
     fn stage_factory_reset(&self) -> SourceReply<()> {
         self.answer(DataCall::StageFactoryReset, ())
+    }
+
+    fn can_import_netstacks(&self) -> bool {
+        self.old.borrow().available
+    }
+
+    fn find_netstacks_database(&self) -> SourceReply<Option<PathBuf>> {
+        let database = self.old.borrow().database.clone();
+        self.answer(DataCall::FindNetStacksDatabase, database)
+    }
+
+    fn netstacks_offer(&self) -> SourceReply<Option<PathBuf>> {
+        let offer = self.old.borrow().offer.clone();
+        self.answer(DataCall::NetStacksOffer, offer)
+    }
+
+    fn decline_netstacks_offer(&self) -> SourceReply<()> {
+        self.old.borrow_mut().offer = None;
+        self.answer(DataCall::DeclineNetStacksOffer, ())
+    }
+
+    fn preview_netstacks(
+        &self,
+        path: &Path,
+        password: Secret<String>,
+    ) -> SourceReply<NetStacksPreview> {
+        let old = self.old.borrow();
+        let call = DataCall::PreviewNetStacks(path.to_owned());
+        if password.expose_secret() == &old.password {
+            let preview = old.preview.clone();
+            drop(old);
+            self.answer(call, preview)
+        } else {
+            drop(old);
+            self.wrong_old_password(call)
+        }
+    }
+
+    fn import_netstacks(
+        &self,
+        path: &Path,
+        password: Secret<String>,
+    ) -> SourceReply<NetStacksReport> {
+        let call = DataCall::ImportNetStacks(path.to_owned());
+        let mut old = self.old.borrow_mut();
+        if password.expose_secret() != &old.password {
+            drop(old);
+            return self.wrong_old_password(call);
+        }
+        if let Some(kind) = old.next_import_kind.take() {
+            drop(old);
+            self.calls.borrow_mut().push(call);
+            let (reply, receiver) = oneshot::channel();
+            let _ = reply.send(Err(SourceFailure {
+                kind,
+                text: "The vault is needed to keep the old secrets.".to_owned(),
+            }));
+            return receiver;
+        }
+        let report = old.report.clone();
+        drop(old);
+        self.answer(call, report)
     }
 }
 

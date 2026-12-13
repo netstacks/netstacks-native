@@ -279,6 +279,13 @@ impl Optional {
         }
         if self.data.is_some() {
             actions = actions.with_data_files();
+            if self
+                .data
+                .as_ref()
+                .is_some_and(|data| data.can_import_netstacks())
+            {
+                actions = actions.with_netstacks_import();
+            }
         }
         if self.workspace.is_some() {
             actions = actions.with_workspace();

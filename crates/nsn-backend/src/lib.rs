@@ -15,6 +15,7 @@ pub mod highlighting;
 pub mod host_keys;
 pub mod layouts;
 pub mod mapped_keys;
+pub mod netstacks_import;
 pub mod paste_presets;
 pub mod recordings;
 pub mod session_logs;
@@ -44,6 +45,7 @@ pub use highlighting::*;
 pub use host_keys::*;
 pub use layouts::*;
 pub use mapped_keys::*;
+pub use netstacks_import::*;
 pub use paste_presets::*;
 pub use recordings::*;
 pub use session_logs::*;
@@ -198,6 +200,11 @@ pub trait Backend: Send + Sync {
     /// Session files, backup, seed and database import (`docs/11` M2-T15).
     /// Local only; absent for a controller.
     fn data_files(&self) -> Option<&dyn DataFiles> {
+        None
+    }
+
+    /// Importing from `NetStacks Terminal`, the old application (`docs/11` M2-T17).
+    fn netstacks_import(&self) -> Option<&dyn NetStacksImport> {
         None
     }
 
