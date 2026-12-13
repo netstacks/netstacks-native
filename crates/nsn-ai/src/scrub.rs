@@ -1,16 +1,16 @@
-//! The credentials-only scrubber: the first slice of the sanitizer (`docs/03` §4).
+//! The mandatory credential rules of the sanitizer (`docs/03` §4.3, rules 1 to 15).
 //!
-//! Covers the mandatory credential rules of `docs/03` §4.3, numbered there 1 to 15,
-//! for IOS, IOS XR, NX-OS, Junos, EOS and PAN-OS configuration text plus generic
-//! secrets (PEM blocks, API keys, AWS keys, `password=` forms). It does **not**
-//! implement the rest of the sanitizer: rule 16 (known-secret matching against
-//! the vault), the optional network-identifier rules (addresses, hostnames,
-//! usernames), custom patterns, the allowlist, or the assistant's context
-//! assembly. Those arrive with the assistant (M3).
+//! [`scrub_credentials`] is also the credentials-only scrubber that clipboard
+//! history and session logs use before storage (`docs/03` §3). The rules cover
+//! IOS, IOS XR, NX-OS, Junos, EOS and PAN-OS configuration text plus generic
+//! secrets (PEM blocks, API keys, AWS keys, `password=` forms). Rule 16 (known
+//! secrets), the optional rules, custom patterns and the allowlist are in the
+//! rest of the crate (`Sanitizer`).
 //!
 //! The patterns descend from the `NetStacks` Terminal agent's mandatory table
-//! (`agent/src/ai/sanitizer.rs`), extended as `docs/03` §4.3 specifies. The
-//! controller repository has no sanitizer to reuse.
+//! (`agent/src/ai/sanitizer.rs`, source commit
+//! `f3d2a9f9d305c2862a3dcc19878c2fb6ca359888`), extended as `docs/03` §4.3
+//! specifies. The controller repository has no sanitizer to reuse.
 //!
 //! The rules run in table order, each over the output of the one before, and
 //! every replacement keeps the prefix that names the credential so the text stays
@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 /// The version of the rule table, shown wherever the scrubber's status is shown.
-pub const RULESET_VERSION: u32 = 1;
+pub const RULESET_VERSION: u32 = 2;
 
 /// One rule: a case-insensitive pattern and its replacement template.
 struct Rule {
@@ -43,6 +43,13 @@ const RULES: &[Rule] = &[
     Rule {
         id: "2",
         pattern: r"(password\s+[07]\s+)\S+",
+        replacement: "${1}[REDACTED]",
+    },
+    // 2b. A line password with no type: `password cisco` under `line vty`. Only a
+    // line that is the word and one value, so prose and the `Password:` prompt stay.
+    Rule {
+        id: "2b",
+        pattern: r"(?m)^([ \t]*password[ \t]+)(?:[0-7][ \t]+)?[^\s\[]\S*[ \t]*$",
         replacement: "${1}[REDACTED]",
     },
     // 3. Local users.
@@ -81,6 +88,17 @@ const RULES: &[Rule] = &[
         pattern: r"((?:ip\s+ospf|isis|neighbor\s+\S+)\s+(?:authentication-key|message-digest-key\s+\d+\s+md5|password)\s+(?:\d{1,2}\s+)?)\S+",
         replacement: "${1}[REDACTED]",
     },
+    // 8b. NTP authentication keys and IKE pre-shared keys on IOS.
+    Rule {
+        id: "8b",
+        pattern: r"(ntp\s+authentication-key\s+\d+\s+(?:md5|sha-?\d*|cmac-aes-128)\s+)\S+",
+        replacement: "${1}[REDACTED]",
+    },
+    Rule {
+        id: "8c",
+        pattern: r"(crypto\s+isakmp\s+key\s+(?:\d\s+)?)\S+",
+        replacement: "${1}[REDACTED]",
+    },
     // 9. Junos, quoted or bare.
     Rule {
         id: "9a",
@@ -95,6 +113,11 @@ const RULES: &[Rule] = &[
     Rule {
         id: "9c",
         pattern: r#"(authentication-key\s+")([^"]+)"#,
+        replacement: "${1}[REDACTED]",
+    },
+    Rule {
+        id: "9d",
+        pattern: r#"(pre-shared-key\s+(?:ascii-text|hexadecimal)\s+")([^"]+)"#,
         replacement: "${1}[REDACTED]",
     },
     // 10. EOS secrets with a hash type.
@@ -134,7 +157,7 @@ const RULES: &[Rule] = &[
     // 13. API keys and bearer tokens with a long value.
     Rule {
         id: "13",
-        pattern: r#"((?:api[_-]?key|api[_-]?token|bearer|access[_-]?token|auth[_-]?token)\s*[=:]\s*)['"]?[A-Za-z0-9_\-/.]{20,}['"]?"#,
+        pattern: r#"((?:api[_-]?key|api[_-]?token|bearer|access[_-]?token|auth[_-]?token)[ \t]*[=:][ \t]*)['"]?[A-Za-z0-9_\-/.]{20,}['"]?"#,
         replacement: "${1}[REDACTED]",
     },
     // 14. AWS access key ids and secret keys.
@@ -145,18 +168,18 @@ const RULES: &[Rule] = &[
     },
     Rule {
         id: "14b",
-        pattern: r"(aws_secret_access_key\s*[=:]\s*)\S+",
+        pattern: r"(aws_secret_access_key[ \t]*[=:][ \t]*)\S+",
         replacement: "${1}[REDACTED]",
     },
     // 15. Generic assignments.
     Rule {
         id: "15a",
-        pattern: r"\b((?:password|passwd|pass|pwd)\s*[=:]\s*)\S+",
+        pattern: r"\b((?:password|passwd|pass|pwd)[ \t]*[=:][ \t]*)\S+",
         replacement: "${1}[REDACTED]",
     },
     Rule {
         id: "15b",
-        pattern: r"\b((?:secret|shared[_-]?key|pre[_-]?shared[_-]?key)\s*[=:]\s*)\S+",
+        pattern: r"\b((?:secret|shared[_-]?key|pre[_-]?shared[_-]?key)[ \t]*[=:][ \t]*)\S+",
         replacement: "${1}[REDACTED]",
     },
 ];

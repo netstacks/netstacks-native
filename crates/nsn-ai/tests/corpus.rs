@@ -420,6 +420,42 @@ const CORPUS: &[Form] = &[
         "pre_shared_key: ",
     ),
     form("15", "any", "secret=abc123def", "abc123def", "secret="),
+    // Forms added in M3-T1 (2b, 8b, 8c, 9d of the table).
+    form(
+        "2",
+        "IOS",
+        "line vty 0 4\n password cisco123\n login",
+        "cisco123",
+        " password ",
+    ),
+    form(
+        "2",
+        "NX-OS",
+        "line console\n  password 0 Sup3rS3cret",
+        "Sup3rS3cret",
+        "password 0 ",
+    ),
+    form(
+        "8",
+        "IOS",
+        "ntp authentication-key 1 md5 NtpKey123",
+        "NtpKey123",
+        "ntp authentication-key 1 md5 ",
+    ),
+    form(
+        "8",
+        "IOS XR",
+        "crypto isakmp key VpnPsk123 address 203.0.113.9",
+        "VpnPsk123",
+        "crypto isakmp key ",
+    ),
+    form(
+        "9",
+        "Junos",
+        "pre-shared-key ascii-text \"$9$qPQ3nCuO1hrK\";",
+        "$9$qPQ3nCuO1hrK",
+        "pre-shared-key ascii-text \"",
+    ),
 ];
 
 #[test]

@@ -4211,6 +4211,8 @@ name = "nsn-ai"
 version = "0.0.0"
 dependencies = [
  "regex",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
