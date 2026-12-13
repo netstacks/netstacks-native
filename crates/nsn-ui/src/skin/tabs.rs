@@ -128,6 +128,16 @@ pub enum TabStripEvent {
         /// Where the pointer was.
         position: Point<Pixels>,
     },
+    /// The New Tab button at the end of the tabs was clicked.
+    NewTab,
+}
+
+/// The New Tab button a strip shows right after its last tab
+/// ([`TabStrip::set_new_tab_button`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTabButton {
+    /// The New Tab shortcut, for the button's tooltip.
+    pub shortcut: Option<SharedString>,
 }
 
 /// What a tab carries while it is dragged: the shell reads it to split by a
@@ -197,6 +207,9 @@ pub struct TabStrip {
     capacity: usize,
     /// How hostnames in titles are shortened, for display only.
     names: nsn_term::hostname::HostnameStrip,
+    /// The New Tab button right after the last tab, with its shortcut, when
+    /// the strip shows one (GNOME, where the tabs share the header bar).
+    new_tab: Option<NewTabButton>,
 }
 
 impl TabStrip {
@@ -225,6 +238,16 @@ impl TabStrip {
             overflow,
             capacity: UNMEASURED_CAPACITY,
             names: nsn_term::hostname::HostnameStrip::default(),
+            new_tab: None,
+        }
+    }
+
+    /// Show a New Tab button right after the last tab, with `shortcut` in its
+    /// tooltip, or none. A click emits [`TabStripEvent::NewTab`].
+    pub fn set_new_tab_button(&mut self, button: Option<NewTabButton>, cx: &mut Context<Self>) {
+        if self.new_tab != button {
+            self.new_tab = button;
+            cx.notify();
         }
     }
 
@@ -716,7 +739,13 @@ impl TabStrip {
             .h(px(f32::from(height)))
             .min_w(px(f32::from(theme.size.tab_min)))
             .max_w(px(f32::from(theme.size.tab_max)))
-            .when(self.skin == Skin::Gnome, gpui::Styled::flex_1)
+            // In the GNOME header each tab asks for its full width and all
+            // shrink together when crowded, so the space they leave moves
+            // the window.
+            .when(self.skin == Skin::Gnome, |tab| {
+                tab.flex_basis(px(f32::from(theme.size.tab_max)))
+                    .flex_shrink(1.)
+            })
             .pl(px(f32::from(theme.spacing.space_3)))
             .pr(px(f32::from(theme.spacing.space_1)))
             .map(|tab| match self.skin {
@@ -761,6 +790,11 @@ impl TabStrip {
                     this.open_menu(id, event.position, cx);
                 }),
             )
+            // A tab is not part of a header's window-move area (GNOME); the
+            // tab's own click and drag see the press first.
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            })
             .on_click(cx.listener(move |this, _event, window, cx| {
                 window.focus(&focus, cx);
                 this.select(id, cx);
@@ -844,11 +878,38 @@ impl TabStrip {
             .into_any_element()
     }
 
+    /// The New Tab button after the last tab ([`Self::set_new_tab_button`]).
+    fn new_tab_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shortcut = self.new_tab.clone()?.shortcut;
+        let button = Button::icon("strip-new-tab", IconName::Plus, "New Tab", self.theme)
+            .variant(ButtonVariant::Quiet)
+            .shortcut(shortcut)
+            .on_click(cx.listener(|_this, _event, _window, cx| {
+                cx.emit(TabStripEvent::NewTab);
+            }));
+        // Not part of the header's window-move area.
+        Some(
+            div()
+                .id("strip-new-tab-hold")
+                .flex_none()
+                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                    cx.stop_propagation();
+                })
+                .child(button)
+                .into_any_element(),
+        )
+    }
+
     /// How many tabs fit in `width` before the rest overflow into the menu.
     fn capacity_for(&self, width: Pixels) -> usize {
         let theme = self.theme;
         let per_tab = f32::from(theme.size.tab_min + theme.spacing.space_1);
-        let reserve = f32::from(theme.size.icon_button + theme.spacing.space_2);
+        let new_tab = if self.new_tab.is_some() {
+            theme.size.icon_button + theme.spacing.space_1
+        } else {
+            0
+        };
+        let reserve = f32::from(theme.size.icon_button + theme.spacing.space_2 + new_tab);
         let usable = f32::from(width) - reserve;
         // A partial tab does not fit.
         let mut fits = 0;
@@ -922,7 +983,8 @@ impl Render for TabStrip {
                     .map(|tab| self.tab_element(tab, cx))
                     .collect::<Vec<_>>(),
             )
-            .when(overflow_count > 0, |list| list.child(self.overflow.clone()));
+            .when(overflow_count > 0, |list| list.child(self.overflow.clone()))
+            .children(self.new_tab_button(cx));
         div()
             .id("tab-strip")
             .role(Role::TabList)

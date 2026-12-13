@@ -17,7 +17,7 @@ pub use sidebar::{
     SidebarDrag, SidebarEvent, SidebarRow, SidebarRowAccessibility, SidebarSection,
 };
 pub use tabs::{
-    TabAccessibility, TabConnectionState, TabData, TabDrag, TabStrip, TabStripAccessibility,
-    TabStripEvent,
+    NewTabButton, TabAccessibility, TabConnectionState, TabData, TabDrag, TabStrip,
+    TabStripAccessibility, TabStripEvent,
 };
 pub use window::{window_background, window_options};

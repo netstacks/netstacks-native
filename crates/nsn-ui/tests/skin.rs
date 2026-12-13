@@ -510,6 +510,45 @@ fn a_click_on_the_menu_button_closes_the_open_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn gnome_tabs_share_the_header_and_new_tab_follows_them(cx: &mut TestAppContext) {
+    let actions = ActionSet::local_shell(Skin::Gnome, false);
+    cx.update(|app| install_chrome(app, Skin::Gnome, &actions).expect("valid keymap"));
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        ShellView::new(
+            Skin::Gnome,
+            theme(Skin::Gnome),
+            actions,
+            Rc::new(FakeSource::default()),
+            None,
+            window,
+            cx,
+        )
+    });
+    cx.focus(&shell);
+    cx.run_until_parked();
+    let header = cx.debug_bounds("gnome-header").expect("the header bar");
+    let strip = shell.read_with(cx, |shell, _| shell.tab_strip());
+    let count = |cx: &mut VisualTestContext| strip.read_with(cx, |strip, _| strip.tabs().len());
+    let before = count(cx);
+    let plus = cx
+        .debug_bounds("button: New Tab")
+        .expect("New Tab follows the tabs");
+    assert!(header.contains(&plus.center()), "in the header bar");
+    let first = strip.read_with(cx, |strip, _| strip.tabs()[0].id);
+    let tab = cx
+        .debug_bounds(Box::leak(format!("terminal-tab-{first}").into_boxed_str()))
+        .expect("the first tab");
+    assert!(header.contains(&tab.center()), "the tabs sit in the header");
+    assert!(tab.right() <= plus.left(), "New Tab comes after the tabs");
+    // A press on a tab is the tab's, not the header's window move (the test
+    // window panics on a move).
+    cx.simulate_click(tab.center(), gpui::Modifiers::none());
+    cx.simulate_click(plus.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(count(cx), before + 1);
+}
+
+#[gpui::test]
 fn windows_alt_opens_the_command_overflow(cx: &mut TestAppContext) {
     let actions = ActionSet::local_shell(Skin::Windows11, false);
     cx.update(|app| install_chrome(app, Skin::Windows11, &actions).expect("valid keymap"));

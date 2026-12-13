@@ -2674,6 +2674,18 @@ impl ShellView {
             self.menu_state = state.clone();
             install_menus(cx, self.skin, &state);
         }
+        // On GNOME the tabs share the header bar, and New Tab follows them.
+        let new_tab =
+            (self.skin == Skin::Gnome && available.contains(ChromeAction::NewTab)).then(|| {
+                crate::skin::NewTabButton {
+                    shortcut: self
+                        .menu_state
+                        .chord(ChromeAction::NewTab, self.skin)
+                        .map(|chord| SharedString::from(chord.display)),
+                }
+            });
+        self.tab_strip
+            .update(cx, |strip, cx| strip.set_new_tab_button(new_tab, cx));
         let split_items = split_items(&available, self.skin, &weak, cx);
         self.split_menu.update(cx, |popover, popover_cx| {
             popover.set_items(split_items, window, popover_cx);
@@ -4369,6 +4381,7 @@ impl ShellView {
             TabStripEvent::ContextMenu { position, .. } => {
                 self.open_tab_menu(position, window, cx);
             }
+            TabStripEvent::NewTab => self.perform(ChromeAction::NewTab, window, cx),
             TabStripEvent::LastTabClosed => {
                 cx.emit(ShellEvent::WindowCloseRequested);
                 window.remove_window();
@@ -5836,8 +5849,8 @@ impl ShellView {
                 },
             )
         };
-        let (title, _) = self.heading(cx);
         let header = move_window(surface(Surface::HeaderBar, theme).id("gnome-header"))
+            .debug_selector(|| "gnome-header".to_owned())
             .flex()
             .flex_row()
             .items_center()
@@ -5852,12 +5865,18 @@ impl ShellView {
                     .collect::<Vec<_>>(),
             )
             .children(show_sidebar)
-            .child(self.action_button(
-                ChromeAction::NewTab,
-                IconName::Plus,
-                Look::icon(ButtonVariant::Quiet),
-                cx,
-            ))
+            // The tabs sit in the header bar itself (owner, 2026-12-12), so the
+            // terminal gets the row a separate tab bar took; the active tab
+            // names the window. Space the tabs leave still moves the window.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(self.tab_strip.clone()),
+            )
             .children(
                 self.actions
                     .contains(ChromeAction::CommandPalette)
@@ -5870,13 +5889,6 @@ impl ShellView {
                         )
                     }),
             )
-            // No view switcher until a second view exists; the title of the
-            // active tab sits in the middle as GNOME header bars do.
-            .child(div().flex_1().min_w_0().flex().justify_center().child(text(
-                TextRole::Strong,
-                theme,
-                title,
-            )))
             .children(self.clip_history.clone())
             .children(self.snippets.clone())
             .children(self.pane_controls())
@@ -5887,13 +5899,6 @@ impl ShellView {
                     .map(|button| self.gnome_control(button, cx))
                     .collect::<Vec<_>>(),
             );
-        let tab_bar = surface(Surface::Bar { top: false }, theme)
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(f32::from(theme.size.header - spacing.space_1)))
-            .px(px(f32::from(spacing.space_1)))
-            .child(self.tab_strip.clone());
         let banner = self.tab_banner(cx);
         let content = surface(Surface::Content, theme)
             .flex_1()
@@ -5902,7 +5907,6 @@ impl ShellView {
             .flex()
             .flex_col()
             .child(header)
-            .child(tab_bar)
             .child(self.terminal_content(cx))
             .children(banner)
             .children(self.status_line_shown().then(|| self.status_bar(cx)));
