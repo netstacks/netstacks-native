@@ -17,7 +17,7 @@ use gpui::{
     relative,
 };
 
-use super::gpui_color;
+use super::{gpui_color, inset_focus_ring};
 use crate::tokens::Theme;
 
 /// What a slider drag carries; it draws nothing under the pointer.
@@ -218,18 +218,10 @@ impl Render for Slider {
             .min_w(px(80.))
             .when(!self.disabled, gpui::Styled::cursor_pointer)
             .when(self.disabled, |slider| slider.opacity(0.5))
-            // The ring is an outline over the track: the slider has no fill of
-            // its own, so a spread shadow would paint over it as a solid pill,
-            // and a border of its own would narrow the track.
+            // The ring is an outline over the track: a border of the slider's
+            // own would narrow the track.
             .when(focused, |slider| {
-                slider.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(f32::from(theme.radius.capsule)))
-                        .border(px(f32::from(theme.focus.width)))
-                        .border_color(gpui_color(theme.focus.color)),
-                )
+                slider.child(inset_focus_ring(theme, theme.radius.capsule))
             })
             .child(
                 div()

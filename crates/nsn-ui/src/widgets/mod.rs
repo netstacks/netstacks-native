@@ -135,6 +135,22 @@ pub(crate) fn gpui_focus_ring(theme: Theme) -> Vec<BoxShadow> {
     ]
 }
 
+/// The focus ring drawn inside a control instead of around it, for a control
+/// that sits in a clipping container (a scrolling list, where an outside ring
+/// and its halo are cut off at the edges) or has no fill of its own (the
+/// slider, where a spread shadow paints as a solid pill). Add it as a child of a
+/// `relative()` element; `radius` matches that element's corners. It has no
+/// halo: the solid ring carries the contrast.
+pub(crate) fn inset_focus_ring(theme: Theme, radius: u16) -> gpui::Div {
+    use gpui::Styled as _;
+    gpui::div()
+        .absolute()
+        .inset_0()
+        .rounded(px(f32::from(radius)))
+        .border(px(f32::from(theme.focus.width)))
+        .border_color(gpui_color(theme.focus.color))
+}
+
 /// The shadows of a glass surface: its drop shadow, then the one-pixel
 /// highlight along the top edge, drawn inside the border.
 pub(crate) fn gpui_glass_shadows(drop: Shadow, sheen: Color) -> Vec<BoxShadow> {

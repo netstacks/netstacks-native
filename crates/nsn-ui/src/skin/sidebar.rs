@@ -21,7 +21,7 @@ use crate::tokens::{Skin, Theme};
 use crate::widgets::icon::icon_size;
 use crate::widgets::{
     Button, ButtonVariant, DragPreview, Icon, IconName, TextField, TextFieldEvent, drop_line,
-    drop_zone, gpui_color, gpui_focus_ring,
+    drop_zone, gpui_color, inset_focus_ring,
 };
 
 /// How long a drag rests on a collapsed folder before the folder opens.
@@ -1318,7 +1318,6 @@ impl Sidebar {
         let selected = row.selected;
         let id = row.row.id.to_string();
         let focus = self.focus.clone();
-        let ring = gpui_focus_ring(theme);
         // macOS fills the selected row with the accent; Windows and GNOME use
         // the subtle fill, and Windows adds its pill marker (docs/06 §4).
         let (selected_fill, selected_text) = match self.skin {
@@ -1392,7 +1391,11 @@ impl Sidebar {
             .pr(px(f32::from(theme.spacing.space_2)))
             .rounded(px(f32::from(theme.radius.control)))
             .cursor_pointer()
-            .when(row.cursor && focused, |row| row.shadow(ring))
+            // Inside the row: the list scrolls and clips, so a ring around the
+            // row would be cut off at the sidebar's edges.
+            .when(row.cursor && focused, |row| {
+                row.child(inset_focus_ring(theme, theme.radius.control))
+            })
             .when(selected, |row| {
                 row.bg(gpui_color(selected_fill))
                     .font_weight(gpui::FontWeight::MEDIUM)
