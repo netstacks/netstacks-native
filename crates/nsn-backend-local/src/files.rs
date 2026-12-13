@@ -23,7 +23,6 @@ use nsn_core::{
 };
 use nsn_log::{Instrument, info, warn};
 use nsn_ssh::{Hop, SftpClient, SftpFailure, SftpOpener, TransferControl, connect_chain};
-use nsn_term::CliFlavour;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -105,17 +104,10 @@ struct FilesInner {
     next_browser: AtomicU64,
 }
 
-/// What a saved session says about where its browser starts.
-#[derive(Clone, Default)]
-struct Start {
-    path: Option<String>,
-    flavour: CliFlavour,
-}
-
 /// One open browser.
 struct Browser {
     id: SessionId,
-    start: Mutex<Start>,
+    start: Mutex<Option<String>>,
     client: Mutex<Option<Arc<SftpClient>>>,
     events: mpsc::UnboundedSender<FileEvent>,
     queue: mpsc::UnboundedSender<Work>,
@@ -235,7 +227,7 @@ impl FileService for LocalFiles {
         let (completion, completion_rx) = oneshot::channel();
         let browser = Arc::new(Browser {
             id: id.clone(),
-            start: Mutex::new(Start::default()),
+            start: Mutex::new(None),
             client: Mutex::new(None),
             events,
             queue,
@@ -294,11 +286,8 @@ impl FileService for LocalFiles {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if let Some(path) = start.path.filter(|path| !path.trim().is_empty()) {
+        if let Some(path) = start.filter(|path| !path.trim().is_empty()) {
             return Ok(path);
-        }
-        if let Some(path) = start.flavour.sftp_start_path() {
-            return Ok(path.to_owned());
         }
         let client = self.client(session)?;
         Ok(client
@@ -507,10 +496,11 @@ async fn connect(
     let plan = match target {
         ConnectTarget::Saved { id, .. } => {
             let saved = terminals.saved_session(&id).await?;
-            *browser.start.lock().unwrap_or_else(PoisonError::into_inner) = Start {
-                path: saved.sftp_start_path.clone(),
-                flavour: CliFlavour::from_id(saved.cli_flavour.as_deref()),
-            };
+            browser
+                .start
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone_from(&saved.sftp_start_path);
             if saved.protocol == SessionProtocol::Ssh
                 && let Some(opener) = terminals.shared_connection(&id)
             {

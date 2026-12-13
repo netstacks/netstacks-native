@@ -485,19 +485,12 @@ struct FakePastePresets {
     restored: Cell<u32>,
 }
 
-fn preset_row(
-    id: &str,
-    name: &str,
-    steps: &[&str],
-    auto_for: &[&str],
-    built_in: bool,
-) -> nsn_core::PastePreset {
+fn preset_row(id: &str, name: &str, steps: &[&str], built_in: bool) -> nsn_core::PastePreset {
     let own = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
     nsn_core::PastePreset {
         id: id.to_owned(),
         name: name.to_owned(),
         steps: own(steps),
-        auto_for: own(auto_for),
         built_in,
     }
 }
@@ -510,11 +503,10 @@ impl FakePastePresets {
                     "ios-clean",
                     "IOS clean paste",
                     &["normalize-lf", "strip-trailing-ws"],
-                    &["cisco-ios", "arista"],
                     true,
                 ),
-                preset_row("raw", "Raw", &[], &[], true),
-                preset_row("mine", "Mine", &["dedent"], &[], false),
+                preset_row("raw", "Raw", &[], true),
+                preset_row("mine", "Mine", &["dedent"], false),
             ]),
             restored: Cell::new(0),
         }
@@ -532,13 +524,11 @@ impl nsn_ui::paste_presets_source::PastePresetsSource for FakePastePresets {
             Some(row) => {
                 row.name = draft.name;
                 row.steps = draft.steps;
-                row.auto_for = draft.auto_for;
             }
             None => rows.push(nsn_core::PastePreset {
                 id: "new".to_owned(),
                 name: draft.name,
                 steps: draft.steps,
-                auto_for: draft.auto_for,
                 built_in: false,
             }),
         }
@@ -2278,7 +2268,7 @@ fn clear_history_deletes_the_unpinned_clips_and_disables_at_zero(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn add_preset_saves_the_name_flavours_and_steps_in_order(cx: &mut TestAppContext) {
+fn add_preset_saves_the_name_and_steps_in_order(cx: &mut TestAppContext) {
     let (h, cx) = harness(Skin::Gnome, &[], cx);
     h.select(Section::Clipboard, cx);
     assert!(cx.debug_bounds("button: Add Preset").is_some());
@@ -2295,7 +2285,6 @@ fn add_preset_saves_the_name_flavours_and_steps_in_order(cx: &mut TestAppContext
     dialog.update(cx, |dialog, _| {
         dialog.set_step(nsn_term::PasteStep::StripComments, true);
         dialog.set_step(nsn_term::PasteStep::NormalizeLineEndings, true);
-        dialog.set_flavour(nsn_term::CliFlavour::Linux, true);
     });
     dialog.update_in(cx, nsn_ui::dialogs::PastePresetDialog::submit);
     flush(cx);
@@ -2307,7 +2296,6 @@ fn add_preset_saves_the_name_flavours_and_steps_in_order(cx: &mut TestAppContext
         ["normalize-lf", "strip-comments"],
         "in the steps' order"
     );
-    assert_eq!(saved.auto_for, ["linux"]);
     assert_eq!(
         h.view.read_with(cx, |view, _| view.paste_presets().len()),
         4
@@ -2362,13 +2350,9 @@ fn the_page_hides_what_the_backend_cannot_serve(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_recording_and_flavour_preset_settings_default_on(cx: &mut TestAppContext) {
+fn the_recording_setting_defaults_on(cx: &mut TestAppContext) {
     let (h, cx) = harness(Skin::Gnome, &[], cx);
     assert_eq!(h.value(keys::CLIPS_RECORD, cx), Some(Value::Bool(true)));
-    assert_eq!(
-        h.value(keys::PASTE_FLAVOUR_PRESET, cx),
-        Some(Value::Bool(true))
-    );
 }
 
 // ----- saved layouts, the status line, text size and the vault wipe ---------

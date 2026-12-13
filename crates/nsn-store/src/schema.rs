@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 struct Migration {
     version: u32,
@@ -460,9 +460,9 @@ CREATE TABLE mapped_keys (
 ",
     },
     Migration {
-        // Paste presets (M2-T13): ordered clean-up steps and the CLI flavours
-        // a preset is picked for, both comma-separated. The five built-ins are
-        // seeded here and mirrored by `paste_presets::BUILT_INS`.
+        // Paste presets (M2-T13): ordered clean-up steps, comma-separated, and
+        // the CLI flavours a preset was picked for (dropped in version 16). The
+        // five built-ins are seeded here and mirrored by `paste_presets::BUILT_INS`.
         version: 14,
         rebuilds_tables: false,
         sql: r"
@@ -497,6 +497,16 @@ CREATE TABLE app_state (
     value TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+",
+    },
+    Migration {
+        // CLI flavour removed (owner decision 2026-12-13): the per-session
+        // declaration and the paste presets' automatic choice by it are gone.
+        version: 16,
+        rebuilds_tables: false,
+        sql: r"
+ALTER TABLE saved_sessions DROP COLUMN cli_flavour;
+ALTER TABLE paste_presets DROP COLUMN auto_for;
 ",
     },
 ];
@@ -1046,6 +1056,49 @@ mod tests {
             };
             assert_constraint_violation(update(bad));
             update(good).unwrap();
+        }
+    }
+
+    #[test]
+    fn version_16_drops_the_flavour_columns_and_keeps_every_row() {
+        let temp = TempDir::new();
+        let path = temp.path().join("v15.db");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for migration in MIGRATIONS
+                .iter()
+                .filter(|migration| migration.version <= 15)
+            {
+                connection.execute_batch(migration.sql).unwrap();
+            }
+            connection
+                .execute_batch("PRAGMA user_version = 15")
+                .unwrap();
+            insert_session(&connection, "old", "ssh", None, None, "disabled").unwrap();
+            connection
+                .execute(
+                    "UPDATE saved_sessions SET cli_flavour = 'cisco-ios' WHERE id = 'old'",
+                    [],
+                )
+                .unwrap();
+        }
+        let store = crate::Store::open(&path).unwrap();
+        assert_eq!(schema_version(&store.connection).unwrap(), SCHEMA_VERSION);
+        assert!(store.saved_sessions().get("old").unwrap().is_some());
+        assert_eq!(store.paste_presets().list().unwrap().len(), 5);
+        for (table, column) in [
+            ("saved_sessions", "cli_flavour"),
+            ("paste_presets", "auto_for"),
+        ] {
+            let present: i64 = store
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                    [table, column],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(present, 0, "{table}.{column} should be gone");
         }
     }
 

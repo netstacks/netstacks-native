@@ -9,7 +9,7 @@ use gpui::{App, AppContext, Context, ElementId, Entity, FocusHandle, SharedStrin
 use nsn_core::{
     CredentialKind, CredentialProfile, Folder, JumpHost, SavedSession, SessionProtocol,
 };
-use nsn_term::{CliFlavour, TerminalTheme};
+use nsn_term::TerminalTheme;
 
 use super::DialogEvent;
 use crate::session_settings::group_digits;
@@ -669,21 +669,6 @@ pub(crate) fn theme_options() -> Vec<PickerOption> {
             .map(|theme| PickerOption::new(theme.id, theme.name)),
     );
     options
-}
-
-/// The CLI flavours a session can declare. Auto, which is none, comes first.
-pub(crate) fn flavour_options() -> Vec<PickerOption> {
-    CliFlavour::ALL
-        .into_iter()
-        .map(|flavour| {
-            let value = if flavour == CliFlavour::Auto {
-                ""
-            } else {
-                flavour.id()
-            };
-            PickerOption::new(value, flavour.label())
-        })
-        .collect()
 }
 
 /// A whole number in `range` typed in a form, or none when the field is empty

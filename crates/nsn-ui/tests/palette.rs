@@ -174,7 +174,6 @@ fn saved(id: &str, name: &str, host: &str) -> SavedSession {
         jump_host_id: None,
         jump_session_id: None,
         jump_direct: false,
-        cli_flavour: None,
         sftp_start_path: None,
         terminal_theme_id: None,
         font_family: None,

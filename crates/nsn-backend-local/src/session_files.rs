@@ -93,8 +93,6 @@ pub(crate) struct FileSession {
     #[serde(default)]
     pub jump_direct: bool,
     #[serde(default)]
-    pub cli_flavour: Option<String>,
-    #[serde(default)]
     pub sftp_start_path: Option<String>,
     #[serde(default)]
     pub terminal_theme: Option<String>,
@@ -384,7 +382,6 @@ impl Catalogue {
                     .map(|other| other.name.clone())
             }),
             jump_direct: session.jump_direct,
-            cli_flavour: session.cli_flavour.clone(),
             sftp_start_path: session.sftp_start_path.clone(),
             terminal_theme: session.terminal_theme_id.clone(),
             font_family: session.font_family.clone(),
@@ -740,6 +737,16 @@ mod tests {
         );
         assert!(parse("name,port\nr,22\n").is_err());
         assert!(parse("").is_err());
+    }
+
+    #[test]
+    fn a_column_from_the_old_app_that_this_one_dropped_is_ignored() {
+        let (file, warnings) = parse("name,host,cli_flavour\nr1,10.0.0.1,cisco-ios\n").unwrap();
+        assert_eq!(file.sessions.len(), 1);
+        assert_eq!(warnings, Vec::<String>::new());
+        assert_eq!(file.sessions[0].name, "r1");
+        assert!(!to_csv(&file).contains("cli_flavour"));
+        assert!(!example_csv().contains("flavour"));
     }
 
     #[test]

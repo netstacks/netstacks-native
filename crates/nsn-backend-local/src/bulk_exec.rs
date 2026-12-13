@@ -20,7 +20,6 @@ use nsn_core::{
 };
 use nsn_log::info;
 use nsn_ssh::{ExecOutput, Hop, HostKeyHook, connect_chain};
-use nsn_term::CliFlavour;
 use nsn_term::guard::GuardMode;
 use tokio::sync::{Semaphore, broadcast, mpsc};
 
@@ -112,8 +111,7 @@ impl Job {
                 reason: reason.to_owned(),
             };
         }
-        let flavour = CliFlavour::from_id(saved.cli_flavour.as_deref());
-        if self.terminals.guard_mode(flavour).await == Some(GuardMode::Enforce)
+        if self.terminals.guard_mode().await == Some(GuardMode::Enforce)
             && let Some(reason) = static_hold(&self.command, &saved.name)
         {
             return BulkEvent::Held {

@@ -10,9 +10,6 @@ pub struct PastePresetDraft {
     pub name: String,
     /// The step ids; stored in the order the steps run.
     pub steps: Vec<String>,
-    /// The CLI flavour ids the preset is picked for. A flavour picks one preset
-    /// only: saving takes it from the others.
-    pub auto_for: Vec<String>,
 }
 
 /// The paste presets of one backend.
@@ -24,7 +21,7 @@ pub trait PastePresets: Send + Sync {
     async fn list(&self) -> Result<Vec<PastePreset>, BackendError>;
 
     /// Create a preset (`id` is none) or replace the fields of one, and return
-    /// it. A blank name, an unknown step or an unknown flavour is
+    /// it. A blank name, or an unknown step is
     /// `InvalidInput`; an unknown `id` is `NotFound`.
     async fn save(
         &self,

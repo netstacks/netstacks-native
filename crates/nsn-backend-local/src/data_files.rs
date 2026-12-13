@@ -582,7 +582,6 @@ impl<'a> Importer<'a> {
             jump_host_id,
             jump_session_id: None,
             jump_direct: session.jump_direct && protocol == SessionProtocol::Ssh,
-            cli_flavour: non_blank(session.cli_flavour.as_deref()),
             sftp_start_path: non_blank(session.sftp_start_path.as_deref()),
             terminal_theme_id,
             font_family: non_blank(session.font_family.as_deref()),

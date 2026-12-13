@@ -215,8 +215,6 @@ pub struct SavedSession {
     pub jump_session_id: Option<String>,
     /// Whether this session connects directly, bypassing its credential profile's default jump.
     pub jump_direct: bool,
-    /// Optional device CLI flavour used by terminal features.
-    pub cli_flavour: Option<String>,
     /// Optional remote folder the file browser opens in (`docs/11` M2-T10).
     pub sftp_start_path: Option<String>,
     /// Optional terminal colour theme.
@@ -311,8 +309,6 @@ pub struct NewSavedSession {
     pub jump_session_id: Option<String>,
     /// Whether this session connects directly, bypassing its credential profile's default jump.
     pub jump_direct: bool,
-    /// Optional CLI flavour.
-    pub cli_flavour: Option<String>,
     /// Optional remote folder the file browser opens in.
     pub sftp_start_path: Option<String>,
     /// Optional terminal theme reference.
@@ -400,8 +396,6 @@ pub struct SavedSessionPatch {
     pub jump_session_id: Patch<String>,
     /// Replace or retain the direct-connection override.
     pub jump_direct: RequiredPatch<bool>,
-    /// Set, clear, or retain the CLI flavour.
-    pub cli_flavour: Patch<String>,
     /// Set, clear, or retain the file browser's start folder.
     pub sftp_start_path: Patch<String>,
     /// Set, clear, or retain the terminal theme reference.
@@ -1257,7 +1251,7 @@ impl MappedKey {
 }
 
 /// A paste preset: an ordered list of clean-up steps, picked for the paste
-/// review and chosen automatically for some CLI flavours (`docs/11` M2-T13).
+/// review (`docs/11` M2-T13).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PastePreset {
     /// Stable identifier.
@@ -1266,14 +1260,11 @@ pub struct PastePreset {
     pub name: String,
     /// The step ids, in the order they run.
     pub steps: Vec<String>,
-    /// The CLI flavour ids this preset is picked for.
-    pub auto_for: Vec<String>,
     /// Whether it ships with the app: such a preset cannot be deleted.
     pub built_in: bool,
 }
 
 impl PastePreset {
-    /// The id of the Raw preset: no steps, and the one a paste starts on when
-    /// no preset names the tab's flavour.
+    /// The id of the Raw preset: no steps, and the one a paste starts on.
     pub const RAW_ID: &'static str = "raw";
 }

@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use nsn_core::{SessionProtocol, TunnelDirection};
-use nsn_term::{CliFlavour, TerminalTheme};
+use nsn_term::TerminalTheme;
 
 /// The session protocol an old `protocol` column names. Anything but `telnet`
 /// is SSH, as in the old app.
@@ -24,13 +24,6 @@ pub(super) fn theme(old: Option<&str>) -> Result<Option<String>, String> {
             .map(|theme| Some(theme.id))
             .ok_or_else(|| name.to_owned()),
     }
-}
-
-/// The stored CLI flavour of an old flavour id: none for Auto and for an id
-/// that is not one.
-pub(super) fn flavour(old: Option<&str>) -> Option<String> {
-    let flavour = CliFlavour::from_id(old.map(str::trim));
-    (flavour != CliFlavour::Auto).then(|| flavour.id().to_owned())
 }
 
 /// `value` when it lies in `range`; otherwise none, and a line for the report.
@@ -117,7 +110,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protocols_themes_and_flavours_map_to_this_apps_ids() {
+    fn protocols_and_themes_map_to_this_apps_ids() {
         assert_eq!(protocol("telnet"), SessionProtocol::Telnet);
         assert_eq!(protocol("ssh"), SessionProtocol::Ssh);
         assert_eq!(protocol("anything"), SessionProtocol::Ssh);
@@ -125,10 +118,6 @@ mod tests {
         assert_eq!(theme(None), Ok(None));
         assert_eq!(theme(Some(" ")), Ok(None));
         assert_eq!(theme(Some("my-theme")), Err("my-theme".to_owned()));
-        assert_eq!(flavour(Some("cisco-ios")), Some("cisco-ios".to_owned()));
-        assert_eq!(flavour(Some("auto")), None);
-        assert_eq!(flavour(Some("made-up")), None);
-        assert_eq!(flavour(None), None);
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub struct SavedSessionRepository<'connection> {
 }
 
 const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
-     credential_profile_id, credential_override_id, jump_host_id, cli_flavour, \
+     credential_profile_id, credential_override_id, jump_host_id, \
      terminal_theme_id, font_family, font_size, scrollback_lines, auto_reconnect, \
      console_host, console_port, console_wake_delay_ms, serial_device, \
      serial_baud_rate, serial_data_bits, serial_parity, serial_stop_bits, \
@@ -27,7 +27,7 @@ const COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
 
 /// The columns a row is read with: the written ones, then those a new row defaults.
 const SELECT_COLUMNS: &str = "id, name, folder_id, position, protocol, host, port, \
-     credential_profile_id, credential_override_id, jump_host_id, cli_flavour, \
+     credential_profile_id, credential_override_id, jump_host_id, \
      terminal_theme_id, font_family, font_size, scrollback_lines, auto_reconnect, \
      console_host, console_port, console_wake_delay_ms, serial_device, \
      serial_baud_rate, serial_data_bits, serial_parity, serial_stop_bits, \
@@ -50,7 +50,7 @@ impl<'connection> SavedSessionRepository<'connection> {
             "INSERT INTO saved_sessions ({COLUMNS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
               ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, \
-              ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43)"
+              ?36, ?37, ?38, ?39, ?40, ?41, ?42)"
         );
         self.connection.execute(
             &sql,
@@ -65,7 +65,6 @@ impl<'connection> SavedSessionRepository<'connection> {
                 new.credential_profile_id,
                 new.credential_override_id,
                 new.jump_host_id,
-                new.cli_flavour,
                 new.terminal_theme_id,
                 new.font_family,
                 new.font_size,
@@ -184,7 +183,6 @@ impl<'connection> SavedSessionRepository<'connection> {
         nullable!(jump_host_id);
         nullable!(jump_session_id);
         required!(jump_direct);
-        nullable!(cli_flavour);
         nullable!(sftp_start_path);
         nullable!(terminal_theme_id);
         nullable!(font_family);
@@ -244,50 +242,49 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SavedSession> {
         credential_profile_id: row.get(7)?,
         credential_override_id: row.get(8)?,
         jump_host_id: row.get(9)?,
-        cli_flavour: row.get(10)?,
-        terminal_theme_id: row.get(11)?,
-        font_family: row.get(12)?,
-        font_size: row.get(13)?,
-        scrollback_lines: row.get(14)?,
-        auto_reconnect: row.get(15)?,
-        console_host: row.get(16)?,
-        console_port: row.get(17)?,
-        console_wake_delay_ms: row.get(18)?,
-        serial_device: row.get(19)?,
-        serial_baud_rate: row.get(20)?,
-        serial_data_bits: row.get(21)?,
-        serial_parity: optional_text_enum(row, 22, "serial parity", SerialParity::from_persisted)?,
-        serial_stop_bits: row.get(23)?,
+        terminal_theme_id: row.get(10)?,
+        font_family: row.get(11)?,
+        font_size: row.get(12)?,
+        scrollback_lines: row.get(13)?,
+        auto_reconnect: row.get(14)?,
+        console_host: row.get(15)?,
+        console_port: row.get(16)?,
+        console_wake_delay_ms: row.get(17)?,
+        serial_device: row.get(18)?,
+        serial_baud_rate: row.get(19)?,
+        serial_data_bits: row.get(20)?,
+        serial_parity: optional_text_enum(row, 21, "serial parity", SerialParity::from_persisted)?,
+        serial_stop_bits: row.get(22)?,
         serial_flow_control: optional_text_enum(
             row,
-            24,
+            23,
             "serial flow control",
             SerialFlowControl::from_persisted,
         )?,
-        legacy_algorithms: row.get(25)?,
-        keepalive_seconds: row.get(26)?,
-        auto_commands: row.get(27)?,
-        osc52_policy: text_enum(row, 28, "OSC 52 policy", Osc52Policy::from_persisted)?,
-        log_to_file: row.get(29)?,
-        record: row.get(30)?,
-        agent_forwarding: row.get(31)?,
-        created_at: row.get(32)?,
-        updated_at: row.get(33)?,
-        favorite: row.get(34)?,
-        local_echo: row.get(35)?,
-        jump_session_id: row.get(36)?,
-        jump_direct: row.get(37)?,
-        sftp_start_path: row.get(38)?,
+        legacy_algorithms: row.get(24)?,
+        keepalive_seconds: row.get(25)?,
+        auto_commands: row.get(26)?,
+        osc52_policy: text_enum(row, 27, "OSC 52 policy", Osc52Policy::from_persisted)?,
+        log_to_file: row.get(28)?,
+        record: row.get(29)?,
+        agent_forwarding: row.get(30)?,
+        created_at: row.get(31)?,
+        updated_at: row.get(32)?,
+        favorite: row.get(33)?,
+        local_echo: row.get(34)?,
+        jump_session_id: row.get(35)?,
+        jump_direct: row.get(36)?,
+        sftp_start_path: row.get(37)?,
         console_protocol: optional_text_enum(
             row,
-            39,
+            38,
             "console transport",
             SessionProtocol::from_persisted,
         )?,
-        console_profile_id: row.get(40)?,
-        console_legacy_algorithms: row.get(41)?,
-        telnet_auto_login: row.get(42)?,
-        reconnect_delay: row.get(43)?,
+        console_profile_id: row.get(39)?,
+        console_legacy_algorithms: row.get(40)?,
+        telnet_auto_login: row.get(41)?,
+        reconnect_delay: row.get(42)?,
     })
 }
 
@@ -381,7 +378,6 @@ mod tests {
             jump_host_id: Some("jump".into()),
             jump_session_id: None,
             jump_direct: false,
-            cli_flavour: Some("ios-xe".into()),
             sftp_start_path: Some("flash:/".into()),
             terminal_theme_id: Some("theme".into()),
             font_family: Some("Monospace".into()),
@@ -437,7 +433,6 @@ mod tests {
                 jump_host_id: original.jump_host_id.clone(),
                 jump_session_id: original.jump_session_id.clone(),
                 jump_direct: original.jump_direct,
-                cli_flavour: original.cli_flavour.clone(),
                 sftp_start_path: original.sftp_start_path.clone(),
                 terminal_theme_id: original.terminal_theme_id.clone(),
                 font_family: original.font_family.clone(),
@@ -500,7 +495,6 @@ mod tests {
                     jump_host_id: Patch::Clear,
                     jump_session_id: Patch::Clear,
                     jump_direct: RequiredPatch::Set(true),
-                    cli_flavour: Patch::Clear,
                     sftp_start_path: Patch::Clear,
                     terminal_theme_id: Patch::Clear,
                     font_family: Patch::Clear,
@@ -548,7 +542,6 @@ mod tests {
                 jump_host_id: None,
                 jump_session_id: None,
                 jump_direct: true,
-                cli_flavour: None,
                 sftp_start_path: None,
                 terminal_theme_id: None,
                 font_family: None,
@@ -595,7 +588,6 @@ mod tests {
                     jump_host_id: Patch::Set("jump".into()),
                     jump_session_id: Patch::Keep,
                     jump_direct: RequiredPatch::Set(false),
-                    cli_flavour: Patch::Set("juniper".into()),
                     sftp_start_path: Patch::Set("/var/tmp".into()),
                     terminal_theme_id: Patch::Set("theme".into()),
                     font_family: Patch::Set("Mono".into()),
@@ -643,7 +635,6 @@ mod tests {
                 jump_host_id: Some("jump".into()),
                 jump_session_id: None,
                 jump_direct: false,
-                cli_flavour: Some("juniper".into()),
                 sftp_start_path: Some("/var/tmp".into()),
                 terminal_theme_id: Some("theme".into()),
                 font_family: Some("Mono".into()),

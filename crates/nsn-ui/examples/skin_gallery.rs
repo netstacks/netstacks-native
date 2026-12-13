@@ -788,7 +788,6 @@ fn saved(id: &str, name: &str, folder: Option<&str>, host: &str) -> SavedSession
         jump_host_id: None,
         jump_session_id: None,
         jump_direct: false,
-        cli_flavour: None,
         sftp_start_path: None,
         terminal_theme_id: None,
         font_family: None,
@@ -3294,13 +3293,12 @@ struct FakePastePresets;
 
 impl nsn_ui::paste_presets_source::PastePresetsSource for FakePastePresets {
     fn list(&self) -> SourceReply<Vec<nsn_core::PastePreset>> {
-        let preset = |id: &str, name: &str, steps: &[&str], auto_for: &[&str], built_in: bool| {
+        let preset = |id: &str, name: &str, steps: &[&str], built_in: bool| {
             let own = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
             nsn_core::PastePreset {
                 id: id.to_owned(),
                 name: name.to_owned(),
                 steps: own(steps),
-                auto_for: own(auto_for),
                 built_in,
             }
         };
@@ -3314,38 +3312,23 @@ impl nsn_ui::paste_presets_source::PastePresetsSource for FakePastePresets {
                     "collapse-blank-lines",
                     "strip-comments",
                 ],
-                &["cisco-ios", "cisco-ios-xr", "cisco-nxos", "arista"],
                 true,
             ),
             preset(
                 "junos-set",
                 "Junos set-mode",
                 &["normalize-lf", "strip-trailing-ws", "display-set-to-set"],
-                &["juniper"],
                 true,
             ),
             preset(
                 "panos",
                 "PAN-OS",
                 &["normalize-lf", "strip-trailing-ws"],
-                &["paloalto", "fortinet"],
                 true,
             ),
-            preset(
-                "linux-shell",
-                "Linux shell",
-                &["normalize-lf"],
-                &["linux"],
-                true,
-            ),
-            preset("raw", "Raw", &[], &[], true),
-            preset(
-                "lab",
-                "Lab snippets",
-                &["normalize-lf", "dedent"],
-                &[],
-                false,
-            ),
+            preset("linux-shell", "Linux shell", &["normalize-lf"], true),
+            preset("raw", "Raw", &[], true),
+            preset("lab", "Lab snippets", &["normalize-lf", "dedent"], false),
         ]))
     }
 

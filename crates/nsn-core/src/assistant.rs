@@ -7,8 +7,6 @@ use std::fmt;
 pub struct AssistantContext {
     /// Visible terminal lines selected by the user's context-line setting.
     pub terminal_text: String,
-    /// Optional device CLI flavour.
-    pub cli_flavour: Option<String>,
     /// Optional engineer-profile system context.
     pub engineer_profile: Option<String>,
     /// Optional knowledge-pack system context.
@@ -116,7 +114,6 @@ impl fmt::Debug for AssistantContext {
         formatter
             .debug_struct("AssistantContext")
             .field("terminal_text", &"[REDACTED]")
-            .field("cli_flavour", &self.cli_flavour)
             .field(
                 "engineer_profile",
                 &self.engineer_profile.as_ref().map(|_| "[REDACTED]"),
@@ -164,7 +161,6 @@ mod tests {
             message: CANARY.into(),
             context: AssistantContext {
                 terminal_text: CANARY.into(),
-                cli_flavour: Some("ios-xe".into()),
                 engineer_profile: Some(CANARY.into()),
                 knowledge_pack: Some(CANARY.into()),
             },

@@ -85,7 +85,6 @@ impl SessionCatalog for FakeBackend {
             jump_host_id: new.jump_host_id,
             jump_session_id: new.jump_session_id,
             jump_direct: new.jump_direct,
-            cli_flavour: new.cli_flavour,
             sftp_start_path: new.sftp_start_path,
             terminal_theme_id: new.terminal_theme_id,
             font_family: new.font_family,
@@ -162,7 +161,6 @@ impl SessionCatalog for FakeBackend {
         nullable!(credential_profile_id);
         nullable!(credential_override_id);
         nullable!(jump_host_id);
-        nullable!(cli_flavour);
         nullable!(sftp_start_path);
         nullable!(terminal_theme_id);
         nullable!(font_family);
@@ -626,7 +624,6 @@ fn new_saved_session(id: &str) -> NewSavedSession {
         jump_host_id: None,
         jump_session_id: None,
         jump_direct: false,
-        cli_flavour: Some("ios-xe".into()),
         sftp_start_path: None,
         terminal_theme_id: None,
         font_family: None,

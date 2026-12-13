@@ -42,7 +42,7 @@ pub(crate) struct CommandWatch {
 
 impl CommandWatch {
     /// The user typed `bytes`. `echoed` is the device's echo after its prompt on
-    /// the cursor row, and `check` the table for this session's flavour and name.
+    /// the cursor row, and `check` the table for this session's device name.
     pub(crate) fn typed(
         &mut self,
         bytes: &[u8],
@@ -173,13 +173,12 @@ impl CommandWatch {
 
 #[cfg(test)]
 mod tests {
-    use nsn_term::CliFlavour;
     use nsn_term::safety::analyse;
 
     use super::*;
 
     fn check(line: &str) -> Analysis {
-        analyse(line, CliFlavour::Auto, None)
+        analyse(line, None)
     }
 
     fn type_line(watch: &mut CommandWatch, text: &str) {

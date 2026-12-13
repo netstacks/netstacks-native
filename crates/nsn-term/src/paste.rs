@@ -8,8 +8,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::CliFlavour;
-
 /// One clean-up a paste preset can run.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum PasteStep {
@@ -94,9 +92,7 @@ impl PasteStep {
             Self::TabsToSpaces => {
                 "Replace tab characters with four spaces (tabs trigger completion on many CLIs)."
             }
-            Self::StripComments => {
-                "Drop lines that are only a comment (! on Cisco and Arista, # elsewhere)."
-            }
+            Self::StripComments => "Drop lines that are only a comment (starting with ! or #).",
             Self::RemoveCommonIndentation => {
                 "Strip the indentation shared by every non-blank line."
             }
@@ -109,9 +105,9 @@ impl PasteStep {
         }
     }
 
-    /// Run the step on `text`. `flavour` picks the comment leader and the prompt shape.
+    /// Run the step on `text`.
     #[must_use]
-    pub fn apply(self, text: &str, flavour: CliFlavour) -> String {
+    pub fn apply(self, text: &str) -> String {
         match self {
             Self::NormalizeLineEndings => text.replace("\r\n", "\n").replace('\r', "\n"),
             Self::StripTrailingWhitespace => {
@@ -120,11 +116,10 @@ impl PasteStep {
             Self::CollapseBlankLines => collapse_blank_lines(text),
             Self::TabsToSpaces => text.replace('\t', "    "),
             Self::StripComments => {
-                let leader = comment_leader(flavour);
-                keep_lines(text, |line| !line.trim_start().starts_with(leader))
+                keep_lines(text, |line| !line.trim_start().starts_with(COMMENT_LEADERS))
             }
             Self::RemoveCommonIndentation => remove_common_indentation(text),
-            Self::StripPrompts => keep_lines(text, |line| !is_prompt_line(line, flavour)),
+            Self::StripPrompts => keep_lines(text, |line| !is_prompt_line(line)),
             Self::JunosDisplaySet => keep_lines(text, |line| {
                 !SHOW_CONFIGURATION.is_match(line) && !JUNOS_BANNER.is_match(line)
             }),
@@ -134,10 +129,10 @@ impl PasteStep {
 
 /// Run `steps` on `text`, in order.
 #[must_use]
-pub fn apply_steps(text: &str, steps: &[PasteStep], flavour: CliFlavour) -> String {
+pub fn apply_steps(text: &str, steps: &[PasteStep]) -> String {
     steps
         .iter()
-        .fold(text.to_owned(), |text, step| step.apply(&text, flavour))
+        .fold(text.to_owned(), |text, step| step.apply(&text))
 }
 
 fn map_lines(text: &str, change: impl Fn(&str) -> String) -> String {
@@ -186,16 +181,8 @@ fn remove_common_indentation(text: &str) -> String {
     })
 }
 
-/// The comment leader a device CLI ignores.
-fn comment_leader(flavour: CliFlavour) -> char {
-    match flavour {
-        CliFlavour::CiscoIos
-        | CliFlavour::CiscoIosXr
-        | CliFlavour::CiscoNxos
-        | CliFlavour::Arista => '!',
-        _ => '#',
-    }
-}
+/// What starts a comment line: `!` is the Cisco and Arista leader, `#` every other CLI's.
+const COMMENT_LEADERS: [char; 2] = ['!', '#'];
 
 fn pattern(source: &str) -> Regex {
     Regex::new(source).expect("the paste patterns are fixed and valid")
@@ -228,28 +215,18 @@ static PROMPTS: LazyLock<Prompts> = LazyLock::new(|| Prompts {
     ),
 });
 
-fn is_prompt_line(line: &str, flavour: CliFlavour) -> bool {
+fn is_prompt_line(line: &str) -> bool {
     let line = line.trim_end();
     if line.is_empty() {
         return false;
     }
     let prompts = &*PROMPTS;
-    match flavour {
-        CliFlavour::Juniper => prompts.juniper.is_match(line),
-        CliFlavour::PaloAlto => prompts.paloalto.is_match(line),
-        CliFlavour::Linux => prompts.linux.is_match(line),
-        CliFlavour::CiscoIos
-        | CliFlavour::CiscoIosXr
-        | CliFlavour::CiscoNxos
-        | CliFlavour::Arista
-        | CliFlavour::Fortinet => prompts.cisco.is_match(line),
-        CliFlavour::Auto => [
-            &prompts.cisco,
-            &prompts.juniper,
-            &prompts.paloalto,
-            &prompts.linux,
-        ]
-        .into_iter()
-        .any(|pattern| pattern.is_match(line)),
-    }
+    [
+        &prompts.cisco,
+        &prompts.juniper,
+        &prompts.paloalto,
+        &prompts.linux,
+    ]
+    .into_iter()
+    .any(|pattern| pattern.is_match(line))
 }

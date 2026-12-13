@@ -549,7 +549,6 @@ impl Run<'_> {
             jump_host_id: None,
             jump_session_id: None,
             jump_direct: false,
-            cli_flavour: map::flavour(session.cli_flavor.as_deref()),
             sftp_start_path: session
                 .sftp_start_path
                 .clone()
@@ -752,7 +751,6 @@ fn blank_session(id: &str, name: &str) -> NewSavedSession {
         jump_host_id: None,
         jump_session_id: None,
         jump_direct: false,
-        cli_flavour: None,
         sftp_start_path: None,
         terminal_theme_id: None,
         font_family: None,

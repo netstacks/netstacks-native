@@ -112,8 +112,6 @@ pub struct OldProfile {
     pub auto_reconnect: bool,
     /// Seconds between reconnects.
     pub reconnect_delay: Option<i64>,
-    /// CLI flavour id.
-    pub cli_flavor: Option<String>,
     /// JSON array of commands.
     pub auto_commands: Option<String>,
     /// Jump host.
@@ -169,8 +167,6 @@ pub struct OldSession {
     pub font_size_override: Option<i64>,
     /// Font family.
     pub font_family: Option<String>,
-    /// CLI flavour id.
-    pub cli_flavor: Option<String>,
     /// Terminal theme name.
     pub terminal_theme: Option<String>,
     /// Jump host.
@@ -583,7 +579,6 @@ fn read_all(connection: &Connection) -> Result<OldDatabase> {
             "local_echo",
             "auto_reconnect",
             "reconnect_delay",
-            "cli_flavor",
             "auto_commands",
             "jump_host_id",
             "jump_session_id",
@@ -606,10 +601,9 @@ fn read_all(connection: &Connection) -> Result<OldDatabase> {
                 local_echo: flag(row, 12, false)?,
                 auto_reconnect: flag(row, 13, true)?,
                 reconnect_delay: row.get(14)?,
-                cli_flavor: row.get(15)?,
-                auto_commands: row.get(16)?,
-                jump_host_id: row.get(17)?,
-                jump_session_id: row.get(18)?,
+                auto_commands: row.get(15)?,
+                jump_host_id: row.get(16)?,
+                jump_session_id: row.get(17)?,
             })
         },
     )?;
@@ -712,7 +706,6 @@ fn read_sessions(connection: &Connection) -> Result<Vec<OldSession>> {
             "local_echo",
             "font_size_override",
             "font_family",
-            "cli_flavor",
             "terminal_theme",
             "jump_host_id",
             "jump_session_id",
@@ -745,19 +738,18 @@ fn read_sessions(connection: &Connection) -> Result<Vec<OldSession>> {
                 local_echo: flag(row, 11, false)?,
                 font_size_override: row.get(12)?,
                 font_family: row.get(13)?,
-                cli_flavor: row.get(14)?,
-                terminal_theme: row.get(15)?,
-                jump_host_id: row.get(16)?,
-                jump_session_id: row.get(17)?,
-                port_forwards: row.get(18)?,
-                auto_commands: row.get(19)?,
-                sftp_start_path: row.get(20)?,
-                legacy_ssh: flag(row, 21, false)?,
-                console_host: row.get(22)?,
-                console_port: row.get(23)?,
-                console_protocol: row.get(24)?,
-                console_profile_id: row.get(25)?,
-                console_legacy_ssh: flag(row, 26, false)?,
+                terminal_theme: row.get(14)?,
+                jump_host_id: row.get(15)?,
+                jump_session_id: row.get(16)?,
+                port_forwards: row.get(17)?,
+                auto_commands: row.get(18)?,
+                sftp_start_path: row.get(19)?,
+                legacy_ssh: flag(row, 20, false)?,
+                console_host: row.get(21)?,
+                console_port: row.get(22)?,
+                console_protocol: row.get(23)?,
+                console_profile_id: row.get(24)?,
+                console_legacy_ssh: flag(row, 25, false)?,
             })
         },
     )

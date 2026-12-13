@@ -4,7 +4,7 @@
 //! **Broadcast Command…** needs two or more saved sessions in the selection.
 //! The modal asks for the command and a timeout. Before anything is sent the
 //! command passes the command warning once, judged against every target's
-//! flavour and name; Session Guard then judges each target in the backend, and
+//! name; Session Guard then judges each target in the backend, and
 //! a target it holds in Enforce mode is listed and not run. The results modal
 //! fills as targets finish.
 
@@ -14,7 +14,6 @@ use std::time::Duration;
 use gpui::{AppContext, Context, Window};
 use nsn_backend::iso8601_utc;
 use nsn_core::BulkRequest;
-use nsn_term::CliFlavour;
 use nsn_term::safety::{Analysis, analyse};
 
 use super::{DialogKind, ShellView};
@@ -102,13 +101,9 @@ impl ShellView {
             return None;
         }
         let mut worst: Option<Analysis> = None;
-        for (id, name) in targets {
-            let flavour = CliFlavour::from_id(
-                self.session(id)
-                    .and_then(|session| session.cli_flavour.as_deref()),
-            );
+        for (_, name) in targets {
             for line in command.lines() {
-                let found = analyse(line, flavour, Some(name));
+                let found = analyse(line, Some(name));
                 let outranks = |held: &Analysis| found.level > held.level;
                 if found.flagged() && worst.as_ref().is_none_or(outranks) {
                     worst = Some(found);

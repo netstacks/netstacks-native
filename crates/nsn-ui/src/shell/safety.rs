@@ -10,7 +10,6 @@
 use gpui::{AppContext, Context, Window};
 use nsn_backend::GuardPrompt;
 use nsn_core::ConnectTarget;
-use nsn_term::CliFlavour;
 use nsn_term::command_line::{ECHO_TICK, echoed_command};
 use nsn_term::safety::{Analysis, Level, analyse};
 
@@ -22,57 +21,35 @@ use crate::command_safety::Typed;
 use crate::settings::keys as setting_keys;
 use crate::widgets::{Badge, IconName, Tone};
 
-/// What the warning needs to know about a tab: its flavour and the device's name.
-struct Device {
-    flavour: CliFlavour,
-    name: Option<String>,
-}
-
 impl ShellView {
     /// Whether the command warning is on.
     pub(super) fn command_safety_on(&self) -> bool {
         self.current.flag(setting_keys::COMMAND_SAFETY)
     }
 
-    /// The CLI flavour the saved session behind `tab` declares.
-    pub(super) fn flavour_of(&self, tab: u64) -> CliFlavour {
-        self.device_of(tab).flavour
-    }
-
-    /// The CLI flavour of `tab`'s saved session and the name the production
-    /// check reads: the session's name, or the host of a direct connection.
-    fn device_of(&self, tab: u64) -> Device {
+    /// The name the production check reads for `tab`: the saved session's name,
+    /// or the host of a direct connection.
+    fn device_of(&self, tab: u64) -> Option<String> {
         let target = self
             .tabs
             .iter()
             .find(|pane| pane.id == tab)
             .map(|pane| &pane.target);
         match target {
-            Some(ConnectTarget::Saved { id, .. }) => self.session(id).map_or(
-                Device {
-                    flavour: CliFlavour::Auto,
-                    name: None,
-                },
-                |saved| Device {
-                    flavour: CliFlavour::from_id(saved.cli_flavour.as_deref()),
-                    name: Some(saved.name.clone()),
-                },
-            ),
-            Some(ConnectTarget::Ssh { host, .. } | ConnectTarget::Telnet { host, .. }) => Device {
-                flavour: CliFlavour::Auto,
-                name: Some(host.clone()),
-            },
-            _ => Device {
-                flavour: CliFlavour::Auto,
-                name: None,
-            },
+            Some(ConnectTarget::Saved { id, .. }) => {
+                self.session(id).map(|saved| saved.name.clone())
+            }
+            Some(ConnectTarget::Ssh { host, .. } | ConnectTarget::Telnet { host, .. }) => {
+                Some(host.clone())
+            }
+            _ => None,
         }
     }
 
-    /// The command warning's table, for `tab`'s flavour and name.
+    /// The command warning's table, for `tab`'s device name.
     pub(super) fn analyser(&self, tab: u64) -> impl Fn(&str) -> Analysis + use<> {
-        let Device { flavour, name } = self.device_of(tab);
-        move |line: &str| analyse(line, flavour, name.as_deref())
+        let name = self.device_of(tab);
+        move |line: &str| analyse(line, name.as_deref())
     }
 
     /// The text the device has echoed after its prompt on `tab`'s cursor row.

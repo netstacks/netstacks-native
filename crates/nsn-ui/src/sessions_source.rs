@@ -123,9 +123,7 @@ pub struct SessionDraft {
     pub keepalive_seconds: Option<i64>,
     /// Built-in terminal theme id, or none to inherit.
     pub terminal_theme_id: Option<String>,
-    /// The device's CLI flavour, or none for Auto.
-    pub cli_flavour: Option<String>,
-    /// The folder the file browser opens in, or none for the flavour's or home.
+    /// The folder the file browser opens in, or none for the login's home.
     pub sftp_start_path: Option<String>,
     /// Scrollback lines, or none to inherit.
     pub scrollback_lines: Option<i64>,
@@ -193,7 +191,6 @@ impl SessionDraft {
             agent_forwarding: false,
             keepalive_seconds: None,
             terminal_theme_id: None,
-            cli_flavour: None,
             sftp_start_path: None,
             scrollback_lines: None,
             font_family: None,
@@ -411,7 +408,6 @@ fn create_session(id: String, draft: &SessionDraft, position: i64) -> NewSavedSe
             .then_some(())
             .and(draft.jump_session_id.clone()),
         jump_direct: draft.jump_direct,
-        cli_flavour: draft.cli_flavour.clone(),
         sftp_start_path: draft.sftp_start_path.clone(),
         terminal_theme_id: draft.terminal_theme_id.clone(),
         font_family: draft.font_family.clone(),
@@ -480,7 +476,6 @@ fn copy_session(original: &SavedSession, id: String, position: i64) -> NewSavedS
         jump_host_id: original.jump_host_id.clone(),
         jump_session_id: original.jump_session_id.clone(),
         jump_direct: original.jump_direct,
-        cli_flavour: original.cli_flavour.clone(),
         sftp_start_path: original.sftp_start_path.clone(),
         terminal_theme_id: original.terminal_theme_id.clone(),
         font_family: original.font_family.clone(),
@@ -539,7 +534,6 @@ fn session_patch(draft: SessionDraft) -> SavedSessionPatch {
         agent_forwarding: RequiredPatch::Set(draft.agent_forwarding),
         keepalive_seconds: draft.keepalive_seconds.map_or(Patch::Clear, Patch::Set),
         terminal_theme_id: draft.terminal_theme_id.map_or(Patch::Clear, Patch::Set),
-        cli_flavour: draft.cli_flavour.map_or(Patch::Clear, Patch::Set),
         sftp_start_path: draft.sftp_start_path.map_or(Patch::Clear, Patch::Set),
         scrollback_lines: draft.scrollback_lines.map_or(Patch::Clear, Patch::Set),
         font_family: draft.font_family.map_or(Patch::Clear, Patch::Set),

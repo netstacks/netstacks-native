@@ -2,14 +2,13 @@
 //! line about to be sent.
 //!
 //! It is the old app's `commandSafetyEngine.ts` table, 22 patterns of which
-//! ten are rated dangerous and twelve warn, with the vendor gates by CLI
-//! flavour. It never sends or runs anything, and it sees only the line.
+//! ten are rated dangerous and twelve warn. Every rule applies to every session: a vendor's command is
+//! matched by its text, not by a declared kind of device. It never sends or
+//! runs anything, and it sees only the line.
 
 use std::sync::OnceLock;
 
 use regex::Regex;
-
-use crate::flavour::CliFlavour;
 
 /// How risky a command is.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -68,25 +67,16 @@ struct Rule {
     level: Level,
     message: &'static str,
     severity: Severity,
-    /// Flavours the rule applies to; empty is every flavour.
-    flavours: &'static [CliFlavour],
     /// Words that, right after the match, clear it: `clear screen` is not a clear of state.
     unless_followed_by: &'static [&'static str],
 }
 
-fn rule(
-    pattern: &str,
-    level: Level,
-    severity: Severity,
-    message: &'static str,
-    flavours: &'static [CliFlavour],
-) -> Rule {
+fn rule(pattern: &str, level: Level, severity: Severity, message: &'static str) -> Rule {
     Rule {
         pattern: Regex::new(pattern).expect("the table's patterns are valid"),
         level,
         message,
         severity,
-        flavours,
         unless_followed_by: &[],
     }
 }
@@ -103,7 +93,6 @@ fn rules() -> &'static [Rule] {
             Warn,
             Medium,
             "Clear operation may disrupt service",
-            &[],
         );
         clear.unless_followed_by = &["screen", "line"];
         vec![
@@ -112,152 +101,128 @@ fn rules() -> &'static [Rule] {
                 Dangerous,
                 High,
                 "Device reload will cause outage",
-                &[],
             ),
             rule(
                 r"(?i)\breboot\b",
                 Dangerous,
                 High,
                 "Device reboot will cause outage",
-                &[],
             ),
             rule(
                 r"(?i)\bshutdown\b",
                 Dangerous,
                 High,
                 "Interface/device shutdown will cause outage",
-                &[],
             ),
             rule(
                 r"(?i)\bformat\b",
                 Dangerous,
                 High,
                 "Format will erase all data",
-                &[],
             ),
             rule(
                 r"(?i)\brm\s+-rf?\b",
                 Dangerous,
                 High,
                 "Recursive delete is irreversible",
-                &[],
             ),
             rule(
                 r"(?i)\bconf(ig(ure)?)?\s*t(erm(inal)?)?\b",
                 Warn,
                 Medium,
                 "Entering configuration mode",
-                &[],
             ),
             rule(
                 r"(?i)\bedit\b",
                 Warn,
                 Medium,
                 "Entering edit mode (Juniper)",
-                &[CliFlavour::Juniper],
             ),
             rule(
                 r"(?i)\benable\b",
                 Warn,
                 Low,
                 "Entering privileged mode",
-                &[],
             ),
             rule(
                 r"(?i)\bsudo\s+",
                 Warn,
                 Medium,
                 "Running with elevated privileges",
-                &[],
             ),
-            rule(r"(?i)\bdelete\b", Warn, Medium, "Delete operation", &[]),
+            rule(r"(?i)\bdelete\b", Warn, Medium, "Delete operation"),
             clear,
             rule(
                 r"(?i)\breset\b",
                 Warn,
                 Medium,
                 "Reset may disrupt service",
-                &[],
             ),
             rule(
                 r"(?i)\b(wr(ite)?)\s+er(ase)?\b",
                 Dangerous,
                 High,
                 "Erases startup configuration - device will boot with no config. Try: show startup-config, copy startup-config tftp:",
-                &[],
             ),
             rule(
                 r"(?i)\b(wr(ite)?)\s+mem(ory)?\b",
                 Warn,
                 Medium,
                 "Saving running config to startup",
-                &[],
             ),
             rule(
                 r"(?i)\bcopy\s+run(ning)?",
                 Warn,
                 Low,
                 "Copying running config",
-                &[],
             ),
             rule(
                 r"(?i)\bcommit\b",
                 Warn,
                 Medium,
                 "Committing configuration changes",
-                &[CliFlavour::Juniper, CliFlavour::Arista],
             ),
             rule(
                 r"(?i)\bno\s+(ip\s+)?route\b",
                 Warn,
                 High,
                 "Removing route may affect connectivity",
-                &[],
             ),
             rule(
                 r"(?i)\bclear\s+(ip\s+)?(bgp|ospf|eigrp)",
                 Dangerous,
                 High,
                 "Clearing routing protocol will cause reconvergence",
-                &[],
             ),
             rule(
                 r"(?i)\bno\s+interface\b",
                 Dangerous,
                 High,
                 "Removing interface configuration",
-                &[],
             ),
             rule(
                 r"(?i)\bno\s+vlan\s+\d+",
                 Warn,
                 High,
                 "Removing VLAN may affect connected devices",
-                &[],
             ),
             rule(
                 r"(?i)\brequest\s+system\s+(halt|power-off|reboot)",
                 Dangerous,
                 High,
                 "System operation will cause outage",
-                &[CliFlavour::Juniper],
             ),
             rule(
                 r"(?i)\bexecute\s+(formatlogdisk|factory|shutdown)",
                 Dangerous,
                 High,
                 "Destructive execute command",
-                &[CliFlavour::Fortinet],
             ),
         ]
     })
 }
 
 impl Rule {
-    fn applies_to(&self, flavour: CliFlavour) -> bool {
-        self.flavours.is_empty() || self.flavours.contains(&flavour)
-    }
-
     fn matches(&self, command: &str) -> bool {
         if self.unless_followed_by.is_empty() {
             return self.pattern.is_match(command);
@@ -308,9 +273,31 @@ fn follows(text: &str, first: &str, word: &str) -> bool {
         .is_some_and(|at| text[at + first.len()..].contains(word))
 }
 
+/// Whether `lower` is a Junos `commit`: the word alone, or followed by one of
+/// the options only Junos has. A `git commit -m x` is not.
+fn is_junos_commit(lower: &str) -> bool {
+    let Some(rest) = lower.strip_prefix("commit") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    rest.is_empty()
+        || [
+            "check",
+            "confirmed",
+            "and-quit",
+            "and-haircut",
+            "synchronize",
+            "comment",
+            "at",
+            "full",
+        ]
+        .iter()
+        .any(|option| rest.split_whitespace().next() == Some(*option))
+}
+
 /// Commands that look before they act, to offer instead of `command`.
 #[must_use]
-pub fn alternatives(command: &str, flavour: CliFlavour) -> Vec<&'static str> {
+pub fn alternatives(command: &str) -> Vec<&'static str> {
     let lower = command
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -347,32 +334,30 @@ pub fn alternatives(command: &str, flavour: CliFlavour) -> Vec<&'static str> {
             found.push("show ip eigrp neighbors");
         }
     }
-    if flavour == CliFlavour::Juniper {
-        if has("commit") {
-            found.extend(["show | compare", "commit check"]);
-        }
-        if has("request system") {
-            found.extend(["show system uptime", "show chassis alarms"]);
-        }
+    if is_junos_commit(&lower) {
+        found.extend(["show | compare", "commit check"]);
     }
-    if flavour == CliFlavour::Fortinet && has("execute shutdown") {
+    if has("request system") {
+        found.extend(["show system uptime", "show chassis alarms"]);
+    }
+    if has("execute shutdown") {
         found.extend(["get system status", "diagnose sys top"]);
     }
     found
 }
 
-/// Check `command` against the table for a session of `flavour` on the device
-/// called `hostname`.
+/// Check `command` against the table for a session on the device called
+/// `hostname`.
 ///
 /// A hostname that looks like production escalates a warning to dangerous and
 /// adds a reason, but only when something else already matched.
 #[must_use]
-pub fn analyse(command: &str, flavour: CliFlavour, hostname: Option<&str>) -> Analysis {
+pub fn analyse(command: &str, hostname: Option<&str>) -> Analysis {
     let command = command.trim();
     let mut level = Level::Safe;
     let mut reasons = Vec::new();
     for rule in rules() {
-        if rule.applies_to(flavour) && rule.matches(command) {
+        if rule.matches(command) {
             reasons.push(Reason {
                 message: rule.message.to_owned(),
                 severity: rule.severity,
@@ -392,7 +377,7 @@ pub fn analyse(command: &str, flavour: CliFlavour, hostname: Option<&str>) -> An
     let alternatives = if reasons.is_empty() {
         Vec::new()
     } else {
-        alternatives(command, flavour)
+        alternatives(command)
     };
     Analysis {
         level,
@@ -406,8 +391,8 @@ pub fn analyse(command: &str, flavour: CliFlavour, hostname: Option<&str>) -> An
 mod tests {
     use super::*;
 
-    fn level(command: &str, flavour: CliFlavour) -> Level {
-        analyse(command, flavour, None).level
+    fn level(command: &str) -> Level {
+        analyse(command, None).level
     }
 
     #[test]
@@ -431,67 +416,52 @@ mod tests {
     }
 
     #[test]
-    fn universal_patterns_apply_to_every_flavour() {
-        for flavour in CliFlavour::ALL {
-            assert_eq!(level("reload in 5", flavour), Level::Dangerous);
-            assert_eq!(level("reboot", flavour), Level::Dangerous);
-            assert_eq!(level("rm -rf /var/log", flavour), Level::Dangerous);
-            assert_eq!(level("write erase", flavour), Level::Dangerous);
-            assert_eq!(level("clear ip bgp *", flavour), Level::Dangerous);
-            assert_eq!(level("no interface Vlan10", flavour), Level::Dangerous);
-            assert_eq!(level("conf t", flavour), Level::Warn);
-            assert_eq!(level("sudo systemctl stop sshd", flavour), Level::Warn);
-            assert_eq!(level("wr mem", flavour), Level::Warn);
-            assert_eq!(
-                level("no ip route 10.0.0.0 255.0.0.0 1.1.1.1", flavour),
-                Level::Warn
-            );
-            assert_eq!(level("no vlan 10", flavour), Level::Warn);
-            assert_eq!(level("show ip route", flavour), Level::Safe);
-        }
+    fn the_common_patterns_are_matched() {
+        assert_eq!(level("reload in 5"), Level::Dangerous);
+        assert_eq!(level("reboot"), Level::Dangerous);
+        assert_eq!(level("rm -rf /var/log"), Level::Dangerous);
+        assert_eq!(level("write erase"), Level::Dangerous);
+        assert_eq!(level("clear ip bgp *"), Level::Dangerous);
+        assert_eq!(level("no interface Vlan10"), Level::Dangerous);
+        assert_eq!(level("conf t"), Level::Warn);
+        assert_eq!(level("sudo systemctl stop sshd"), Level::Warn);
+        assert_eq!(level("wr mem"), Level::Warn);
+        assert_eq!(level("no ip route 10.0.0.0 255.0.0.0 1.1.1.1"), Level::Warn);
+        assert_eq!(level("no vlan 10"), Level::Warn);
+        assert_eq!(level("show ip route"), Level::Safe);
     }
 
     #[test]
-    fn vendor_gated_patterns_apply_only_to_their_flavours() {
-        assert_eq!(level("edit interfaces", CliFlavour::Juniper), Level::Warn);
-        assert_eq!(level("edit interfaces", CliFlavour::Auto), Level::Safe);
-        assert_eq!(level("commit", CliFlavour::Juniper), Level::Warn);
-        assert_eq!(level("commit", CliFlavour::Arista), Level::Warn);
-        assert_eq!(level("commit", CliFlavour::CiscoIos), Level::Safe);
-        assert_eq!(
-            level("request system reboot", CliFlavour::Juniper),
-            // The universal reboot pattern matches it on every flavour.
-            Level::Dangerous
-        );
-        let junos = analyse("request system halt", CliFlavour::Juniper, None);
+    fn vendor_commands_are_matched_by_their_text_on_every_session() {
+        assert_eq!(level("edit interfaces"), Level::Warn);
+        assert_eq!(level("commit"), Level::Warn);
+        assert_eq!(level("commit confirmed 5"), Level::Warn);
+        assert_eq!(level("request system reboot"), Level::Dangerous);
+        let junos = analyse("request system halt", None);
         assert_eq!(junos.level, Level::Dangerous);
         assert_eq!(junos.reasons.len(), 1);
-        assert_eq!(level("request system halt", CliFlavour::Linux), Level::Safe);
-        assert_eq!(
-            level("execute factoryreset", CliFlavour::Fortinet),
-            Level::Dangerous
-        );
-        assert_eq!(level("execute factoryreset", CliFlavour::Auto), Level::Safe);
+        assert_eq!(level("execute factoryreset"), Level::Dangerous);
+        assert_eq!(level("execute shutdown"), Level::Dangerous);
     }
 
     #[test]
     fn clearing_the_screen_or_a_line_is_not_a_clear_of_state() {
-        assert_eq!(level("clear screen", CliFlavour::Auto), Level::Safe);
-        assert_eq!(level("clear line vty 0", CliFlavour::Auto), Level::Safe);
-        assert_eq!(level("clear counters", CliFlavour::Auto), Level::Warn);
-        assert_eq!(level("clear", CliFlavour::Auto), Level::Safe);
+        assert_eq!(level("clear screen"), Level::Safe);
+        assert_eq!(level("clear line vty 0"), Level::Safe);
+        assert_eq!(level("clear counters"), Level::Warn);
+        assert_eq!(level("clear"), Level::Safe);
     }
 
     #[test]
     fn matching_ignores_case_and_surrounding_space() {
-        let analysis = analyse("  RELOAD  ", CliFlavour::Auto, None);
+        let analysis = analyse("  RELOAD  ", None);
         assert_eq!(analysis.level, Level::Dangerous);
         assert_eq!(analysis.command, "RELOAD");
     }
 
     #[test]
     fn several_matches_give_several_reasons_and_the_worst_level() {
-        let analysis = analyse("clear ip bgp *", CliFlavour::Auto, None);
+        let analysis = analyse("clear ip bgp *", None);
         assert_eq!(analysis.level, Level::Dangerous);
         assert_eq!(analysis.reasons.len(), 2);
         assert_eq!(
@@ -502,9 +472,9 @@ mod tests {
 
     #[test]
     fn a_production_name_escalates_a_warning_and_adds_a_reason() {
-        let plain = analyse("conf t", CliFlavour::Auto, Some("lab-sw1"));
+        let plain = analyse("conf t", Some("lab-sw1"));
         assert_eq!(plain.level, Level::Warn);
-        let production = analyse("conf t", CliFlavour::Auto, Some("core-rtr-1"));
+        let production = analyse("conf t", Some("core-rtr-1"));
         assert_eq!(production.level, Level::Dangerous);
         assert_eq!(
             production
@@ -514,7 +484,7 @@ mod tests {
             Some("Running on production device: core-rtr-1")
         );
         // A safe command is never flagged for where it runs.
-        let safe = analyse("show version", CliFlavour::Auto, Some("core-rtr-1"));
+        let safe = analyse("show version", Some("core-rtr-1"));
         assert_eq!(safe.level, Level::Safe);
         assert_eq!(safe.reasons.len(), 0);
     }
@@ -540,29 +510,26 @@ mod tests {
     }
 
     #[test]
-    fn alternatives_follow_the_command_and_the_flavour() {
+    fn alternatives_follow_the_command() {
         assert_eq!(
-            alternatives("conf t", CliFlavour::Auto),
+            alternatives("conf t"),
             ["show running-config", "show startup-config"]
         );
         assert_eq!(
-            alternatives("reload", CliFlavour::Auto),
+            alternatives("reload"),
             [
                 "write memory (save config first)",
                 "show running-config | diff startup-config"
             ]
         );
         assert_eq!(
-            alternatives("clear ip ospf process", CliFlavour::Auto),
+            alternatives("clear ip ospf process"),
             ["show ip ospf neighbor", "show ip ospf database"]
         );
+        assert_eq!(alternatives("commit"), ["show | compare", "commit check"]);
+        assert_eq!(alternatives("git commit -m fix").len(), 0);
         assert_eq!(
-            alternatives("commit", CliFlavour::Juniper),
-            ["show | compare", "commit check"]
-        );
-        assert_eq!(alternatives("commit", CliFlavour::Arista).len(), 0);
-        assert_eq!(
-            alternatives("execute shutdown", CliFlavour::Fortinet),
+            alternatives("execute shutdown"),
             [
                 "show interface status",
                 "show interface brief",
@@ -570,12 +537,12 @@ mod tests {
                 "diagnose sys top"
             ]
         );
-        assert_eq!(alternatives("rm -rf /", CliFlavour::Linux).len(), 0);
+        assert_eq!(alternatives("rm -rf /").len(), 0);
     }
 
     #[test]
     fn a_safe_line_has_no_reasons_and_no_alternatives() {
-        let analysis = analyse("show version", CliFlavour::CiscoIos, None);
+        let analysis = analyse("show version", None);
         assert!(!analysis.flagged());
         assert_eq!(analysis.reasons.len(), 0);
         assert_eq!(analysis.alternatives.len(), 0);

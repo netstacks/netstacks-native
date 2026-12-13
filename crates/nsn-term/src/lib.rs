@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod command_line;
-pub mod flavour;
 pub mod generator;
 pub mod guard;
 pub mod highlight;
@@ -25,7 +24,6 @@ pub use alacritty_terminal::tty::{ChildEvent, Options as LocalShellOptions, Shel
 pub use alacritty_terminal::vte::ansi::{
     Attr, Color, CursorShape, Handler, NamedColor, Processor, Rgb,
 };
-pub use flavour::CliFlavour;
 pub use generator::OutputGenerator;
 pub use highlight::{
     HighlightRule, HighlightSpan, HighlightStyle, MAX_MATCHES_PER_LINE, PatternError, PatternMode,

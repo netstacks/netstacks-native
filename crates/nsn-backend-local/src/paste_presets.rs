@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use nsn_backend::{PastePresetDraft, PastePresets};
 use nsn_core::{BackendError, PastePreset};
 use nsn_store::StoreError;
-use nsn_term::{CliFlavour, PasteStep};
+use nsn_term::PasteStep;
 
 use crate::db::{Db, correlation_id};
 
@@ -30,8 +30,8 @@ fn invalid(field: &str) -> BackendError {
 }
 
 /// The draft as it is stored: a trimmed name, known steps once each in the
-/// order they run, and known flavours (not `auto`) once each.
-fn check(draft: PastePresetDraft) -> Result<(String, Vec<String>, Vec<String>), BackendError> {
+/// order they run.
+fn check(draft: &PastePresetDraft) -> Result<(String, Vec<String>), BackendError> {
     let name = draft.name.trim().to_owned();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Err(invalid("name"));
@@ -45,19 +45,7 @@ fn check(draft: PastePresetDraft) -> Result<(String, Vec<String>, Vec<String>), 
         .filter(|step| chosen.contains(step))
         .map(|step| step.id().to_owned())
         .collect();
-    let mut auto_for: Vec<String> = Vec::new();
-    for id in draft.auto_for {
-        let known = CliFlavour::ALL
-            .into_iter()
-            .any(|flavour| flavour != CliFlavour::Auto && flavour.id() == id);
-        if !known {
-            return Err(invalid("auto_for"));
-        }
-        if !auto_for.contains(&id) {
-            auto_for.push(id);
-        }
-    }
-    Ok((name, steps, auto_for))
+    Ok((name, steps))
 }
 
 #[async_trait]
@@ -75,7 +63,7 @@ impl PastePresets for LocalPastePresets {
         id: Option<&str>,
         draft: PastePresetDraft,
     ) -> Result<PastePreset, BackendError> {
-        let (name, steps, auto_for) = check(draft)?;
+        let (name, steps) = check(&draft)?;
         let id = id.map(str::to_owned);
         let found = self
             .db
@@ -88,7 +76,6 @@ impl PastePresets for LocalPastePresets {
                     let preset = PastePreset {
                         name,
                         steps,
-                        auto_for,
                         ..existing
                     };
                     presets.replace(&preset)?;
@@ -98,13 +85,11 @@ impl PastePresets for LocalPastePresets {
                         id: format!("preset-{}", correlation_id()),
                         name,
                         steps,
-                        auto_for,
                         built_in: false,
                     };
                     presets.create(&preset)?;
                     preset
                 };
-                presets.release_flavours(&preset.id, &preset.auto_for)?;
                 Ok::<_, StoreError>(Some(preset))
             })
             .await?;
@@ -144,53 +129,39 @@ mod tests {
         LocalPastePresets::new(Db::new(store))
     }
 
-    fn draft(name: &str, steps: &[&str], auto_for: &[&str]) -> PastePresetDraft {
+    fn draft(name: &str, steps: &[&str]) -> PastePresetDraft {
         let own = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
         PastePresetDraft {
             name: name.to_owned(),
             steps: own(steps),
-            auto_for: own(auto_for),
         }
     }
 
     #[tokio::test]
-    async fn saving_orders_steps_and_a_flavour_picks_one_preset() {
+    async fn saving_orders_and_dedupes_steps() {
         let presets = presets();
         let mine = presets
-            .save(
-                None,
-                draft(" Mine ", &["dedent", "normalize-lf", "dedent"], &["linux"]),
-            )
+            .save(None, draft(" Mine ", &["dedent", "normalize-lf", "dedent"]))
             .await
             .unwrap();
         assert_eq!(mine.name, "Mine");
         assert_eq!(mine.steps, ["normalize-lf", "dedent"]);
         assert!(!mine.built_in);
         let all = presets.list().await.unwrap();
-        let linux = all
-            .iter()
-            .find(|preset| preset.id == "linux-shell")
-            .unwrap();
-        assert_eq!(linux.auto_for, Vec::<String>::new());
         assert_eq!(all.last().unwrap().id, mine.id);
     }
 
     #[tokio::test]
     async fn bad_drafts_are_refused_and_unknown_ids_are_not_found() {
         let presets = presets();
-        for bad in [
-            draft("  ", &[], &[]),
-            draft("x", &["nope"], &[]),
-            draft("x", &[], &["vyos"]),
-            draft("x", &[], &["auto"]),
-        ] {
+        for bad in [draft("  ", &[]), draft("x", &["nope"])] {
             assert!(matches!(
                 presets.save(None, bad).await,
                 Err(BackendError::InvalidInput { .. })
             ));
         }
         assert!(matches!(
-            presets.save(Some("missing"), draft("x", &[], &[])).await,
+            presets.save(Some("missing"), draft("x", &[])).await,
             Err(BackendError::NotFound { .. })
         ));
     }
@@ -200,15 +171,14 @@ mod tests {
         let presets = presets();
         assert!(!presets.delete("raw").await.unwrap());
         presets
-            .save(Some("panos"), draft("Edited", &[], &[]))
+            .save(Some("panos"), draft("Edited", &[]))
             .await
             .unwrap();
         presets.restore_built_ins().await.unwrap();
         let all = presets.list().await.unwrap();
         let panos = all.iter().find(|preset| preset.id == "panos").unwrap();
         assert_eq!(panos.name, "PAN-OS");
-        assert_eq!(panos.auto_for, ["paloalto", "fortinet"]);
-        let mine = presets.save(None, draft("Mine", &[], &[])).await.unwrap();
+        let mine = presets.save(None, draft("Mine", &[])).await.unwrap();
         assert!(presets.delete(&mine.id).await.unwrap());
     }
 }

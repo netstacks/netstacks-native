@@ -129,7 +129,7 @@ pub(crate) struct SshPlan {
     pub(crate) forwards: Vec<Tunnel>,
     /// Tunnel registry for publishing active session forwards to the Tunnels popover.
     pub(crate) tunnels: LocalTunnels,
-    /// Session Guard for this session, when it is on and the flavour is one it knows.
+    /// Session Guard for this session, when it is on.
     pub(crate) guard: Option<GuardMode>,
     /// The saved session this opens and where its connection is offered to the
     /// file browser while it is up (`docs/11` M2-T10).

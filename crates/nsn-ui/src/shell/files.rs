@@ -10,7 +10,6 @@ use gpui::{
     WeakEntity, Window, prelude::*, px,
 };
 use nsn_core::{BackendIdentity, ConnectTarget};
-use nsn_term::CliFlavour;
 
 use super::details::Endpoint;
 use super::{ActiveDialog, DialogKind, PendingPrompt, PromptKind, ShellView};
@@ -468,8 +467,8 @@ impl ShellView {
         }
     }
 
-    /// The folder a session's browser opens in when the session names one or
-    /// its CLI flavour has one; `None` is the login's home folder.
+    /// The folder a session's browser opens in when the session names one;
+    /// `None` is the login's home folder.
     fn configured_start(&self, target: &ConnectTarget) -> Option<String> {
         let ConnectTarget::Saved { id, .. } = target else {
             return None;
@@ -479,11 +478,6 @@ impl ShellView {
             .sftp_start_path
             .clone()
             .filter(|path| !path.trim().is_empty())
-            .or_else(|| {
-                CliFlavour::from_id(session.cli_flavour.as_deref())
-                    .sftp_start_path()
-                    .map(str::to_owned)
-            })
     }
 
     /// Reconnect the selected Files tab.

@@ -201,7 +201,7 @@ fn log_trace(trace: &Trace) {
 /// show that shutting an interface leaves the way in standing. Where a person
 /// at a terminal would pass on unknown facts, a command sent to many devices
 /// at once is held: the one verb the predicate guards, shutting an interface,
-/// is held for every target whose flavour Guard knows. Each line is parsed in
+/// is held for every target. Each line is parsed in
 /// the context the lines before it set up, as a typed block would be.
 pub(crate) fn static_hold(command: &str, device: &str) -> Option<String> {
     let mut stack = ContextStack::new();

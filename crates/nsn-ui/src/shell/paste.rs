@@ -10,11 +10,10 @@ use std::rc::Rc;
 
 use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, Window};
 use nsn_core::PastePreset;
-use nsn_term::{CliFlavour, PasteStep, apply_steps, paste_line_count};
+use nsn_term::{PasteStep, apply_steps, paste_line_count};
 
 use super::ShellView;
 use crate::paste_presets_source::PastePresetsSource;
-use crate::settings::keys as setting_keys;
 use crate::tokens::Theme;
 use crate::widgets::{Code, Field, Form, Modal, ModalSize, Picker, PickerOption, Tone};
 
@@ -34,8 +33,6 @@ pub struct PasteReview {
     pub presets: Vec<PastePreset>,
     /// The id of the preset applied now, if any.
     pub preset: Option<String>,
-    /// The CLI flavour of the tab the paste goes to.
-    pub flavour: CliFlavour,
     /// The lines the command warning would stop, each with why. Empty when none.
     pub findings: Vec<String>,
     /// Whether any finding is a dangerous command.
@@ -43,56 +40,24 @@ pub struct PasteReview {
     pub(super) tab: u64,
 }
 
-/// The preset a paste starts on: Raw when `raw` asks for it, else the one whose
-/// Auto for list names `flavour` when `by_flavour` is on, else Raw.
-#[must_use]
-pub(crate) fn pick_preset(
-    presets: &[PastePreset],
-    flavour: CliFlavour,
-    by_flavour: bool,
-    raw: bool,
-) -> Option<&PastePreset> {
-    let raw_preset = || {
-        presets
-            .iter()
-            .find(|preset| preset.id == PastePreset::RAW_ID)
-    };
-    if raw || !by_flavour || flavour == CliFlavour::Auto {
-        return raw_preset();
-    }
-    presets
-        .iter()
-        .find(|preset| preset.auto_for.iter().any(|id| id == flavour.id()))
-        .or_else(raw_preset)
-}
-
 impl PasteReview {
-    pub(super) fn new(
-        text: String,
-        tab: u64,
-        flavour: CliFlavour,
-        (findings, dangerous): (Vec<String>, bool),
-    ) -> Self {
+    pub(super) fn new(text: String, tab: u64, (findings, dangerous): (Vec<String>, bool)) -> Self {
         Self {
             text,
             presets: Vec::new(),
             preset: None,
-            flavour,
             findings,
             dangerous,
             tab,
         }
     }
 
-    /// Offer `presets` and start on the one [`pick_preset`] chooses.
-    pub(super) fn with_presets(
-        mut self,
-        presets: Vec<PastePreset>,
-        by_flavour: bool,
-        raw: bool,
-    ) -> Self {
-        self.preset =
-            pick_preset(&presets, self.flavour, by_flavour, raw).map(|preset| preset.id.clone());
+    /// Offer `presets` and start on Raw, when the backend has it.
+    pub(super) fn with_presets(mut self, presets: Vec<PastePreset>) -> Self {
+        self.preset = presets
+            .iter()
+            .find(|preset| preset.id == PastePreset::RAW_ID)
+            .map(|preset| preset.id.clone());
         self.presets = presets;
         self
     }
@@ -109,7 +74,7 @@ impl PasteReview {
     pub fn cleaned(&self) -> String {
         self.selected().map_or_else(
             || self.text.clone(),
-            |preset| apply_steps(&self.text, &steps_of(preset), self.flavour),
+            |preset| apply_steps(&self.text, &steps_of(preset)),
         )
     }
 
@@ -251,27 +216,23 @@ impl ShellView {
         .detach();
     }
 
-    /// Open the review of `text` going to tab `tab`, on the preset it starts on.
+    /// Open the review of `text` going to tab `tab`, on Raw.
     pub(super) fn open_paste_review(
         &mut self,
         tab: u64,
         text: String,
-        raw: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(terminal) = self.terminal(tab) else {
             return;
         };
-        let flavour = self.flavour_of(tab);
         let findings = self.paste_findings(tab, &text);
         let presets = self
             .paste_presets
             .as_ref()
             .map_or_else(Vec::new, |state| state.presets.clone());
-        let by_flavour = self.current.flag(setting_keys::PASTE_FLAVOUR_PRESET);
-        let review =
-            PasteReview::new(text, tab, flavour, findings).with_presets(presets, by_flavour, raw);
+        let review = PasteReview::new(text, tab, findings).with_presets(presets);
         self.show_preset_picker(&review, window, cx);
         *self.paste_review.borrow_mut() = Some(review);
         let opener = terminal.read(cx).focus_handle(cx);
@@ -321,99 +282,42 @@ impl ShellView {
 mod tests {
     use super::*;
 
-    fn preset(id: &str, steps: &[&str], auto_for: &[&str]) -> PastePreset {
-        let own = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+    fn preset(id: &str, steps: &[&str]) -> PastePreset {
         PastePreset {
             id: id.to_owned(),
             name: id.to_owned(),
-            steps: own(steps),
-            auto_for: own(auto_for),
+            steps: steps.iter().map(|item| (*item).to_owned()).collect(),
             built_in: false,
         }
     }
 
-    fn presets() -> Vec<PastePreset> {
-        vec![
-            preset("ios", &["strip-trailing-ws"], &["cisco-ios", "arista"]),
-            preset("junos", &["display-set-to-set"], &["juniper"]),
-            preset("raw", &[], &[]),
-        ]
-    }
-
-    fn picked(flavour: CliFlavour, by_flavour: bool, raw: bool) -> Option<String> {
-        pick_preset(&presets(), flavour, by_flavour, raw).map(|preset| preset.id.clone())
-    }
-
     #[test]
-    fn the_flavours_preset_is_picked_and_raw_is_the_fallback() {
-        assert_eq!(
-            picked(CliFlavour::CiscoIos, true, false).as_deref(),
-            Some("ios")
+    fn a_review_starts_on_raw_and_cleans_with_the_selected_preset() {
+        let ios = preset(
+            "ios",
+            &[
+                "strip-trailing-ws",
+                "collapse-blank-lines",
+                "strip-comments",
+            ],
         );
-        assert_eq!(
-            picked(CliFlavour::Arista, true, false).as_deref(),
-            Some("ios")
-        );
-        assert_eq!(
-            picked(CliFlavour::Juniper, true, false).as_deref(),
-            Some("junos")
-        );
-        assert_eq!(
-            picked(CliFlavour::Linux, true, false).as_deref(),
-            Some("raw")
-        );
-        assert_eq!(
-            picked(CliFlavour::Auto, true, false).as_deref(),
-            Some("raw")
-        );
-    }
-
-    #[test]
-    fn the_setting_and_raw_paste_both_start_on_raw() {
-        assert_eq!(
-            picked(CliFlavour::CiscoIos, false, false).as_deref(),
-            Some("raw")
-        );
-        assert_eq!(
-            picked(CliFlavour::CiscoIos, true, true).as_deref(),
-            Some("raw")
-        );
-        assert_eq!(pick_preset(&[], CliFlavour::CiscoIos, true, false), None);
-    }
-
-    #[test]
-    fn a_review_cleans_with_the_selected_preset_and_flavour() {
-        let review = PasteReview::new(
-            "! note\nhostname r1  \n".to_owned(),
-            1,
-            CliFlavour::CiscoIos,
-            (Vec::new(), false),
-        )
-        .with_presets(
-            vec![preset(
-                "ios",
-                &[
-                    "strip-trailing-ws",
-                    "collapse-blank-lines",
-                    "strip-comments",
-                ],
-                &["cisco-ios"],
-            )],
-            true,
-            false,
-        );
+        let mut review =
+            PasteReview::new("! note\nhostname r1  \n".to_owned(), 1, (Vec::new(), false))
+                .with_presets(vec![ios, preset("raw", &[])]);
+        assert_eq!(review.preset.as_deref(), Some("raw"));
+        assert_eq!(review.cleaned(), "! note\nhostname r1  \n");
+        review.preset = Some("ios".to_owned());
         assert_eq!(review.cleaned(), "hostname r1");
         assert_eq!(review.line_count(), 1);
-        let none = PasteReview::new(
-            "a  \nb\n".to_owned(),
-            1,
-            CliFlavour::Auto,
-            (Vec::new(), false),
-        );
-        assert_eq!(
-            none.cleaned(),
-            "a  \nb\n",
-            "no preset leaves the text as copied"
-        );
+    }
+
+    #[test]
+    fn with_no_presets_the_text_goes_as_copied() {
+        let none = PasteReview::new("a  \nb\n".to_owned(), 1, (Vec::new(), false));
+        assert_eq!(none.preset, None);
+        assert_eq!(none.cleaned(), "a  \nb\n");
+        let without_raw = none.with_presets(vec![preset("ios", &["strip-trailing-ws"])]);
+        assert_eq!(without_raw.preset, None);
+        assert_eq!(without_raw.cleaned(), "a  \nb\n");
     }
 }

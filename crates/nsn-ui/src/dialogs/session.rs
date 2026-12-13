@@ -19,13 +19,12 @@ use nsn_core::{
     BackendIdentity, ConnectTarget, ConsoleTransport, CredentialProfile, CredentialRef, JumpHost,
     Osc52Policy, SavedSession, SerialPortInfo, SessionProtocol, Tunnel, TunnelDirection, limits,
 };
-use nsn_term::CliFlavour;
 
 use super::form::{
     CheckRow, DirtyHook, FormState, Saving, SharedForm, auth_options, await_save,
     console_auth_options, console_transport_options, decode_session_jump, encode_session_jump,
-    field, flavour_options, folder_options, parse_host, parse_inherited, parse_optional_host,
-    parse_port, profile_jump_label, session_jump_options, ssh_agent_reachable,
+    field, folder_options, parse_host, parse_inherited, parse_optional_host, parse_port,
+    profile_jump_label, session_jump_options, ssh_agent_reachable,
 };
 use super::serial_page::{BAUD, DEVICE, SerialFields, SerialValues};
 use super::terminal_page::{TerminalFields, TerminalValues};
@@ -107,7 +106,6 @@ pub struct SessionDialog {
     sftp_start: Entity<TextField>,
     serial: Rc<SerialFields>,
     terminal: Rc<TerminalFields>,
-    flavour: Entity<Picker>,
     osc52: CheckRow,
     forwards: Rc<RefCell<Vec<Tunnel>>>,
     tunnels: Option<Rc<dyn TunnelsSource>>,
@@ -155,7 +153,6 @@ struct Fields {
     sftp_start: Entity<TextField>,
     serial: Rc<SerialFields>,
     terminal: Rc<TerminalFields>,
-    flavour: Entity<Picker>,
     osc52: CheckRow,
     fwd_direction: Entity<Picker>,
     fwd_local_port: Entity<TextField>,
@@ -184,26 +181,6 @@ fn protocol_options(serial_available: bool) -> Vec<PickerOption> {
         options.push(PickerOption::new("serial", "Serial"));
     }
     options
-}
-
-/// The CLI flavour picker, on the flavour `edit` declares.
-fn flavour_picker(
-    edit: Option<&SavedSession>,
-    theme: Theme,
-    cx: &mut Context<SessionDialog>,
-) -> Entity<Picker> {
-    cx.new(|picker_cx| {
-        Picker::new(
-            "session-flavour",
-            "CLI flavour",
-            flavour_options(),
-            edit.and_then(|session| session.cli_flavour.as_deref())
-                .filter(|id| CliFlavour::from_id(Some(id)) != CliFlavour::Auto)
-                .unwrap_or(""),
-            theme,
-            picker_cx,
-        )
-    })
 }
 
 impl Fields {
@@ -342,7 +319,6 @@ impl Fields {
         let terminal = Rc::new(TerminalFields::new(
             &values, &inherited, "session", hook, theme, cx,
         ));
-        let flavour = flavour_picker(edit, theme, cx);
         // Serial is a choice when a port exists now or a saved serial session
         // does; set_serial_source adds it once the shell reports the ports.
         let serial_available = !serial_ports.is_empty()
@@ -453,7 +429,6 @@ impl Fields {
             sftp_start,
             serial,
             terminal,
-            flavour,
             osc52: CheckRow::new(
                 "session-osc52",
                 "Allow programs to copy to the clipboard (OSC 52)",
@@ -614,7 +589,6 @@ impl SessionDialog {
             sftp_start: fields.sftp_start.clone(),
             serial: Rc::clone(&fields.serial),
             terminal: Rc::clone(&fields.terminal),
-            flavour: fields.flavour.clone(),
             osc52: fields.osc52.clone(),
             forwards: Rc::clone(&forwards),
             fwd_direction: fields.fwd_direction.clone(),
@@ -682,7 +656,6 @@ impl SessionDialog {
             sftp_start: fields.sftp_start,
             serial: fields.serial,
             terminal: fields.terminal,
-            flavour: fields.flavour,
             osc52: fields.osc52,
             forwards,
             tunnels: None,
@@ -815,7 +788,6 @@ impl SessionDialog {
             connection.push(self.agent_forwarding.focus());
         }
         let mut terminal = self.terminal.controls(cx);
-        terminal.push(self.flavour.read(cx).focus_handle(cx));
         terminal.push(self.osc52.focus());
         terminal.push(self.record.focus());
         terminal.push(self.log_to_file.focus());
@@ -877,11 +849,6 @@ impl SessionDialog {
             &fields.fwd_direction,
             window,
             |this, _picker, _event: &PickerEvent, _window, cx| this.redraw(cx),
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &fields.flavour,
-            window,
-            |this, _picker, _event: &PickerEvent, _window, cx| this.edited(cx),
         ));
         subscriptions.push(cx.subscribe_in(
             &fields.folder,
@@ -1134,12 +1101,6 @@ impl SessionDialog {
     #[must_use]
     pub fn theme_picker(&self) -> Entity<Picker> {
         self.terminal.theme_picker()
-    }
-
-    /// The CLI flavour picker.
-    #[must_use]
-    pub fn flavour_picker(&self) -> Entity<Picker> {
-        self.flavour.clone()
     }
 
     /// Whether the form currently holds a Serial session.
@@ -1507,7 +1468,6 @@ impl SessionDialog {
             agent_forwarding: self.agent_forwarding.is_on(),
             keepalive_seconds,
             terminal_theme_id: terminal.theme_id,
-            cli_flavour: optional(&self.flavour),
             sftp_start_path: Some(self.sftp_start.read(cx).text().trim().to_owned())
                 .filter(|start| !start.is_empty()),
             scrollback_lines: terminal.scrollback_lines,
@@ -1659,7 +1619,6 @@ struct Body {
     sftp_start: Entity<TextField>,
     serial: Rc<SerialFields>,
     terminal: Rc<TerminalFields>,
-    flavour: Entity<Picker>,
     osc52: CheckRow,
     forwards: Rc<RefCell<Vec<Tunnel>>>,
     fwd_direction: Entity<Picker>,
@@ -1761,7 +1720,7 @@ impl Body {
                     )
                     .field(text(KEEPALIVE, &self.keepalive))
                     .field(text(SFTP_START, &self.sftp_start).help(
-                        "The folder the file browser opens in. Empty: the CLI flavour's own (flash:/ for Cisco IOS), else your home folder.",
+                        "The folder the file browser opens in. Empty: your home folder.",
                     ));
                 if self.agent_available {
                     page = page
@@ -1773,9 +1732,6 @@ impl Body {
             2 => self
                 .terminal
                 .render(body, &form, self.theme)
-                .field(Field::new("CLI flavour", self.flavour.clone()).help(
-                    "Which vendor's command line this device speaks. The command warning and Session Guard use it.",
-                ))
                 .checkbox(self.osc52.checkbox())
                 .checkbox(self.record.checkbox())
                 .help("Starts recording the session as soon as it connects; the REC pill shows it is on.")

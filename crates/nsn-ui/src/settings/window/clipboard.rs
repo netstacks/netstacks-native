@@ -6,11 +6,11 @@
 
 use gpui::{AppContext, Context, Entity, SharedString, Window};
 use nsn_core::PastePreset;
-use nsn_term::{CliFlavour, PasteStep};
+use nsn_term::PasteStep;
 
 use super::{Hosted, HostedDialog, SettingsWindow, SettingsWindowEvent};
 use crate::dialogs::PastePresetDialog;
-use crate::widgets::{Button, ButtonVariant, Chip, Control, Field, Form, Modal, ModalEvent, Tone};
+use crate::widgets::{Button, ButtonVariant, Control, Field, Form, Modal, ModalEvent};
 
 /// How a count of clips reads.
 fn clips_text(count: usize) -> String {
@@ -138,8 +138,7 @@ impl SettingsWindow {
         )
     }
 
-    /// One row: the name, the steps in order, the flavours it is picked for as
-    /// chips, and Edit… and Delete… (not for a built-in preset).
+    /// One row: the name, the steps in order, and Edit… and Delete… (not for a built-in preset).
     fn paste_preset_row(&mut self, preset: &PastePreset, cx: &mut Context<Self>) -> Field {
         let theme = self.theme;
         let steps = preset
@@ -156,10 +155,6 @@ impl SettingsWindow {
         let id = preset.id.clone();
         let (edit, delete) = (preset.clone(), preset.clone());
         let mut row = Field::row(preset.name.clone()).help(help);
-        for flavour in &preset.auto_for {
-            let label = CliFlavour::from_id(Some(flavour)).label();
-            row = row.accessory(Chip::tag(label, Some(Tone::Muted), theme));
-        }
         row = row.accessory(
             Button::labelled(
                 SharedString::from(format!("paste-preset-edit-{id}")),
@@ -261,7 +256,7 @@ impl SettingsWindow {
                 id: "settings-delete-paste-preset",
                 title: format!("Delete the preset {name}?"),
                 confirm: "Delete".to_owned(),
-                consequence: "Tabs that use it for their flavour start on Raw instead.".to_owned(),
+                consequence: "Pastes can no longer be cleaned with it.".to_owned(),
             },
             window,
             cx,
@@ -287,7 +282,7 @@ impl SettingsWindow {
                 title: "Restore the built-in presets?".to_owned(),
                 confirm: "Restore".to_owned(),
                 consequence: "IOS clean paste, Junos set-mode, PAN-OS, Linux shell and Raw go \
-                              back to their shipped steps and flavours. Your own presets stay."
+                              back to their shipped steps. Your own presets stay."
                     .to_owned(),
             },
             window,

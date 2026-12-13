@@ -1,5 +1,5 @@
-//! The New and Edit paste preset modal (`docs/11` M2-T13): a name, the CLI
-//! flavours the preset is picked for, and the steps it runs, in their fixed order.
+//! The New and Edit paste preset modal (`docs/11` M2-T13): a name and the steps
+//! it runs, in their fixed order.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,7 +10,7 @@ use gpui::{
 };
 use nsn_backend::PastePresetDraft;
 use nsn_core::PastePreset;
-use nsn_term::{CliFlavour, PasteStep};
+use nsn_term::PasteStep;
 
 use super::DialogEvent;
 use super::form::{CheckRow, DirtyHook, FormState, Saving, SharedForm, await_save, field};
@@ -21,18 +21,10 @@ use crate::widgets::{Field, Form, Modal, ModalEvent, ModalSize, TextField, TextF
 /// The label of the name field, which a refusal names.
 const NAME: &str = "Name";
 
-/// The flavours a preset can be picked for: every one but Auto.
-fn flavours() -> impl Iterator<Item = CliFlavour> {
-    CliFlavour::ALL
-        .into_iter()
-        .filter(|flavour| *flavour != CliFlavour::Auto)
-}
-
 /// The fields of the form.
 #[derive(Clone)]
 struct Fields {
     name: Entity<TextField>,
-    flavours: Vec<(CliFlavour, CheckRow)>,
     steps: Vec<(PasteStep, CheckRow)>,
 }
 
@@ -143,24 +135,6 @@ impl PastePresetDialog {
         }
     }
 
-    /// Whether the checkbox for `flavour` is on.
-    #[must_use]
-    pub fn flavour_on(&self, flavour: CliFlavour) -> bool {
-        self.fields
-            .flavours
-            .iter()
-            .any(|(candidate, row)| *candidate == flavour && row.is_on())
-    }
-
-    /// Turn the checkbox for `flavour` on or off, as a click does.
-    pub fn set_flavour(&self, flavour: CliFlavour, on: bool) {
-        for (candidate, row) in &self.fields.flavours {
-            if *candidate == flavour {
-                row.set(on);
-            }
-        }
-    }
-
     /// The refusal or failure text the body shows, if any.
     #[must_use]
     pub fn error(&self) -> Option<String> {
@@ -192,13 +166,6 @@ impl PastePresetDialog {
                 .filter(|(_, row)| row.is_on())
                 .map(|(step, _)| step.id().to_owned())
                 .collect(),
-            auto_for: self
-                .fields
-                .flavours
-                .iter()
-                .filter(|(_, row)| row.is_on())
-                .map(|(flavour, _)| flavour.id().to_owned())
-                .collect(),
         };
         let note = format!("Saved the paste preset {}", draft.name);
         let id = self.preset.as_ref().map(|preset| preset.id.clone());
@@ -229,10 +196,6 @@ impl PastePresetDialog {
 
 fn body(form: &SharedForm, fields: &Fields) -> Form {
     let form = form.borrow();
-    let mut flavours = Form::new();
-    for (_, row) in &fields.flavours {
-        flavours = flavours.checkbox(row.checkbox());
-    }
     let mut steps = Form::new();
     for (step, row) in &fields.steps {
         steps = steps.checkbox(row.checkbox()).help(step.description());
@@ -240,12 +203,6 @@ fn body(form: &SharedForm, fields: &Fields) -> Form {
     Form::new()
         .error(form.form_error())
         .field(Field::new(NAME, fields.name.clone()).error(form.field_error(NAME)))
-        .section(
-            Some("Auto for"),
-            flavours.help(
-                "A flavour picks one preset: choosing it here takes it from the preset that had it.",
-            ),
-        )
         .section(Some("Steps, run in this order"), steps)
 }
 
@@ -263,15 +220,6 @@ impl Fields {
         let has = |list: &[String], id: &str| list.iter().any(|item| item == id);
         Self {
             name,
-            flavours: flavours()
-                .map(|flavour| {
-                    let on = preset.is_some_and(|preset| has(&preset.auto_for, flavour.id()));
-                    (
-                        flavour,
-                        CheckRow::new(flavour.id(), flavour.label(), on, cx).with_hook(hook),
-                    )
-                })
-                .collect(),
             steps: PasteStep::ALL
                 .into_iter()
                 .map(|step| {
@@ -285,10 +233,9 @@ impl Fields {
         }
     }
 
-    /// The focus handles in tab order: the name, the flavours, the steps.
+    /// The focus handles in tab order: the name and the steps.
     fn handles(&self, cx: &gpui::App) -> Vec<FocusHandle> {
         std::iter::once(self.name.read(cx).focus_handle(cx))
-            .chain(self.flavours.iter().map(|(_, row)| row.focus()))
             .chain(self.steps.iter().map(|(_, row)| row.focus()))
             .collect()
     }

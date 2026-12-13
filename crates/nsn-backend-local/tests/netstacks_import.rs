@@ -332,6 +332,14 @@ async fn every_secret_table_round_trips_into_the_new_vault() {
             .iter()
             .any(|line| line.contains("certificate"))
     );
+    assert_eq!(
+        report
+            .not_imported
+            .iter()
+            .filter(|line| line.contains("CLI flavor"))
+            .count(),
+        1
+    );
 }
 
 #[allow(clippy::too_many_lines)] // one table after another, read top to bottom
@@ -405,7 +413,6 @@ async fn rows_keep_their_ids_hierarchy_references_and_settings() {
             Some(format!("{}:override", id('s', 1)))
         );
         assert_eq!(core_rtr.jump_host_id, Some(id('j', 1)));
-        assert_eq!(core_rtr.cli_flavour.as_deref(), Some("cisco-ios"));
         assert_eq!(core_rtr.terminal_theme_id.as_deref(), Some("nord"));
         assert_eq!(core_rtr.font_family.as_deref(), Some("JetBrains Mono"));
         assert_eq!(core_rtr.font_size, Some(12));
@@ -448,7 +455,6 @@ async fn rows_keep_their_ids_hierarchy_references_and_settings() {
             "an unknown theme is left unset"
         );
         assert!(!edge.auto_reconnect);
-        assert_eq!(edge.cli_flavour.as_deref(), Some("juniper"));
         let telnet = store.saved_sessions().get(&id('s', 3)).unwrap().unwrap();
         assert_eq!(telnet.protocol, SessionProtocol::Telnet);
         assert_eq!(telnet.port, Some(23));

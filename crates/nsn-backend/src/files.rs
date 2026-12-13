@@ -175,8 +175,7 @@ pub trait FileService: Send + Sync {
     async fn open(&self, target: ConnectTarget) -> Result<SftpHandle, ConnectError>;
 
     /// The folder the browser opens in: the session's SFTP Starting Directory,
-    /// else its CLI flavour's default, else the login's home (`realpath .`),
-    /// else `/`.
+    /// else the login's home (`realpath .`), else `/`.
     async fn start_directory(&self, session: &SessionId) -> Result<String, BackendError>;
 
     /// List one remote directory (without `.` and `..`).

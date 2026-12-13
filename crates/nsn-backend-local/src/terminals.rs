@@ -16,7 +16,7 @@ use nsn_core::{
 use nsn_log::{Instrument, warn};
 use nsn_ssh::{AgentLocation, AuthMethod, ConnectConfig, Keepalive};
 use nsn_term::guard::GuardMode;
-use nsn_term::{CliFlavour, LocalShellOptions, Osc52Policy, Shell};
+use nsn_term::{LocalShellOptions, Osc52Policy, Shell};
 
 use crate::catalog::LocalCatalog;
 use crate::credentials::LocalCredentials;
@@ -120,7 +120,7 @@ struct SshTarget {
     origin_session_id: Option<String>,
     /// Application defaults used for intermediate jump hops as well.
     defaults: Defaults,
-    /// Session Guard for this session, when it is on and the CLI flavour is one it knows.
+    /// Session Guard for this session, when it is on.
     guard: Option<GuardMode>,
     /// Send a wake carriage return this many milliseconds after the shell opens.
     wake_cr_ms: Option<u64>,
@@ -475,11 +475,10 @@ impl LocalTerminals {
 
     /// Whether Session Guard runs for a new session, and how: the settings `guard.enabled`
     /// and `guard.mode`, read when the session opens (so a change applies to new sessions),
-    /// and only for the one flavour the predicate understands (`docs/11` M2-T2).
-    pub(crate) async fn guard_mode(&self, flavour: CliFlavour) -> Option<GuardMode> {
-        if flavour != CliFlavour::CiscoIos {
-            return None;
-        }
+    /// for every saved SSH session (`docs/11` M2-T2). The predicate needs facts from the
+    /// session's own IOS `show` output and passes when they are unknown, so on another
+    /// kind of device it never holds.
+    pub(crate) async fn guard_mode(&self) -> Option<GuardMode> {
         let stored = self
             .db
             .run("reading the Session Guard settings", |store| {
@@ -691,9 +690,7 @@ impl LocalTerminals {
         match saved.protocol {
             SessionProtocol::Local => Ok(Resolved::LocalShell(saved.osc52_policy)),
             SessionProtocol::Ssh => {
-                let guard = self
-                    .guard_mode(CliFlavour::from_id(saved.cli_flavour.as_deref()))
-                    .await;
+                let guard = self.guard_mode().await;
                 Ok(Resolved::Ssh(Box::new(
                     self.saved_ssh_target(saved, guard).await?,
                 )))
@@ -1285,7 +1282,7 @@ impl TerminalService for LocalTerminals {
                         CorePolicy::Disabled,
                         JumpOverride::Inherit,
                         None,
-                        // A direct connection has no declared flavour.
+                        // A direct connection is not guarded.
                         None,
                     )
                     .await?;

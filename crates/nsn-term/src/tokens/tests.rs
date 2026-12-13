@@ -1,5 +1,5 @@
 use super::*;
-use crate::{CliFlavour, TerminalModel};
+use crate::TerminalModel;
 
 fn snapshot(text: &str) -> TerminalSnapshot {
     let mut model = TerminalModel::new(80, 4, 10);
@@ -278,43 +278,4 @@ fn every_matcher_has_a_distinct_id_and_a_bit_of_its_own() {
         set = set.with(matcher, true);
     }
     assert_eq!(set, Matchers::all());
-}
-
-#[test]
-fn the_interface_forms_follow_the_devices_flavour() {
-    let all = Matchers::all();
-    let kinds = |flavour| {
-        let matchers = all.for_flavour(flavour);
-        (
-            matchers.contains(Matcher::CiscoInterface),
-            matchers.contains(Matcher::JunosInterface),
-        )
-    };
-    // Not said: neither is ruled out.
-    assert_eq!(kinds(CliFlavour::Auto), (true, true));
-    for cisco in [
-        CliFlavour::CiscoIos,
-        CliFlavour::CiscoIosXr,
-        CliFlavour::CiscoNxos,
-        CliFlavour::Arista,
-    ] {
-        assert_eq!(kinds(cisco), (true, false), "{cisco:?}");
-    }
-    assert_eq!(kinds(CliFlavour::Juniper), (false, true));
-    for other in [
-        CliFlavour::Linux,
-        CliFlavour::PaloAlto,
-        CliFlavour::Fortinet,
-    ] {
-        assert_eq!(kinds(other), (false, false), "{other:?}");
-    }
-    // The other matchers do not care, and a matcher already off stays off.
-    let linux = all.for_flavour(CliFlavour::Linux);
-    assert!(linux.contains(Matcher::Ipv4) && linux.contains(Matcher::Hostname));
-    let without = Matchers::all().with(Matcher::Mac, false);
-    assert!(
-        !without
-            .for_flavour(CliFlavour::Juniper)
-            .contains(Matcher::Mac)
-    );
 }

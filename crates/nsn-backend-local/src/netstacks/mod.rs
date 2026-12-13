@@ -305,6 +305,7 @@ fn not_imported(database: &OldDatabase, shortcuts: usize) -> Vec<String> {
     let mut lines = vec![
         "Settings the old app kept in its web view (its local storage), such as panel layout and custom themes, are not in its database and cannot be read".to_owned(),
         "Session colours and icons are dropped".to_owned(),
+        "The CLI flavor sessions and profiles declared is dropped: this app has no such setting".to_owned(),
         "Documents, scripts, change records, topologies and the other areas this app does not have are not imported".to_owned(),
     ];
     if database.cert_auth {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{App, AppContext, ClipboardItem, Context, Entity, Focusable, Window};
 use nsn_backend::{EnrichSource, SessionInfo};
 use nsn_core::ConnectTarget;
-use nsn_term::{CliFlavour, TokenKind};
+use nsn_term::TokenKind;
 
 use super::ShellView;
 use crate::enrichment_source::EnrichmentSource;
@@ -38,23 +38,12 @@ impl ShellView {
         cx.notify();
     }
 
-    /// The terminal settings for a pane that connects to `target`: identifier
+    /// The terminal settings for a pane: identifier
     /// detection is off when the window has no enrichment to ask (a feature the
-    /// backend cannot serve is hidden), and the interface matchers follow the
-    /// saved session's CLI flavour.
-    pub(super) fn served_terminal_settings(
-        &self,
-        target: &ConnectTarget,
-    ) -> crate::terminal_settings::TerminalSettings {
-        let flavour = match target {
-            ConnectTarget::Saved { id, .. } => self.session(id).map_or(CliFlavour::Auto, |saved| {
-                CliFlavour::from_id(saved.cli_flavour.as_deref())
-            }),
-            _ => CliFlavour::Auto,
-        };
+    /// backend cannot serve is hidden).
+    pub(super) fn served_terminal_settings(&self) -> crate::terminal_settings::TerminalSettings {
         let mut settings = self.terminal_settings.clone();
         settings.enrich.enabled &= self.enrich.is_some();
-        settings.enrich.matchers = settings.enrich.matchers.for_flavour(flavour);
         settings
     }
 

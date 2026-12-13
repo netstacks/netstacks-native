@@ -20,7 +20,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 
 | Feature | Old implementation | Verdict | Standalone | Enterprise | Notes |
 |---|---|---|---|---|---|
-| Saved sessions with folders, drag reorder | SQLite `sessions`, `folders`; `SessionPanel.tsx` | Keep | Local | Controller (`/session-definitions`, gap G-01) | Host, port, protocol, credential profile or override, jump, CLI flavour, theme, font, scrollback, auto-reconnect, console fields. |
+| Saved sessions with folders, drag reorder | SQLite `sessions`, `folders`; `SessionPanel.tsx` | Keep | Local | Controller (`/session-definitions`, gap G-01) | Host, port, protocol, credential profile or override, jump, theme, font, scrollback, auto-reconnect, console fields. |
 | Quick Connect | `QuickConnectDialog.tsx`; `WsQuery.profile_id` | Keep | Local | Controller | A modal (D-085). |
 | Tab kinds: terminal, SFTP, topology, settings, AI chat | `App.tsx` tab union of 18 kinds | Change | Local | Controller | Only terminal, SFTP, topology and settings are tabs. Documents, scripts, MOP, API client, incidents, scratchpad, agent-run and workspace tabs are dropped (see §12). AI is a popover, not a tab (UI direction). |
 | Split panes (4 layouts, drag to edge) | `App.tsx` split state | Keep | Local | Controller | Horizontal, vertical, 2+1, 1+2. |
@@ -204,21 +204,21 @@ From `bugs/TRACKER.md` and the audits: `Option<Option<T>>` never clearing nullab
 
 ### Summary
 
-Recounted at M2-T18 (2026-12-12): no row reads plain `M1.5` or plain `M2`; each one is `M1-done`, `M1.5-done`, `M2-done` or names the milestone it moved to and why. The counts are made by script (the Target cell with its parentheses removed, last milestone named), and the totals, 801 and 239, are unchanged from the earlier count.
+Recounted at M2-T18 (2026-12-12; two rows moved to Dropped on 2026-12-13 with the CLI flavour): no row reads plain `M1.5` or plain `M2`; each one is `M1-done`, `M1.5-done`, `M2-done` or names the milestone it moved to and why. The counts are made by script (the Target cell with its parentheses removed, last milestone named), and the totals, 801 and 239, are unchanged from the earlier count.
 
 | Target | 16.1 to 16.14 | 16.15 Settings | Rows |
 |---|---|---|---|
 | M1-done | 135 | 2 | 137 |
 | M1.5-done | 140 | 44 | 184 |
-| M2-done | 164 | 105 | 269 |
+| M2-done | 163 | 104 | 267 |
 | M3 | 182 | 35 | 217 |
 | M4 | 8 | 0 | 8 |
 | M5 | 40 | 10 | 50 |
 | M6 | 3 | 0 | 3 |
-| Dropped | 129 | 43 | 172 |
+| Dropped | 130 | 44 | 174 |
 | Total classified rows | 801 | 239 | 1040 |
 
-Counts are of rows in the per-surface tables, by the milestone the Target cell ends with (in 16.15 the part after the section name; `M2 if kept` counts as M2); the closing "Dropped, excluded from this group" tables and 16.15.26 are extra, and a gesture listed in two surfaces counts twice. The first summary (759 rows) was counted before M1.5 added and split rows. Since the M1.5 count, M2 closed (T1 to T17), the rows that open questions 9 to 11 settled became Dropped (tab groups, custom command items, the profile CLI flavour), and the stale M1 and M1.5 rows got their real value.
+Counts are of rows in the per-surface tables, by the milestone the Target cell ends with (in 16.15 the part after the section name; `M2 if kept` counts as M2); the closing "Dropped, excluded from this group" tables and 16.15.26 are extra, and a gesture listed in two surfaces counts twice. The first summary (759 rows) was counted before M1.5 added and split rows. Since the M1.5 count, M2 closed (T1 to T17), the rows that open questions 9 to 11 settled became Dropped (tab groups, custom command items, the profile CLI flavour), and the owner dropped the CLI flavour altogether on 2026-12-13 (deprecated; `docs/11` M2-T18), and the stale M1 and M1.5 rows got their real value.
 
 ### Proposed M1.5: first-class terminal UI (129 rows)
 
@@ -462,7 +462,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Right-click menu: AI: Fix/Debug | Disabled without a selection; AI fix action | Change (assistant popover) | M3 | `components/ContextMenu.tsx:583` |
 | Right-click menu: AI: Suggest | Disabled without a selection; AI suggest action | Change (assistant popover) | M3 | `components/ContextMenu.tsx:595` |
 | Right-click menu: Copy (terminalCopy chord) | Disabled without a selection; copies selection with clipboard-history provenance | Keep | M1.5-done | `components/ContextMenu.tsx:612` |
-| Right-click menu: Paste (terminalPaste chord) | Reads OS clipboard; multi-line goes to paste review dialog, flavor preset applied | Keep | M1.5-done | `components/ContextMenu.tsx:626` |
+| Right-click menu: Paste (terminalPaste chord) | Reads OS clipboard; multi-line goes to paste review dialog, flavor preset applied | Change (the review always starts on Raw; the user picks a preset in it; owner 2026-12-13: CLI flavour deprecated) | M1.5-done | `components/ContextMenu.tsx:626` |
 | Right-click menu: Session Settings | Only for saved sessions; opens session settings dialog | Change (modal, Edit session; **Edit Session…** at the menu's end, only over a saved session's tab, M1.5-T8) | M1.5-done | `components/ContextMenu.tsx:645` |
 | Right-click menu: Start / Stop Session Logging | After a divider; toggles plain-text session log to file; LOG badge shown while on | Keep | M2-done (T11) | `components/Terminal.tsx:3803` — Start Session Log… opens the modal, Stop is one click; the LOG badge's tooltip is the file's path. |
 | Right-click menu: Start / Stop Recording | Only with capability local_session_recording; asciicast recording; REC badge while on | Keep (output only: typed input is never recorded, `docs/03` §3) | M2-done (T8) | `components/Terminal.tsx:3834` |
@@ -497,7 +497,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | Drop files on terminal | Tauri native drop routes image files to the paste-image handler | Change (SFTP drag and drop) | M2-done (T10): on an SSH tab, "Upload N items to host:folder?", into the OSC 7 folder, else the start folder | `components/Terminal.tsx:1189` |
 | Link detection: URLs | xterm WebLinksAddon; click opens in default browser, toast on failure | Keep | M1.5-done | `components/Terminal.tsx:2432` |
 | Link detection: OSC 8 hyperlinks | No custom handler; xterm default | Keep (alacritty OSC 8, docs/00 section 3) | M1.5-done | `components/Terminal.tsx:2418` |
-| Link detection: IPs, hostnames, MACs, CIDR, VLAN, interface, ASN | useDetection recognises these for the right-click menu only; not underlined or clickable | Keep (context menu), and the identifier under the pointer is underlined (merges section 16.15.11). Built into `nsn-term` as nine matchers, found on demand for the cell under the pointer, never while the device tracks the mouse or a selection is dragged. The interface forms are two matchers, Cisco and Junos, each with its own switch, and gated by the saved session's CLI flavour (an undeclared flavour allows both; the old app, with no flavour, skipped them) | M2-done (T4) | `hooks/useDetection.ts` |
+| Link detection: IPs, hostnames, MACs, CIDR, VLAN, interface, ASN | useDetection recognises these for the right-click menu only; not underlined or clickable | Keep (context menu), and the identifier under the pointer is underlined (merges section 16.15.11). Built into `nsn-term` as nine matchers, found on demand for the cell under the pointer, never while the device tracks the mouse or a selection is dragged. The interface forms are two matchers, Cisco and Junos, each with its own switch, and both always on (the old app gated them by a CLI flavour; dropped, owner 2026-12-13) | M2-done (T4) | `hooks/useDetection.ts` |
 | Hover enrichment popup | Link providers per matcher; after hover delay (default 500 ms) shows streaming card per source; x, Ctrl/Cmd or click snoozes token 30 s | Keep (popover, D-085). One shared popover hangs beside the pointer without taking the keyboard, drawn as the old card (header with × and type badge, a tagged section per source, `{}` raw-JSON toggle on the integration sources); each source's section reads "Looking up…" until it answers; answers are cached 300 s; an answer for an earlier token is dropped; × , Escape, Ctrl or ⌘, a click or a key snooze the token for 30 s | M2-done (T4) | `lib/enrichPopup.ts:1` |
 | Hover enrichment: AI Digest button | Optional button swaps source sections for an LM summary; setting off by default | Change (assistant, sanitizer) | M3 | `lib/enrichPopup.ts:5` |
 | Hover tooltips on highlight matches | Mouse over a highlighted span shows its rule tooltip; Ctrl/Cmd closes | Keep | M2-done (T3) | `components/Terminal.tsx:3256` |
@@ -875,7 +875,7 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | SSH: Port Forwarding list | Rows with enable switch, type, spec, delete button. | Keep | M2-done (T9) | `components/SessionSettingsDialog.tsx:850` |
 | SSH: Add forward (type select, local port, remote host, remote port, + button) | Types Local -L, Remote -R, Dynamic -D (SOCKS). | Keep | M2-done (T9) | `components/SessionSettingsDialog.tsx:882` |
 | SSH: Legacy SSH Algorithms (switch) | Enables old ciphers/KEX for old devices. | Keep | M2-done (T5) | `components/SessionSettingsDialog.tsx:949` |
-| SSH: SFTP Starting Directory (text) | Optional, e.g. /var/log or disk0:/; else CLI-flavour default (flash:/, bootflash:/, /var/). | Keep | M2-done (T10): Connection page; schema v8 | `components/SessionSettingsDialog.tsx:961` |
+| SSH: SFTP Starting Directory (text) | Optional, e.g. /var/log or disk0:/; else the login's home. | Change (the CLI-flavour default folders are gone with the flavour, owner 2026-12-13) | Keep | M2-done (T10): Connection page; schema v8 | `components/SessionSettingsDialog.tsx:961` |
 | Console: Protocol (select) | SSH or Telnet to the terminal server. | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:989` |
 | Console: Terminal Server (text), Port (number) | Host and port mapped to the serial line (placeholders 3001 SSH, 2001 Telnet). | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1004` |
 | Console: Login profile (select) | Required for SSH, optional for Telnet ("None (no login prompt)"). | Keep | M2-done (T6) | `components/SessionSettingsDialog.tsx:1034` |
@@ -885,7 +885,7 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | Terminal: Scrollback Lines (number 100-100000) | History lines. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1126` |
 | Terminal: Local Echo (switch) | Echo typed characters locally. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1141` |
 | Terminal: Auto Commands on Connect (list + text + Add) | Ordered commands sent after login; Enter adds; remove buttons. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1149` |
-| Terminal: CLI Flavor (select) | Auto-detect, Linux, Cisco IOS/IOS-XE, IOS-XR, NX-OS, Juniper, Arista, Palo Alto, Fortinet. | Keep | M2-done (T2) | `components/SessionSettingsDialog.tsx:1212` |
+| Terminal: CLI Flavor (select) | Auto-detect, Linux, Cisco IOS/IOS-XE, IOS-XR, NX-OS, Juniper, Arista, Palo Alto, Fortinet. | Drop (owner 2026-12-13: deprecated; built in M2-T2, removed in T18 by migration 16) | Dropped | `components/SessionSettingsDialog.tsx:1212` |
 | Terminal: Terminal Theme (select) | Default or a built-in theme. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1233` |
 | Terminal: Font Family (select) | Default plus 11 monospace stacks. | Keep | M2-done (T1) | `components/SessionSettingsDialog.tsx:1251` |
 | Terminal: Font Size (slider 8-32) | Live preview in open terminal. | Keep | M2-done (T1; a number field 8 to 32 with live preview in the open tabs, not a slider) | `components/SessionSettingsDialog.tsx:1268` |
@@ -893,7 +893,7 @@ Tabs: General, SSH (named Auth for Telnet), Console, Terminal, Context and Devic
 | Device Memory tab | AI device memory. | Drop | Dropped | `components/SessionSettingsDialog.tsx:1305` |
 | Ask AI help button (SSH and Console tabs) | Header button that opens AI chat with a prefilled question. | Change | M3 | `components/SessionSettingsDialog.tsx:604` |
 | Save / Save & Open Console / Cancel | Footer; Save & Open Console appears when opened from Open Console...; Esc or Close dismisses (blocked while saving). | Keep | M1-done | `components/SessionSettingsDialog.tsx:1318` |
-| Settings inherited from profile | Selecting a profile prefills reconnect, scrollback, echo, flavour, theme, font, size on create. | Change | M2-done (T1: live inheritance. An empty session field follows its profile, then Settings, and says so as "Default (from <profile>: 10 000)", so a profile change reaches its sessions; the old app copied the values once at creation. Reconnect and flavour arrive with T12 and T2/T3) | `components/SessionSettingsDialog.tsx:560` |
+| Settings inherited from profile | Selecting a profile prefills reconnect, scrollback, echo, theme, font, size on create. | Change | M2-done (T1: live inheritance. An empty session field follows its profile, then Settings, and says so as "Default (from <profile>: 10 000)", so a profile change reaches its sessions; the old app copied the values once at creation. Reconnect arrives with T12) | `components/SessionSettingsDialog.tsx:560` |
 
 #### 16.9.9 Credential profile editor (fields)
 
@@ -911,7 +911,7 @@ Tabs: Auth, Connection, Terminal, SNMP. Dialog does not close on outside click; 
 | Connection: Keepalive Interval (number 0-600 s) | SSH keepalive. | Keep | M2-done (T1: 0 to 86400 s, 0 for none, empty uses the Settings value) | `components/ProfileEditorDialog.tsx:568` |
 | Connection: Connection Timeout (number 1-300 s) | Connect timeout. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:582` |
 | Connection: Default Jump (select) | None, a session or a Jump Host record. | Keep | M2-done (T5) | `components/ProfileEditorDialog.tsx:597` |
-| Terminal: Auto-Reconnect, Reconnect Delay, Scrollback, Local Echo, CLI Flavor | Same controls and ranges as the session dialog. | Keep | M2-done (T12; T1 built Scrollback and Local Echo, T2 and T3 CLI Flavor) | `components/ProfileEditorDialog.tsx:639` |
+| Terminal: Auto-Reconnect, Reconnect Delay, Scrollback, Local Echo | Same controls and ranges as the session dialog. | Keep | M2-done (T12; T1 built Scrollback and Local Echo) | `components/ProfileEditorDialog.tsx:639` |
 | Terminal: Terminal Theme, Font Family, Font Size | Same as the session dialog. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:709` |
 | Terminal: Auto Commands on Connect | Same list editor. | Keep | M2-done (T1) | `components/ProfileEditorDialog.tsx:773` |
 | SNMP: Community strings (list, secret input, + button) | Enter or + adds; masked list; delete per row; saving replaces stored set; stored in vault. | Keep | M3 | `components/ProfileEditorDialog.tsx:839` |
@@ -928,7 +928,7 @@ The old SFTP panel is a sidebar file tree (one tree, dirs first then name, no co
 | Disconnect SFTP button | Closes the active connection. | Keep | M2-done (T10): Close File Browser, or closing the tab | `components/SftpPanel.tsx:866` |
 | Path bar (text) | Editable absolute path; Enter loads that directory as root. No breadcrumb. | Change | M2-done (T10): breadcrumb; ⌘L or Ctrl+L types a path | `components/SftpPanel.tsx:879` |
 | Refresh button | Reloads root; disabled while loading. | Keep | M2-done (T10) | `components/SftpPanel.tsx:887` |
-| Start directory | Session override, else CLI-flavour default (flash:/, bootflash:/, harddisk:/, /var/), else home. | Keep | M2-done (T10) | `lib/sftpStartPaths.ts:20` |
+| Start directory | Session override, else the server's home (`realpath .`), else `/`. | Change (the CLI-flavour default folders were dropped with the flavour, owner 2026-12-13) | M2-done (T10, T18) | `lib/sftpStartPaths.ts:20` |
 | Toolbar: Upload button | Opens a file picker (multiple) for the current root. | Keep | M2-done (T10) | `components/SftpPanel.tsx:936` |
 | Toolbar: New Folder button | Opens a name dialog (Create, Cancel, Enter) under the root. | Keep | M2-done (T10) | `components/SftpPanel.tsx:946` |
 | Toolbar: active-transfer chip | "N transfers" with dot; click restores the transfer list. | Keep | M2-done (T10) | `components/SftpPanel.tsx:960` |
@@ -1366,7 +1366,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Line Numbers (toggle, default off) | Gutter with line numbers beside terminal | Drop | Dropped (open question 11) | `components/SettingsPanel.tsx:253` |
 | GPU-Accelerated Rendering (toggle, default on) | WebGL renderer on or off if text garbles | Drop (GPUI renders on the GPU always) | Dropped | `components/SettingsPanel.tsx:261` |
 | Hover Lookups (toggle, default on) | Popup with MAC vendor and reverse DNS on hover | Keep (merges with Enrichment enable switch) | M2-done (T4) | `components/SettingsPanel.tsx:269` |
-| Session Guard (toggle, default off) | Recognise commands that would sever own SSH session; applies to new sessions; IOS flavor, standalone only | Change (keep predicate and hold modal, drop probe login; as built facts come only from the session's own output and are believed for 600 s; Cisco IOS or IOS-XE flavour only) | Security / M2-done (T2) | `components/SettingsPanel.tsx:201` |
+| Session Guard (toggle, default off) | Recognise commands that would sever own SSH session; applies to new sessions; IOS flavor, standalone only | Change (keep predicate and hold modal, drop probe login; as built facts come only from the session's own output and are believed for 600 s; runs for every saved SSH session, and on a device that does not speak IOS the facts stay unknown, so it never holds; the CLI flavour gate was dropped, owner 2026-12-13) | Security / M2-done (T2) | `components/SettingsPanel.tsx:201` |
 | Session Guard Mode (select: Dry run trace only, Enforce hold and ask; default Dry run) | Dry run logs trace only; Enforce holds the command and asks | Change | Security / M2-done (T2) | `components/SettingsPanel.tsx:209` |
 | (gap) Scrollback lines, cursor style, cursor blink, bell, right-click behaviour | No global setting in old app; scrollback is only per profile/session (default 10000, see 16.15.9); the rest do not exist | Undecided (new options the terminal needs now) | Terminal / M1.5-done (T3 behaviour, T7 rows: scrollback for tabs that are not saved sessions) | `components/ProfileEditorDialog.tsx:124` |
 
@@ -1447,10 +1447,10 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Enable advanced paste (toggle, default on) | Off: every paste chord is plain paste, no preset, no dialog | Change (not built: the review for a line break is mandatory, docs/03 §7) | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:181` |
 | Confirm multi-line pastes (toggle, default on) | Opens paste dialog before sending | Change (not built: the review modal at 2 lines stays, docs/03 §7) | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:191` |
 | Confirm when the paste has at least (number lines, default 2) | Threshold; 1 confirms single-line too | Keep (threshold fixed at 2 in new app) | Clipboard / M2-done (T13): no "confirm single-line pastes too" switch yet | `components/ClipboardSettingsTab.tsx:202` |
-| Apply the flavor's preset on paste (toggle, default on) | Auto-pick transform preset from session CLI flavor | Keep | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:214` |
+| Apply the flavor's preset on paste (toggle, default on) | Auto-pick transform preset from session CLI flavor | Drop (owner 2026-12-13: CLI flavour deprecated; the review always starts on Raw) | Dropped | `components/ClipboardSettingsTab.tsx:214` |
 | Paste Presets: Restore built-in presets (button) | Restores the 5 built-ins: IOS clean paste, Junos set-mode, PAN-OS, Linux shell, Raw | Keep | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:230`, `lib/clipTransforms.ts:127-152` |
 | Paste Presets: + Add preset (button) | Creates custom preset | Keep | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:238` |
-| Preset row: Preset name (text), Auto for (CLI flavor chips), Steps (checkbox list, ordered), Delete | Steps: strip trailing whitespace, collapse blank lines, tabs to spaces, strip comment lines, remove common indentation, strip prompts and echoed commands, Junos display set cleanup | Keep (plus Normalize line endings, an eighth step) | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:253-290`, `lib/clipTransforms.ts:64-112` |
+| Preset row: Preset name (text), Steps (checkbox list, ordered), Delete | Steps: strip trailing whitespace, collapse blank lines, tabs to spaces, strip comment lines, remove common indentation, strip prompts and echoed commands, Junos display set cleanup | Keep (plus Normalize line endings, an eighth step; the Auto for chips were dropped with the CLI flavour, owner 2026-12-13) | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:253-290`, `lib/clipTransforms.ts:64-112` |
 
 #### 16.15.8 Profiles tab (credential profiles)
 
@@ -1469,7 +1469,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Editor: Auto-Reconnect (toggle, default on), Reconnect Delay (seconds, default 5) | Reconnect on drop | Keep | Profiles / M2-done (T12) | `components/ProfileEditorDialog.tsx:646-660` |
 | Editor: Scrollback Lines (number, default 10000) | Terminal history length | Keep | Profiles / M2-done (T1; moved from M1.5, a page of the paged profile editor) | `components/ProfileEditorDialog.tsx:666` |
 | Editor: Local Echo (toggle, default off) | Echo typed characters locally | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:685` |
-| Editor: CLI Flavor (select, default auto) | Drives paste preset, highlighting, guard | Drop (the CLI flavour is a session field, M2-T2; a profile spans devices of several flavours, and the NetStacks importer reports it as not carried, T17) | Dropped | `components/ProfileEditorDialog.tsx:690` |
+| Editor: CLI Flavor (select, default auto) | Drives paste preset, highlighting, guard | Drop (a profile spans devices of several flavours; later the session field went too, owner 2026-12-13) | Dropped | `components/ProfileEditorDialog.tsx:690` |
 | Editor: Terminal Theme (select: Default or one of 12) | Per-profile theme | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:712` |
 | Editor: Font Family (select), Font Size (slider 8-32, null = inherit) | Per-profile font | Keep | Profiles / M2-done (T1; moved from M1.5, with live preview in the open tabs of the sessions that inherit it) | `components/ProfileEditorDialog.tsx:730-760` |
 | Editor: Auto Commands on Connect (list with text field, Add, remove) | Commands run after connect | Keep | Profiles / M2-done (T1) | `components/ProfileEditorDialog.tsx:773-827` |

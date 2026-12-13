@@ -1266,7 +1266,7 @@ impl ShellView {
     /// The terminal-area settings of the pane opened on `target`: the window's,
     /// with the font its saved session or profile sets.
     fn tab_settings(&self, target: &ConnectTarget) -> TerminalSettings {
-        let mut settings = self.served_terminal_settings(target);
+        let mut settings = self.served_terminal_settings();
         if let Some(values) = self.effective_for(target) {
             if values.font_family.origin != Origin::Application {
                 settings.font_family = (!values.font_family.value.is_empty())
@@ -1825,8 +1825,7 @@ impl ShellView {
             // Only a text field cuts: the action goes to whatever has the keyboard.
             ChromeAction::Cut => window.dispatch_action(Box::new(actions::Cut), cx),
             ChromeAction::Copy => self.copy_selection(cx),
-            ChromeAction::Paste => Self::paste_clipboard(false, window, cx),
-            ChromeAction::PasteRaw => Self::paste_clipboard(true, window, cx),
+            ChromeAction::Paste | ChromeAction::PasteRaw => Self::paste_clipboard(window, cx),
             ChromeAction::SelectAll => {
                 if let Some(terminal) = self.active_terminal(cx) {
                     terminal.update(cx, TerminalView::select_all);
@@ -4508,7 +4507,7 @@ impl ShellView {
             }
             TerminalViewEvent::PasteRequested => {
                 self.note_pane_focused(id, window, cx);
-                Self::paste_clipboard(false, window, cx);
+                Self::paste_clipboard(window, cx);
                 None
             }
             TerminalViewEvent::Copied(text) => {
@@ -4688,20 +4687,20 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.paste_text(text, false, window, cx);
+        self.paste_text(text, window, cx);
         if !self.paste_modal.read(cx).is_open() {
             self.focus_active_terminal_unchecked(window, cx);
         }
     }
 
-    fn paste_clipboard(raw: bool, window: &Window, cx: &mut Context<Self>) {
+    fn paste_clipboard(window: &Window, cx: &mut Context<Self>) {
         let clipboard = cx.read_from_clipboard_async();
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Some(item)) = clipboard.await
                 && let Some(text) = item.text()
             {
                 let _ = this.update_in(cx, |shell, window, cx| {
-                    shell.paste_text(text, raw, window, cx);
+                    shell.paste_text(text, window, cx);
                 });
             }
         })
@@ -4709,9 +4708,9 @@ impl ShellView {
     }
 
     /// Paste text into the active tab. A single line goes straight through the
-    /// model's paste encoding. Text with a line break opens the paste review;
-    /// `raw` starts it on the Raw preset.
-    fn paste_text(&mut self, text: String, raw: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// model's paste encoding. Text with a line break opens the paste review,
+    /// on the Raw preset.
+    fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = self.active_pane_id(cx) else {
             return;
         };
@@ -4722,7 +4721,7 @@ impl ShellView {
             self.send_paste(active, &text, cx);
             return;
         }
-        self.open_paste_review(active, text, raw, window, cx);
+        self.open_paste_review(active, text, window, cx);
     }
 
     /// Paste `text` into `tab_id`, and into the panes multi-send adds to it.

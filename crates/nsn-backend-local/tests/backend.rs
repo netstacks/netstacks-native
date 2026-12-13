@@ -837,7 +837,6 @@ fn saved_session(
         jump_host_id: None,
         jump_session_id: None,
         jump_direct: false,
-        cli_flavour: None,
         sftp_start_path: None,
         terminal_theme_id: None,
         font_family: None,
@@ -2751,16 +2750,9 @@ mod files {
         }
     }
 
-    async fn create(
-        h: &Harness,
-        server: &TestServer,
-        id: &str,
-        start: Option<&str>,
-        flavour: Option<&str>,
-    ) {
+    async fn create(h: &Harness, server: &TestServer, id: &str, start: Option<&str>) {
         let mut session = saved_session(id, SessionProtocol::Ssh, Some(&server.addr), Some("pw"));
         session.sftp_start_path = start.map(str::to_owned);
-        session.cli_flavour = flavour.map(str::to_owned);
         h.backend
             .sessions()
             .create_session(session)
@@ -2830,7 +2822,7 @@ mod files {
         let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
         let h = harness();
         h.insert_profile("pw", CredentialKind::Password, None);
-        create(&h, &server, "box", None, None).await;
+        create(&h, &server, "box", None).await;
         let (id, mut events) = open(&h, saved("box")).await;
         let files = service(&h);
 
@@ -2957,26 +2949,15 @@ mod files {
     }
 
     #[tokio::test]
-    async fn the_start_folder_is_the_session_s_then_the_flavour_s_then_home() {
+    async fn the_start_folder_is_the_session_s_then_home() {
         let root = TempDir::new();
         let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
         let h = harness();
         h.insert_profile("pw", CredentialKind::Password, None);
-        create(&h, &server, "own", Some("/srv/configs"), Some("cisco-ios")).await;
-        create(&h, &server, "ios", None, Some("cisco-ios")).await;
-        create(&h, &server, "xr", None, Some("cisco-ios-xr")).await;
-        create(&h, &server, "nxos", None, Some("cisco-nxos")).await;
-        create(&h, &server, "junos", None, Some("juniper")).await;
-        create(&h, &server, "linux", None, Some("linux")).await;
+        create(&h, &server, "own", Some("/srv/configs")).await;
+        create(&h, &server, "linux", None).await;
         let files = service(&h);
-        for (session, expected) in [
-            ("own", "/srv/configs"),
-            ("ios", "flash:/"),
-            ("xr", "harddisk:/"),
-            ("nxos", "bootflash:/"),
-            ("junos", "/var/"),
-            ("linux", HOME),
-        ] {
+        for (session, expected) in [("own", "/srv/configs"), ("linux", HOME)] {
             let (id, _events) = open(&h, saved(session)).await;
             assert_eq!(
                 files.start_directory(&id).await.unwrap(),
@@ -2985,7 +2966,7 @@ mod files {
             );
             files.close(&id).await.unwrap();
         }
-        // A typed target has no flavour: home.
+        // A typed target names no start folder: home.
         let (id, _events) = open(&h, ssh_target(server.addr, "pw")).await;
         assert_eq!(files.start_directory(&id).await.unwrap(), HOME);
 
@@ -3006,7 +2987,7 @@ mod files {
         let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
         let h = harness();
         h.insert_profile("pw", CredentialKind::Password, None);
-        create(&h, &server, "core", None, None).await;
+        create(&h, &server, "core", None).await;
 
         let mut terminal = h
             .backend
@@ -3081,7 +3062,7 @@ mod files {
         let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
         let h = harness();
         h.insert_profile("pw", CredentialKind::Password, None);
-        create(&h, &server, "box", None, None).await;
+        create(&h, &server, "box", None).await;
         let (id, mut events) = open(&h, saved("box")).await;
         let files = service(&h);
         let remote = root.path().join("up/a.txt");
@@ -3188,7 +3169,7 @@ mod files {
         let server = TestServer::start_with_sftp(root.path().to_path_buf()).await;
         let h = harness();
         h.insert_profile("pw", CredentialKind::Password, None);
-        create(&h, &server, "box", None, None).await;
+        create(&h, &server, "box", None).await;
         let (id, mut events) = open(&h, saved("box")).await;
         let files = service(&h);
         let partial: PathBuf = local.path().join("big.bin");
@@ -3460,7 +3441,7 @@ mod broadcast_command {
     }
 
     #[tokio::test]
-    async fn enforce_mode_holds_a_shutdown_on_cisco_targets_before_sending() {
+    async fn enforce_mode_holds_a_shutdown_on_every_target_before_sending() {
         let server = TestServer::start().await;
         let h = harness_with_login().await;
         {
@@ -3476,33 +3457,27 @@ mod broadcast_command {
                     .expect("create");
             }
         }
-        add_session(&h, "s-plain", &server).await;
-        let mut cisco = saved_session(
-            "s-cisco",
-            SessionProtocol::Ssh,
-            Some(&server.addr),
-            Some("pw"),
-        );
-        cisco.cli_flavour = Some("cisco-ios".to_owned());
-        h.backend
-            .sessions()
-            .create_session(cisco)
-            .await
-            .expect("create");
-        trust_host_of(&h, "s-plain").await;
+        add_session(&h, "s-one", &server).await;
+        add_session(&h, "s-two", &server).await;
+        trust_host_of(&h, "s-one").await;
 
         let events = broadcast(
             &h,
-            &["s-plain", "s-cisco"],
+            &["s-one", "s-two"],
             "conf t\ninterface gi1/0/24\nshutdown",
             Duration::from_secs(5),
         )
         .await;
 
-        assert!(events.iter().any(
-            |event| matches!(event, BulkEvent::Held { session_id, .. } if session_id == "s-cisco")
-        ));
-        assert_eq!(outcome_of(&events, "s-plain"), BulkOutcome::Success);
-        assert_eq!(server.logins(), 2, "the held target was never logged in to");
+        for id in ["s-one", "s-two"] {
+            assert!(events.iter().any(
+                |event| matches!(event, BulkEvent::Held { session_id, .. } if session_id == id)
+            ));
+        }
+        assert_eq!(
+            server.logins(),
+            1,
+            "only the host-key trust login happened: a held target was never logged in to"
+        );
     }
 }

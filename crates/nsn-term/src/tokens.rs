@@ -9,7 +9,6 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-use crate::CliFlavour;
 use crate::links::Extent;
 use crate::model::TerminalSnapshot;
 
@@ -159,26 +158,6 @@ impl Matcher {
         }
     }
 
-    /// Whether the matcher applies to a device of `flavour`. The interface
-    /// forms belong to their vendors: Cisco IOS, IOS-XR, NX-OS and Arista share
-    /// one, Junos has the other, and a Linux, Palo Alto or Fortinet device has
-    /// neither. A flavour that was not declared (`Auto`) rules nothing out.
-    #[must_use]
-    pub const fn allowed_for(self, flavour: CliFlavour) -> bool {
-        match self {
-            Self::CiscoInterface => matches!(
-                flavour,
-                CliFlavour::Auto
-                    | CliFlavour::CiscoIos
-                    | CliFlavour::CiscoIosXr
-                    | CliFlavour::CiscoNxos
-                    | CliFlavour::Arista
-            ),
-            Self::JunosInterface => matches!(flavour, CliFlavour::Auto | CliFlavour::Juniper),
-            _ => true,
-        }
-    }
-
     const fn bit(self) -> u16 {
         1 << self as u16
     }
@@ -226,15 +205,6 @@ impl Matchers {
     #[must_use]
     pub const fn contains(self, matcher: Matcher) -> bool {
         self.0 & matcher.bit() != 0
-    }
-
-    /// The matchers of this set that apply to a device of `flavour`.
-    #[must_use]
-    pub fn for_flavour(self, flavour: CliFlavour) -> Self {
-        Matcher::ALL
-            .into_iter()
-            .filter(|matcher| !matcher.allowed_for(flavour))
-            .fold(self, |set, matcher| set.with(matcher, false))
     }
 }
 

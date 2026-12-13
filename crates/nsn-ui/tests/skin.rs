@@ -836,13 +836,12 @@ fn tab_source_output_reaches_the_model_and_writes_reach_the_source(cx: &mut Test
 /// The five built-in presets, read only.
 struct FakePresets;
 
-fn built_in(id: &str, name: &str, steps: &[&str], auto_for: &[&str]) -> nsn_core::PastePreset {
+fn built_in(id: &str, name: &str, steps: &[&str]) -> nsn_core::PastePreset {
     let own = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
     nsn_core::PastePreset {
         id: id.to_owned(),
         name: name.to_owned(),
         steps: own(steps),
-        auto_for: own(auto_for),
         built_in: true,
     }
 }
@@ -865,10 +864,9 @@ impl nsn_ui::paste_presets_source::PastePresetsSource for FakePresets {
                     "collapse-blank-lines",
                     "strip-comments",
                 ],
-                &["cisco-ios"],
             ),
-            built_in("linux-shell", "Linux shell", &["normalize-lf"], &["linux"]),
-            built_in("raw", "Raw", &[], &[]),
+            built_in("linux-shell", "Linux shell", &["normalize-lf"]),
+            built_in("raw", "Raw", &[]),
         ])
     }
 
@@ -1134,7 +1132,7 @@ fn choosing_a_preset_changes_the_preview_and_confirm_sends_the_encoded_bytes(
             .expect("review state")
             .cleaned()
     };
-    // No flavour names a preset, so the review starts on Raw.
+    // A paste always starts on Raw.
     assert_eq!(cleaned(cx), text);
     let picker = shell.read_with(cx, |shell, _| shell.paste_picker());
     assert_eq!(
