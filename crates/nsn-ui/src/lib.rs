@@ -43,6 +43,7 @@ pub mod vault_source;
 pub mod views;
 pub mod widgets;
 pub mod workspace;
+pub mod workspace_source;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -73,6 +74,7 @@ use tunnels_source::{BackendTunnelsSource, TunnelsSource};
 use vault_source::{BackendVaultSource, VaultSource};
 use widgets::Assets;
 use workspace::{Services, Workspace};
+use workspace_source::{BackendWorkspaceSource, WorkspaceSource};
 
 /// How long the start-up waits for the stored layout skin before giving up.
 const SKIN_READ_TIMEOUT: Duration = Duration::from_millis(500);
@@ -218,6 +220,7 @@ pub fn run(core: &AppCore) {
                     session_logs: optional.session_logs,
                     mapped_keys: optional.mapped_keys,
                     paste_presets: optional.paste_presets,
+                    workspace: optional.workspace,
                     bulk: optional.bulk,
                     settings,
                     tunnels,
@@ -233,12 +236,14 @@ pub fn run(core: &AppCore) {
 }
 
 /// The optional features a backend serves: the session logs (`docs/11`
-/// M2-T11), Broadcast Command (M2-T12) and mapped keys (M2-T13). Each is
+/// M2-T11), Broadcast Command (M2-T12), mapped keys (M2-T13) and the workspace
+/// state with its saved layouts (M2-T14). Each is
 /// absent when the backend does not serve it.
 struct Optional {
     session_logs: Option<Rc<dyn SessionLogSource>>,
     mapped_keys: Option<Rc<dyn MappedKeysSource>>,
     paste_presets: Option<Rc<dyn PastePresetsSource>>,
+    workspace: Option<Rc<dyn WorkspaceSource>>,
     bulk: Option<Rc<dyn BulkSource>>,
 }
 
@@ -249,6 +254,8 @@ impl Optional {
                 .map(|source| Rc::new(source) as Rc<dyn SessionLogSource>),
             mapped_keys: BackendMappedKeysSource::local(core)
                 .map(|source| Rc::new(source) as Rc<dyn MappedKeysSource>),
+            workspace: BackendWorkspaceSource::local(core)
+                .map(|source| Rc::new(source) as Rc<dyn WorkspaceSource>),
             paste_presets: BackendPastePresetsSource::local(core)
                 .map(|source| Rc::new(source) as Rc<dyn PastePresetsSource>),
             bulk: BackendBulkSource::local(core)
@@ -263,6 +270,9 @@ impl Optional {
         }
         if self.bulk.is_some() {
             actions = actions.with_broadcast();
+        }
+        if self.workspace.is_some() {
+            actions = actions.with_workspace();
         }
         if self.mapped_keys.is_some() {
             actions = actions.with_mapped_keys();

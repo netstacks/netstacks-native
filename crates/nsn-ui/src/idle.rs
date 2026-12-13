@@ -65,8 +65,8 @@ pub fn lock_in(minutes: Option<u64>, cx: &App) -> Option<Duration> {
     Some(Duration::from_secs(minutes.saturating_mul(60)).saturating_sub(idle))
 }
 
-/// The whole minutes left before the idle lock, rounded up, as the sidebar's
-/// status card says it ("Locks in 14 min").
+/// The whole minutes left before the idle lock, rounded up, as the status
+/// line's vault button says it ("Locks in 14 min").
 #[must_use]
 pub fn minutes_left(minutes: Option<u64>, cx: &App) -> Option<u64> {
     lock_in(minutes, cx).map(|left| left.as_secs().div_ceil(60))

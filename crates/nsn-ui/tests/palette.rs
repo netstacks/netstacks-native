@@ -9,7 +9,9 @@ use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 
-use gpui::{Entity, FocusHandle, Focusable, Keystroke, Role, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext, Entity, FocusHandle, Focusable, Keystroke, Role, TestAppContext, VisualTestContext,
+};
 use nsn_backend::SessionCatalogSnapshot;
 use nsn_core::{
     BackendIdentity, ConnectTarget, Folder, Osc52Policy, SavedSession, SessionProtocol,
@@ -475,7 +477,7 @@ fn it_lists_exactly_the_enabled_commands_with_their_labels_and_chords(cx: &mut T
         query(&palette, "e", cx);
         let known: Vec<String> = expected.iter().map(|(label, _)| label.clone()).collect();
         for row in view(&palette, cx).rows {
-            let session = row.group == "Sessions" || row.group == "Recent";
+            let session = matches!(row.group, "Sessions" | "Recent" | "Settings");
             assert!(
                 session || known.contains(&row.name.to_string()),
                 "{} is no enabled menu item on {skin:?}",
@@ -560,7 +562,7 @@ fn sessions_are_listed_and_found_by_name_or_host(cx: &mut TestAppContext) {
     let (h, cx) = harness(Skin::Gnome, true, cx);
     let palette = h.open(cx);
     query(&palette, "core", cx);
-    assert_eq!(names(&palette, cx), ["core-rtr-01"]);
+    assert_eq!(names(&palette, cx)[0], "core-rtr-01");
     assert_eq!(view(&palette, cx).rows[0].group, "Sessions");
     query(&palette, "fw.example", cx);
     assert_eq!(names(&palette, cx), ["edge-fw"]);
@@ -833,5 +835,214 @@ fn the_palette_is_in_the_view_menu_on_every_skin(cx: &mut TestAppContext) {
             shortcut(ChromeAction::CommandPalette, skin)
         );
         let _ = Keystroke::parse(entry.accelerator.expect("a chord").gpui).expect("parses");
+    }
+}
+
+// ----- workspace state (docs/11 M2-T14) ---------------------------------------
+
+fn workspace_harness<'a>(
+    skin: Skin,
+    source: &Rc<nsn_ui::workspace_source::FakeWorkspaceSource>,
+    cx: &'a mut TestAppContext,
+) -> (Harness, &'a mut VisualTestContext) {
+    let tabs = Rc::new(FakeTabs::default());
+    let shell_tabs = Rc::clone(&tabs);
+    let actions = ActionSet::local_shell(skin, false)
+        .with_sessions()
+        .with_settings()
+        .with_workspace();
+    let installed = actions.clone();
+    let workspace = Rc::clone(source);
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let mut shell = ShellView::new(skin, theme(skin), actions, shell_tabs, None, window, cx);
+        shell.set_sessions_source(Rc::new(FakeCatalogue(catalogue())), window, cx);
+        shell.set_workspace_source(workspace, window, cx);
+        shell.set_served(nsn_ui::settings::Served {
+            sessions: true,
+            ..nsn_ui::settings::Served::default()
+        });
+        shell
+    });
+    cx.update(|_, app| {
+        install_chrome(app, skin, &installed).expect("chrome installs");
+        app.set_global(History::default());
+    });
+    flush(cx);
+    (Harness { shell, tabs, skin }, cx)
+}
+
+#[gpui::test]
+fn the_palette_lists_settings_rows_and_saved_layouts(cx: &mut TestAppContext) {
+    let source = Rc::new(nsn_ui::workspace_source::FakeWorkspaceSource::new());
+    source.seed_layout("Core site", "{}");
+    source.seed_layout("Branch rollout", "{}");
+    let (h, cx) = workspace_harness(Skin::Gnome, &source, cx);
+    let palette = h.open(cx);
+    query(&palette, "text size", cx);
+    let shown = view(&palette, cx);
+    let row = shown
+        .rows
+        .iter()
+        .find(|row| row.name == "Text size")
+        .expect("the setting is found");
+    assert_eq!(row.group, "Settings");
+    press("escape", cx);
+    // Open Layout… opens the palette on the layouts alone.
+    h.shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::OpenLayout, window, cx);
+    });
+    flush(cx);
+    let palette = h.palette(cx).expect("the palette opened");
+    assert_eq!(
+        names(&palette, cx),
+        ["Open Layout: Core site", "Open Layout: Branch rollout"]
+    );
+}
+
+#[gpui::test]
+fn choosing_a_command_keeps_it_for_the_next_run(cx: &mut TestAppContext) {
+    let source = Rc::new(nsn_ui::workspace_source::FakeWorkspaceSource::new());
+    let (h, cx) = workspace_harness(Skin::Gnome, &source, cx);
+    assert_eq!(source.kept("palette.history"), None);
+    let palette = h.open(cx);
+    query(&palette, "New Tab", cx);
+    press("enter", cx);
+    let kept = source.kept("palette.history").expect("the history is kept");
+    assert!(kept.contains("action:"), "{kept}");
+    assert!(!kept.contains("Close Tab"), "no typed text: {kept}");
+}
+
+#[gpui::test]
+fn save_layout_asks_for_a_name_and_keeps_targets_only(cx: &mut TestAppContext) {
+    let source = Rc::new(nsn_ui::workspace_source::FakeWorkspaceSource::new());
+    let (h, cx) = workspace_harness(Skin::Gnome, &source, cx);
+    h.shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::NewTab, window, cx);
+    });
+    flush(cx);
+    h.shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::SaveLayout, window, cx);
+    });
+    flush(cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.layout_name_dialog())
+        .expect("the name dialog");
+    let field = dialog.read_with(cx, |dialog, _| dialog.name_field());
+    field.update(cx, |field, cx| field.set_text("Lab", cx));
+    dialog.update_in(cx, nsn_ui::dialogs::LayoutNameDialog::submit);
+    flush(cx);
+    let definition = source.definition_of("Lab").expect("the layout is kept");
+    assert!(definition.contains("\"tabs\""), "{definition}");
+    assert!(!definition.to_lowercase().contains("password"));
+    assert!(
+        h.shell
+            .read_with(cx, |shell, _| shell.layout_name_dialog().is_none())
+    );
+}
+
+#[gpui::test]
+fn the_status_line_follows_its_settings(cx: &mut TestAppContext) {
+    use nsn_ui::settings::{Registry, SettingsModel, Value, keys};
+    let source = Rc::new(nsn_ui::workspace_source::FakeWorkspaceSource::new());
+    let (h, cx) = workspace_harness(Skin::Windows11, &source, cx);
+    let actions = ActionSet::local_shell(Skin::Windows11, false)
+        .with_sessions()
+        .with_settings()
+        .with_workspace();
+    let model = cx.update(|_, app| {
+        app.new(|cx| {
+            SettingsModel::new(
+                Rc::new(Registry::new(Skin::Windows11, &actions)),
+                Some(Rc::new(FakeSettings::default())
+                    as Rc<dyn nsn_ui::settings_source::SettingsSource>),
+                cx,
+            )
+        })
+    });
+    h.shell
+        .update(cx, |shell, cx| shell.set_settings(model.clone(), cx));
+    h.shell.update_in(cx, |shell, window, cx| {
+        shell.perform(ChromeAction::NewTab, window, cx);
+    });
+    flush(cx);
+    assert!(h.shell.read_with(cx, |shell, _| shell.status_line_shown()));
+    assert!(
+        cx.debug_bounds("button: Settings").is_some(),
+        "the Settings button"
+    );
+    let set = |key: &str, value: bool, cx: &mut VisualTestContext| {
+        model.update(cx, |model, cx| {
+            model.set(key, &Value::Bool(value), cx).expect("a setting");
+        });
+        flush(cx);
+    };
+    // The connection state alone, then the session's name too.
+    let with_state = h.shell.read_with(cx, nsn_ui::shell::ShellView::status_text);
+    assert!(!with_state.is_empty());
+    set(keys::STATUS_CONNECTION, false, cx);
+    assert_eq!(
+        h.shell.read_with(cx, nsn_ui::shell::ShellView::status_text),
+        ""
+    );
+    set(keys::STATUS_SESSION, true, cx);
+    let title = h.titles(cx).last().cloned().expect("a tab");
+    assert_eq!(
+        h.shell.read_with(cx, nsn_ui::shell::ShellView::status_text),
+        title
+    );
+    set(keys::STATUS_SETTINGS_BUTTON, false, cx);
+    assert!(cx.debug_bounds("button: Settings").is_none());
+    set(keys::STATUS_BAR, false, cx);
+    assert!(!h.shell.read_with(cx, |shell, _| shell.status_line_shown()));
+    assert!(cx.debug_bounds("status-line").is_none());
+}
+
+/// Settings kept in memory that announce every write, as the backend does.
+#[derive(Default)]
+struct FakeSettings {
+    rows: RefCell<Vec<(String, String)>>,
+    watchers: RefCell<Vec<nsn_ui::inbox::EventSender<Vec<String>>>>,
+}
+
+impl FakeSettings {
+    fn announce(&self, keys: &[String]) {
+        for watcher in self.watchers.borrow().iter() {
+            watcher.send(keys.to_vec());
+        }
+    }
+}
+
+impl nsn_ui::settings_source::SettingsSource for FakeSettings {
+    fn with_prefix(&self, prefix: &str) -> SourceReply<Vec<(String, String)>> {
+        answered(Ok(self
+            .rows
+            .borrow()
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .cloned()
+            .collect()))
+    }
+
+    fn set(&self, key: &str, value: &str) -> SourceReply<()> {
+        {
+            let mut rows = self.rows.borrow_mut();
+            rows.retain(|(stored, _)| stored != key);
+            rows.push((key.to_owned(), value.to_owned()));
+        }
+        self.announce(&[key.to_owned()]);
+        answered(Ok(()))
+    }
+
+    fn reset(&self, keys: Vec<String>) -> SourceReply<()> {
+        self.rows
+            .borrow_mut()
+            .retain(|(stored, _)| !keys.contains(stored));
+        self.announce(&keys);
+        answered(Ok(()))
+    }
+
+    fn watch(&self, changes: nsn_ui::inbox::EventSender<Vec<String>>) {
+        self.watchers.borrow_mut().push(changes);
     }
 }

@@ -107,6 +107,7 @@ use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::files_source::{FilesEvent, FilesSource};
 use nsn_ui::host_key_source::HostKeySource as TrustStore;
 use nsn_ui::inbox::EventSender;
+use nsn_ui::palette::{History, ItemKey};
 use nsn_ui::playback::{PlaybackEvent, PlaybackEventKind};
 use nsn_ui::recordings_source::{PlaybackData, RecordingSource};
 use nsn_ui::session_logs_source::SessionLogSource;
@@ -115,7 +116,7 @@ use nsn_ui::sessions_source::{
     SourceReply,
 };
 use nsn_ui::settings::{
-    Registry, Section, SettingsModel, SettingsServices, SettingsWindow, Value, keys,
+    Registry, Section, Served, SettingsModel, SettingsServices, SettingsWindow, Value, keys,
 };
 use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{
@@ -130,6 +131,7 @@ use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
 use nsn_ui::views::{FilesKey, TerminalViewEvent};
 use nsn_ui::widgets::{Assets, ContextMenuItem, MenuPlacement};
+use nsn_ui::workspace_source::FakeWorkspaceSource;
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
@@ -215,6 +217,11 @@ enum Scene {
     TokenMenu,
     Palette,
     PaletteQuery,
+    /// The palette after some commands were used: the used ones lead.
+    PaletteHistory,
+    /// The macOS drawn menu, with the Tools group.
+    MenuTools,
+    PaletteSettingsHit,
     Snippets,
     SnippetForm,
     TabMenu,
@@ -298,6 +305,10 @@ enum SettingsScene {
     MappedKeys,
     MappedKeyForm,
     PastePresetEditor,
+    Layouts,
+    StatusBar,
+    AppearanceText,
+    VaultWipe,
 }
 
 struct Options {
@@ -387,6 +398,16 @@ fn options() -> Options {
             "token-menu" => scene = Scene::TokenMenu,
             "palette" => scene = Scene::Palette,
             "palette-query" => scene = Scene::PaletteQuery,
+            "palette-history" => scene = Scene::PaletteHistory,
+            "palette-settings-hit" => scene = Scene::PaletteSettingsHit,
+            "menu-tools" => {
+                skin = Skin::MacOs;
+                scene = Scene::MenuTools;
+            }
+            "vault-wipe" => scene = Scene::Settings(SettingsScene::VaultWipe),
+            "settings-layouts" => scene = Scene::Settings(SettingsScene::Layouts),
+            "settings-general-statusbar" => scene = Scene::Settings(SettingsScene::StatusBar),
+            "settings-appearance-text" => scene = Scene::Settings(SettingsScene::AppearanceText),
             "snippets" => scene = Scene::Snippets,
             "snippet-form" => scene = Scene::SnippetForm,
             "tab-menu" => scene = Scene::TabMenu,
@@ -685,6 +706,10 @@ impl VaultSource for FakeVault {
     }
 
     fn lock(&self) -> VaultReply<()> {
+        reply(Ok(()))
+    }
+
+    fn wipe(&self) -> VaultReply<()> {
         reply(Ok(()))
     }
 
@@ -1462,6 +1487,26 @@ fn act(
             right_click_terminal(scene == Scene::TerminalMenuLink, shell, window, cx);
         }
         Scene::Palette => shell.perform(ChromeAction::CommandPalette, window, cx),
+        Scene::MenuTools => {
+            shell.set_native_menu_bar(false, cx);
+            shell.perform(ChromeAction::OpenMenu, window, cx);
+        }
+        Scene::PaletteHistory => {
+            for action in [
+                ChromeAction::Snippets,
+                ChromeAction::QuickConnect,
+                ChromeAction::SplitHorizontal,
+            ] {
+                History::record(cx, ItemKey::Action(action));
+            }
+            shell.perform(ChromeAction::CommandPalette, window, cx);
+        }
+        Scene::PaletteSettingsHit => {
+            shell.perform(ChromeAction::CommandPalette, window, cx);
+            if let Some(palette) = shell.palette_dialog() {
+                palette.update(cx, |palette, cx| palette.set_query("text size", cx));
+            }
+        }
         Scene::PaletteQuery => {
             shell.perform(ChromeAction::CommandPalette, window, cx);
             if let Some(palette) = shell.palette_dialog() {
@@ -1967,7 +2012,9 @@ fn main() {
                 .with_recordings()
                 .with_session_logs()
                 .with_multi_send()
-                .with_broadcast();
+                .with_broadcast()
+                .with_settings()
+                .with_workspace();
             let files = Rc::new(FakeFiles {
                 scene,
                 events: RefCell::default(),
@@ -2010,6 +2057,12 @@ fn main() {
                         shell.set_recordings_source(Rc::new(FakeRecordings), window, cx);
                         shell.set_session_logs_source(Rc::new(FakeSessionLogs), window, cx);
                         shell.set_bulk_source(Rc::new(FakeBulk), window, cx);
+                        shell.set_workspace_source(Rc::new(sample_workspace()), window, cx);
+                        shell.set_served(Served {
+                            sessions: true,
+                            vault: true,
+                            ..Served::default()
+                        });
                         shell.set_paste_presets_source(Rc::new(FakePastePresets), window, cx);
                         if matches!(scene, Scene::TerminalHighlight | Scene::HighlightTooltip) {
                             shell.set_highlights_source(
@@ -2227,6 +2280,17 @@ fn main() {
                             .update(cx, |menu, cx| menu.expand("File", cx));
                     });
                 }
+                if scene == Scene::MenuTools {
+                    // The menu is open; cascade Tools, as resting the pointer on it does.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let _ = window.update(cx, |shell, _window, cx| {
+                        shell
+                            .application_menu()
+                            .update(cx, |menu, cx| menu.expand("Tools", cx));
+                    });
+                }
                 if scene == Scene::ContextMenu {
                     // Show the submenu open, as the keyboard opens it.
                     cx.background_executor()
@@ -2367,6 +2431,7 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         mapped_keys: Some(Rc::new(FakeMappedKeys)),
         paste_presets: Some(Rc::new(FakePastePresets)),
         clips: Some(Rc::new(FakeClips)),
+        workspace: Some(Rc::new(sample_workspace())),
     };
     let mut options = window_options(skin);
     let (width, height) = match skin {
@@ -2427,6 +2492,24 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
                 view.select(Section::Clipboard, window, cx);
                 let preset = view.paste_presets().first().cloned();
                 view.open_paste_preset(preset, window, cx);
+            }
+            SettingsScene::Layouts => {
+                view.select(Section::General, window, cx);
+                view.scroll_page_to_end();
+            }
+            // A search by group name lists the group's rows alone, however far
+            // down the page they sit.
+            SettingsScene::StatusBar => {
+                let field = view.search_field();
+                field.update(cx, |field, cx| field.set_text("General Status line", cx));
+            }
+            SettingsScene::AppearanceText => {
+                let field = view.search_field();
+                field.update(cx, |field, cx| field.set_text("Appearance Application", cx));
+            }
+            SettingsScene::VaultWipe => {
+                view.select(Section::Security, window, cx);
+                view.confirm_wipe_vault(window, cx);
             }
             SettingsScene::HighlightImport => {
                 view.select(Section::Highlighting, window, cx);
@@ -2920,6 +3003,7 @@ impl nsn_ui::mapped_keys_source::MappedKeysSource for FakeMappedKeys {
                 chord: chord.to_owned(),
                 description: description.to_owned(),
                 command: command.map(str::to_owned),
+                cleared: false,
             };
         reply(Ok(vec![
             key("a", "ctrl-alt-1", "Show version", Some("show version")),
@@ -3057,4 +3141,12 @@ impl nsn_ui::clip_source::ClipSource for FakeClips {
         let _ = sender.send(Ok(2));
         receiver
     }
+}
+
+/// Two saved layouts, as the layouts list shows them.
+fn sample_workspace() -> FakeWorkspaceSource {
+    let source = FakeWorkspaceSource::new();
+    source.seed_layout("Core site", "{}");
+    source.seed_layout("Branch rollout", "{}");
+    source
 }

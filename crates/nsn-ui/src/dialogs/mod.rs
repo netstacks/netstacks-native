@@ -17,6 +17,7 @@ mod highlight;
 mod highlight_import;
 mod host_key;
 mod jump_host;
+mod layout_name;
 mod mapped_key;
 mod multisend;
 mod palette;
@@ -45,6 +46,7 @@ pub use highlight::HighlightDialog;
 pub use highlight_import::{HighlightImportDialog, ImportGroup};
 pub use host_key::HostKeyDialog;
 pub use jump_host::JumpHostDialog;
+pub use layout_name::LayoutNameDialog;
 pub use mapped_key::{ChordContext, MappedKeyDialog};
 pub use multisend::{MultiSendDialog, MultiSendPlan};
 pub use palette::{PaletteAccessibility, PaletteDialog, PaletteRowAccessibility};
@@ -95,6 +97,11 @@ pub enum DialogEvent {
     Alternative(String),
     /// The command palette chose a command: perform it once the palette has closed.
     Command(crate::skin::ChromeAction),
+    /// The command palette chose a settings page or row, or a trusted host:
+    /// open the settings window on it once the palette has closed.
+    Settings(crate::settings::SettingsTarget),
+    /// The command palette chose a saved layout: open it in a new window.
+    OpenLayout(String),
     /// Quick connect or the command palette chose a target: open a tab for it.
     Connect {
         /// What to open.

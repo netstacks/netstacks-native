@@ -507,6 +507,8 @@ pub struct Sidebar {
     /// Whether dropping between rows orders them (the manual sort order).
     reorder: bool,
     renaming: Option<Renaming>,
+    /// How hostnames in session names are shortened, for display only.
+    names: nsn_term::hostname::HostnameStrip,
     /// The collapsible sections whose rows are hidden, by id. A search shows
     /// them all the same.
     collapsed: BTreeSet<SharedString>,
@@ -550,10 +552,29 @@ impl Sidebar {
             query: String::new(),
             reorder: true,
             renaming: None,
+            names: nsn_term::hostname::HostnameStrip::default(),
             collapsed: BTreeSet::new(),
             drop: None,
             expand_timer: None,
             _search_subscription: subscription,
+        }
+    }
+    /// Shorten the hostnames in session names with `names`; the names kept are not changed.
+    pub fn set_hostname_strip(
+        &mut self,
+        names: nsn_term::hostname::HostnameStrip,
+        cx: &mut Context<Self>,
+    ) {
+        self.names = names;
+        cx.notify();
+    }
+
+    /// The label a row shows: a session's name with its hostname shortened.
+    fn shown_label(&self, row: &SidebarRow) -> SharedString {
+        if row.kind == RowKind::Session {
+            SharedString::from(self.names.apply(&row.label))
+        } else {
+            row.label.clone()
         }
     }
 
@@ -1465,7 +1486,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(row.row.label.clone()),
+                    .child(self.shown_label(&row.row)),
             ),
         };
         let note = row.count.map(|count| count.to_string()).or_else(|| {

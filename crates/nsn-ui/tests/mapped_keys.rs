@@ -168,6 +168,12 @@ impl VaultSource for FakeVault {
         receiver
     }
 
+    fn wipe(&self) -> VaultReply<()> {
+        let (sender, receiver) = oneshot::channel();
+        assert!(sender.send(Ok(())).is_ok());
+        receiver
+    }
+
     fn watch(&self, _changes: nsn_ui::inbox::EventSender<()>) {}
 }
 
@@ -177,6 +183,7 @@ fn plain(command: &str) -> MappedKey {
         chord: CHORD.to_owned(),
         description: "A command".to_owned(),
         command: Some(command.to_owned()),
+        cleared: false,
     }
 }
 
@@ -186,6 +193,7 @@ fn secret() -> MappedKey {
         chord: CHORD.to_owned(),
         description: "Enable".to_owned(),
         command: None,
+        cleared: false,
     }
 }
 

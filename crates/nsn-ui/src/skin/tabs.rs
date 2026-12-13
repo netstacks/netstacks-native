@@ -195,6 +195,8 @@ pub struct TabStrip {
     focus: FocusHandle,
     overflow: Entity<Popover>,
     capacity: usize,
+    /// How hostnames in titles are shortened, for display only.
+    names: nsn_term::hostname::HostnameStrip,
 }
 
 impl TabStrip {
@@ -222,6 +224,7 @@ impl TabStrip {
             focus: cx.focus_handle().tab_stop(true),
             overflow,
             capacity: UNMEASURED_CAPACITY,
+            names: nsn_term::hostname::HostnameStrip::default(),
         }
     }
 
@@ -230,6 +233,16 @@ impl TabStrip {
         self.theme = theme;
         self.overflow
             .update(cx, |popover, cx| popover.set_theme(theme, cx));
+        cx.notify();
+    }
+
+    /// Shorten the hostnames in tab titles with `names`; the titles kept are not changed.
+    pub fn set_hostname_strip(
+        &mut self,
+        names: nsn_term::hostname::HostnameStrip,
+        cx: &mut Context<Self>,
+    ) {
+        self.names = names;
         cx.notify();
     }
 
@@ -661,7 +674,7 @@ impl TabStrip {
         let id = tab.id;
         let focus = self.focus.clone();
         let close_label = format!("Close {}", tab.title);
-        let title = tab.title.clone();
+        let title = SharedString::from(self.names.apply(&tab.title));
         let tooltip = tab.title.clone();
         let height = match self.skin {
             Skin::MacOs => theme.size.capsule.saturating_sub(8),

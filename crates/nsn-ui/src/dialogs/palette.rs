@@ -19,6 +19,7 @@ use nsn_core::{BackendIdentity, ConnectTarget};
 
 use super::DialogEvent;
 use crate::palette::{Group, History, Hit, Item, ItemKey, search};
+use crate::settings::SettingsTarget;
 use crate::tokens::Theme;
 use crate::widgets::{
     Form, IconName, ListBox, ListRow, Modal, ModalAccessibility, ModalEvent, ModalSize, TextField,
@@ -178,6 +179,12 @@ impl PaletteDialog {
             .update(cx, |modal, modal_cx| modal.open(opener, window, modal_cx));
     }
 
+    /// Start the search with `query`, as if it had been typed.
+    pub fn set_query(&self, query: &str, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, search_cx| search.set_text(query, search_cx));
+    }
+
     /// The modal entity, for the shell's inert page and for tests.
     #[must_use]
     pub fn modal(&self) -> Entity<Modal> {
@@ -236,6 +243,14 @@ impl PaletteDialog {
                 },
                 title: label,
             },
+            ItemKey::SettingsPage(section) => {
+                DialogEvent::Settings(SettingsTarget::Section(section))
+            }
+            ItemKey::Setting(key) => DialogEvent::Settings(SettingsTarget::Setting(key)),
+            ItemKey::TrustedHost(endpoint) => {
+                DialogEvent::Settings(SettingsTarget::TrustedHost(endpoint))
+            }
+            ItemKey::Layout(id) => DialogEvent::OpenLayout(id),
         });
         self.modal
             .update(cx, |modal, modal_cx| modal.close(window, modal_cx));

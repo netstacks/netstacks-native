@@ -6,17 +6,17 @@ use std::rc::Rc;
 use std::cell::RefCell;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Context, DragMoveEvent, ElementId, Empty,
-    EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Role,
-    ScrollHandle, SharedString, WeakEntity, WeakFocusHandle, Window, canvas, deferred, div,
-    ease_out_quint, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, Context, DragMoveEvent, ElementId, Empty, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, Pixels, Point,
+    Role, ScrollHandle, SharedString, Subscription, WeakEntity, WeakFocusHandle, Window, canvas,
+    deferred, div, ease_out_quint, prelude::*, px,
 };
 
 use crate::tokens::Theme;
 use crate::widgets::button::action_row;
 use crate::widgets::{
-    Button, ButtonVariant, DragGhost, Form, FormFactory, Pages, Surface, clamp_origin,
-    focus_deferred, gpui_color, surface,
+    Button, ButtonVariant, DragGhost, Field, Form, FormFactory, Pages, Surface, TextField,
+    TextFieldEvent, clamp_origin, focus_deferred, gpui_color, surface,
 };
 
 /// Widths supported by the shared modal container.
@@ -93,6 +93,14 @@ enum ChangeState {
     Underway,
 }
 
+/// The text field a typed confirmation draws, with what keeps it alive.
+struct TypedConfirmation {
+    field: Entity<TextField>,
+    focus: FocusHandle,
+    label: SharedString,
+    _subscription: Subscription,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ButtonAction {
     Dismiss,
@@ -117,6 +125,7 @@ pub struct Modal {
     confirm_label: Option<SharedString>,
     required_confirmation: Option<SharedString>,
     confirmation_input: String,
+    typed: Option<TypedConfirmation>,
     theme: Theme,
     size: ModalSize,
     body: FormFactory,
@@ -265,6 +274,7 @@ impl Modal {
             confirm_label,
             required_confirmation: None,
             confirmation_input: String::new(),
+            typed: None,
             theme,
             size: ModalSize::default(),
             body: Rc::new(body),
@@ -328,10 +338,45 @@ impl Modal {
     }
 
     /// Require exact matching text before an alert's confirm action enables.
+    ///
+    /// The modal draws the text field itself under the body, labelled `label`
+    /// and showing `placeholder`. The alert still opens on Cancel, and Enter in
+    /// the field never confirms: only the confirm button does (`docs/06` §6).
     #[must_use]
-    pub fn with_typed_confirmation(mut self, required: impl Into<SharedString>) -> Self {
+    pub fn with_typed_confirmation(
+        mut self,
+        required: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let label = label.into();
+        let placeholder = placeholder.into();
+        let theme = self.theme;
+        let id = (self.id.clone(), "typed-confirmation");
+        let field =
+            cx.new(|field_cx| TextField::new(id, label.clone(), placeholder, theme, field_cx));
+        let subscription = cx.subscribe(&field, |this, field, event, cx| {
+            if *event == TextFieldEvent::Changed {
+                let text = field.read(cx).text().to_owned();
+                this.set_confirmation_text(text, cx);
+            }
+        });
         self.required_confirmation = Some(required.into());
+        let focus = field.read(cx).focus_handle(cx);
+        self.typed = Some(TypedConfirmation {
+            field,
+            focus,
+            label,
+            _subscription: subscription,
+        });
         self
+    }
+
+    /// The typed-confirmation field, when [`Modal::with_typed_confirmation`] added one.
+    #[must_use]
+    pub fn typed_field(&self) -> Option<Entity<TextField>> {
+        self.typed.as_ref().map(|typed| typed.field.clone())
     }
 
     /// Let the owner take keys before the modal's own Tab, Escape and Enter rules
@@ -626,6 +671,10 @@ impl Modal {
             .child(content)
     }
 
+    fn typed_handle(&self) -> Option<FocusHandle> {
+        self.typed.as_ref().map(|typed| typed.focus.clone())
+    }
+
     fn visible_focus_chain(&self) -> Vec<FocusHandle> {
         if self.discard_pending {
             let mut chain = vec![self.keep_editing_focus.clone()];
@@ -639,6 +688,7 @@ impl Modal {
             .pages
             .as_ref()
             .map_or_else(Vec::new, Pages::focus_chain);
+        chain.extend(self.typed_handle());
         chain.extend(self.fields.clone());
         chain.extend(self.body_actions.clone());
         if !self.is_busy() {
@@ -1077,7 +1127,11 @@ impl Render for Modal {
         let body = if self.discard_pending {
             Form::new().text("Discard the typed changes?")
         } else {
-            (self.body)(window, cx)
+            let body = (self.body)(window, cx);
+            match &self.typed {
+                Some(typed) => body.field(Field::new(typed.label.clone(), typed.field.clone())),
+                None => body,
+            }
         }
         .render(theme, window);
         let actions = self.current_actions();

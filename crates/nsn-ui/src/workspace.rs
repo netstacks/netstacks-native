@@ -33,8 +33,8 @@ use crate::serial_source::SerialPortSource;
 use crate::session_logs_source::SessionLogSource;
 use crate::sessions_source::{SessionsSource, SourceReply};
 use crate::settings::{
-    AppTheme, Registry, Section, SettingsChanged, SettingsModel, SettingsServices, SettingsWindow,
-    SettingsWindowEvent, keys as setting_keys,
+    AppTheme, Registry, Section, SettingsChanged, SettingsModel, SettingsServices, SettingsTarget,
+    SettingsWindow, SettingsWindowEvent, keys as setting_keys,
 };
 use crate::settings_source::SettingsSource;
 use crate::shell::{ShellEvent, ShellView, TabSource, WindowSeed, WindowSpawner};
@@ -43,6 +43,7 @@ use crate::snippets_source::SnippetsSource;
 use crate::tokens::{Skin, Theme, tokens};
 use crate::tunnels_source::TunnelsSource;
 use crate::vault_source::VaultSource;
+use crate::workspace_source::WorkspaceSource;
 
 /// A new window's size when nothing saved says otherwise, in logical pixels.
 /// How often COSMIC's Frosted Glass switch is read again.
@@ -80,6 +81,8 @@ pub struct Services {
     pub mapped_keys: Option<Rc<dyn MappedKeysSource>>,
     /// The paste presets a backend keeps (`docs/11` M2-T13).
     pub paste_presets: Option<Rc<dyn PastePresetsSource>>,
+    /// The application state and the saved layouts (`docs/11` M2-T14).
+    pub workspace: Option<Rc<dyn WorkspaceSource>>,
     /// Broadcast Command, when the backend serves it (`docs/11` M2-T12).
     pub bulk: Option<Rc<dyn BulkSource>>,
     /// The application settings.
@@ -90,6 +93,26 @@ pub struct Services {
     pub files: Option<Rc<dyn FilesSource>>,
     /// The serial ports the session and quick-connect forms enumerate.
     pub serial: Option<Rc<dyn SerialPortSource>>,
+}
+
+impl Services {
+    /// Which settings pages these services fill, for the palette's settings hits.
+    #[must_use]
+    pub fn served(&self) -> crate::settings::Served {
+        crate::settings::Served {
+            sessions: self.sessions.is_some(),
+            tunnels: self.tunnels.is_some(),
+            host_keys: self.host_keys.is_some(),
+            snippets: self.snippets.is_some(),
+            highlights: self.highlights.is_some(),
+            recordings: self.recordings.is_some(),
+            session_logs: self.session_logs.is_some(),
+            vault: self.vault.is_some(),
+            enrichment: self.enrichment.is_some(),
+            clips: self.clips.is_some(),
+            paste_presets: self.paste_presets.is_some(),
+        }
+    }
 }
 
 /// The windows of the application and the layout they are saved as.
@@ -153,6 +176,9 @@ impl Workspace {
         if let Some(tunnels) = &self.services.tunnels {
             tunnels.start_auto_tunnels();
         }
+        if let Some(workspace) = &self.services.workspace {
+            crate::shell::restore_palette_history(workspace, cx);
+        }
         let model = self.settings_model(cx);
         self.watch_idle(cx);
         self.watch_glass(cx);
@@ -197,6 +223,8 @@ impl Workspace {
             if event.keys.contains(setting_keys::APP_THEME)
                 || event.keys.contains(setting_keys::TRANSLUCENT_PANELS)
                 || event.keys.contains(setting_keys::WINDOW_OPACITY)
+                || event.keys.contains(setting_keys::TEXT_SIZE)
+                || event.keys.contains(setting_keys::UI_FONT)
             {
                 this.apply_theme(cx);
                 this.recheck_glass(cx);
@@ -336,6 +364,17 @@ impl Workspace {
     /// frosts windows, and not on a maximized window unless COSMIC frosts those
     /// too (`frosted_maximized_apps`).
     fn window_theme(&self, cx: &App, maximized: bool) -> Theme {
+        let theme = self.material_theme(cx, maximized);
+        let Some(model) = self.settings.borrow().clone() else {
+            return theme;
+        };
+        let settings = model.read(cx).settings();
+        theme
+            .with_text_scale(settings.text_scale())
+            .with_ui_font(&settings.ui_font())
+    }
+
+    fn material_theme(&self, cx: &App, maximized: bool) -> Theme {
         let mut theme = if self.light(cx) {
             tokens(self.skin, Theme::light())
         } else {
@@ -459,7 +498,7 @@ impl Workspace {
         };
         let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
         *self.settings_window.borrow_mut() = None;
-        self.open_settings_window(Some(bounds), section, cx);
+        self.open_settings_window(Some(bounds), &SettingsTarget::Section(section), cx);
     }
 
     /// Show the settings window: bring it forward when it is open, else open it.
@@ -469,24 +508,29 @@ impl Workspace {
 
     /// Show the settings window on `section`.
     pub fn show_settings_section(self: &Rc<Self>, section: Section, cx: &mut App) {
+        self.show_settings_target(&SettingsTarget::Section(section), cx);
+    }
+
+    /// Show the settings window on `target`.
+    pub fn show_settings_target(self: &Rc<Self>, target: &SettingsTarget, cx: &mut App) {
         let open = self.settings_window.borrow().as_ref().copied();
         if let Some(handle) = open
             && handle
                 .update(cx, |view, window, cx| {
-                    view.select(section, window, cx);
+                    view.show_target(target, window, cx);
                     window.activate_window();
                 })
                 .is_ok()
         {
             return;
         }
-        self.open_settings_window(None, section, cx);
+        self.open_settings_window(None, target, cx);
     }
 
     fn open_settings_window(
         self: &Rc<Self>,
         bounds: Option<WindowBounds>,
-        section: Section,
+        target: &SettingsTarget,
         cx: &mut App,
     ) {
         let model = self.settings_model(cx);
@@ -519,6 +563,7 @@ impl Workspace {
             session_logs: self.services.session_logs.clone(),
             mapped_keys: self.services.mapped_keys.clone(),
             paste_presets: self.services.paste_presets.clone(),
+            workspace: self.services.workspace.clone(),
             clips: self.services.clips.clone(),
             vault: self.services.vault.clone(),
             tunnels: self.services.tunnels.clone(),
@@ -528,11 +573,12 @@ impl Workspace {
             self.window_theme(cx, false),
             self.actions.clone(),
         );
+        let target = target.clone();
         let opened = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let mut view =
                     SettingsWindow::new(skin, theme, model, actions, services, window, cx);
-                view.select(section, window, cx);
+                view.show_target(&target, window, cx);
                 view
             })
         });
@@ -549,6 +595,7 @@ impl Workspace {
                                     });
                                 }
                             }
+                            SettingsWindowEvent::OpenLayout(id) => this.open_saved_layout(id, cx),
                             SettingsWindowEvent::Playback(recording) => {
                                 // The front-most terminal window, else the newest.
                                 let windows = this.windows();
@@ -612,6 +659,32 @@ impl Workspace {
                 .flatten()
                 .and_then(|definition| SavedLayout::from_definition(&definition));
             cx.update(|cx| this.open_saved(saved, cx));
+        })
+        .detach();
+    }
+
+    /// Open the saved layout `id` in a new window, every tab connecting as
+    /// Connect All does (`docs/11` M2-T14, open question 9).
+    pub fn open_saved_layout(self: &Rc<Self>, id: &str, cx: &mut App) {
+        let Some(source) = self.services.workspace.clone() else {
+            return;
+        };
+        let reply = source.layout(id);
+        let this = Rc::clone(self);
+        cx.spawn(async move |cx| {
+            let definition = reply.await.ok().and_then(Result::ok).flatten();
+            let window = definition
+                .and_then(|definition| SavedLayout::from_definition(&definition))
+                .and_then(|layout| layout.windows.into_iter().next());
+            let Some(window) = window else {
+                nsn_log::warn!("a saved layout could not be read; nothing was opened");
+                return;
+            };
+            cx.update(|cx| {
+                if this.open(WindowSeed::Layout(window), cx).is_err() {
+                    nsn_log::warn!("a saved layout could not open its window");
+                }
+            });
         })
         .detach();
     }
@@ -760,6 +833,10 @@ impl Workspace {
                 if let Some(session_logs) = &services.session_logs {
                     shell.set_session_logs_source(Rc::clone(session_logs), window, cx);
                 }
+                if let Some(workspace_source) = &services.workspace {
+                    shell.set_workspace_source(Rc::clone(workspace_source), window, cx);
+                }
+                shell.set_served(services.served());
                 shell.set_settings(settings.clone(), cx);
                 shell.set_window_spawner(Rc::clone(&workspace) as Rc<dyn WindowSpawner>);
                 if workspace.glass.is_some() {
@@ -870,6 +947,18 @@ impl WindowSpawner for Workspace {
     fn open_settings_section(&self, section: Section, cx: &mut App) {
         if let Some(workspace) = self.this.upgrade() {
             workspace.show_settings_section(section, cx);
+        }
+    }
+
+    fn open_settings_target(&self, target: &SettingsTarget, cx: &mut App) {
+        if let Some(workspace) = self.this.upgrade() {
+            workspace.show_settings_target(target, cx);
+        }
+    }
+
+    fn open_saved_layout(&self, id: &str, cx: &mut App) {
+        if let Some(workspace) = self.this.upgrade() {
+            workspace.open_saved_layout(id, cx);
         }
     }
 }

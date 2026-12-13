@@ -767,11 +767,16 @@ impl WindowSpawner for FakeSpawner {
         self.settings_opened.set(self.settings_opened.get() + 1);
     }
 
+    fn open_saved_layout(&self, _id: &str, _cx: &mut App) {
+        panic!("the menu tests never open a saved layout");
+    }
+
     fn open_window(&self, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed> {
         self.seeds.borrow_mut().push(match seed {
             WindowSeed::Fresh => "fresh",
             WindowSeed::Moved { .. } => "moved",
             WindowSeed::Restored(_) => "restored",
+            WindowSeed::Layout(_) => "layout",
         });
         let source = Rc::clone(&self.source);
         let handle = cx

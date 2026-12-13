@@ -22,13 +22,16 @@ use std::collections::VecDeque;
 use gpui::{App, Global, SharedString};
 
 use crate::sessions_source::CatalogData;
+use crate::settings::{Kind, Registry, Section, Served};
 use crate::skin::actions::menu_plan;
 use crate::skin::{ActionState, ChromeAction, menu_entry};
 use crate::tokens::Skin;
 use crate::widgets::IconName;
+use nsn_backend::SavedLayoutInfo;
+use nsn_core::HostKeyRecord;
 
-/// How many used items the palette remembers.
-const HISTORY_LIMIT: usize = 20;
+/// How many used items the palette remembers, and keeps between runs.
+const HISTORY_LIMIT: usize = 50;
 
 /// How many recent items the empty palette shows.
 const RECENT_LIMIT: usize = 8;
@@ -87,6 +90,14 @@ pub enum Group {
     Navigation,
     /// Saved sessions.
     Sessions,
+    /// The Tools menu's commands.
+    Tools,
+    /// Settings pages and the rows of a page.
+    Settings,
+    /// The hosts whose keys are trusted.
+    TrustedHosts,
+    /// Saved layouts.
+    Layouts,
 }
 
 impl Group {
@@ -102,6 +113,10 @@ impl Group {
             Self::Window => "Window",
             Self::Navigation => "Navigation",
             Self::Sessions => "Sessions",
+            Self::Tools => "Tools",
+            Self::Settings => "Settings",
+            Self::TrustedHosts => "Trusted hosts",
+            Self::Layouts => "Layouts",
         }
     }
 }
@@ -113,6 +128,50 @@ pub enum ItemKey {
     Action(ChromeAction),
     /// A saved session, by id.
     Session(String),
+    /// A page of the settings window.
+    SettingsPage(Section),
+    /// One row of the settings window, by its key.
+    Setting(String),
+    /// A trusted host, as `host:port`.
+    TrustedHost(String),
+    /// A saved layout, by id.
+    Layout(String),
+}
+
+/// What a persisted history entry starts with for a command.
+const ACTION_PREFIX: &str = "action:";
+/// What a persisted history entry starts with for a saved session.
+const SESSION_PREFIX: &str = "session:";
+
+impl ItemKey {
+    /// What the history keeps of this row: a command's id or a session's id,
+    /// never typed text. The other rows are not remembered.
+    #[must_use]
+    pub fn persisted(&self) -> Option<String> {
+        match self {
+            Self::Action(action) => action.id().map(|id| format!("{ACTION_PREFIX}{id}")),
+            Self::Session(id) => Some(format!("{SESSION_PREFIX}{id}")),
+            Self::SettingsPage(_) | Self::Setting(_) | Self::TrustedHost(_) | Self::Layout(_) => {
+                None
+            }
+        }
+    }
+
+    /// The row a persisted history entry names, or none for an entry that
+    /// means nothing now (a command a newer or older build lacks).
+    #[must_use]
+    pub fn from_persisted(entry: &str) -> Option<Self> {
+        if let Some(id) = entry.strip_prefix(ACTION_PREFIX) {
+            return ChromeAction::every()
+                .into_iter()
+                .find(|action| action.id() == Some(id))
+                .map(Self::Action);
+        }
+        entry
+            .strip_prefix(SESSION_PREFIX)
+            .filter(|id| !id.is_empty())
+            .map(|id| Self::Session(id.to_owned()))
+    }
 }
 
 /// One thing the palette can list.
@@ -152,8 +211,10 @@ pub fn commands(state: &ActionState, skin: Skin) -> Vec<Item> {
     for (menu, sections) in menu_plan() {
         for action in sections.into_iter().flatten() {
             let key = ItemKey::Action(action);
-            if action == ChromeAction::CommandPalette
-                || !state.is_enabled(action)
+            if matches!(
+                action,
+                ChromeAction::CommandPalette | ChromeAction::OpenLayout
+            ) || !state.is_enabled(action)
                 || items.iter().any(|item| item.key == key)
             {
                 continue;
@@ -194,6 +255,86 @@ pub fn sessions(data: &CatalogData) -> Vec<Item> {
         .collect()
 }
 
+/// The pages and rows of the settings window that `served` leaves in it. A
+/// shortcut is a command of its own, so it is not listed twice.
+#[must_use]
+pub fn settings(registry: &Registry, served: Served) -> Vec<Item> {
+    let pages = Section::ALL
+        .into_iter()
+        .filter(|section| served.serves(*section))
+        .map(|section| Item {
+            key: ItemKey::SettingsPage(section),
+            label: SharedString::new_static(section.label()),
+            detail: Some(SharedString::new_static("Settings page")),
+            chord: None,
+            icon: Some(section.icon()),
+            group: Group::Settings,
+        });
+    let rows = registry
+        .all()
+        .iter()
+        .filter(|setting| served.serves(setting.section) && !matches!(setting.kind, Kind::Chord(_)))
+        .map(|setting| Item {
+            key: ItemKey::Setting(setting.key.to_string()),
+            label: setting.label.clone(),
+            detail: Some(SharedString::from(format!(
+                "{} · {}",
+                setting.section.label(),
+                setting.group
+            ))),
+            chord: None,
+            icon: Some(setting.section.icon()),
+            group: Group::Settings,
+        });
+    pages.chain(rows).collect()
+}
+
+/// The trusted hosts, one row for each host and port whatever its keys.
+#[must_use]
+pub fn trusted_hosts(keys: &[HostKeyRecord]) -> Vec<Item> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut items = Vec::new();
+    for key in keys {
+        let endpoint = format!("{}:{}", key.endpoint_host, key.endpoint_port);
+        if seen.contains(&endpoint) {
+            continue;
+        }
+        seen.push(endpoint.clone());
+        items.push(Item {
+            key: ItemKey::TrustedHost(endpoint),
+            label: SharedString::from(key.endpoint_host.clone()),
+            detail: Some(SharedString::from(format!(
+                "Trusted host key · port {}",
+                key.endpoint_port
+            ))),
+            chord: None,
+            icon: Some(IconName::Shield),
+            group: Group::TrustedHosts,
+        });
+    }
+    items
+}
+
+/// What the label of a layout's row starts with, and what Open Layout… searches
+/// for, so that the palette shows exactly the layouts.
+pub const LAYOUT_LABEL: &str = "Open Layout: ";
+
+/// The saved layouts, each a row that opens it in a new window.
+#[must_use]
+pub fn layouts(saved: &[SavedLayoutInfo]) -> Vec<Item> {
+    saved
+        .iter()
+        .map(|layout| Item {
+            key: ItemKey::Layout(layout.id.clone()),
+            label: SharedString::from(format!("{LAYOUT_LABEL}{}", layout.name)),
+            detail: Some(SharedString::new_static("Saved layout")),
+            chord: None,
+            icon: Some(IconName::Split),
+            group: Group::Layouts,
+        })
+        .collect()
+}
+
 /// The group of `action`, which the menu named `menu` lists.
 fn group_of(menu: &str, action: ChromeAction) -> Group {
     match (menu, action) {
@@ -212,6 +353,7 @@ fn group_of(menu: &str, action: ChromeAction) -> Group {
         ("View", _) => Group::View,
         ("Session" | "Vault", _) => Group::Session,
         ("Window" | "Panes", _) => Group::Window,
+        ("Tools", _) => Group::Tools,
         _ => Group::File,
     }
 }
@@ -255,8 +397,12 @@ pub struct History {
 impl Global for History {}
 
 impl History {
-    /// Remember that `key` was just chosen.
+    /// Remember that `key` was just chosen. Only a command or a session is
+    /// remembered ([`ItemKey::persisted`]).
     pub fn record(cx: &mut App, key: ItemKey) {
+        if key.persisted().is_none() {
+            return;
+        }
         let history = cx.default_global::<Self>();
         history.used.retain(|used| *used != key);
         history.used.push_front(key);
@@ -268,6 +414,35 @@ impl History {
     pub fn used(cx: &App) -> Vec<ItemKey> {
         cx.try_global::<Self>()
             .map_or_default(|history| history.used.iter().cloned().collect())
+    }
+
+    /// What is kept between runs: the ids of the remembered commands and
+    /// sessions as a JSON list, newest first, and nothing that was typed.
+    #[must_use]
+    pub fn encoded(cx: &App) -> String {
+        let entries: Vec<String> = Self::used(cx)
+            .iter()
+            .filter_map(ItemKey::persisted)
+            .collect();
+        serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
+    }
+
+    /// Replace the remembered items with those of `stored`, as
+    /// [`History::encoded`] wrote them. Damaged text and entries that name
+    /// nothing now are dropped.
+    pub fn restore(cx: &mut App, stored: &str) {
+        let entries: Vec<String> = serde_json::from_str(stored).unwrap_or_default();
+        let mut used: VecDeque<ItemKey> = VecDeque::new();
+        for key in entries
+            .iter()
+            .filter_map(|entry| ItemKey::from_persisted(entry))
+        {
+            if !used.contains(&key) {
+                used.push_back(key);
+            }
+        }
+        used.truncate(HISTORY_LIMIT);
+        cx.default_global::<Self>().used = used;
     }
 }
 

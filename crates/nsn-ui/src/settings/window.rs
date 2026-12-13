@@ -20,6 +20,7 @@
 
 mod clipboard;
 mod highlighting;
+mod layouts;
 mod lists;
 mod mapped_keys;
 mod recordings;
@@ -27,6 +28,7 @@ mod rows;
 mod session_logs;
 
 pub use highlighting::{EXPORT_NAME, ImportFormat};
+pub use layouts::WIPE_CONFIRMATION;
 pub use lists::CLEAR_CONFIRMATION;
 
 use std::collections::BTreeMap;
@@ -37,12 +39,12 @@ use gpui::{
     IntoElement, Render, Role, ScrollHandle, SharedString, Subscription, Window, WindowControlArea,
     div, prelude::*, px,
 };
-use nsn_backend::{HighlightRule, Snippet, TunnelSnapshot};
+use nsn_backend::{HighlightRule, SavedLayoutInfo, Snippet, TunnelSnapshot};
 use nsn_core::{
     CredentialProfile, HostKeyRecord, JumpHost, LogFile, MappedKey, PastePreset, Recording,
 };
 
-use super::{Section, SettingsModel};
+use super::{Section, Served, SettingsModel, SettingsTarget};
 use crate::clip_source::ClipSource;
 use crate::dialogs::{
     ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, JumpHostDialog,
@@ -68,6 +70,7 @@ use crate::widgets::{
     Button, ButtonVariant, Form, Modal, Picker, PickerEvent, Surface, TextField, TextFieldEvent,
     TextRole, surface, text,
 };
+use crate::workspace_source::WorkspaceSource;
 
 /// The widest a page's column grows on macOS and GNOME, as their settings do.
 const PAGE_COLUMN: f32 = 640.;
@@ -94,12 +97,34 @@ pub struct SettingsServices {
     pub mapped_keys: Option<Rc<dyn MappedKeysSource>>,
     /// The paste presets (`docs/11` M2-T13).
     pub paste_presets: Option<Rc<dyn PastePresetsSource>>,
+    /// The saved layouts (`docs/11` M2-T14).
+    pub workspace: Option<Rc<dyn WorkspaceSource>>,
     /// The clipboard history, for Clear History….
     pub clips: Option<Rc<dyn ClipSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
     /// Standalone SSH tunnels.
     pub tunnels: Option<Rc<dyn TunnelsSource>>,
+}
+
+impl SettingsServices {
+    /// Which sections these services give the window something to show on.
+    #[must_use]
+    pub fn served(&self) -> Served {
+        Served {
+            sessions: self.sessions.is_some(),
+            tunnels: self.tunnels.is_some(),
+            host_keys: self.host_keys.is_some(),
+            snippets: self.snippets.is_some(),
+            highlights: self.highlights.is_some(),
+            recordings: self.recordings.is_some(),
+            session_logs: self.session_logs.is_some(),
+            vault: self.vault.is_some(),
+            enrichment: self.enrichment.is_some(),
+            clips: self.clips.is_some(),
+            paste_presets: self.paste_presets.is_some(),
+        }
+    }
 }
 
 /// Events the settings window sends its owner.
@@ -109,6 +134,8 @@ pub enum SettingsWindowEvent {
     CatalogChanged,
     /// Play a recording in a terminal window.
     Playback(Recording),
+    /// Open a saved layout in a new window (`docs/11` M2-T14).
+    OpenLayout(String),
 }
 
 /// The modal the settings window is showing.
@@ -167,6 +194,14 @@ pub struct SettingsWindow {
     session_logs: Vec<LogFile>,
     mapped_keys: Vec<MappedKey>,
     paste_presets: Vec<PastePreset>,
+    /// The saved layouts as last read.
+    layouts: Vec<SavedLayoutInfo>,
+    /// The field that narrows the Layouts list.
+    layout_filter: Entity<TextField>,
+    /// The layout being renamed in place, with its field.
+    layout_renaming: Option<(String, Entity<TextField>)>,
+    /// The hostname the strip patterns' live test starts from.
+    hostname_sample: Entity<TextField>,
     /// Unpinned clips in the history, for Clear History….
     unpinned_clips: usize,
     /// The field that narrows the Session logs list.
@@ -263,6 +298,45 @@ impl SettingsWindow {
                 TextFieldEvent::Changed => cx.notify(),
                 TextFieldEvent::Cancelled => field.update(cx, TextField::clear),
                 TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
+            },
+        ));
+        let layout_filter = cx.new(|field_cx| {
+            TextField::new(
+                "settings-layout-filter",
+                "Filter layouts",
+                "Name or date",
+                theme,
+                field_cx,
+            )
+            .with_search()
+        });
+        subscriptions.push(cx.subscribe_in(
+            &layout_filter,
+            window,
+            |_this, field, event: &TextFieldEvent, _window, cx| match event {
+                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Cancelled => field.update(cx, TextField::clear),
+                TextFieldEvent::Submit | TextFieldEvent::SubmitBackward => {}
+            },
+        ));
+        let hostname_sample = cx.new(|field_cx| {
+            let mut field = TextField::new(
+                "settings-hostname-sample",
+                "Sample hostname",
+                "core01-lab.dc1.net.example.com",
+                theme,
+                field_cx,
+            );
+            field.set_text("core01-lab.dc1.net.example.com", field_cx);
+            field
+        });
+        subscriptions.push(cx.subscribe_in(
+            &hostname_sample,
+            window,
+            |_this, _field, event: &TextFieldEvent, _window, cx| {
+                if *event == TextFieldEvent::Changed {
+                    cx.notify();
+                }
             },
         ));
         let recording_filter = cx.new(|field_cx| {
@@ -368,6 +442,10 @@ impl SettingsWindow {
             session_logs: Vec::new(),
             mapped_keys: Vec::new(),
             paste_presets: Vec::new(),
+            layouts: Vec::new(),
+            layout_filter,
+            layout_renaming: None,
+            hostname_sample,
             unpinned_clips: 0,
             session_log_filter,
             saved_sessions: Vec::new(),
@@ -430,24 +508,48 @@ impl SettingsWindow {
     /// The sections the window lists: those with something to show.
     #[must_use]
     pub fn sections(&self) -> Vec<Section> {
+        let served = self.services.served();
         Section::ALL
             .into_iter()
-            .filter(|section| match section {
-                Section::Profiles | Section::JumpHosts => self.services.sessions.is_some(),
-                Section::Tunnels => self.services.tunnels.is_some(),
-                Section::TrustedHosts => self.services.host_keys.is_some(),
-                Section::Snippets => self.services.snippets.is_some(),
-                Section::Highlighting => self.services.highlights.is_some(),
-                Section::Recordings => self.services.recordings.is_some(),
-                Section::SessionLogs => self.services.session_logs.is_some(),
-                Section::Security => self.services.vault.is_some(),
-                Section::Enrichment => self.services.enrichment.is_some(),
-                Section::Clipboard => {
-                    self.services.clips.is_some() || self.services.paste_presets.is_some()
-                }
-                _ => true,
-            })
+            .filter(|section| served.serves(*section))
             .collect()
+    }
+
+    /// Open the window on `target`: a page, a setting's row found by a search
+    /// for it, or the trusted host list narrowed to one host.
+    pub fn show_target(
+        &mut self,
+        target: &SettingsTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            SettingsTarget::Section(section) => self.select(*section, window, cx),
+            SettingsTarget::Setting(key) => {
+                let registry = Rc::clone(self.model.read(cx).settings().registry());
+                let Some(setting) = registry.get(key) else {
+                    return;
+                };
+                self.select(setting.section, window, cx);
+                // The label finds the row; a label that other rows share is
+                // narrowed by the name of the page.
+                let query = if registry.search(&setting.label).len() > 1 {
+                    format!("{} {}", setting.section.label(), setting.label)
+                } else {
+                    setting.label.to_string()
+                };
+                self.search
+                    .update(cx, |search, search_cx| search.set_text(&query, search_cx));
+            }
+            SettingsTarget::TrustedHost(endpoint) => {
+                self.select(Section::TrustedHosts, window, cx);
+                let host = endpoint
+                    .rsplit_once(':')
+                    .map_or(endpoint.as_str(), |(host, _)| host);
+                self.host_filter
+                    .update(cx, |filter, filter_cx| filter.set_text(host, filter_cx));
+            }
+        }
     }
 
     /// Show `section`, leaving any search.
@@ -567,7 +669,11 @@ impl SettingsWindow {
         match section {
             Section::Appearance => form = self.appearance_extras(form, window, cx),
             Section::Clipboard => form = self.clipboard_extras(form, cx),
-            Section::Security => form = self.security_extras(form, cx),
+            Section::Security => {
+                form = self.security_extras(form, cx);
+                form = self.wipe_extras(form, cx);
+            }
+            Section::General => form = self.layouts_extras(form, cx),
             Section::SessionLogs => form = self.session_logs_extras(form, cx),
             Section::Keyboard => form = self.mapped_keys_extras(form, cx),
             _ => {}

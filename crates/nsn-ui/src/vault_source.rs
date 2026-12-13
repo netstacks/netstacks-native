@@ -56,6 +56,10 @@ pub trait VaultSource {
     /// Lock the vault.
     fn lock(&self) -> VaultReply<()>;
 
+    /// Wipe the vault: its data and its keychain item go, and profiles lose
+    /// their secrets. The caller has the typed confirmation.
+    fn wipe(&self) -> VaultReply<()>;
+
     /// Send `()` to `changes` whenever the vault is locked or unlocked, by this
     /// window or by anything else (an idle lock, another window).
     fn watch(&self, changes: EventSender<()>);
@@ -172,6 +176,16 @@ impl VaultSource for BackendVaultSource {
                 vault.lock().await;
             }
             Ok(())
+        })
+    }
+
+    fn wipe(&self) -> VaultReply<()> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move {
+            let Some(vault) = backend.vault() else {
+                return Err(unavailable());
+            };
+            vault.wipe().await
         })
     }
 

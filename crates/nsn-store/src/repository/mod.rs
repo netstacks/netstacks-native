@@ -1,5 +1,6 @@
 //! Typed repositories for each schema table.
 
+mod app_state;
 mod arrange;
 mod clips;
 mod controller_profiles;
@@ -19,6 +20,7 @@ mod tunnels;
 mod vault;
 mod window_layouts;
 
+pub use app_state::AppStateRepository;
 pub use clips::{Clip, ClipPatch, ClipRepository, NewClip};
 pub use controller_profiles::{
     ControllerProfile, ControllerProfilePatch, ControllerProfileRepository, NewControllerProfile,

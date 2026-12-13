@@ -39,7 +39,7 @@ use nsn_ui::sessions_source::{
 };
 use nsn_ui::settings::{
     CLEAR_CONFIRMATION, Registry, Section, SettingsChanged, SettingsModel, SettingsServices,
-    SettingsWindow, SettingsWindowEvent, Value, chord_key, keys,
+    SettingsWindow, SettingsWindowEvent, Value, WIPE_CONFIRMATION, chord_key, keys,
 };
 use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{TabCommand, TabEventSender, TabRequest, TabSource};
@@ -50,6 +50,7 @@ use nsn_ui::tunnels_source::TunnelsSource;
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
 use nsn_ui::widgets::{TextArea, TextAreaEvent};
 use nsn_ui::workspace::{Services, Workspace};
+use nsn_ui::workspace_source::FakeWorkspaceSource;
 use tokio::sync::oneshot;
 
 const SKINS: [Skin; 3] = [Skin::MacOs, Skin::Windows11, Skin::Gnome];
@@ -207,6 +208,7 @@ struct FakeVault {
     master: RefCell<String>,
     unlocked: Cell<bool>,
     locks: Cell<usize>,
+    wipes: Cell<usize>,
 }
 
 impl FakeVault {
@@ -215,6 +217,7 @@ impl FakeVault {
             master: RefCell::new("correct horse battery".to_owned()),
             unlocked: Cell::new(true),
             locks: Cell::new(0),
+            wipes: Cell::new(0),
         })
     }
 }
@@ -234,7 +237,7 @@ impl VaultSource for FakeVault {
     fn info(&self) -> VaultReply<VaultInfo> {
         answered(Ok(VaultInfo {
             state: VaultState {
-                exists: true,
+                exists: self.wipes.get() == 0,
                 unlocked: self.unlocked.get(),
                 device_key_enabled: false,
             },
@@ -277,6 +280,12 @@ impl VaultSource for FakeVault {
 
     fn lock(&self) -> VaultReply<()> {
         self.locks.set(self.locks.get() + 1);
+        self.unlocked.set(false);
+        answered(Ok(()))
+    }
+
+    fn wipe(&self) -> VaultReply<()> {
+        self.wipes.set(self.wipes.get() + 1);
         self.unlocked.set(false);
         answered(Ok(()))
     }
@@ -607,6 +616,7 @@ impl FakeMappedKeys {
                 chord: chord.to_owned(),
                 description: description.to_owned(),
                 command: command.map(str::to_owned),
+                cleared: false,
             };
         Self {
             rows: RefCell::new(vec![
@@ -644,6 +654,7 @@ impl nsn_ui::mapped_keys_source::MappedKeysSource for FakeMappedKeys {
             chord: draft.chord,
             description: draft.description,
             command,
+            cleared: false,
         };
         match rows.iter_mut().find(|row| Some(row.id.as_str()) == id) {
             Some(row) => *row = key,
@@ -824,6 +835,7 @@ struct Harness {
     presets: Rc<FakePastePresets>,
     clips: Rc<FakeClipHistory>,
     vault: Rc<FakeVault>,
+    workspace: Rc<FakeWorkspaceSource>,
 }
 
 fn app_actions(skin: Skin) -> ActionSet {
@@ -857,6 +869,7 @@ fn harness_with<'a>(
         .borrow_mut()
         .extend([host_key("10.0.0.1", "AAA"), host_key("10.0.0.2", "BBB")]);
     let vault = FakeVault::new();
+    let workspace = Rc::new(FakeWorkspaceSource::new());
     let recordings = Rc::new(FakeRecordings::sample());
     let session_logs = Rc::new(FakeSessionLogs::sample());
     let mapped_keys = Rc::new(FakeMappedKeys::sample());
@@ -882,6 +895,7 @@ fn harness_with<'a>(
         mapped_keys: Some(mapped_keys.clone()),
         paste_presets: clipboard_served.then(|| presets.clone() as Rc<_>),
         clips: clipboard_served.then(|| clips.clone() as Rc<_>),
+        workspace: Some(workspace.clone()),
     };
     let window_model = model.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -909,6 +923,7 @@ fn harness_with<'a>(
             presets,
             clips,
             vault,
+            workspace,
         },
         cx,
     )
@@ -1175,6 +1190,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             session_logs: None,
             mapped_keys: None,
             paste_presets: None,
+            workspace: None,
             bulk: None,
             serial: None,
         },
@@ -1248,16 +1264,28 @@ fn a_trusted_key_unpins_and_clear_all_needs_the_typed_confirmation(cx: &mut Test
         .read_with(cx, |view, _| view.alert())
         .expect("the confirmation");
     assert!(!alert.read_with(cx, |modal, _| modal.confirm_enabled()));
-    alert.update(cx, |modal, cx| modal.set_confirmation_text("Clear All", cx));
+    let field = alert
+        .read_with(cx, |modal, _| modal.typed_field())
+        .expect("the alert draws its typed field");
+    let field_focus = field.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, app| window.focus(&field_focus, app));
+    flush(cx);
+    cx.simulate_input("Clear All");
+    flush(cx);
     assert!(
         !alert.read_with(cx, |modal, _| modal.confirm_enabled()),
         "the typed text is exact"
     );
-    alert.update(cx, |modal, cx| {
-        modal.set_confirmation_text(CLEAR_CONFIRMATION, cx);
-    });
+    field.update(cx, nsn_ui::widgets::TextField::clear);
+    cx.simulate_input(CLEAR_CONFIRMATION);
+    flush(cx);
     assert!(alert.read_with(cx, |modal, _| modal.confirm_enabled()));
-    alert.update_in(cx, nsn_ui::widgets::Modal::confirm);
+    press("enter", cx);
+    assert!(
+        !h.trust.keys.borrow().is_empty(),
+        "Enter in the field never confirms"
+    );
+    click("button: Clear All", cx);
     flush(cx);
     assert!(h.trust.keys.borrow().is_empty());
     assert!(h.view.read_with(cx, |view, _| view.host_keys().is_empty()));
@@ -1364,6 +1392,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             session_logs: None,
             mapped_keys: None,
             paste_presets: None,
+            workspace: None,
             bulk: None,
             serial: None,
         },
@@ -1577,6 +1606,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             session_logs: None,
             mapped_keys: None,
             paste_presets: None,
+            workspace: None,
             bulk: None,
             serial: None,
         },
@@ -1936,6 +1966,7 @@ fn window_opacity_applies_on_every_slider_move_to_every_window(cx: &mut TestAppC
             serial: None,
             mapped_keys: None,
             paste_presets: None,
+            workspace: None,
         },
         |_| WindowOptions::default(),
     );
@@ -2018,6 +2049,22 @@ fn the_keyboard_page_lists_mapped_keys_and_reveals_only_secret_ones(cx: &mut Tes
         cx.debug_bounds("button: Reveal…").is_some(),
         "only the secret key reveals"
     );
+}
+
+#[gpui::test]
+fn a_mapped_key_wipe_vault_cleared_has_no_reveal_but_can_be_edited(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    *h.mapped_keys.rows.borrow_mut() = vec![nsn_core::MappedKey {
+        id: "c".to_owned(),
+        chord: "ctrl-alt-3".to_owned(),
+        description: "Wiped".to_owned(),
+        command: None,
+        cleared: true,
+    }];
+    h.select(Section::Keyboard, cx);
+    assert!(cx.debug_bounds("form-field: Ctrl+Alt+3").is_some());
+    assert!(cx.debug_bounds("button: Edit…").is_some());
+    assert!(cx.debug_bounds("button: Reveal…").is_none());
 }
 
 #[gpui::test]
@@ -2301,4 +2348,76 @@ fn the_recording_and_flavour_preset_settings_default_on(cx: &mut TestAppContext)
         h.value(keys::PASTE_FLAVOUR_PRESET, cx),
         Some(Value::Bool(true))
     );
+}
+
+// ----- saved layouts, the status line, text size and the vault wipe ---------
+
+#[gpui::test]
+fn the_layouts_page_lists_renames_and_deletes_saved_layouts(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.workspace.seed_layout("Core site", "{}");
+    h.workspace.seed_layout("Branch rollout", "{}");
+    h.view
+        .update_in(cx, nsn_ui::settings::SettingsWindow::reload_layouts);
+    h.select(Section::General, cx);
+    let names = |cx: &mut VisualTestContext| {
+        h.view.read_with(cx, |view, _| {
+            view.layouts()
+                .iter()
+                .map(|layout| layout.name.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(names(cx), ["Branch rollout", "Core site"]);
+    h.view.update(cx, |view, _| view.scroll_page_to_end());
+    flush(cx);
+    click("button: Rename Core site", cx);
+    let field = h
+        .view
+        .read_with(cx, |view, _| view.layout_rename_field())
+        .expect("the name field");
+    field.update(cx, |field, cx| field.set_text("Main site", cx));
+    click("button: Save", cx);
+    assert_eq!(names(cx), ["Branch rollout", "Main site"]);
+    click("button: Delete Main site", cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the confirmation");
+    alert.update_in(cx, nsn_ui::widgets::Modal::confirm);
+    flush(cx);
+    assert_eq!(names(cx), ["Branch rollout"]);
+}
+
+#[gpui::test]
+fn wiping_the_vault_needs_the_typed_confirmation(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Windows11, &[], cx);
+    h.select(Section::Security, cx);
+    click("button: Wipe Vault…", cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the confirmation");
+    assert!(!alert.read_with(cx, |modal, _| modal.confirm_enabled()));
+    let field = alert
+        .read_with(cx, |modal, _| modal.typed_field())
+        .expect("the alert draws its typed field");
+    let field_focus = field.read_with(cx, gpui::Focusable::focus_handle);
+    cx.update(|window, app| window.focus(&field_focus, app));
+    flush(cx);
+    cx.simulate_input("wipe");
+    flush(cx);
+    assert!(
+        !alert.read_with(cx, |modal, _| modal.confirm_enabled()),
+        "a partial phrase leaves Wipe Vault disabled"
+    );
+    press("enter", cx);
+    assert_eq!(h.vault.wipes.get(), 0, "Enter does not wipe early");
+    cx.simulate_input(&WIPE_CONFIRMATION["wipe".len()..]);
+    flush(cx);
+    assert!(alert.read_with(cx, |modal, _| modal.confirm_enabled()));
+    press("enter", cx);
+    assert_eq!(h.vault.wipes.get(), 0, "Enter in the field never confirms");
+    click("button: Wipe Vault", cx);
+    assert_eq!(h.vault.wipes.get(), 1);
 }

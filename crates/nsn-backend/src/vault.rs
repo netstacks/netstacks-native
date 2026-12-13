@@ -152,4 +152,11 @@ pub trait VaultService: Send + Sync {
 
     /// Turn off "Remember on this device".
     async fn disable_device_key(&self) -> Result<(), VaultFailure>;
+
+    /// Wipe the vault (`docs/03` §2.4): delete its metadata, every record and
+    /// the keychain item in one step, and lock. A profile keeps its metadata
+    /// and loses its secret. The caller asks for the typed confirmation.
+    /// `vault.keychain.cleanup` means the vault data is gone but the keychain
+    /// item could not be removed.
+    async fn wipe(&self) -> Result<(), VaultFailure>;
 }

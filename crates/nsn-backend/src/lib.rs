@@ -24,6 +24,7 @@ pub mod topology;
 pub mod tunnels;
 pub mod vault;
 pub mod wake;
+pub mod workspace;
 
 use async_trait::async_trait;
 use nsn_core::{BackendIdentity, Capabilities};
@@ -51,6 +52,7 @@ pub use topology::*;
 pub use tunnels::*;
 pub use vault::*;
 pub use wake::*;
+pub use workspace::*;
 
 /// Backend-wide changes that require sidebar or capability updates.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +184,12 @@ pub trait Backend: Send + Sync {
     /// Paste presets for the paste review (`docs/11` M2-T13). Local only;
     /// absent for a controller.
     fn paste_presets(&self) -> Option<&dyn PastePresets> {
+        None
+    }
+
+    /// Application state and saved layouts (`docs/11` M2-T14). Local only;
+    /// absent for a controller.
+    fn workspace_state(&self) -> Option<&dyn WorkspaceState> {
         None
     }
 

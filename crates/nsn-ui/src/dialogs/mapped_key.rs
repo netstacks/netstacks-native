@@ -446,7 +446,11 @@ impl MappedKeyDialog {
         };
         let typed = fields.command.read(cx).text().to_owned();
         let secret = fields.secret.get();
-        let keeps = secret && typed.is_empty() && key.as_ref().is_some_and(MappedKey::is_secret);
+        let keeps = secret
+            && typed.is_empty()
+            && key
+                .as_ref()
+                .is_some_and(|key| key.is_secret() && !key.cleared);
         if typed.trim().is_empty() && !keeps {
             fields
                 .command

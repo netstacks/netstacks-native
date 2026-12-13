@@ -7,11 +7,11 @@ use rusqlite::Connection;
 
 use crate::error::{Result, StoreError, io};
 use crate::repository::{
-    ClipRepository, ControllerProfileRepository, CredentialProfileRepository, FolderRepository,
-    HighlightRuleRepository, HostKeyRepository, JumpHostRepository, MappedKeyRepository,
-    PastePresetRepository, RecordingRepository, SavedSessionRepository, SettingRepository,
-    SnippetRepository, TerminalThemeRepository, TunnelRepository, VaultMetaRepository,
-    VaultRecordRepository, WindowLayoutRepository,
+    AppStateRepository, ClipRepository, ControllerProfileRepository, CredentialProfileRepository,
+    FolderRepository, HighlightRuleRepository, HostKeyRepository, JumpHostRepository,
+    MappedKeyRepository, PastePresetRepository, RecordingRepository, SavedSessionRepository,
+    SettingRepository, SnippetRepository, TerminalThemeRepository, TunnelRepository,
+    VaultMetaRepository, VaultRecordRepository, WindowLayoutRepository,
 };
 use crate::schema;
 
@@ -214,6 +214,12 @@ impl Store {
     #[must_use]
     pub fn controller_profiles(&self) -> ControllerProfileRepository<'_> {
         ControllerProfileRepository::new(&self.connection)
+    }
+
+    /// Access the application state kept between runs.
+    #[must_use]
+    pub fn app_state(&self) -> AppStateRepository<'_> {
+        AppStateRepository::new(&self.connection)
     }
 
     /// Access global mapped keys.

@@ -164,6 +164,10 @@ impl VaultSource for AnyPassword {
         answered(Ok(()))
     }
 
+    fn wipe(&self) -> VaultReply<()> {
+        answered(Ok(()))
+    }
+
     fn watch(&self, _changes: EventSender<()>) {}
 }
 

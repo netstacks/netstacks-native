@@ -7,6 +7,7 @@ pub mod flavour;
 pub mod generator;
 pub mod guard;
 pub mod highlight;
+pub mod hostname;
 pub mod input;
 pub mod links;
 pub mod local_shell;

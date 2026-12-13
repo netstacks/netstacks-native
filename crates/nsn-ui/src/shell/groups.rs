@@ -50,6 +50,9 @@ pub enum WindowSeed {
     },
     /// Tabs restored from the last run.
     Restored(SavedWindow),
+    /// Tabs of a saved layout: opened like the last run's, then every pane
+    /// connects as Connect All does.
+    Layout(SavedWindow),
 }
 
 impl WindowSeed {
@@ -59,7 +62,7 @@ impl WindowSeed {
         match self {
             Self::Fresh => None,
             Self::Moved { bounds, .. } => *bounds,
-            Self::Restored(window) => window.bounds,
+            Self::Restored(window) | Self::Layout(window) => window.bounds,
         }
     }
 }
@@ -83,6 +86,14 @@ pub trait WindowSpawner {
     fn open_settings_section(&self, _section: crate::settings::Section, cx: &mut App) {
         self.open_settings(cx);
     }
+
+    /// Show the settings window on `target`.
+    fn open_settings_target(&self, _target: &crate::settings::SettingsTarget, cx: &mut App) {
+        self.open_settings(cx);
+    }
+
+    /// Open the saved layout `id` in a new window and connect its tabs.
+    fn open_saved_layout(&self, id: &str, cx: &mut App);
 }
 
 impl ShellView {
@@ -943,6 +954,16 @@ impl ShellView {
         cx.notify();
     }
 
+    /// Open a saved layout's tabs, then connect every pane as Connect All
+    /// does: each reconnects like a tab the user chose Reconnect on.
+    fn open_layout(&mut self, saved: &SavedWindow, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore(saved, window, cx);
+        let panes: Vec<u64> = self.tabs.iter().map(|tab| tab.id).collect();
+        for pane in panes {
+            self.reconnect(pane, window, cx);
+        }
+    }
+
     /// Fill an empty window from `seed`.
     pub fn populate(&mut self, seed: WindowSeed, window: &mut Window, cx: &mut Context<Self>) {
         match seed {
@@ -951,6 +972,7 @@ impl ShellView {
             }
             WindowSeed::Moved { tab, .. } => self.adopt(tab, window, cx),
             WindowSeed::Restored(saved) => self.restore(&saved, window, cx),
+            WindowSeed::Layout(saved) => self.open_layout(&saved, window, cx),
         }
         self.refresh_actions(window, cx);
         // Typing works right after launch, with no click.

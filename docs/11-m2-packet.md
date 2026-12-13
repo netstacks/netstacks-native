@@ -17,7 +17,7 @@ If a task cannot be done as specified, merge what is done, record here what is b
 
 ## State, 2026-12-12
 
-`main` holds **M2-T1 to T13**. T14 is next, and T15 to T18 are not started. The
+`main` holds **M2-T1 to T14**. T15 is next, and T16 to T18 are not started. The
 2026-12-11 handoff that this section replaces is spent: both tasks it listed as
 unverified snapshots were finished and merged (`M2-T8: Recordings and playback`
 `c64108f`, `M2-T7: Serial` `43feb14`, each with the `fix:` commits CI asked
@@ -1125,6 +1125,16 @@ The owner's open item "the SFTP UI (M2)" (`docs/00` §16, Owner decisions) is an
 **Gallery:** `palette-history`, `palette-settings-hit`, `menu-tools`, `settings-layouts`, `settings-general-statusbar`, `settings-appearance-text`, `vault-wipe`.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T14)`.
+
+**Status, 2026-12-12: built.** Migration 15 adds `app_state` (`SCHEMA_VERSION` 15). `Backend::workspace_state()` (`WorkspaceState`: state, set state, layouts, save, get, rename and delete a layout) is served by Local; a saved layout is a `window_layouts` row with a `layout-` id, targets only. The palette keeps its last 50 picks as ids in `app_state`, and gains settings pages and rows, trusted hosts and saved layouts as hits. Tools holds Mapped Keys…, Trusted Host Keys…, Recordings…, Session Logs… and Saved Layouts…; Save Layout… and Open Layout… are in the Window menu and palette, and Save Layout… in the Split menu too. Settings > General has Layouts, the status line switches and Hostname display; Appearance has Text size and Interface font; Security has Wipe Vault… (`VaultService::wipe`, typed "wipe vault"; secret mapped keys read "Command cleared by Wipe Vault"). Gates on this host (Linux): `cargo fmt --check`, `cargo clippy --all-targets -j3 -- -D warnings`, `cargo test -j3` (1333 passed) and `cargo deny check`, all green. Gallery scenes `palette-history`, `palette-settings-hit`, `menu-tools`, `settings-layouts`, `settings-general-statusbar`, `settings-appearance-text` and `vault-wipe` were captured on the three skins, dark and light. Deviations:
+- **Open Layout ▸** is **Open Layout…**, which opens the palette filtered to the saved layouts (menus were flat when built).
+- The hostname strip patterns are a multi-line text area, one regex per line in order, with a live test, not per-pattern rows.
+- A settings hit opens the right page with the row's label in the search box, not an exact row highlight.
+- Active Session defaults off.
+- The sidebar's local-shell button is the New Tab action, labelled "New Tab".
+- Settings, host and layout hits are not recorded in the palette history.
+- Palette settings hits are untested at click-through level (no window spawner in the test harness).
+- **Owner change, 2026-12-12:** the vault card left the sidebar for a status-line padlock (tooltip "Vault unlocked · Locks in N min · click to lock"); a click locks, unlocks or creates.
 
 ## M2-T15. Session files, backup and seed
 

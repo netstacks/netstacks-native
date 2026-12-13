@@ -193,6 +193,13 @@ impl VaultSource for FakeVault {
         answered(Ok(()))
     }
 
+    fn wipe(&self) -> VaultReply<()> {
+        let mut info = self.info.borrow_mut();
+        info.state.exists = false;
+        info.state.unlocked = false;
+        answered(Ok(()))
+    }
+
     fn watch(&self, changes: EventSender<()>) {
         *self.changes.borrow_mut() = Some(changes);
     }
@@ -448,10 +455,14 @@ fn a_changed_key_needs_the_typed_prefix_before_trust_works(cx: &mut TestAppConte
     );
     assert!(!modal.read_with(cx, |modal, _| modal.confirm_enabled()));
 
-    let typed = dialog
-        .read_with(cx, |dialog, _| dialog.typed_field())
+    let typed = modal
+        .read_with(cx, |modal, _| modal.typed_field())
         .expect("typed field");
     let typed_focus = typed.read_with(cx, gpui::Focusable::focus_handle);
+    assert_ne!(
+        initial, typed_focus,
+        "the alert opens on Cancel, not the field"
+    );
     cx.update(|window, app| window.focus(&typed_focus, app));
     flush(cx);
     type_text("abcd", cx); // wrong case
@@ -465,6 +476,12 @@ fn a_changed_key_needs_the_typed_prefix_before_trust_works(cx: &mut TestAppConte
     assert!(modal.read_with(cx, |modal, _| modal.is_open()));
     type_text("D", cx);
     assert!(modal.read_with(cx, |modal, _| modal.confirm_enabled()));
+    press("enter", cx);
+    assert!(
+        answers.try_recv().is_err(),
+        "not even once the text matches: only the button trusts"
+    );
+    assert!(modal.read_with(cx, |modal, _| modal.is_open()));
 
     let trust = modal
         .read_with(cx, |modal, _| modal.confirm_focus_handle())
@@ -1162,7 +1179,7 @@ fn within(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
 }
 
 #[gpui::test]
-fn the_changed_host_key_help_is_never_cut_off_in_a_small_window(cx: &mut TestAppContext) {
+fn the_changed_host_key_field_is_never_cut_off_in_a_small_window(cx: &mut TestAppContext) {
     for (width, height) in SMALL_WINDOWS {
         let mut app = cx.clone();
         let (_shell, source, cx) = fake_shell(&mut app);
@@ -1175,15 +1192,15 @@ fn the_changed_host_key_help_is_never_cut_off_in_a_small_window(cx: &mut TestApp
         );
         flush(cx);
         // Whatever does not fit is reached by scrolling the body, and the
-        // last line, the help, then shows whole inside it.
+        // last row, the typed field, then shows whole inside it.
         scroll_modal_to_end(cx);
         let body = cx.debug_bounds("modal-body").expect("the modal body");
-        let help = cx
-            .debug_bounds("form-help: Type to trust")
-            .expect("the help line");
+        let field = cx
+            .debug_bounds("form-field: First four characters of the new fingerprint")
+            .expect("the typed field");
         assert!(
-            within(help, body),
-            "{width}x{height}: the help {help:?} is cut by the body {body:?}"
+            within(field, body),
+            "{width}x{height}: the field {field:?} is cut by the body {body:?}"
         );
     }
 }

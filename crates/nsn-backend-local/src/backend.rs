@@ -9,7 +9,7 @@ use nsn_backend::{
     Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, Enrichment,
     FileService, HighlightStore, HostKeyStore, LayoutStore, MappedKeyService, PastePresets,
     RecordingStore, SessionCatalog, SessionLogStore, SettingsStore, SnippetStore, TerminalService,
-    TopologyService, TunnelService, VaultService, WakeHub,
+    TopologyService, TunnelService, VaultService, WakeHub, WorkspaceState,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -35,6 +35,7 @@ use crate::snippets::LocalSnippets;
 use crate::terminals::LocalTerminals;
 use crate::tunnels::LocalTunnels;
 use crate::vault_service::LocalVault;
+use crate::workspace_state::LocalWorkspaceState;
 
 /// Queued backend events per subscriber.
 const EVENT_BUFFER: usize = 32;
@@ -71,6 +72,7 @@ pub struct LocalBackend {
     enrichment: LocalEnrichment,
     host_keys: LocalHostKeys,
     layouts: LocalLayouts,
+    workspace_state: LocalWorkspaceState,
     settings: LocalSettings,
     highlights: LocalHighlights,
     snippets: LocalSnippets,
@@ -111,6 +113,7 @@ impl LocalBackend {
         let serial_available = Arc::new(AtomicBool::new(crate::serial::has_ports()));
         let clips = LocalClips::new(db.clone());
         let layouts = LocalLayouts::new(db.clone());
+        let workspace_state = LocalWorkspaceState::new(db.clone());
         let settings = LocalSettings::new(db.clone());
         let snippets = LocalSnippets::new(db.clone());
         let mapped_keys = LocalMappedKeys::new(db.clone(), vault.clone());
@@ -176,6 +179,7 @@ impl LocalBackend {
             enrichment: LocalEnrichment::new(),
             host_keys,
             layouts,
+            workspace_state,
             settings,
             snippets,
             mapped_keys,
@@ -251,6 +255,10 @@ impl Backend for LocalBackend {
 
     fn layouts(&self) -> Option<&dyn LayoutStore> {
         Some(&self.layouts)
+    }
+
+    fn workspace_state(&self) -> Option<&dyn WorkspaceState> {
+        Some(&self.workspace_state)
     }
 
     fn settings(&self) -> Option<&dyn SettingsStore> {

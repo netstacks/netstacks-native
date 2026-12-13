@@ -437,6 +437,10 @@ impl VaultSource for FakeVault {
         answered(Ok(()))
     }
 
+    fn wipe(&self) -> VaultReply<()> {
+        answered(Ok(()))
+    }
+
     fn watch(&self, _changes: EventSender<()>) {}
 }
 
@@ -2083,14 +2087,20 @@ fn the_status_line_counts_down_to_the_idle_lock_only_while_the_vault_is_open(
         shell.vault_info().map(|info| info.state.unlocked)
     });
     assert_eq!(unlocked, Some(true));
-    let card = h.shell.read_with(cx, ShellView::vault_status);
+    let vault = h.shell.read_with(cx, ShellView::vault_status);
     assert_eq!(
-        card,
-        Some((
-            "Vault unlocked",
-            "Locks in 15 min \u{b7} Standalone, no controller".to_owned()
-        )),
-        "the card says when the idle lock comes, as the concept does"
+        vault,
+        Some(("Vault unlocked", Some("Locks in 15 min".to_owned()))),
+        "the vault button says when the idle lock comes"
+    );
+    assert!(
+        cx.debug_bounds("button: Vault unlocked \u{b7} Locks in 15 min \u{b7} click to lock")
+            .is_some(),
+        "the vault is a small padlock in the status line"
+    );
+    assert!(
+        cx.debug_bounds("sidebar-status").is_none(),
+        "no vault card in the sidebar"
     );
     assert!(
         status(&h, cx).starts_with("Vault locks in 12 s unless you type or click"),

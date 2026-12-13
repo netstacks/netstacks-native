@@ -151,4 +151,15 @@ impl VaultService for LocalVault {
             .await
             .map_err(|error| failure(&error))
     }
+
+    async fn wipe(&self) -> Result<(), VaultFailure> {
+        let was_unlocked = self.vault.is_unlocked();
+        let outcome = self.vault.wipe().await;
+        // The vault is locked once its data is gone, even when only the
+        // keychain item could not be removed.
+        if was_unlocked && !self.vault.is_unlocked() {
+            self.announce(BackendEvent::VaultLocked);
+        }
+        outcome.map_err(|error| failure(&error))
+    }
 }

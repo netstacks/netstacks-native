@@ -29,7 +29,7 @@ pub use theme::{CustomTheme, ThemeError};
 pub use values::{AppTheme, Settings, Value};
 pub use window::{
     CLEAR_CONFIRMATION, EXPORT_NAME, ImportFormat, SettingsServices, SettingsWindow,
-    SettingsWindowEvent,
+    SettingsWindowEvent, WIPE_CONFIRMATION,
 };
 
 use crate::skin::{ActionSet, ChromeAction, menu_plan, shortcut};
@@ -215,6 +215,66 @@ impl Section {
     }
 }
 
+/// Which services the settings window has, which decides which sections it
+/// lists. The palette lists exactly the pages and rows the window shows.
+#[allow(clippy::struct_excessive_bools)] // one flag per optional service
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Served {
+    /// The catalogue: credential profiles and jump hosts.
+    pub sessions: bool,
+    /// Standalone tunnels.
+    pub tunnels: bool,
+    /// Trusted host keys.
+    pub host_keys: bool,
+    /// Snippets.
+    pub snippets: bool,
+    /// Highlight rules.
+    pub highlights: bool,
+    /// Recordings.
+    pub recordings: bool,
+    /// Session logs.
+    pub session_logs: bool,
+    /// The vault.
+    pub vault: bool,
+    /// Hover enrichment.
+    pub enrichment: bool,
+    /// The clipboard history.
+    pub clips: bool,
+    /// Paste presets.
+    pub paste_presets: bool,
+}
+
+impl Served {
+    /// Whether the window lists `section`.
+    #[must_use]
+    pub const fn serves(self, section: Section) -> bool {
+        match section {
+            Section::Profiles | Section::JumpHosts => self.sessions,
+            Section::Tunnels => self.tunnels,
+            Section::TrustedHosts => self.host_keys,
+            Section::Snippets => self.snippets,
+            Section::Highlighting => self.highlights,
+            Section::Recordings => self.recordings,
+            Section::SessionLogs => self.session_logs,
+            Section::Security => self.vault,
+            Section::Enrichment => self.enrichment,
+            Section::Clipboard => self.clips || self.paste_presets,
+            Section::General | Section::Terminal | Section::Appearance | Section::Keyboard => true,
+        }
+    }
+}
+
+/// Where the settings window opens.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SettingsTarget {
+    /// A page, with no search.
+    Section(Section),
+    /// The row of this setting key, found by searching for it.
+    Setting(String),
+    /// Trusted Hosts, narrowed to this host.
+    TrustedHost(String),
+}
+
 /// One of a choice setting's values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Choice {
@@ -262,6 +322,12 @@ pub enum Kind {
     /// A monospace font family, or the skin's own (empty): a picker of the
     /// installed families.
     FontFamily,
+    /// Any installed font family for the interface, or the skin's own (empty):
+    /// a picker of every installed family.
+    UiFont,
+    /// Hostname strip patterns: regular expressions, one per line, applied in
+    /// order. A multi-line editor and a live test, on the Appearance page.
+    StripPatterns,
     /// A terminal colour theme: empty (match the application), a built-in
     /// theme's id or `custom`.
     TerminalTheme,
@@ -337,6 +403,24 @@ pub mod keys {
     pub const RESTORE_WINDOWS: &str = "general.restore_windows";
     /// Show the command palette button in the status line.
     pub const PALETTE_BUTTON: &str = "general.palette_button";
+    /// Show the status line at all.
+    pub const STATUS_BAR: &str = "general.status_bar";
+    /// Show the connection's state in the status line.
+    pub const STATUS_CONNECTION: &str = "general.status_connection";
+    /// Show the active session's name in the status line.
+    pub const STATUS_SESSION: &str = "general.status_session";
+    /// Show the Settings button in the status line.
+    pub const STATUS_SETTINGS_BUTTON: &str = "general.status_settings_button";
+    /// Show chord hints in the status line.
+    pub const STATUS_SHORTCUTS: &str = "general.status_shortcuts";
+    /// How large the interface's text is: `small`, `default` or `large`.
+    pub const TEXT_SIZE: &str = "appearance.text_size";
+    /// The interface font family; empty is the skin's.
+    pub const UI_FONT: &str = "appearance.ui_font";
+    /// Whether hostnames are shown with their strip patterns applied.
+    pub const HOSTNAME_STRIP: &str = "hostname.strip_enabled";
+    /// The hostname strip patterns, one per line.
+    pub const HOSTNAME_PATTERNS: &str = "hostname.strip_patterns";
     /// How wide the sidebar is, in logical pixels; `0` is the skin's own width.
     pub const SIDEBAR_WIDTH: &str = "sidebar.width";
     /// How the sidebar orders its sessions: `manual`, `name` or `recent`.
@@ -446,6 +530,29 @@ pub const APP_THEMES: &[Choice] = &[
     choice("light", "Light"),
     choice("dark", "Dark"),
 ];
+/// The group of the hostname display settings on the Appearance page, which
+/// ends with a live test.
+pub const HOSTNAME_GROUP: &str = "Hostname display";
+
+/// The choices of the interface text size, with the percentage of the skin's
+/// own type sizes each gives.
+pub const TEXT_SIZES: &[Choice] = &[
+    choice("small", "Small"),
+    choice("default", "Default"),
+    choice("large", "Large"),
+];
+
+/// The percentage of the skin's type sizes that a [`TEXT_SIZES`] value gives:
+/// 90 for small, 100 for default and 115 for large. Anything else is 100.
+#[must_use]
+pub fn text_scale_percent(size: &str) -> u16 {
+    match size {
+        "small" => 90,
+        "large" => 115,
+        _ => 100,
+    }
+}
+
 /// The choices of the window layout's skin. `auto` keeps the computer's own.
 pub const SKINS: &[Choice] = &[
     choice("auto", "Auto (this computer)"),
@@ -540,6 +647,51 @@ fn fixed_declarations() -> Vec<Setting> {
             "Show the button that opens the command palette in the status line.",
         )
         .keywords(&["status bar", "command"]),
+        declare(
+            keys::STATUS_BAR,
+            Kind::Bool,
+            Value::Bool(true),
+            (General, "Status line"),
+            "Show status bar",
+            "Show the status line along the bottom of the window. Turn it off for more room; everything it shows is still in the menus.",
+        )
+        .keywords(&["status line", "capsule", "bottom bar", "hide"]),
+        declare(
+            keys::STATUS_CONNECTION,
+            Kind::Bool,
+            Value::Bool(true),
+            (General, "Status line"),
+            "Connection status",
+            "Show the tab's connection state in the status line.",
+        )
+        .keywords(&["status bar", "connected", "state"]),
+        declare(
+            keys::STATUS_SESSION,
+            Kind::Bool,
+            Value::Bool(false),
+            (General, "Status line"),
+            "Active session",
+            "Show the name of the active session in the status line.",
+        )
+        .keywords(&["status bar", "tab", "name"]),
+        declare(
+            keys::STATUS_SETTINGS_BUTTON,
+            Kind::Bool,
+            Value::Bool(true),
+            (General, "Status line"),
+            "Settings button",
+            "Show the button that opens Settings in the status line.",
+        )
+        .keywords(&["status bar", "gear", "preferences"]),
+        declare(
+            keys::STATUS_SHORTCUTS,
+            Kind::Bool,
+            Value::Bool(false),
+            (General, "Status line"),
+            "Show keyboard shortcuts",
+            "Show the shortcuts of the command palette, Quick Connect, Find and New Tab in the status line.",
+        )
+        .keywords(&["status bar", "chord", "hints", "keys"]),
         declare(
             keys::SIDEBAR_WIDTH,
             Kind::Int {
@@ -717,6 +869,24 @@ fn fixed_declarations() -> Vec<Setting> {
         )
         .keywords(&["sessions", "panel", "hover", "overlay", "collapse"]),
         declare(
+            keys::TEXT_SIZE,
+            Kind::Choice(TEXT_SIZES),
+            text("default"),
+            (Appearance, "Application"),
+            "Text size",
+            "The size of the text in menus, lists, forms and the status line: small is 90%, large 115% of the look's own. The terminal has its own font size. Every window changes at once.",
+        )
+        .keywords(&["font size", "zoom", "scale", "bigger", "smaller", "accessibility"]),
+        declare(
+            keys::UI_FONT,
+            Kind::UiFont,
+            text(""),
+            (Appearance, "Application"),
+            "Interface font",
+            "The font of menus, lists, forms and the status line: the look's own, or any installed family. The terminal has its own font. Every window changes at once.",
+        )
+        .keywords(&["typeface", "family", "font family"]),
+        declare(
             keys::TERMINAL_THEME,
             Kind::TerminalTheme,
             text(""),
@@ -735,6 +905,24 @@ fn fixed_declarations() -> Vec<Setting> {
             "Paste a theme as JSON, in xterm.js colour names over a built-in base, then Import.",
         )
         .keywords(&["json", "import", "xterm", "colors", "colours"]),
+        declare(
+            keys::HOSTNAME_STRIP,
+            Kind::Bool,
+            Value::Bool(false),
+            (Appearance, HOSTNAME_GROUP),
+            "Strip patterns from hostnames",
+            "Show hostnames in tab and sidebar titles without a repeated domain. Only the display changes: a connection always uses the full name.",
+        )
+        .keywords(&["domain", "suffix", "fqdn", "shorten", "dns"]),
+        declare(
+            keys::HOSTNAME_PATTERNS,
+            Kind::StripPatterns,
+            text(""),
+            (Appearance, HOSTNAME_GROUP),
+            "Strip patterns",
+            "Regular expressions, one per line, ignoring case and applied in order, such as \\.net\\.example\\.com$. A line that is not a valid pattern is skipped.",
+        )
+        .keywords(&["regex", "regular expression", "domain", "suffix", "fqdn"]),
         declare(
             keys::SSH_KEEPALIVE,
             Kind::Int {

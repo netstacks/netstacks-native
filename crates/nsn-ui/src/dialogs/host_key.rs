@@ -1,8 +1,8 @@
 //! The unknown and changed host-key modals (`docs/03` §5.3).
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
-    Subscription, Window,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Subscription,
+    Window,
 };
 use nsn_backend::{HostKeyAnswer, HostKeyPrompt, HostKeyPromptKind};
 use tokio::sync::mpsc;
@@ -10,9 +10,7 @@ use tokio::sync::mpsc;
 use super::DialogEvent;
 use super::randomart::randomart;
 use crate::tokens::Theme;
-use crate::widgets::{
-    Code, Field, Form, Modal, ModalEvent, ModalSize, TextField, TextFieldEvent, Tone,
-};
+use crate::widgets::{Code, Form, Modal, ModalEvent, ModalSize, Tone};
 
 /// How many characters of the new fingerprint the user must type to trust a changed key.
 const CONFIRMATION_LENGTH: usize = 4;
@@ -45,16 +43,16 @@ struct HostKeyFacts {
 
 /// The modal for an unknown or a changed SSH host key.
 ///
-/// It is an alert: Cancel is focused and nothing is the default action, so an
+/// It is an alert with no default action. An unknown key focuses Cancel, so an
 /// Enter typed into the terminal a moment too late cancels. A changed key is red,
-/// shows the old and the new fingerprint side by side and enables **Trust and
-/// connect** only after the first four characters of the new fingerprint are typed.
+/// shows the old and the new fingerprint side by side, focuses the typed field
+/// and enables **Trust and connect** only after the first four characters of the
+/// new fingerprint are typed.
 pub struct HostKeyDialog {
     modal: Entity<Modal>,
-    typed: Option<Entity<TextField>>,
     required: Option<String>,
     respond: mpsc::Sender<HostKeyAnswer>,
-    _subscriptions: Vec<Subscription>,
+    _subscription: Subscription,
 }
 
 impl HostKeyDialog {
@@ -87,18 +85,6 @@ impl HostKeyDialog {
             fingerprint,
         };
         let required = changed.then(|| confirmation_prefix(&facts.fingerprint));
-        let typed = required.as_ref().map(|_| {
-            cx.new(|field_cx| {
-                TextField::new(
-                    "host-key-typed",
-                    "First four characters of the new fingerprint",
-                    "Type the first four characters",
-                    theme,
-                    field_cx,
-                )
-            })
-        });
-        let body_typed = typed.clone();
         let title = match (changed, &hop) {
             (true, Some(hop)) => format!("Host key changed \u{2014} {hop}"),
             (false, Some(hop)) => format!("Unknown host key \u{2014} {hop}"),
@@ -111,7 +97,7 @@ impl HostKeyDialog {
                 title,
                 "Cancel",
                 "Trust and connect",
-                move |_window, _cx| host_key_body(&facts, body_typed.as_ref()),
+                move |_window, _cx| host_key_body(&facts),
                 theme,
                 modal_cx,
             )
@@ -125,34 +111,25 @@ impl HostKeyDialog {
                 modal = modal.with_danger();
             }
             if let Some(required) = &required {
-                modal = modal.with_typed_confirmation(required.clone());
-            }
-            if let Some(typed) = &typed {
-                modal = modal.with_focusable(typed.read(modal_cx).focus_handle(modal_cx));
+                modal = modal.with_typed_confirmation(
+                    required.clone(),
+                    "First four characters of the new fingerprint",
+                    "Type the first four characters",
+                    modal_cx,
+                );
             }
             modal
         });
-        let mut subscriptions = vec![cx.subscribe_in(
+        let subscription = cx.subscribe_in(
             &modal,
             window,
             |this, _modal, event: &ModalEvent, _window, cx| this.on_modal_event(*event, cx),
-        )];
-        if let Some(typed) = &typed {
-            subscriptions.push(cx.subscribe(typed, |this, field, event, cx| {
-                if *event == TextFieldEvent::Changed {
-                    let text = field.read(cx).text().to_owned();
-                    this.modal.update(cx, |modal, modal_cx| {
-                        modal.set_confirmation_text(text, modal_cx);
-                    });
-                }
-            }));
-        }
+        );
         Self {
             modal,
-            typed,
             required,
             respond: prompt.respond.clone(),
-            _subscriptions: subscriptions,
+            _subscription: subscription,
         }
     }
 
@@ -172,12 +149,6 @@ impl HostKeyDialog {
     #[must_use]
     pub fn modal(&self) -> Entity<Modal> {
         self.modal.clone()
-    }
-
-    /// The typed-confirmation field of a changed-key dialog.
-    #[must_use]
-    pub fn typed_field(&self) -> Option<Entity<TextField>> {
-        self.typed.clone()
     }
 
     /// The characters that unlock **Trust and connect** for a changed key.
@@ -210,7 +181,7 @@ impl Render for HostKeyDialog {
     }
 }
 
-fn host_key_body(facts: &HostKeyFacts, typed: Option<&Entity<TextField>>) -> Form {
+fn host_key_body(facts: &HostKeyFacts) -> Form {
     let art = facts.art.as_ref().map(|art| {
         Code::new(
             "host-key-randomart",
@@ -265,11 +236,11 @@ fn host_key_body(facts: &HostKeyFacts, typed: Option<&Entity<TextField>>) -> For
     if let Some(art) = art {
         body = body.code(Some("Randomart"), art);
     }
-    if let Some(typed) = typed {
-        body = body.field(Field::new("Type to trust", typed.clone()).help(
+    if facts.previous.is_some() {
+        body = body.text(
             "To trust this key, type the first four characters of the new fingerprint, \
              after SHA256:",
-        ));
+        );
     }
     body
 }

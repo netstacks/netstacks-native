@@ -48,6 +48,28 @@ pub(crate) fn font_family_options(cx: &App, chosen: &str, none_label: &str) -> V
     options
 }
 
+/// The interface fonts to choose from: `none_label` for the look's own (empty
+/// value), then every installed family by name, then `chosen` itself when it
+/// is not installed (a font that was removed since).
+pub(crate) fn ui_font_options(cx: &App, chosen: &str, none_label: &str) -> Vec<PickerOption> {
+    let mut families = cx.text_system().all_font_names();
+    // The platform lists some system fonts under names that begin with a dot;
+    // they are not meant to be chosen.
+    families.retain(|name| !name.starts_with('.'));
+    families.sort_by_key(|name| name.to_lowercase());
+    families.dedup();
+    let mut options = vec![PickerOption::new("", none_label)];
+    options.extend(
+        families
+            .iter()
+            .map(|family| PickerOption::new(family.as_str(), family.as_str())),
+    );
+    if !chosen.is_empty() && !options.iter().any(|option| option.value == chosen) {
+        options.push(PickerOption::new(chosen, chosen));
+    }
+    options
+}
+
 /// What a right-click on the terminal does.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RightClick {

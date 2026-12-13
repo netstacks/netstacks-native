@@ -104,6 +104,7 @@ impl SettingsWindow {
             .detach();
         }
         self.reload_recordings(window, cx);
+        self.reload_layouts(window, cx);
         self.reload_session_logs(window, cx);
         self.reload_highlights(window, cx);
         self.reload_mapped_keys(window, cx);
@@ -311,7 +312,7 @@ impl SettingsWindow {
         self.present(&dialog, Hosted::Vault(dialog.clone()), window, cx);
     }
 
-    fn can_open(&self) -> bool {
+    pub(super) fn can_open(&self) -> bool {
         self.dialog.is_none()
     }
 
@@ -852,7 +853,12 @@ impl SettingsWindow {
                 modal_cx,
             )
             .with_danger()
-            .with_typed_confirmation(CLEAR_CONFIRMATION)
+            .with_typed_confirmation(
+                CLEAR_CONFIRMATION,
+                format!("Type \u{201c}{CLEAR_CONFIRMATION}\u{201d} to confirm"),
+                CLEAR_CONFIRMATION,
+                modal_cx,
+            )
         });
         let subscription = cx.subscribe_in(
             &modal,

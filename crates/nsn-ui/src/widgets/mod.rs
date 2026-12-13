@@ -65,7 +65,7 @@ pub use raw_block::RawBlock;
 pub use resize::{ResizeDrag, ResizeGhost, resize_handle};
 pub use result_rows::{ResultRow, ResultRows};
 pub use slider::{Slider, SliderEvent};
-pub use surface::{Surface, TextRole, pane_header, surface, text, title_block, wrapped_text};
+pub use surface::{Surface, TextRole, pane_header, surface, text, title_block};
 pub use text_area::{TextArea, TextAreaEvent};
 pub use text_field::{TextField, TextFieldEvent};
 pub use tooltip::Tooltip;

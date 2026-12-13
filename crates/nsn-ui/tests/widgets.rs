@@ -139,7 +139,12 @@ impl ModalFixture {
                         modal_cx,
                     );
                     if let Some(required) = required {
-                        alert = alert.with_typed_confirmation(required);
+                        alert = alert.with_typed_confirmation(
+                            required,
+                            "Type the text",
+                            "text",
+                            modal_cx,
+                        );
                     }
                     alert
                 }
@@ -626,6 +631,15 @@ fn alert_typed_confirmation_gates_focus_and_enter(cx: &mut TestAppContext) {
     let confirm = modal.read_with(cx, |modal, _| {
         modal.confirm_focus_handle().expect("alert confirm")
     });
+    let typed = modal
+        .read_with(cx, |modal, _| modal.typed_field())
+        .expect("the alert draws its typed field");
+    let typed_focus = typed.read_with(cx, gpui::Focusable::focus_handle);
+    assert_ne!(
+        modal.read_with(cx, |modal, _| modal.initial_focus_handle()),
+        typed_focus,
+        "the alert opens on Cancel, not on the typed field"
+    );
     assert!(!modal.read_with(cx, |modal, _| modal.confirm_enabled()));
 
     cx.update(|window, app| window.focus(&confirm, app));
@@ -638,6 +652,12 @@ fn alert_typed_confirmation_gates_focus_and_enter(cx: &mut TestAppContext) {
     modal.update(cx, |modal, cx| modal.set_confirmation_text("SHA2", cx));
     flush(cx);
     assert!(modal.read_with(cx, |modal, _| modal.confirm_enabled()));
+    cx.update(|window, app| window.focus(&typed_focus, app));
+    press_enter(cx);
+    assert!(
+        events.borrow().is_empty(),
+        "Enter in the typed field never confirms, even once it matches"
+    );
     cx.update(|window, app| window.focus(&confirm, app));
     press_enter(cx);
     assert_eq!(*events.borrow(), [ModalEvent::Confirmed]);

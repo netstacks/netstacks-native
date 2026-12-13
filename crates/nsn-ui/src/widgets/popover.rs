@@ -934,7 +934,7 @@ impl Popover {
             .flex_none()
             .rounded(px(f32::from(self.theme.radius.control)))
             .border(border_width)
-            .border_color(gpui_color(colors.bg.panel))
+            .border_color(gpui::transparent_black())
             // In a list the focused item is the keyboard's cursor, so it always shows.
             .focus(move |style| {
                 style

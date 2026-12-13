@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 struct Migration {
     version: u32,
@@ -483,6 +483,20 @@ INSERT INTO paste_presets (id, name, steps, auto_for, built_in, position) VALUES
     ('panos', 'PAN-OS', 'normalize-lf,strip-trailing-ws', 'paloalto,fortinet', 1, 2),
     ('linux-shell', 'Linux shell', 'normalize-lf', 'linux', 1, 3),
     ('raw', 'Raw', '', '', 1, 4);
+",
+    },
+    Migration {
+        // Application state (M2-T14): what the app remembers between runs that
+        // is not a setting, so the settings registry does not list it. The
+        // command palette's history is the first key.
+        version: 15,
+        rebuilds_tables: false,
+        sql: r"
+CREATE TABLE app_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 ",
     },
 ];

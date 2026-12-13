@@ -1243,6 +1243,9 @@ pub struct MappedKey {
     pub description: String,
     /// The command, or `None` when it is secret and held in the vault.
     pub command: Option<String>,
+    /// A secret command whose vault record is gone (Wipe Vault): the key keeps
+    /// its chord and description but has no command until one is typed again.
+    pub cleared: bool,
 }
 
 impl MappedKey {

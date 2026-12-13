@@ -12,7 +12,7 @@ use nsn_term::TerminalTheme;
 use super::{Hosted, HostedDialog, SettingsWindow};
 use crate::settings::{CustomTheme, Kind, Section, Setting, Settings, Value, keys};
 use crate::skin::{ChromeAction, recorded_chord};
-use crate::terminal_settings::font_family_options;
+use crate::terminal_settings::{font_family_options, ui_font_options};
 use crate::tokens::{Color, Skin};
 use crate::widgets::{
     Button, ButtonVariant, Checkbox, Code, ColourEvent, ColourField, Control, Field, Form,
@@ -60,6 +60,11 @@ pub(super) enum RowControl {
     Colour {
         field: Entity<ColourField>,
         _subscription: Subscription,
+    },
+    /// The strip patterns, one per line, written when the editor is left.
+    Patterns {
+        area: Entity<TextArea>,
+        _subscriptions: [Subscription; 2],
     },
     /// A directory path: a text field written on Enter or blur, and a
     /// **Choose…** button beside it that opens the folder picker.
@@ -133,10 +138,11 @@ impl SettingsWindow {
             Kind::Text | Kind::Url => self.text_control(setting, settings, window, cx),
             Kind::ThemeJson => self.json_control(setting, settings, window, cx),
             Kind::Colour => self.colour_control(setting, settings, window, cx),
-            Kind::Choice(_) | Kind::FontFamily | Kind::TerminalTheme => {
+            Kind::Choice(_) | Kind::FontFamily | Kind::UiFont | Kind::TerminalTheme => {
                 self.choice_control(setting, settings, window, cx)
             }
             Kind::Path => self.path_control(setting, settings, window, cx),
+            Kind::StripPatterns => self.patterns_control(setting, settings, window, cx),
             Kind::Percent { min, max, step } => {
                 self.percent_control(setting, settings, (min, max, step), window, cx)
             }
@@ -356,6 +362,100 @@ impl SettingsWindow {
             field,
             _subscriptions: [changed, left],
         }
+    }
+
+    /// The strip patterns' editor: one pattern per line, committed on blur.
+    fn patterns_control(
+        &self,
+        setting: &Setting,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RowControl {
+        let theme = self.theme;
+        let key = setting.key.clone();
+        let stored = settings.value(setting).to_string();
+        let area = cx.new(|area_cx| {
+            let mut area = TextArea::new(
+                id("setting", &key),
+                setting.label.clone(),
+                "\\.net\\.example\\.com$",
+                theme,
+                area_cx,
+            )
+            .with_monospace(true)
+            .with_rows(4);
+            area.set_text(&stored, area_cx);
+            area
+        });
+        let changed = cx.subscribe_in(
+            &area,
+            window,
+            |_this, _area, event: &TextAreaEvent, _window, cx| {
+                if *event == TextAreaEvent::Changed {
+                    cx.notify();
+                }
+            },
+        );
+        let focus = area.read(cx).focus_handle(cx);
+        let blur_key = key;
+        let left = cx.on_blur(&focus, window, move |this, _window, cx| {
+            this.commit_patterns(&blur_key, cx);
+        });
+        RowControl::Patterns {
+            area,
+            _subscriptions: [changed, left],
+        }
+    }
+
+    fn commit_patterns(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(RowControl::Patterns { area, .. }) = self.controls.get(key) else {
+            return;
+        };
+        let typed = area.read(cx).text().to_owned();
+        let settings = self.model.read(cx).settings();
+        let Some(setting) = settings.registry().get(key).cloned() else {
+            return;
+        };
+        let Ok(value) = setting.parse(&typed) else {
+            return;
+        };
+        if value != settings.value(&setting) {
+            self.write(key, &value, cx);
+        }
+    }
+
+    /// The first strip pattern that is not a valid regular expression, as a
+    /// sentence for its row, or none when every line is.
+    fn pattern_problem(&self, key: &str, cx: &Context<Self>) -> Option<String> {
+        let Some(RowControl::Patterns { area, .. }) = self.controls.get(key) else {
+            return None;
+        };
+        area.read(cx)
+            .text()
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+            .find_map(|(index, line)| {
+                nsn_term::hostname::check_pattern(line.trim())
+                    .err()
+                    .map(|problem| format!("Line {}: {}", index + 1, problem.message))
+            })
+    }
+
+    /// The live test of the strip patterns: a hostname to type, and what the
+    /// patterns make of it. It tests the patterns as typed, before they are
+    /// stored, and ignores the enable switch.
+    pub(super) fn hostname_test_field(&self, cx: &Context<Self>) -> Field {
+        let patterns: Vec<String> = match self.controls.get(keys::HOSTNAME_PATTERNS) {
+            Some(RowControl::Patterns { area, .. }) => {
+                area.read(cx).text().lines().map(str::to_owned).collect()
+            }
+            _ => Vec::new(),
+        };
+        let sample = self.hostname_sample.read(cx).text().trim().to_owned();
+        let shown = nsn_term::hostname::HostnameStrip::new(&patterns).apply(&sample);
+        Field::new("Live test", self.hostname_sample.clone()).help(format!("Shown as {shown}"))
     }
 
     fn choice_control(
@@ -668,6 +768,12 @@ impl SettingsWindow {
                         area.update(cx, |area, area_cx| area.set_text(&value, area_cx));
                     }
                 }
+                Some(RowControl::Patterns { area, .. }) => {
+                    let focused = area.read(cx).focus_handle(cx).is_focused(window);
+                    if !focused && area.read(cx).text() != value {
+                        area.update(cx, |area, area_cx| area.set_text(&value, area_cx));
+                    }
+                }
                 Some(RowControl::Colour { field, .. }) => {
                     let shown = (!value.is_empty()).then_some(value.as_str());
                     if field.read(cx).value() != shown {
@@ -745,6 +851,10 @@ impl SettingsWindow {
                 Field::new(label.clone(), Control::View(slider.into()))
             }
             (Some(RowControl::Colour { field, .. }), _) => Field::new(label.clone(), field.clone()),
+            (Some(RowControl::Patterns { area, .. }), _) => {
+                let note = self.pattern_problem(&key, cx);
+                Field::new(label.clone(), area.clone()).error(note)
+            }
             (Some(RowControl::Path { field, .. }), _) => {
                 let choose_key = SharedString::from(key.as_ref());
                 Field::new(label.clone(), field.clone()).accessory(
@@ -810,6 +920,9 @@ impl SettingsWindow {
                     rows = rows.field(auto);
                 }
                 rows = rows.field(self.setting_field(setting, cx));
+            }
+            if group == crate::settings::HOSTNAME_GROUP {
+                rows = rows.field(self.hostname_test_field(cx));
             }
             form = form.section(Some(group), rows);
         }
@@ -1165,6 +1278,7 @@ fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec
         Kind::FontFamily => {
             font_family_options(cx, &settings.value(setting).to_string(), "System default")
         }
+        Kind::UiFont => ui_font_options(cx, &settings.value(setting).to_string(), "Look's own"),
         Kind::TerminalTheme => {
             let mut options = vec![PickerOption::new("", "Match the application")];
             options.extend(
@@ -1188,6 +1302,7 @@ fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec
         | Kind::Chord(_)
         | Kind::Colour
         | Kind::Percent { .. }
+        | Kind::StripPatterns
         | Kind::Path => Vec::new(),
     }
 }

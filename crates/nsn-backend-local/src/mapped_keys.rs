@@ -34,6 +34,7 @@ fn record_id(id: &str) -> String {
 
 fn key(row: nsn_store::MappedKey) -> MappedKey {
     MappedKey {
+        cleared: row.is_secret && row.vault_record_id.is_none(),
         id: row.id,
         chord: row.chord,
         description: row.description,
@@ -131,10 +132,15 @@ impl LocalMappedKeys {
             resource: "mapped key".to_owned(),
         };
         let row = self.row(id).await?.ok_or_else(not_found)?;
-        let record = row.vault_record_id.filter(|_| row.is_secret);
+        // A key whose record Wipe Vault removed has nothing to read; refuse
+        // before the vault is touched.
+        let record = row
+            .vault_record_id
+            .filter(|_| row.is_secret)
+            .ok_or_else(not_found)?;
         let bytes = self
             .vault
-            .get(RecordKind::MappedKey, &record.ok_or_else(not_found)?)
+            .get(RecordKind::MappedKey, &record)
             .await
             .map_err(|error| vault_error(&error))?
             .ok_or_else(not_found)?;
@@ -241,6 +247,7 @@ impl MappedKeyService for LocalMappedKeys {
                     chord: new.chord,
                     description: new.description,
                     command: new.command,
+                    cleared: false,
                 })
             })
             .await;
@@ -273,7 +280,9 @@ impl MappedKeyService for LocalMappedKeys {
                     .map_err(|error| vault_error(&error))?;
                 (Patch::Clear, true, Patch::Set(record.clone()))
             }
-            Checked::KeepSecret if existing.is_secret => (Patch::Clear, true, Patch::Keep),
+            Checked::KeepSecret if existing.is_secret && existing.vault_record_id.is_some() => {
+                (Patch::Clear, true, Patch::Keep)
+            }
             Checked::KeepSecret => return Err(invalid("command")),
         };
         let patch = MappedKeyPatch {
@@ -438,6 +447,36 @@ mod tests {
         assert!(!keys.update("missing", plain("ctrl-9")).await.unwrap());
         assert!(keys.delete(&key.id).await.unwrap());
         assert!(!keys.delete(&key.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn wipe_vault_leaves_a_secret_key_with_no_command() {
+        let keys = keys(true).await;
+        let key = keys.create(secret("ctrl-1", "hidden")).await.unwrap();
+        keys.vault.wipe().await.unwrap();
+        let listed = keys.list().await.unwrap();
+        assert_eq!(listed[0].chord, "ctrl-1");
+        assert!(listed[0].cleared && listed[0].is_secret());
+        // Firing and revealing are refused, and keeping the secret is invalid.
+        assert!(matches!(
+            keys.secret_text(&key.id).await,
+            Err(BackendError::NotFound { .. })
+        ));
+        assert!(matches!(
+            keys.update(&key.id, draft("ctrl-1", MappedCommand::KeepSecret))
+                .await,
+            Err(BackendError::InvalidInput { field }) if field == "command"
+        ));
+        // A command typed again is saved into a new vault.
+        let password = Secret::new("correct horse battery staple".to_owned());
+        keys.vault.create(&password).await.unwrap();
+        assert!(
+            keys.update(&key.id, secret("ctrl-1", "again"))
+                .await
+                .unwrap()
+        );
+        assert!(!keys.list().await.unwrap()[0].cleared);
+        assert_eq!(keys.reveal(&key.id).await.unwrap().expose_secret(), "again");
     }
 
     #[tokio::test]

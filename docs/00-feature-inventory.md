@@ -24,7 +24,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | Quick Connect | `QuickConnectDialog.tsx`; `WsQuery.profile_id` | Keep | Local | Controller | A modal (D-085). |
 | Tab kinds: terminal, SFTP, topology, settings, AI chat | `App.tsx` tab union of 18 kinds | Change | Local | Controller | Only terminal, SFTP, topology and settings are tabs. Documents, scripts, MOP, API client, incidents, scratchpad, agent-run and workspace tabs are dropped (see §12). AI is a popover, not a tab (UI direction). |
 | Split panes (4 layouts, drag to edge) | `App.tsx` split state | Keep | Local | Controller | Horizontal, vertical, 2+1, 1+2. |
-| Tab groups and saved layouts | `GroupsPanel.tsx`, `LayoutsTab.tsx` | Change | Local | n/a | Saved window layouts stay; "groups" fold into folders of saved sessions. |
+| Tab groups and saved layouts | `GroupsPanel.tsx`, `LayoutsTab.tsx` | Change | Local | n/a | Saved window layouts stay; "groups" fold into folders of saved sessions. M2-done (T14): saved layouts hold targets only (`WorkspaceState`). |
 | Tab restore on relaunch (disconnected) | `lib/tabRestore.ts`, localStorage | Keep | Local | Controller (per profile) | Restored terminals reconnect only on user action. |
 | Popout terminal windows | `PopoutTerminal.tsx` | Keep | Local | Controller | Native multi-window; a tab can be dragged out to its own window. |
 | Auto-reconnect with countdown overlay | `ReconnectOverlay.tsx` | Keep | Local | Controller | Countdown, Reconnect now, Cancel, Disable. M2-done (T12): a banner in the tab, not an overlay; triggers on transport loss only (reset, timeout, keepalive misses), never a clean shell exit; a failure that needs the user (host key, vault, sign-in) stops the cycle. The old app had a max-attempts option; we retry without limit. |
@@ -303,10 +303,10 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | Tools > Snippets... | Opens Settings at Snippets. No home in docs/00. | Drop | Dropped | `App.tsx:6404` |
 | Tools > Mapped Keys... | Opens Settings at Mapped Keys. | Keep | M2-done (T13): opens Settings > Keyboard; does not scroll to the group. | `App.tsx:6409` |
 | Tools > Credential Vault... | Opens Settings at Security (vault). | Change | M1-done | `App.tsx:6413` |
-| Tools > Trusted Host Keys... | Opens Settings at Host Keys. | Keep | M2 | `App.tsx:6433` |
-| Tools > Recordings... | Opens Settings at Recordings. | Keep | M2 | `App.tsx:6418` |
-| Tools > Session Logs... | Opens Settings at Session Logs. | Keep | M2 | `App.tsx:6428` |
-| Tools > Saved Layouts... | Opens Settings at Layouts (saved window layouts). | Change | M2 | `App.tsx:6423` |
+| Tools > Trusted Host Keys... | Opens Settings at Host Keys. | Keep | M2-done (T14): opens Settings > Trusted Hosts. | `App.tsx:6433` |
+| Tools > Recordings... | Opens Settings at Recordings. | Keep | M2-done (T14) | `App.tsx:6418` |
+| Tools > Session Logs... | Opens Settings at Session Logs. | Keep | M2-done (T14) | `App.tsx:6428` |
+| Tools > Saved Layouts... | Opens Settings at Layouts (saved window layouts). | Change | M2-done (T14): opens Settings > General at the Layouts group. | `App.tsx:6423` |
 | Tools > Scratchpad (Cmd+Shift+J) | Opens scratchpad. | Drop | Dropped | `App.tsx:6439` |
 | MOP > New MOP | Creates a MOP tab. | Drop | Dropped | `App.tsx:6450` |
 | MOP > Save MOP | Saves the MOP. | Drop | Dropped | `App.tsx:6454` |
@@ -407,13 +407,13 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 | Open palette (Cmd+Shift+P) | Overlay with search input focused, selection reset. Click outside or Esc closes. | Change | M1.5-done | `components/CommandPalette.tsx:271` |
 | Command rows | Each row shows category, label and shortcut (current rebound chord, glyphs on macOS); hover selects; disabled rows show "Not available in the current context" tooltip. | Change | M1.5-done | `components/CommandPalette.tsx:297` |
 | Filtering and ranking | Case-insensitive: label prefix, word prefix, substring, then category or description match. Enabled rows first, then rank, then alphabetical. | Keep | M1.5-done | `components/CommandPalette.tsx:103` |
-| Recently used items kept between runs | Not in the old app (no use ranking). New app: the palette ranks what was used lately, kept in memory (M1.5-T2). | New | M2 (moved from M1.5-T8: keeping the history needs a stored list that is application state rather than a setting, and the settings registry shows every key it declares; it comes with the M2 settings that keep state, beside the mapped keys and import) | `components/CommandPalette.tsx:103` |
+| Recently used items kept between runs | Not in the old app (no use ranking). New app: the palette ranks what was used lately, kept in memory (M1.5-T2). | New | M2-done (T14): the last 50 commands and sessions picked, as ids, in `app_state`. | `components/CommandPalette.tsx:103` |
 | Keys: Down/Tab next, Up/Shift+Tab previous, Enter runs, Esc closes | One cursor spans hits then commands; disabled rows skipped. | Keep | M1.5-done | `components/CommandPalette.tsx:196` |
 | Empty state | "No commands found" when nothing matches and no hits. | Keep | M1.5-done | `components/CommandPalette.tsx:295` |
 | Search hits: session / device | Opens the session (`netstacks:open-session`). docs/00: palette lists sessions, settings and trusted hosts. | Keep | M1.5-done | `App.tsx:2981` |
 | Search hits: topology | Opens the topology tab. | Keep | M3 | `App.tsx:2987` |
 | Search hits: mop / doc / script / workspace / quick-action / snippet | Opens a MOP, document or script tab; the last three have no opener. | Drop | Dropped | `App.tsx:2990` |
-| Search hits: settings pages and trusted hosts | Not in old hits; docs/00 adds them to the new palette. | New | M2 | docs/00-feature-inventory.md:142 |
+| Search hits: settings pages and trusted hosts | Not in old hits; docs/00 adds them to the new palette. | New | M2-done (T14): settings pages and rows, trusted hosts and saved layouts; not recorded in the history. | docs/00-feature-inventory.md:142 |
 | Commands: File group | New Session, New Terminal Tab, Quick Connect..., Close Tab. | Keep | M1.5-done | `App.tsx:6161` |
 | Commands: Edit group | Find..., Clipboard: History..., Clipboard: Paste with preview..., Clipboard: Import from OS clipboard (records the OS clipboard in history). | Keep | M1.5-done | `App.tsx:6244` |
 | Commands: View group | Settings..., Command Palette..., Toggle Sidebar, Redraw Terminal, Actual Size, Zoom In, Zoom Out. Settings is M2, others M1.5. | Keep | M1.5-done | `App.tsx:6237` |
@@ -422,7 +422,7 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 | Commands: Navigation group | Go to Tab 1..8 and Go to Last Tab (only when that many tabs exist). | Keep | M1.5-done | `App.tsx:6531` |
 | Commands: Show Sessions / Show Devices | Switches sidebar view and opens the sidebar; label depends on mode. | Change (**Show Sessions** in the View menu and the palette shows the sidebar and gives its tree the keyboard, M1.5-T8; there is one sidebar view, so no switch; Show Devices comes with the controller's devices, M5) | M1.5-done | `App.tsx:6611` |
 | Commands: Show Topology | Switches sidebar to topology. | Change | M3 | `App.tsx:6616` |
-| Commands: Tools group (Snippets, Mapped Keys, Credential Vault, Recordings, Saved Layouts, Session Logs, Trusted Host Keys) | Each opens a Settings tab. Become settings-window pages. | Change | M2 | `App.tsx:6404` |
+| Commands: Tools group (Snippets, Mapped Keys, Credential Vault, Recordings, Saved Layouts, Session Logs, Trusted Host Keys) | Each opens a Settings tab. Become settings-window pages. | Change | M2-done (T14) | `App.tsx:6404` |
 | Commands: AI group (Toggle AI Assistant, AI Settings, AI Memory, AI: Open Chat, AI: Open Chat Tab) | Open AI surfaces. Become the popover. | Change | M3 | `App.tsx:6481` |
 | Commands: Help group | NetStacks Documentation, About NetStacks. | Keep | M4 | `App.tsx:6646` |
 | Commands: Setup Wizard (standalone only) | Opens first-run setup wizard for AI and integrations. | Change | M2 | `App.tsx:5504` |
@@ -600,7 +600,7 @@ Split view is fluid state in `App.tsx` (up to 4 terminal tabs, 4 layouts); a pan
 | Split pane menu: Remove from Split | Takes pane out of split | Keep | M1.5-done | `App.tsx:7296` |
 | Split pane menu: Close Tab | Closes the pane's tab | Keep (Close Pane: a pane is a tab) | M1.5-done | `App.tsx:7297` |
 | Split pane menu: Add Tab to Split > (tab) | Submenu of other terminal tabs; only below 4 panes | Keep | M1.5-done | `App.tsx:7303` |
-| Split pane menu: Save as Layout | Standalone only; saves window layout | Keep (saved layouts stay) | M2 | `App.tsx:7315` |
+| Split pane menu: Save as Layout | Standalone only; saves window layout | Keep (saved layouts stay) | M2-done (T14): Save Layout… in the Split menu, the Window menu and the palette. | `App.tsx:7315` |
 | Split pane menu: Create Group from Split | Makes tab group of split tabs | Drop (groups dropped) | Dropped | `App.tsx:7317` |
 | Split pane menu: Create Group & Discover Topology | Standalone only | Change (discovery launch) | M3 | `App.tsx:7319` |
 | Split pane menu: Enable / Disable Multi-Send on All | Toggles multi-send for all panes | Keep | M2-done (T12) | `App.tsx:7324` |
@@ -619,7 +619,7 @@ Bottom bar `StatusBar.tsx` (left, empty centre, right). Whole bar: right-click s
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Right-click bar: Customize Status Bar | Opens status bar settings | Change (settings window) | M2 | `components/StatusBar.tsx:468` |
+| Right-click bar: Customize Status Bar | Opens status bar settings | Change (settings window) | M2-done (T14) | `components/StatusBar.tsx:468` |
 | Remote agent indicator (host) | VS Code style badge when connected to remote agent | Drop | Dropped | `components/StatusBar.tsx:498` |
 | Controller button (instance name, dot) | Enterprise: click toggles controller info popover | Keep (popover) | M5 | `components/StatusBar.tsx:508` |
 | Controller popover: User, auth provider, email | Shows signed-in user | Keep | M5 | `components/StatusBar.tsx:527` |
@@ -647,8 +647,8 @@ Bottom bar `StatusBar.tsx` (left, empty centre, right). Whole bar: right-click s
 | Agent runs N | Shown while agents run; opens run tab | Drop (agents dropped) | Dropped | `components/StatusBar.tsx:910` |
 | Scratch button (Cmd/Ctrl+Shift+J) | Opens scratchpad; dot when minimised | Drop | Dropped | `components/StatusBar.tsx:920` |
 | Command palette button (Cmd/Ctrl+Shift+P) | Opens palette; optional shortcut hint | Keep | M1.5-done | `components/StatusBar.tsx:931` |
-| Settings button | Opens settings tab | Keep (settings window) | M2 | `components/StatusBar.tsx:941` |
-| Status Bar Settings: Show Status Bar | Hide or show the bar | Change | M2 | `components/StatusBarSettings.tsx:102` |
+| Settings button | Opens settings tab | Keep (settings window) | M2-done (T14) | `components/StatusBar.tsx:941` |
+| Status Bar Settings: Show Status Bar | Hide or show the bar | Change | M2-done (T14) | `components/StatusBarSettings.tsx:102` |
 | Status Bar Settings: Theme (presets, custom colours) | Theme buttons plus background and text colour pickers for custom | Change (skin decides) | Dropped | `components/StatusBarSettings.tsx:113` |
 | Status Bar Settings: Show Keyboard Shortcuts, Compact Mode | Style toggles | Drop | Dropped | `components/StatusBarSettings.tsx:31` |
 | Status Bar Settings: item toggles (10) | Connection Status, Active Session, Quick Look, Snippets, Quick Prompts, AI Button, Command Palette, Scratchpad, Settings, Quick Calls | Drop (fixed status line) | Dropped | `components/StatusBarSettings.tsx:19` |
@@ -730,7 +730,7 @@ Surfaces: sidebar rail and section switcher, header buttons, session tree, right
 |---|---|---|---|---|
 | New Session (+) button | Primary icon button; opens the Session settings dialog in create mode. | Keep | M1-done | `components/SessionPanel.tsx:1659` |
 | New Folder button | Creates "New Folder" at root and starts inline rename. | Keep | M1-done | `components/SessionPanel.tsx:1666` |
-| Local Shell button | Opens a local shell tab. | Keep | M2 | `components/SessionPanel.tsx:1673` |
+| Local Shell button | Opens a local shell tab. | Keep | M2-done (T14): the New Tab action, labelled "New Tab", in the sessions heading. | `components/SessionPanel.tsx:1673` |
 | Refresh button | Reloads sessions, folders, history; disabled while loading. | Keep | M1.5-done | `components/SessionPanel.tsx:1680` |
 | Sort toggle button | Toggles folders-first vs sessions-first at each level; persisted; shows active state when reversed. | Keep | M1.5-done | `components/SessionPanel.tsx:1688` |
 | Export CSV button | Downloads all sessions as netstacks-sessions.csv (name, host, port, folder, profile, console fields). | Keep | M2 | `components/SessionPanel.tsx:1696` |
@@ -1330,10 +1330,10 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Highlighting | Highlighting | Keep | Highlighting / M2-done (T3) | `components/SettingsHighlighting.tsx:701` |
 | Enrichment | Enrichment | Change | Enrichment / M2 | `components/SettingsEnrichment.tsx:173` |
 | Documents | none | Drop | Dropped | `components/SettingsDocuments.tsx:66` |
-| Security (vault) | Security | Keep / Change | Security / M1.5-done (T7: idle lock, lock now, change master password, remember on this device; wipe M2) | `components/VaultSettings.tsx:268` |
+| Security (vault) | Security | Keep / Change | Security / M1.5-done (T7: idle lock, lock now, change master password, remember on this device; wipe M2-done (T14)) | `components/VaultSettings.tsx:268` |
 | Trusted Hosts | Trusted hosts | Keep | Trusted hosts / M1.5-done (T7: list, unpin, clear all with typed confirm; T8: filter) | `components/HostKeysTab.tsx:124` |
 | Recordings | Recordings | Keep | Recordings / M2-done (T8) | `components/RecordingsTab.tsx:167` |
-| Layouts | General (saved layouts list) | Change | General / M2 | `components/LayoutsTab.tsx:127` |
+| Layouts | General (saved layouts list) | Change | General / M2-done (T14) | `components/LayoutsTab.tsx:127` |
 | Session Logs | Logs | Keep (files, not documents) | Logs / M2 | `components/SessionLogsTab.tsx:151` |
 | Workspaces | none | Drop | Dropped | `components/WorkspaceSettingsTab.tsx:107` |
 | Integrations (NetBox, LibreNMS, Crawler, session import/export, Backup and Seed, SMTP) | General (import/export/backup only) | Change | General / M2; sources Dropped | `components/IntegrationsTab.tsx:649,830,845` |
@@ -1347,10 +1347,10 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | Theme (segmented: System, Light, Light (Deep), Dark; default System) | App theme; System follows OS. Light (Deep) is a slate-grey variant with dark activity bar. Applied live, persisted pre-paint | Change (light and dark plus system follow; Deep variant not in docs/06) | Appearance / M1.5-done (T7: system, light, dark; no Deep variant; every open window changes at once, and follows the system's switch) | `components/SettingsPanel.tsx:89`, `lib/appTheme.ts:9` |
-| Font Size (number 8-32, default 13; 14 on Windows) | Base UI font size in px for the whole app | Change (UI scale from skin tokens) | Appearance / M2 | `components/SettingsPanel.tsx:103` |
-| Font Family (select, default System Default) | UI font: System Default, VS Code (Segoe UI), Helvetica Neue, Inter, SF Mono, Menlo, JetBrains Mono, Fira Code | Change (skin-defined UI font; override optional) | Appearance / M2 | `components/SettingsPanel.tsx:117` |
+| Font Size (number 8-32, default 13; 14 on Windows) | Base UI font size in px for the whole app | Change (UI scale from skin tokens) | Appearance / M2-done (T14): Text size, Small, Default or Large (90, 100, 115 %). | `components/SettingsPanel.tsx:103` |
+| Font Family (select, default System Default) | UI font: System Default, VS Code (Segoe UI), Helvetica Neue, Inter, SF Mono, Menlo, JetBrains Mono, Fira Code | Change (skin-defined UI font; override optional) | Appearance / M2-done (T14): Interface font, the skin's or any installed family. | `components/SettingsPanel.tsx:117` |
 | Editor Font Size (number 8-32, default 13) | Size for document, script and config editors | Drop (editors dropped) | Dropped | `components/SettingsPanel.tsx:135` |
-| Translucent Panels (toggle, default on; macOS and Windows; **built**, glass pass 2026-12-12) | Blurred chrome, modals, popovers; off gives opaque surfaces | Change (window effects only where toolkit offers them, docs/02) | Appearance / M2 | `components/SettingsPanel.tsx:233` |
+| Translucent Panels (toggle, default on; macOS and Windows; **built**, glass pass 2026-12-12) | Blurred chrome, modals, popovers; off gives opaque surfaces | Change (window effects only where toolkit offers them, docs/02) | Appearance / M2-done | `components/SettingsPanel.tsx:233` |
 | Sidebar Navigation List (toggle, default on; macOS desktop only) | Sidebar views as list at sidebar top instead of icon activity bar | Drop (no activity bar; single sessions sidebar) | Dropped | `components/SettingsPanel.tsx:242` |
 
 #### 16.15.2 General tab: Terminal group
@@ -1363,7 +1363,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Default Theme (select of the 12 terminal themes, default "Default Dark") | Color theme for new sessions; per session and per profile override | Keep | Appearance / M1.5-done (T7: terminal colours with preview and custom JSON import; per-session theme M1-done) | `components/SettingsPanel.tsx:176` |
 | Copy on Select (toggle, default off) | Copy selection to clipboard automatically (SecureCRT style) | Keep | Terminal / M1.5-done (T7) | `components/SettingsPanel.tsx:185` |
 | Middle-Click Paste (toggle, default on) | Paste on middle click; ignored while remote app uses the mouse | Keep | Terminal / M1.5-done (T7) | `components/SettingsPanel.tsx:193` |
-| Line Numbers (toggle, default off) | Gutter with line numbers beside terminal | Undecided (propose Drop; not in docs) | Terminal / M2 if kept | `components/SettingsPanel.tsx:253` |
+| Line Numbers (toggle, default off) | Gutter with line numbers beside terminal | Drop | Dropped (open question 11) | `components/SettingsPanel.tsx:253` |
 | GPU-Accelerated Rendering (toggle, default on) | WebGL renderer on or off if text garbles | Drop (GPUI renders on the GPU always) | Dropped | `components/SettingsPanel.tsx:261` |
 | Hover Lookups (toggle, default on) | Popup with MAC vendor and reverse DNS on hover | Keep (merges with Enrichment enable switch) | M2-done (T4) | `components/SettingsPanel.tsx:269` |
 | Session Guard (toggle, default off) | Recognise commands that would sever own SSH session; applies to new sessions; IOS flavor, standalone only | Change (keep predicate and hold modal, drop probe login; as built facts come only from the session's own output and are believed for 600 s; Cisco IOS or IOS-XE flavour only) | Security / M2-done (T2) | `components/SettingsPanel.tsx:201` |
@@ -1374,35 +1374,35 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Reset to Defaults (button) | Restores all status bar settings | Undecided (propose Keep) | General / M2 | `components/StatusBarSettings.tsx:103` |
-| Show Status Bar (toggle, default on) | Shows or hides the bottom bar | Keep (status line exists M1-done; toggle not) | General / M2 | `components/StatusBarSettings.tsx:106` |
-| Theme (button group: VS Code Blue, Dark, Minimal, plus Custom; default Minimal on macOS else accent) | Status bar color scheme | Change (skin tokens decide; no per-bar theme) | Appearance / M2 | `components/StatusBarSettings.tsx:113`, `api/statusBarSettings.ts:70` |
+| Reset to Defaults (button) | Restores all status bar settings | Undecided (propose Keep) | General / M2-done (T14) | `components/StatusBarSettings.tsx:103` |
+| Show Status Bar (toggle, default on) | Shows or hides the bottom bar | Keep (status line exists M1-done; toggle not) | General / M2-done (T14) | `components/StatusBarSettings.tsx:106` |
+| Theme (button group: VS Code Blue, Dark, Minimal, plus Custom; default Minimal on macOS else accent) | Status bar color scheme | Change (skin tokens decide; no per-bar theme) | Appearance / M2-done (T14): none, the skin decides. | `components/StatusBarSettings.tsx:113`, `api/statusBarSettings.ts:70` |
 | Background color / Text color (color pickers, defaults #007acc and #ffffff; only when theme is Custom) | Custom bar colors | Drop (skin tokens) | Dropped | `components/StatusBarSettings.tsx:138,147` |
-| Connection Status (toggle, default on) | Show connection state item | Keep | General / M2 | `components/StatusBarSettings.tsx:24` |
-| Active Session (toggle, default on) | Show active session item | Keep | General / M2 | `components/StatusBarSettings.tsx:25` |
+| Connection Status (toggle, default on) | Show connection state item | Keep | General / M2-done (T14) | `components/StatusBarSettings.tsx:24` |
+| Active Session (toggle, default on) | Show active session item | Keep | General / M2-done (T14): default off. | `components/StatusBarSettings.tsx:25` |
 | Quick Look Buttons (toggle, default on) | Quick look notes, templates, outputs buttons | Drop (documents dropped) | Dropped | `components/StatusBarSettings.tsx:26` |
 | Snippets (toggle, default on) | Snippets button | Drop (fixed status line, as the toggles above) | Dropped | `components/StatusBarSettings.tsx:27` |
 | Quick Prompts (toggle, default on) | Quick prompts button | Change (inside AI popover) | AI / M3 | `components/StatusBarSettings.tsx:28` |
 | AI Button (toggle, default on) | AI toolbar button | Change (popover anchor) | AI / M3 | `components/StatusBarSettings.tsx:29` |
 | Command Palette (toggle, default on) | Palette button | Keep | General / M1.5-done (T7) | `components/StatusBarSettings.tsx:30` |
 | Scratchpad Button (toggle, default on) | Scratchpad button | Drop | Dropped | `components/StatusBarSettings.tsx:31` |
-| Settings Button (toggle, default on) | Settings button | Keep | General / M2 | `components/StatusBarSettings.tsx:32` |
+| Settings Button (toggle, default on) | Settings button | Keep | General / M2-done (T14) | `components/StatusBarSettings.tsx:32` |
 | Quick Calls (toggle, default on) | Quick calls (API quick actions) button | Drop | Dropped | `components/StatusBarSettings.tsx:33` |
-| Show Keyboard Shortcuts (toggle, default on) | Show chord hints in the bar | Undecided (propose Keep) | General / M2 | `components/StatusBarSettings.tsx:37` |
-| Compact Mode (toggle) | Smaller bar height | Undecided (propose Drop) | General / M2 if kept | `components/StatusBarSettings.tsx:38` |
+| Show Keyboard Shortcuts (toggle, default on) | Show chord hints in the bar | Undecided (propose Keep) | General / M2-done (T14) | `components/StatusBarSettings.tsx:37` |
+| Compact Mode (toggle) | Smaller bar height | Drop | Dropped (open question 11) | `components/StatusBarSettings.tsx:38` |
 
 #### 16.15.4 General tab: Panels, Hostname Display, Onboarding, Reset
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | Panels: Reset to Defaults (button) | Restores panel settings | Drop with the panel options | Dropped | `components/PanelSettings.tsx:50` |
-| Left Sidebar Pinned (toggle, default on) | Sidebar stays open vs auto-hides on focus loss | Change (sidebar toggle exists; auto-hide not in docs) | General / M2 | `components/PanelSettings.tsx:54` |
+| Left Sidebar Pinned (toggle, default on) | Sidebar stays open vs auto-hides on focus loss | Drop (responsive collapse exists) | Dropped (open question 11; the sidebar has its own auto-hide setting) | `components/PanelSettings.tsx:54` |
 | AI Panel Pinned (toggle, default on) | AI panel stays open | Drop (AI is a popover, D-085) | Dropped | `components/PanelSettings.tsx:64` |
 | Sidebar Overlay (toggle, default off) | Sidebar floats over terminal instead of pushing it | Drop (no docked panels, D-085) | Dropped | `components/PanelSettings.tsx:74` |
 | Enable Hot Edges (toggle, default on) | Mouse at window edge reveals hidden panels | Drop | Dropped | `components/PanelSettings.tsx:84` |
-| Hostname Display: Enable hostname stripping (toggle) | Strip domain suffixes from displayed hostnames (display only) | Undecided (propose Keep) | General / M2 | `components/SettingsHostnames.tsx:57` |
-| Hostname Display: Strip patterns (ordered list of regex text fields with move up, move down, remove, add) | Case-insensitive regexes applied in order | Undecided (propose Keep) | General / M2 | `components/SettingsHostnames.tsx:61-101` |
-| Hostname Display: Live test (text field) | Shows result of patterns on a sample hostname | Undecided (propose Keep) | General / M2 | `components/SettingsHostnames.tsx:113` |
+| Hostname Display: Enable hostname stripping (toggle) | Strip domain suffixes from displayed hostnames (display only) | Undecided (propose Keep) | General / M2-done (T14) | `components/SettingsHostnames.tsx:57` |
+| Hostname Display: Strip patterns (ordered list of regex text fields with move up, move down, remove, add) | Case-insensitive regexes applied in order | Undecided (propose Keep) | General / M2-done (T14): one multi-line text area, one regex per line, in order. | `components/SettingsHostnames.tsx:61-101` |
+| Hostname Display: Live test (text field) | Shows result of patterns on a sample hostname | Undecided (propose Keep) | General / M2-done (T14) | `components/SettingsHostnames.tsx:113` |
 | Onboarding: Re-run Setup Wizard (button; standalone only) | Re-opens first-run wizard for AI and NetBox setup | Drop (wizard set up NetBox and AI keys; AI key entry lives in AI section) | Dropped | `components/SettingsPanel.tsx:567` |
 | Reset: Reset to defaults... (danger button, confirm) | Restores every General-tab setting; AI keys, sessions, profiles untouched | Keep | General / M1.5-done (T7: Reset section on every section, after a confirmation) | `components/SettingsPanel.tsx:586` |
 
@@ -1546,7 +1546,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Unlock: Master Password (password), Unlock Vault (button) | Unlocks vault | Keep | Security / M2 (modal M1-done) | `components/VaultSettings.tsx:327,340` |
 | Change Master Password: Current, New, Confirm New (password fields) | Re-encrypts everything under new key | Keep | Security / M1.5-done (T7: re-wraps the key; secrets are not re-encrypted) | `components/VaultSettings.tsx:356-393` |
 | Touch ID Unlock: Enable (needs master password confirm), Enabled badge, Disable | Stores master password in OS keychain for biometric unlock | Change (OS key with ACL; macOS only) | Security / M1.5-done (T7: Remember on this device, the OS keychain device key on every OS where it exists) | `components/VaultSettings.tsx:421-445` |
-| Wipe Vault (danger button, confirm) | Deletes all secrets and master password | Keep (wipe) | Security / M2 | `components/VaultSettings.tsx:470` |
+| Wipe Vault (danger button, confirm) | Deletes all secrets and master password | Keep (wipe) | Security / M2-done (T14) | `components/VaultSettings.tsx:470` |
 | (not in tab) Idle lock timeout and warning dialog | Auto-lock after idle with countdown | Keep; needs a setting for the timeout | Security / M1.5-done (T7: timeout setting, default 15 min; T8: the sidebar card says "Locks in N min" and, in the last 30 s, the status line counts down, "Vault locks in 24 s unless you type or click"; a warning dialog is not built, the status line is the warning) | `components/auth/AuthProvider.tsx:195` |
 | (not in tab) Session Guard toggle and mode | See 16.15.2 | Change | Security / M2-done (T2) | `components/SettingsPanel.tsx:201` |
 
@@ -1578,8 +1578,8 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Filter by name or shape (search field) | Filters saved layouts | Change (saved window layouts stay) | General / M2 | `components/LayoutsTab.tsx:143` |
-| Row: name, updated date; Rename (inline, Save, Cancel), Delete | Layouts are saved from the tab-group menu and loaded there | Change | General / M2 | `components/LayoutsTab.tsx:151-181` |
+| Filter by name or shape (search field) | Filters saved layouts | Change (saved window layouts stay) | General / M2-done (T14) | `components/LayoutsTab.tsx:143` |
+| Row: name, updated date; Rename (inline, Save, Cancel), Delete | Layouts are saved from the tab-group menu and loaded there | Change | General / M2-done (T14) | `components/LayoutsTab.tsx:151-181` |
 
 #### 16.15.18 Snippets tab
 

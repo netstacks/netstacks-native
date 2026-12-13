@@ -347,3 +347,36 @@ fn window_opacity_reads_auto_or_a_step_in_range_and_nothing_else() {
 fn stored_pairs(value: &str) -> Vec<(String, String)> {
     stored(&[(keys::WINDOW_OPACITY, value)])
 }
+
+#[test]
+fn hostname_display_is_off_until_enabled_and_strips_in_order() {
+    let off = Settings::from_stored(
+        registry(Skin::Gnome),
+        stored(&[(keys::HOSTNAME_PATTERNS, "\\.example\\.com$")]),
+    );
+    assert_eq!(
+        off.hostname_strip().apply("core.example.com"),
+        "core.example.com"
+    );
+    let on = Settings::from_stored(
+        registry(Skin::Gnome),
+        stored(&[
+            (keys::HOSTNAME_STRIP, "true"),
+            (keys::HOSTNAME_PATTERNS, "\\.example\\.com$\n^lab-"),
+        ]),
+    );
+    assert_eq!(on.hostname_strip().apply("lab-core.example.com"), "core");
+}
+
+#[test]
+fn the_text_size_and_interface_font_default_to_the_skins_own() {
+    let settings = Settings::defaults(registry(Skin::MacOs));
+    assert_eq!(settings.text_scale(), 100);
+    assert_eq!(settings.ui_font(), "");
+    let large = Settings::from_stored(
+        registry(Skin::MacOs),
+        stored(&[(keys::TEXT_SIZE, "large"), (keys::UI_FONT, "Inter")]),
+    );
+    assert_eq!(large.text_scale(), 115);
+    assert_eq!(large.ui_font(), "Inter");
+}

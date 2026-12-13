@@ -739,6 +739,59 @@ impl Theme {
         self.motion.normal_ms = 0;
         self
     }
+
+    /// Returns this theme with the type sizes scaled to `percent` of the
+    /// skin's own (Settings > Appearance > Text size). Spacing and control
+    /// sizes stay as they are. 100 changes nothing.
+    #[must_use]
+    pub fn with_text_scale(mut self, percent: u16) -> Self {
+        let scale = |size: u16| ((u32::from(size) * u32::from(percent) + 50) / 100).max(8);
+        let scaled = |size: u16| u16::try_from(scale(size)).unwrap_or(size);
+        let typography = &mut self.typography;
+        typography.body = scaled(typography.body);
+        typography.caption = scaled(typography.caption);
+        typography.title = scaled(typography.title);
+        typography.heading = scaled(typography.heading);
+        self
+    }
+
+    /// Returns this theme with `family` first among the UI font families, ahead
+    /// of the skin's own, which stay as fallbacks. An empty `family` changes
+    /// nothing.
+    #[must_use]
+    pub fn with_ui_font(mut self, family: &str) -> Self {
+        if family.is_empty() {
+            return self;
+        }
+        self.typography.font_ui = ui_font_list(family, self.typography.font_ui);
+        self
+    }
+}
+
+/// The UI font lists made for chosen families, each leaked once so the theme
+/// can keep its `'static` lists. The user picks from the installed families,
+/// so the set is as small as the number of families they try.
+fn ui_font_list(family: &str, fallback: &'static [&'static str]) -> &'static [&'static str] {
+    static LISTS: std::sync::Mutex<Vec<&'static [&'static str]>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut lists = LISTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(list) = lists
+        .iter()
+        .find(|list| list.first() == Some(&family) && list[1..] == *fallback)
+    {
+        return list;
+    }
+    let first: &'static str = Box::leak(family.to_owned().into_boxed_str());
+    let list: &'static [&'static str] = Box::leak(
+        std::iter::once(first)
+            .chain(fallback.iter().copied())
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    lists.push(list);
+    list
 }
 
 const fn shadow(offset_y: i16, blur: u16, alpha: u8) -> Shadow {

@@ -749,7 +749,23 @@ impl ShellView {
         let Some(sessions) = &self.sessions else {
             return;
         };
-        let rows = crate::catalog_tree::build_sections(&sessions.data, &sessions.expanded, sort);
+        let mut rows =
+            crate::catalog_tree::build_sections(&sessions.data, &sessions.expanded, sort);
+        // The local shell opens from the sessions heading, where the sessions are.
+        if self.actions.contains(ChromeAction::NewTab)
+            && let Some(section) = rows
+                .iter_mut()
+                .find(|section| section.id == crate::catalog_tree::SESSIONS)
+        {
+            section.tools.insert(
+                0,
+                crate::skin::SectionTool {
+                    action: ChromeAction::NewTab,
+                    icon: crate::widgets::IconName::Terminal,
+                    on: false,
+                },
+            );
+        }
         sessions.sidebar.update(cx, |sidebar, sidebar_cx| {
             sidebar.set_reorder(sort == SortOrder::Manual, sidebar_cx);
             sidebar.set_sections(rows, sidebar_cx);

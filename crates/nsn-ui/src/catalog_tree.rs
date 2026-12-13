@@ -122,7 +122,7 @@ pub(crate) fn folder_row(id: &str) -> String {
 const RECENT_SHOWN: usize = 5;
 
 const FAVORITES: &str = "favorites";
-const SESSIONS: &str = "sessions";
+pub(crate) const SESSIONS: &str = "sessions";
 const RECENT: &str = "recent";
 const PROFILES: &str = "profiles";
 

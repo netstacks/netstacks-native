@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use gpui::{Keystroke, OperatingSystem};
 use nsn_term::TerminalTheme;
+use nsn_term::hostname::HostnameStrip;
 
 use super::theme::CustomTheme;
 use super::{Kind, Registry, Setting, keys};
@@ -88,7 +89,17 @@ impl Setting {
                 .find(|choice| choice.value == trimmed)
                 .map(|choice| Value::Text(choice.value.to_owned()))
                 .ok_or_else(|| "Choose one of the listed values.".to_owned()),
-            Kind::FontFamily | Kind::Path | Kind::Text => Ok(Value::Text(trimmed.to_owned())),
+            Kind::FontFamily | Kind::UiFont | Kind::Path | Kind::Text => {
+                Ok(Value::Text(trimmed.to_owned()))
+            }
+            Kind::StripPatterns => Ok(Value::Text(
+                stored
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )),
             Kind::Url => {
                 if trimmed.is_empty() {
                     return Ok(Value::Text(String::new()));
@@ -290,6 +301,32 @@ impl Settings {
     pub fn window_alpha(&self) -> Option<u8> {
         self.window_opacity()
             .and_then(|percent| u8::try_from((u32::from(percent) * 255 + 50) / 100).ok())
+    }
+
+    /// The percentage of the skin's type sizes the Text size setting gives.
+    #[must_use]
+    pub fn text_scale(&self) -> u16 {
+        super::text_scale_percent(&self.text(keys::TEXT_SIZE))
+    }
+
+    /// The interface font family the user chose, or empty for the skin's.
+    #[must_use]
+    pub fn ui_font(&self) -> String {
+        self.text(keys::UI_FONT)
+    }
+
+    /// The hostname strip, with no patterns while stripping is off.
+    #[must_use]
+    pub fn hostname_strip(&self) -> HostnameStrip {
+        if !self.flag(keys::HOSTNAME_STRIP) {
+            return HostnameStrip::default();
+        }
+        let patterns: Vec<String> = self
+            .text(keys::HOSTNAME_PATTERNS)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        HostnameStrip::new(&patterns)
     }
 
     /// The stored custom terminal theme, when there is a readable one.

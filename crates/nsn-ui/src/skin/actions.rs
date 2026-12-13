@@ -253,6 +253,18 @@ actions!(
         ToggleMultiSendAll,
         /// Run one command on every session selected in the sidebar.
         BroadcastCommand,
+        /// Open the settings window on its Trusted Hosts page.
+        TrustedHostsSettings,
+        /// Open the settings window on its Recordings page.
+        RecordingsSettings,
+        /// Open the settings window on its saved layouts.
+        SavedLayoutsSettings,
+        /// Save the window's tabs and splits as a named layout.
+        SaveLayout,
+        /// Open a saved layout in a new window.
+        OpenLayout,
+        /// Open the settings window on the status line's switches.
+        CustomizeStatusBar,
     ]
 );
 
@@ -485,6 +497,19 @@ pub enum ChromeAction {
     ToggleMultiSendAll,
     /// Run one command on every session selected in the sidebar.
     BroadcastCommand,
+    /// Open the settings window on its Trusted Hosts page.
+    TrustedHostsSettings,
+    /// Open the settings window on its Recordings page.
+    RecordingsSettings,
+    /// Open the settings window on the Layouts group of its General page.
+    SavedLayoutsSettings,
+    /// Save the window's tabs and splits as a named layout.
+    SaveLayout,
+    /// Open a saved layout in a new window and connect its tabs.
+    OpenLayout,
+    /// Open the settings window on the status line's switches. It is in the
+    /// status line's context menu only, never in a menu bar.
+    CustomizeStatusBar,
 }
 
 /// The highest tab number with a chord of its own; the last tab has [`ChromeAction::GoToLastTab`].
@@ -602,6 +627,12 @@ impl ChromeAction {
             Self::ToggleMultiSend => "Toggle Multi-Send",
             Self::ToggleMultiSendAll => "Toggle Multi-Send on All",
             Self::BroadcastCommand => "Broadcast Command…",
+            Self::TrustedHostsSettings => "Trusted Host Keys…",
+            Self::RecordingsSettings => "Recordings…",
+            Self::SavedLayoutsSettings => "Saved Layouts…",
+            Self::SaveLayout => "Save Layout…",
+            Self::OpenLayout => "Open Layout…",
+            Self::CustomizeStatusBar => "Customize Status Bar…",
         }
     }
 
@@ -710,6 +741,12 @@ impl ChromeAction {
         Self::ToggleMultiSend,
         Self::ToggleMultiSendAll,
         Self::BroadcastCommand,
+        Self::TrustedHostsSettings,
+        Self::RecordingsSettings,
+        Self::SavedLayoutsSettings,
+        Self::SaveLayout,
+        Self::OpenLayout,
+        Self::CustomizeStatusBar,
     ];
 
     /// Every action, with each tab number from 1 through [`GO_TO_TAB_COUNT`].
@@ -914,6 +951,12 @@ impl ChromeAction {
             Self::ToggleMultiSend => Box::new(ToggleMultiSend),
             Self::ToggleMultiSendAll => Box::new(ToggleMultiSendAll),
             Self::BroadcastCommand => Box::new(BroadcastCommand),
+            Self::TrustedHostsSettings => Box::new(TrustedHostsSettings),
+            Self::RecordingsSettings => Box::new(RecordingsSettings),
+            Self::SavedLayoutsSettings => Box::new(SavedLayoutsSettings),
+            Self::SaveLayout => Box::new(SaveLayout),
+            Self::OpenLayout => Box::new(OpenLayout),
+            Self::CustomizeStatusBar => Box::new(CustomizeStatusBar),
         };
         Some(action)
     }
@@ -1073,14 +1116,18 @@ impl ActionSet {
     /// Add the Settings action, for an application that keeps settings.
     #[must_use]
     pub fn with_settings(mut self) -> Self {
-        self.actions.insert(ChromeAction::Settings);
+        self.actions
+            .extend([ChromeAction::Settings, ChromeAction::CustomizeStatusBar]);
         self
     }
 
     /// Add the Host key action, for a backend that serves host-key pinning.
     #[must_use]
     pub fn with_host_keys(mut self) -> Self {
-        self.actions.insert(ChromeAction::ShowHostKey);
+        self.actions.extend([
+            ChromeAction::ShowHostKey,
+            ChromeAction::TrustedHostsSettings,
+        ]);
         self
     }
 
@@ -1107,8 +1154,11 @@ impl ActionSet {
     /// Add the recording actions, for a backend that keeps recordings.
     #[must_use]
     pub fn with_recordings(mut self) -> Self {
-        self.actions
-            .extend([ChromeAction::StartRecording, ChromeAction::StopRecording]);
+        self.actions.extend([
+            ChromeAction::StartRecording,
+            ChromeAction::StopRecording,
+            ChromeAction::RecordingsSettings,
+        ]);
         self
     }
 
@@ -1127,6 +1177,18 @@ impl ActionSet {
     #[must_use]
     pub fn with_mapped_keys(mut self) -> Self {
         self.actions.insert(ChromeAction::MappedKeysSettings);
+        self
+    }
+
+    /// The saved layout actions, for a backend that keeps workspace state:
+    /// Save Layout…, Open Layout… and Saved Layouts….
+    #[must_use]
+    pub fn with_workspace(mut self) -> Self {
+        self.actions.extend([
+            ChromeAction::SaveLayout,
+            ChromeAction::OpenLayout,
+            ChromeAction::SavedLayoutsSettings,
+        ]);
         self
     }
 
@@ -1944,14 +2006,18 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
         (
             "Tools",
             vec![vec![
-                ChromeAction::SessionLogsSettings,
                 ChromeAction::MappedKeysSettings,
+                ChromeAction::TrustedHostsSettings,
+                ChromeAction::RecordingsSettings,
+                ChromeAction::SessionLogsSettings,
+                ChromeAction::SavedLayoutsSettings,
             ]],
         ),
         (
             "Window",
             vec![
                 vec![ChromeAction::NewWindow],
+                vec![ChromeAction::SaveLayout, ChromeAction::OpenLayout],
                 tabs,
                 vec![
                     ChromeAction::CloseOtherTabs,

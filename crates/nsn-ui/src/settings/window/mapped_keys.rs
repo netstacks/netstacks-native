@@ -86,7 +86,13 @@ impl SettingsWindow {
     /// and Delete…, and Reveal… for a secret command.
     fn mapped_key_row(&mut self, key: &MappedKey, cx: &mut Context<Self>) -> Field {
         let theme = self.theme;
-        let command = key.command.clone().unwrap_or_else(|| "Secret".to_owned());
+        let command = key.command.clone().unwrap_or_else(|| {
+            if key.cleared {
+                "Command cleared by Wipe Vault".to_owned()
+            } else {
+                "Secret".to_owned()
+            }
+        });
         let detail = if key.description.is_empty() {
             command
         } else {
@@ -96,6 +102,7 @@ impl SettingsWindow {
         let id = key.id.clone();
         let mut row = Field::row(self.chord_text(key)).help(detail);
         let reveals = key.is_secret()
+            && !key.cleared
             && self
                 .services
                 .mapped_keys

@@ -37,5 +37,6 @@ mod telnet;
 mod terminals;
 mod tunnels;
 mod vault_service;
+mod workspace_state;
 
 pub use backend::{LocalBackend, capabilities_for};

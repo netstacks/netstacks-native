@@ -202,6 +202,10 @@ impl WindowSpawner for FakeSpawner {
         panic!("the pane tests never open the settings window");
     }
 
+    fn open_saved_layout(&self, _id: &str, _cx: &mut App) {
+        panic!("the pane tests never open a saved layout");
+    }
+
     fn open_window(&self, seed: WindowSeed, cx: &mut App) -> Result<(), WindowSeed> {
         if self.refuse.get() {
             return Err(seed);
@@ -662,6 +666,7 @@ fn workspace(
             session_logs: None,
             mapped_keys: None,
             paste_presets: None,
+            workspace: None,
             bulk: None,
             serial: None,
         },

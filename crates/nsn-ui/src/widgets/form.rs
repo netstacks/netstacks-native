@@ -1054,7 +1054,7 @@ impl Painter {
             .px(Self::px(theme.spacing.space_2))
             .rounded(Self::px(theme.radius.control))
             .border(border_width)
-            .border_color(gpui_color(colors.bg.panel))
+            .border_color(gpui::transparent_black())
             .text_color(gpui_color(colors.fg.text))
             .cursor_pointer()
             .hover(move |style| style.bg(gpui_color(colors.bg.hover)))

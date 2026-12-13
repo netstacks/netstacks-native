@@ -36,14 +36,14 @@ use crate::command_safety::CommandWatch;
 use crate::dialogs::{
     BroadcastDialog, BroadcastDraft, BroadcastResultsDialog, CommandWarningDialog, DeleteDialog,
     DialogEvent, FilesDialog, FilesQuestion, FolderDialog, GuardHoldDialog, HostKeyDialog,
-    MultiSendDialog, PaletteDialog, PreviewTarget, ProfileDialog, QuickConnectDialog,
-    SaveSessionDialog, SecretDialog, SessionDialog, SessionLogDialog, SnippetDialog,
-    TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
+    LayoutNameDialog, MultiSendDialog, PaletteDialog, PreviewTarget, ProfileDialog,
+    QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog, SessionLogDialog,
+    SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::files_source::FilesSource;
 use crate::host_key_source::HostKeySource;
 use crate::inbox::{EventQueue, EventSender, event_channel};
-use crate::palette;
+use crate::palette::{self, LAYOUT_LABEL};
 use crate::panes::{Direction, Edge, PaneLayout};
 use crate::recordings_source::RecordingSource;
 use crate::session_logs_source::SessionLogSource;
@@ -72,7 +72,7 @@ use crate::widgets::{
     Badge, Button, ButtonVariant, ContextMenu, ContextMenuEvent, ContextMenuItem, EmptyState, Icon,
     IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent, Picker, PickerEvent,
     Popover, PopoverItem, PopoverKind, ResizeDrag, ResizeGhost, Surface, TextRole, Tone, badge_row,
-    resize_handle, surface, text, title_block, wrapped_text,
+    resize_handle, surface, text, title_block,
 };
 use nsn_core::HostKeyRecord;
 
@@ -84,6 +84,9 @@ mod files;
 mod groups;
 mod highlights;
 mod mapped_keys;
+mod status_line;
+mod workspace;
+pub use workspace::restore_palette_history;
 mod multisend;
 mod paste;
 mod reconnect;
@@ -229,6 +232,8 @@ enum DialogKind {
     Unpin(Entity<UnpinDialog>),
     Snippet(Entity<SnippetDialog>),
     SaveSession(Entity<SaveSessionDialog>),
+    /// Save Layout: the name (`docs/11` M2-T14).
+    LayoutName(Entity<LayoutNameDialog>),
     /// The command warning, before a risky line is sent.
     Warning(Entity<CommandWarningDialog>),
     /// The command warning over a mapped key's command, which it sends once answered.
@@ -692,6 +697,10 @@ pub struct ShellView {
     session_logs: Option<Rc<dyn SessionLogSource>>,
     /// The mapped keys a backend keeps (`docs/11` M2-T13).
     mapped: Option<mapped_keys::MappedKeyState>,
+    /// Saved layouts and what the palette remembers.
+    workspace: Option<Rc<dyn crate::workspace_source::WorkspaceSource>>,
+    /// Which settings pages exist, for the palette.
+    served: crate::settings::Served,
     /// What the status line says about a mapped key waiting for the vault.
     mapped_hint: Option<SharedString>,
     /// Broadcast Command, when the backend serves it (`docs/11` M2-T12).
@@ -886,6 +895,8 @@ impl ShellView {
             recordings: None,
             session_logs: None,
             mapped: None,
+            workspace: None,
+            served: crate::settings::Served::default(),
             mapped_hint: None,
             bulk: None,
             broadcast_run: None,
@@ -1079,6 +1090,7 @@ impl ShellView {
         let highlighting_changed = self.current.flag(setting_keys::HIGHLIGHT_ENABLED)
             != settings.flag(setting_keys::HIGHLIGHT_ENABLED);
         self.current = settings;
+        self.apply_hostname_strip(cx);
         if !self.auto_hide() {
             // Back to the pinned sidebar, at once.
             self.peek.shown = false;
@@ -1089,6 +1101,17 @@ impl ShellView {
             self.apply_highlights(cx);
         }
         cx.notify();
+    }
+
+    /// Shorten hostnames in tab titles and session names as the settings say.
+    fn apply_hostname_strip(&mut self, cx: &mut Context<Self>) {
+        let names = self.current.hostname_strip();
+        self.tab_strip.update(cx, |strip, cx| {
+            strip.set_hostname_strip(names.clone(), cx);
+        });
+        if let Some(sidebar) = self.sidebar() {
+            sidebar.update(cx, |sidebar, cx| sidebar.set_hostname_strip(names, cx));
+        }
     }
 
     /// The theme the window is drawn with.
@@ -1125,6 +1148,11 @@ impl ShellView {
             return;
         }
         self.theme = theme;
+        self.resolved_ui_font = resolve_font_family(
+            theme.typography.font_ui,
+            "sans-serif",
+            cx.text_system().as_ref(),
+        );
         self.tab_strip
             .update(cx, |strip, cx| strip.set_theme(theme, cx));
         if let Some(sidebar) = self.sidebar() {
@@ -1824,6 +1852,17 @@ impl ShellView {
                     spawner.open_settings_section(crate::settings::Section::Keyboard, cx);
                 }
             }
+            ChromeAction::TrustedHostsSettings => {
+                self.open_settings_page(crate::settings::Section::TrustedHosts, cx);
+            }
+            ChromeAction::RecordingsSettings => {
+                self.open_settings_page(crate::settings::Section::Recordings, cx);
+            }
+            ChromeAction::SavedLayoutsSettings | ChromeAction::CustomizeStatusBar => {
+                self.open_settings_page(crate::settings::Section::General, cx);
+            }
+            ChromeAction::SaveLayout => self.save_layout(window, cx),
+            ChromeAction::OpenLayout => self.open_palette_on(Some(LAYOUT_LABEL), window, cx),
             ChromeAction::SessionLogsSettings => {
                 if let Some(spawner) = &self.spawner {
                     spawner.open_settings_section(crate::settings::Section::SessionLogs, cx);
@@ -2253,14 +2292,21 @@ impl ShellView {
     fn action_shown(&self, action: ChromeAction) -> bool {
         let vault = self.vault.as_ref().and_then(|vault| vault.info.as_ref());
         match action {
-            ChromeAction::ShowHostKey => self.host_keys.is_some(),
+            ChromeAction::ShowHostKey | ChromeAction::TrustedHostsSettings => {
+                self.host_keys.is_some()
+            }
             ChromeAction::Snippets => self.snippets.is_some(),
-            ChromeAction::StartRecording | ChromeAction::StopRecording => self.recordings.is_some(),
+            ChromeAction::StartRecording
+            | ChromeAction::StopRecording
+            | ChromeAction::RecordingsSettings => self.recordings.is_some(),
             ChromeAction::StartSessionLog
             | ChromeAction::StopSessionLog
             | ChromeAction::SessionLogsSettings => self.session_logs.is_some(),
             ChromeAction::BroadcastCommand => self.bulk.is_some(),
             ChromeAction::MappedKeysSettings => self.mapped.is_some(),
+            ChromeAction::SaveLayout
+            | ChromeAction::OpenLayout
+            | ChromeAction::SavedLayoutsSettings => self.workspace.is_some(),
             ChromeAction::ToggleSidebar
             | ChromeAction::ShowSessions
             | ChromeAction::QuickConnect
@@ -2891,6 +2937,9 @@ impl ShellView {
         };
         let mut keyboard_returned = false;
         self.end_preview(event, cx);
+        if matches!(finished.kind, DialogKind::Palette(_)) {
+            self.save_palette_history(cx);
+        }
         match (&finished.kind, event) {
             (DialogKind::HostKey(_) | DialogKind::Secret(_), DialogEvent::Answered { .. }) => {
                 if let Some(tab) = finished.tab
@@ -2919,6 +2968,20 @@ impl ShellView {
                 self.note = note.clone().map(SharedString::from);
                 self.refresh_vault(window, cx);
                 self.retry_after_unlock(window, cx);
+            }
+            (DialogKind::Palette(_), DialogEvent::Settings(target)) => {
+                self.return_keyboard(finished.from_sidebar, window, cx);
+                keyboard_returned = true;
+                if let Some(spawner) = self.spawner.clone() {
+                    spawner.open_settings_target(target, cx);
+                }
+            }
+            (DialogKind::Palette(_), DialogEvent::OpenLayout(id)) => {
+                self.return_keyboard(finished.from_sidebar, window, cx);
+                keyboard_returned = true;
+                if let Some(spawner) = self.spawner.clone() {
+                    spawner.open_saved_layout(id, cx);
+                }
             }
             (DialogKind::Palette(_), DialogEvent::Command(action)) => {
                 // The keyboard goes back first, so a command that moves it (Find)
@@ -2979,7 +3042,7 @@ impl ShellView {
                 let plan = dialog.read(cx).plan().clone();
                 self.on_multi_send_answer(&plan, event, window, cx);
             }
-            (DialogKind::Unpin(_), DialogEvent::Answered { note }) => {
+            (DialogKind::Unpin(_) | DialogKind::LayoutName(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
             }
             (DialogKind::Snippet(_), DialogEvent::Answered { note }) => {
@@ -3075,6 +3138,7 @@ impl ShellView {
             Some(DialogKind::Unpin(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Snippet(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::SaveSession(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::LayoutName(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::SessionLog(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::MultiSend(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Broadcast(dialog)) => dialog.read(cx).modal(),
@@ -3105,6 +3169,7 @@ impl ShellView {
             Some(DialogKind::Unpin(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Snippet(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::SaveSession(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::LayoutName(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::SessionLog(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::MultiSend(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Broadcast(dialog)) => dialog.clone().into_any_element(),
@@ -3697,6 +3762,18 @@ impl ShellView {
     /// this moment, with the keyboard where it is, so the palette never lists
     /// what a menu would show disabled.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_on(None, window, cx);
+    }
+
+    /// Open the palette with `query` typed, over the commands, sessions,
+    /// settings, trusted hosts and (once the backend has answered) the saved
+    /// layouts.
+    fn open_palette_on(
+        &mut self,
+        query: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.dialog.is_some() || self.paste_modal.read(cx).is_open() {
             return;
         }
@@ -3712,6 +3789,37 @@ impl ShellView {
                 .filter_map(|recent| recent.saved_session_id.clone())
                 .collect();
         }
+        items.extend(palette::settings(
+            &Registry::new(self.skin, &self.actions),
+            self.served,
+        ));
+        if let Some(host_keys) = &self.host_keys {
+            items.extend(palette::trusted_hosts(&host_keys.keys));
+        }
+        let Some(layouts) = self.workspace.as_ref().map(|source| source.layouts()) else {
+            self.show_palette(items, connections, query, window, cx);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = layouts.await.ok().and_then(Result::ok).unwrap_or_default();
+            items.extend(palette::layouts(&saved));
+            let _ = this.update_in(cx, |shell, window, cx| {
+                if shell.dialog.is_none() && !shell.paste_modal.read(cx).is_open() {
+                    shell.show_palette(items, connections, query, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_palette(
+        &mut self,
+        items: Vec<palette::Item>,
+        connections: Vec<String>,
+        query: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let theme = self.theme;
         let opener = self.dialog_opener(window, cx);
         let dialog =
@@ -3727,7 +3835,17 @@ impl ShellView {
         );
         dialog.update(cx, |dialog, dialog_cx| {
             dialog.open(&opener, window, dialog_cx);
+            if let Some(query) = query {
+                dialog.set_query(query, dialog_cx);
+            }
         });
+    }
+
+    /// Show the settings window on `section`, from a menu or the palette.
+    fn open_settings_page(&self, section: crate::settings::Section, cx: &mut Context<Self>) {
+        if let Some(spawner) = &self.spawner {
+            spawner.open_settings_section(section, cx);
+        }
     }
 
     fn open_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4164,6 +4282,15 @@ impl ShellView {
     pub fn save_session_dialog(&self) -> Option<Entity<SaveSessionDialog>> {
         match self.dialog.as_ref().map(|active| &active.kind) {
             Some(DialogKind::SaveSession(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open Save Layout dialog, which asks for a layout name (`docs/11` M2-T14).
+    #[must_use]
+    pub fn layout_name_dialog(&self) -> Option<Entity<LayoutNameDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::LayoutName(dialog)) => Some(dialog.clone()),
             _ => None,
         }
     }
@@ -4704,7 +4831,7 @@ impl ShellView {
     /// something the user just did (a vault unlocked, a vault locked).
     #[must_use]
     pub fn status_text(&self, cx: &App) -> SharedString {
-        let mut tab = self.tab_strip.read(cx).active_tab().map_or_else(
+        let connection = self.tab_strip.read(cx).active_tab().map_or_else(
             || SharedString::new_static("No tab"),
             |tab| {
                 tab.detail.as_ref().map_or_else(
@@ -4713,6 +4840,12 @@ impl ShellView {
                 )
             },
         );
+        let mut tab = match (self.status_session_name(cx), self.status_shows_connection()) {
+            (Some(name), true) => SharedString::from(format!("{name} · {connection}")),
+            (Some(name), false) => name,
+            (None, true) => connection,
+            (None, false) => SharedString::default(),
+        };
         // A recording that is on shows in the status capsule, before the state.
         if self
             .active_pane_id(cx)
@@ -4886,10 +5019,13 @@ impl ShellView {
     fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let status = self.status_text(cx);
         let palette = self.status_palette_button(cx);
+        let settings_button = self.status_settings_button(cx);
+        let hints = self.status_hints();
         let fwd_dots = self.status_forward_dots(cx);
         let tunnels_button = self.status_tunnels_button(cx);
         let files_button = self.status_files_button(cx);
         let unlock_button = self.status_unlock_button(cx);
+        let vault_button = self.status_vault_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -4910,10 +5046,12 @@ impl ShellView {
                     .min_w_0()
                     .child(text(TextRole::Caption, self.theme, status)),
             )
+            .children(hints)
             .children(fwd_dots)
             .children(tunnels_button)
             .children(files_button)
             .children(unlock_button)
+            .children(vault_button)
             .children(size.map(|size| {
                 text(
                     TextRole::Caption,
@@ -4921,6 +5059,7 @@ impl ShellView {
                     format!("{} \u{d7} {}", size.columns, size.lines),
                 )
             }))
+            .children(settings_button)
             .children(palette)
             .into_any_element()
     }
@@ -4990,10 +5129,13 @@ impl ShellView {
     fn status_capsule(&self, cx: &mut Context<Self>) -> AnyElement {
         let status = self.status_text(cx);
         let palette = self.status_palette_button(cx);
+        let settings_button = self.status_settings_button(cx);
+        let hints = self.status_hints();
         let fwd_dots = self.status_forward_dots(cx);
         let tunnels_button = self.status_tunnels_button(cx);
         let files_button = self.status_files_button(cx);
         let unlock_button = self.status_unlock_button(cx);
+        let vault_button = self.status_vault_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -5001,6 +5143,13 @@ impl ShellView {
             .id("status-line")
             .role(Role::Status)
             .aria_label(status.clone())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_status_menu(event.position, window, cx);
+                }),
+            )
             .flex()
             .flex_row()
             .items_center()
@@ -5009,10 +5158,12 @@ impl ShellView {
             .max_w_full()
             .min_w_0()
             .px(px(f32::from(self.theme.spacing.space_3)))
+            .children(hints)
             .children(fwd_dots)
             .children(tunnels_button)
             .children(files_button)
             .children(unlock_button)
+            .children(vault_button)
             .children(size.map(|size| {
                 text(
                     TextRole::Caption,
@@ -5021,6 +5172,7 @@ impl ShellView {
                 )
             }))
             .child(text(TextRole::Caption, self.theme, status))
+            .children(settings_button)
             .children(palette)
             .into_any_element()
     }
@@ -5180,50 +5332,6 @@ impl ShellView {
             |tab| tab.title.clone(),
         );
         (title, self.active_subtitle(cx))
-    }
-
-    /// What the card at the bottom of the sidebar says, when the window keeps
-    /// a vault: the vault's state, then the mode and, while the vault is open,
-    /// when the idle lock takes it, as the concept shows ("Locks in 14 min").
-    #[must_use]
-    pub fn vault_status(&self, cx: &App) -> Option<(&'static str, String)> {
-        let info = self.vault_info()?;
-        let state = if !info.state.exists {
-            "No vault yet"
-        } else if info.state.unlocked {
-            "Vault unlocked"
-        } else {
-            "Vault locked"
-        };
-        let locks = info
-            .state
-            .unlocked
-            .then(|| crate::idle::minutes_left(self.current.idle_lock_minutes(), cx))
-            .flatten();
-        let detail = match locks {
-            Some(minutes) => format!("Locks in {minutes} min \u{b7} Standalone, no controller"),
-            None => "Standalone, no controller".to_owned(),
-        };
-        Some((state, detail))
-    }
-
-    /// The vault and mode card at the bottom of the sidebar ([`Self::vault_status`]).
-    fn status_card(&self, cx: &App) -> Option<AnyElement> {
-        let (state, detail) = self.vault_status(cx)?;
-        Some(
-            surface(Surface::Card, self.theme)
-                .id("sidebar-status")
-                .role(Role::Status)
-                .aria_label(format!("{state}. {detail}"))
-                .flex()
-                .flex_col()
-                .flex_none()
-                .px(px(f32::from(self.theme.spacing.space_3)))
-                .py(px(f32::from(self.theme.spacing.space_2)))
-                .child(text(TextRole::Strong, self.theme, state))
-                .child(wrapped_text(TextRole::Caption, self.theme, detail))
-                .into_any_element(),
-        )
     }
 
     /// Below the breakpoint the window is narrow: the sidebar collapses by
@@ -5443,7 +5551,7 @@ impl ShellView {
             .min_w_0()
             .px(px(f32::from(spacing.space_4)))
             .pb(px(f32::from(spacing.space_3)))
-            .child(self.status_capsule(cx));
+            .children(self.status_line_shown().then(|| self.status_capsule(cx)));
         let banner = self.tab_banner(cx);
         let content = surface(
             background.map_or(Surface::Content, Surface::Terminal),
@@ -5490,7 +5598,6 @@ impl ShellView {
                         .child(self.sidebar_toggle(true, false, cx)),
                 )
                 .children(self.sidebar_tree(cx))
-                .children(self.status_card(cx))
         });
         div()
             .relative()
@@ -5627,7 +5734,7 @@ impl ShellView {
             .child(command_row)
             .child(self.terminal_content(cx))
             .children(banner)
-            .child(self.status_bar(cx));
+            .children(self.status_line_shown().then(|| self.status_bar(cx)));
         let overlay = sidebar_shown && !docked;
         let navigation = sidebar_shown.then(|| {
             let panel = if overlay {
@@ -5655,7 +5762,6 @@ impl ShellView {
                 .p(px(f32::from(spacing.space_2)))
                 .gap(px(f32::from(spacing.space_2)))
                 .children(self.sidebar_tree(cx))
-                .children(self.status_card(cx))
         });
         let (navigation, navigation_over) = if overlay {
             (None, navigation)
@@ -5799,7 +5905,7 @@ impl ShellView {
             .child(tab_bar)
             .child(self.terminal_content(cx))
             .children(banner)
-            .child(self.status_bar(cx));
+            .children(self.status_line_shown().then(|| self.status_bar(cx)));
         let panel = surface(Surface::DockedSidebar, theme)
             .id("sidebar-panel")
             .on_hover(cx.listener(|this, hovered, window, cx| {
@@ -5836,12 +5942,6 @@ impl ShellView {
                         .child(div().flex_none().w(px(f32::from(theme.size.button)))),
                 )
                 .children(self.sidebar_tree(cx))
-                .children(self.status_card(cx).map(|card| {
-                    div()
-                        .flex_none()
-                        .p(px(f32::from(spacing.space_1)))
-                        .child(card)
-                }))
         });
         let (docked_sidebar, over_sidebar) = if overlay {
             (None, sidebar)
@@ -5972,12 +6072,13 @@ impl Render for ShellView {
 }
 
 /// The entries of the Split menu, in order.
-const SPLIT_MENU: [ChromeAction; 5] = [
+const SPLIT_MENU: [ChromeAction; 6] = [
     ChromeAction::SplitHorizontal,
     ChromeAction::SplitVertical,
     ChromeAction::SplitTwoPlusOne,
     ChromeAction::SplitOnePlusTwo,
     ChromeAction::ClosePane,
+    ChromeAction::SaveLayout,
 ];
 
 /// How a chrome popover's anchor looks in `skin` (`docs/06` §4): its visible

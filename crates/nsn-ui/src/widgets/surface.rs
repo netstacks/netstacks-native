@@ -58,8 +58,6 @@ pub enum Surface {
     FloatingSidebar,
     /// A docked sidebar with a hairline on its right (Windows, GNOME).
     DockedSidebar,
-    /// A small card inside a sidebar: the vault and mode status.
-    Card,
     /// A floating capsule: the tab capsule, the macOS status capsule.
     Capsule,
     /// The strip under a tab whose session ended.
@@ -128,11 +126,6 @@ pub fn surface(surface: Surface, theme: Theme) -> Div {
             .bg(chrome_fill(colors.bg.panel_tint, theme.material.chrome))
             .border_r_1()
             .border_color(gpui_color(colors.border.normal)),
-        Surface::Card => base
-            .bg(gpui_color(colors.bg.panel))
-            .rounded(px(f32::from(theme.radius.panel.min(14))))
-            .border_1()
-            .border_color(gpui_color(colors.border.normal)),
         Surface::Capsule => base
             .bg(gpui_color(colors.bg.panel))
             .rounded(px(f32::from(theme.radius.capsule)))
@@ -172,13 +165,6 @@ pub fn text(role: TextRole, theme: Theme, content: impl Into<SharedString>) -> D
         theme,
         div().min_w_0().truncate().child(content.into()),
     )
-}
-
-/// Chrome text that wraps onto more lines when it does not fit, as a card's
-/// second line does in the concepts.
-#[must_use]
-pub fn wrapped_text(role: TextRole, theme: Theme, content: impl Into<SharedString>) -> Div {
-    styled(role, theme, div().min_w_0().child(content.into()))
 }
 
 fn styled(role: TextRole, theme: Theme, line: Div) -> Div {
