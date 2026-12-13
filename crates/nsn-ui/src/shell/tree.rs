@@ -153,6 +153,9 @@ impl ShellView {
     /// Whether the tree action `action` does something for the selection now,
     /// or `None` when it is not one of the tree's.
     pub(super) fn tree_action_works(&self, action: ChromeAction, cx: &App) -> Option<bool> {
+        if let Some(works) = self.topology_action_works(action, cx) {
+            return Some(works);
+        }
         let single = self.only_selected(cx);
         let row = single.as_deref().and_then(RowRef::parse);
         let session = self.only_session(cx);
@@ -255,6 +258,9 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.topology_event(event, window, cx) {
+            return;
+        }
         match event {
             SidebarEvent::SelectionChanged => {
                 self.refresh_actions(window, cx);
@@ -663,6 +669,9 @@ impl ShellView {
 
     /// Confirm deleting everything the selection stands for.
     pub(super) fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.perform_topology_selection(ChromeAction::DeleteSelection, window, cx) {
+            return;
+        }
         if !self.can_open_dialog(cx) {
             return;
         }
@@ -790,6 +799,7 @@ impl ShellView {
                 },
             );
         }
+        rows.extend(self.topologies_section());
         sessions.sidebar.update(cx, |sidebar, sidebar_cx| {
             sidebar.set_reorder(sort == SortOrder::Manual, sidebar_cx);
             sidebar.set_sections(rows, sidebar_cx);
@@ -890,6 +900,9 @@ impl ShellView {
             None => sidebar.clear_selection(sidebar_cx),
         });
         let rows = self.selected_ids(cx);
+        if self.open_topology_menu(&rows, position, window, cx) {
+            return;
+        }
         let sections = self.tree_menu(&rows);
         let count = if rows.len() > 1 {
             self.selected_sessions(cx).len().max(rows.len())

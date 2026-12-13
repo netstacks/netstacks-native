@@ -235,6 +235,22 @@ actions!(
         SortSessions,
         /// Read the saved sessions again.
         RefreshSessions,
+        /// Open the New topology modal in the selected topology folder.
+        NewTopology,
+        /// Open the New folder modal for topologies.
+        NewTopologyFolder,
+        /// Change whether folders or topologies come first in the library.
+        SortTopologies,
+        /// Read the topology folder again.
+        RefreshTopologies,
+        /// Open a topology file from anywhere, in place.
+        OpenTopologyFile,
+        /// Open the selected topology in a tab.
+        OpenTopology,
+        /// Show the topology file or folder in the file manager.
+        RevealTopologies,
+        /// Show the sidebar and give the topology library the keyboard.
+        ShowTopology,
         /// Start recording the active terminal's session.
         StartRecording,
         /// Stop recording the active terminal's session.
@@ -501,6 +517,22 @@ pub enum ChromeAction {
     SortSessions,
     /// Read the saved sessions again.
     RefreshSessions,
+    /// Open the New topology modal.
+    NewTopology,
+    /// Open the New folder modal for topologies.
+    NewTopologyFolder,
+    /// Change how the topology library orders its rows.
+    SortTopologies,
+    /// Read the topology folder again.
+    RefreshTopologies,
+    /// Open a topology file from anywhere, in place.
+    OpenTopologyFile,
+    /// Open the selected topology in a tab.
+    OpenTopology,
+    /// Show the topology file or folder in the file manager.
+    RevealTopologies,
+    /// Show the sidebar and give the topology library the keyboard.
+    ShowTopology,
     /// Start recording the active terminal's session.
     StartRecording,
     /// Stop recording the active terminal's session.
@@ -662,6 +694,22 @@ impl ChromeAction {
             Self::RemoveRecent => "Remove from Recent",
             Self::SortSessions => "Sort Sessions",
             Self::RefreshSessions => "Refresh",
+            Self::NewTopology => "New Topology…",
+            Self::NewTopologyFolder => "New Topology Folder…",
+            Self::SortTopologies => "Sort Topologies",
+            Self::RefreshTopologies => "Refresh Topologies",
+            Self::OpenTopologyFile => "Open Topology…",
+            Self::OpenTopology => "Open",
+            Self::RevealTopologies => {
+                if cfg!(target_os = "macos") {
+                    "Reveal in Finder"
+                } else if cfg!(target_os = "windows") {
+                    "Reveal in Explorer"
+                } else {
+                    "Reveal in Files"
+                }
+            }
+            Self::ShowTopology => "Show Topology",
             Self::StartRecording => "Start Recording",
             Self::StopRecording => "Stop Recording",
             Self::StartSessionLog => "Start Session Log…",
@@ -787,6 +835,14 @@ impl ChromeAction {
         Self::RemoveRecent,
         Self::SortSessions,
         Self::RefreshSessions,
+        Self::NewTopology,
+        Self::NewTopologyFolder,
+        Self::SortTopologies,
+        Self::RefreshTopologies,
+        Self::OpenTopologyFile,
+        Self::OpenTopology,
+        Self::RevealTopologies,
+        Self::ShowTopology,
         Self::StartRecording,
         Self::StopRecording,
         Self::StartSessionLog,
@@ -1008,6 +1064,14 @@ impl ChromeAction {
             Self::RemoveRecent => Box::new(RemoveRecent),
             Self::SortSessions => Box::new(SortSessions),
             Self::RefreshSessions => Box::new(RefreshSessions),
+            Self::NewTopology => Box::new(NewTopology),
+            Self::NewTopologyFolder => Box::new(NewTopologyFolder),
+            Self::SortTopologies => Box::new(SortTopologies),
+            Self::RefreshTopologies => Box::new(RefreshTopologies),
+            Self::OpenTopologyFile => Box::new(OpenTopologyFile),
+            Self::OpenTopology => Box::new(OpenTopology),
+            Self::RevealTopologies => Box::new(RevealTopologies),
+            Self::ShowTopology => Box::new(ShowTopology),
             Self::StartRecording => Box::new(StartRecording),
             Self::StopRecording => Box::new(StopRecording),
             Self::StartSessionLog => Box::new(StartSessionLog),
@@ -1262,6 +1326,23 @@ impl ActionSet {
     #[must_use]
     pub fn with_netstacks_import(mut self) -> Self {
         self.actions.insert(ChromeAction::ImportNetStacks);
+        self
+    }
+
+    /// The topology library actions, for a backend that serves the topology
+    /// folder (`TOPOLOGY_EDIT`). Call it only then.
+    #[must_use]
+    pub fn with_topology(mut self) -> Self {
+        self.actions.extend([
+            ChromeAction::NewTopology,
+            ChromeAction::NewTopologyFolder,
+            ChromeAction::SortTopologies,
+            ChromeAction::RefreshTopologies,
+            ChromeAction::OpenTopologyFile,
+            ChromeAction::OpenTopology,
+            ChromeAction::RevealTopologies,
+            ChromeAction::ShowTopology,
+        ]);
         self
     }
 
@@ -1988,6 +2069,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::ExportSessionsCsv,
                     ChromeAction::DownloadCsvTemplate,
                 ],
+                vec![ChromeAction::OpenTopologyFile],
                 vec![ChromeAction::CloseTab],
             ],
         ),
@@ -2010,6 +2092,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 vec![
                     ChromeAction::ToggleSidebar,
                     ChromeAction::ShowSessions,
+                    ChromeAction::ShowTopology,
                     ChromeAction::FullScreen,
                 ],
                 vec![
@@ -2103,6 +2186,13 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                     ChromeAction::CollapseAll,
                     ChromeAction::SortSessions,
                     ChromeAction::RefreshSessions,
+                ],
+                vec![
+                    ChromeAction::NewTopology,
+                    ChromeAction::NewTopologyFolder,
+                    ChromeAction::RevealTopologies,
+                    ChromeAction::SortTopologies,
+                    ChromeAction::RefreshTopologies,
                 ],
             ],
         ),

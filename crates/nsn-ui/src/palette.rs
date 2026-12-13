@@ -98,6 +98,8 @@ pub enum Group {
     TrustedHosts,
     /// Saved layouts.
     Layouts,
+    /// Topologies of the library.
+    Topologies,
 }
 
 impl Group {
@@ -117,6 +119,7 @@ impl Group {
             Self::Settings => "Settings",
             Self::TrustedHosts => "Trusted hosts",
             Self::Layouts => "Layouts",
+            Self::Topologies => "Topologies",
         }
     }
 }
@@ -136,6 +139,8 @@ pub enum ItemKey {
     TrustedHost(String),
     /// A saved layout, by id.
     Layout(String),
+    /// A topology of the library, by its library path.
+    Topology(String),
 }
 
 /// What a persisted history entry starts with for a command.
@@ -151,9 +156,11 @@ impl ItemKey {
         match self {
             Self::Action(action) => action.id().map(|id| format!("{ACTION_PREFIX}{id}")),
             Self::Session(id) => Some(format!("{SESSION_PREFIX}{id}")),
-            Self::SettingsPage(_) | Self::Setting(_) | Self::TrustedHost(_) | Self::Layout(_) => {
-                None
-            }
+            Self::SettingsPage(_)
+            | Self::Setting(_)
+            | Self::TrustedHost(_)
+            | Self::Layout(_)
+            | Self::Topology(_) => None,
         }
     }
 
@@ -331,6 +338,27 @@ pub fn layouts(saved: &[SavedLayoutInfo]) -> Vec<Item> {
             chord: None,
             icon: Some(IconName::Split),
             group: Group::Layouts,
+        })
+        .collect()
+}
+
+/// The topologies of the library, each a row that opens it in a tab.
+#[must_use]
+pub fn topologies(listing: &nsn_topology::LibraryListing) -> Vec<Item> {
+    listing
+        .topologies
+        .iter()
+        .map(|entry| Item {
+            key: ItemKey::Topology(entry.path.clone()),
+            label: SharedString::from(entry.name.clone()),
+            detail: Some(SharedString::from(if entry.folder.is_empty() {
+                "Topology".to_owned()
+            } else {
+                format!("Topology in {}", entry.folder)
+            })),
+            chord: None,
+            icon: Some(IconName::File),
+            group: Group::Topologies,
         })
         .collect()
 }

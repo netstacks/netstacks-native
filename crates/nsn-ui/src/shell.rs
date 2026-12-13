@@ -28,6 +28,7 @@ use nsn_core::{
 use nsn_term::{
     FairMutex, Link, Shell, TerminalModel, TerminalTheme, WindowSize, paste_needs_review,
 };
+use nsn_topology::TopologyLocation;
 
 use crate::bulk_source::BulkSource;
 use crate::catalog_tree::{RowRef, SortOrder, folder_row};
@@ -39,7 +40,7 @@ use crate::dialogs::{
     ImportDialog, ImportResultsDialog, LayoutNameDialog, MultiSendDialog, NetStacksImportDialog,
     NetStacksOfferDialog, PaletteDialog, PreviewTarget, ProfileDialog, QuickConnectDialog,
     SaveSessionDialog, SecretDialog, SessionDialog, SessionLogDialog, SnippetDialog,
-    TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
+    TerminalPreview, TopologyDialog, TopologyJob, UnpinDialog, VaultDialog, VaultDialogKind,
 };
 use crate::files_source::FilesSource;
 use crate::host_key_source::HostKeySource;
@@ -99,6 +100,7 @@ mod session_logs;
 mod sidebar_motion;
 use sidebar_motion::SidebarMotion;
 mod snippets;
+mod topologies;
 mod tree;
 
 pub use arrange::PaneHeaderAccessibility;
@@ -239,6 +241,8 @@ enum DialogKind {
     SaveSession(Entity<SaveSessionDialog>),
     /// Save Layout: the name (`docs/11` M2-T14).
     LayoutName(Entity<LayoutNameDialog>),
+    /// New Topology, New Topology Folder and the topology Delete (`docs/12` M3-T10).
+    Topology(Entity<TopologyDialog>),
     /// The command warning, before a risky line is sent.
     Warning(Entity<CommandWarningDialog>),
     /// The command warning over a mapped key's command, which it sends once answered.
@@ -738,6 +742,10 @@ pub struct ShellView {
     files_tabs: Vec<files::FilesTab>,
     /// Files dropped on an SSH terminal, waiting for the upload question.
     files_drop: Option<files::FilesDrop>,
+    /// The topology library, when the backend serves it (`docs/12` M3-T10).
+    topologies: Option<topologies::TopologiesUi>,
+    /// The window's topology tabs, which the strip shows beside the terminal tabs.
+    topology_tabs: Vec<topologies::TopologyTab>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
     /// The preset picker of the paste review.
@@ -929,6 +937,8 @@ impl ShellView {
             files: None,
             files_tabs: Vec::new(),
             files_drop: None,
+            topologies: None,
+            topology_tabs: Vec::new(),
             paste_modal,
             paste_review,
             paste_picker,
@@ -1200,6 +1210,7 @@ impl ShellView {
             tunnels.update(cx, |tunnels, cx| tunnels.set_theme(theme, cx));
         }
         self.theme_files(cx);
+        self.theme_topologies(cx);
         self.paste_modal
             .update(cx, |modal, cx| modal.set_theme(theme, cx));
         self.context_menu
@@ -1748,6 +1759,9 @@ impl ShellView {
         if action != ChromeAction::OpenMenu && !self.available_actions(cx).contains(action) {
             return;
         }
+        if self.perform_topology_selection(action, window, cx) {
+            return;
+        }
         match action {
             ChromeAction::NewTab => {
                 self.new_local_tab(None, window, cx);
@@ -1782,6 +1796,13 @@ impl ShellView {
             | ChromeAction::ExportSession
             | ChromeAction::ExportFolder
             | ChromeAction::OpenSessionFiles => self.perform_tree(action, window, cx),
+            ChromeAction::NewTopology
+            | ChromeAction::NewTopologyFolder
+            | ChromeAction::SortTopologies
+            | ChromeAction::RefreshTopologies
+            | ChromeAction::OpenTopologyFile
+            | ChromeAction::OpenTopology
+            | ChromeAction::RevealTopologies => self.perform_topology(action, window, cx),
             ChromeAction::ImportNetStacks => self.open_netstacks_import(window, cx),
             ChromeAction::CloseTab | ChromeAction::CloseAllAndExit => {
                 if let Some(active) = self.tab_strip.read(cx).active_id() {
@@ -1918,7 +1939,7 @@ impl ShellView {
                     find.find.update(cx, |find, cx| find.open(window, cx));
                 }
             }
-            ChromeAction::ShowSessions => {
+            ChromeAction::ShowSessions | ChromeAction::ShowTopology => {
                 if self.auto_hide() {
                     self.set_peek(self.sessions.is_some(), window, cx);
                 } else if !self.sidebar_shown(cx) {
@@ -1927,6 +1948,9 @@ impl ShellView {
                     } else {
                         self.sidebar_visible = true;
                     }
+                }
+                if action == ChromeAction::ShowTopology {
+                    self.reveal_topology_section(cx);
                 }
                 if let Some(sidebar) = self.sidebar() {
                     let handle = sidebar.read(cx).focus_handle();
@@ -2390,6 +2414,14 @@ impl ShellView {
             ChromeAction::OpenFileBrowser
             | ChromeAction::CloseFileBrowser
             | ChromeAction::OpenSessionFiles => self.files.is_some(),
+            ChromeAction::NewTopology
+            | ChromeAction::NewTopologyFolder
+            | ChromeAction::SortTopologies
+            | ChromeAction::RefreshTopologies
+            | ChromeAction::OpenTopologyFile
+            | ChromeAction::OpenTopology
+            | ChromeAction::RevealTopologies
+            | ChromeAction::ShowTopology => self.topologies.is_some(),
             _ => true,
         }
     }
@@ -3035,6 +3067,11 @@ impl ShellView {
                     spawner.open_settings_target(target, cx);
                 }
             }
+            (DialogKind::Palette(_), DialogEvent::OpenTopology(path)) => {
+                self.return_keyboard(finished.from_sidebar, window, cx);
+                keyboard_returned = true;
+                self.open_topology(TopologyLocation::Library(path.clone()), window, cx);
+            }
             (DialogKind::Palette(_), DialogEvent::OpenLayout(id)) => {
                 self.return_keyboard(finished.from_sidebar, window, cx);
                 keyboard_returned = true;
@@ -3110,6 +3147,13 @@ impl ShellView {
             }
             (DialogKind::Unpin(_) | DialogKind::LayoutName(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
+            }
+            (DialogKind::Topology(dialog), DialogEvent::Answered { note }) => {
+                self.note = note.clone().map(SharedString::from);
+                if let TopologyJob::Delete(items) = dialog.read(cx).job().clone() {
+                    self.topologies_deleted(&items, cx);
+                }
+                self.reload_topologies(cx);
             }
             (DialogKind::Snippet(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
@@ -3209,6 +3253,7 @@ impl ShellView {
             Some(DialogKind::Snippet(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::SaveSession(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::LayoutName(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Topology(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::SessionLog(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::MultiSend(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Broadcast(dialog)) => dialog.read(cx).modal(),
@@ -3244,6 +3289,7 @@ impl ShellView {
             Some(DialogKind::Snippet(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::SaveSession(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::LayoutName(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Topology(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::SessionLog(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::MultiSend(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Broadcast(dialog)) => dialog.clone().into_any_element(),
@@ -3511,12 +3557,15 @@ impl ShellView {
             .map(|sessions| sessions.sidebar.clone())
     }
 
-    /// Whether the catalogue has anything to show; without, the sidebar shows
-    /// its empty state.
+    /// Whether the saved sessions have anything to show; without, the sidebar shows
+    /// its empty state (over the topology library, when the window has one).
     fn sidebar_has_rows(&self, cx: &App) -> bool {
-        self.sessions
-            .as_ref()
-            .is_some_and(|sessions| sessions.sidebar.read(cx).has_rows())
+        self.sessions.as_ref().is_some_and(|sessions| {
+            sessions
+                .sidebar
+                .read(cx)
+                .has_rows_outside(crate::topology_tree::TOPOLOGIES)
+        })
     }
 
     /// The header or command-row actions that did not fit the window at the
@@ -3935,6 +3984,9 @@ impl ShellView {
             &Registry::new(self.skin, &self.actions),
             self.served,
         ));
+        if let Some(topologies) = &self.topologies {
+            items.extend(palette::topologies(&topologies.listing));
+        }
         if let Some(host_keys) = &self.host_keys {
             items.extend(palette::trusted_hosts(&host_keys.keys));
         }
@@ -4486,6 +4538,9 @@ impl ShellView {
             TabStripEvent::Closed(id) if self.is_files_tab(id) => {
                 self.close_files_tab(id, window, cx);
             }
+            TabStripEvent::Closed(id) if self.is_topology_tab(id) => {
+                self.close_topology_tab(id, window, cx);
+            }
             TabStripEvent::Closed(id) => {
                 let Some(position) = self.groups.iter().position(|group| group.id == id) else {
                     return;
@@ -4983,7 +5038,10 @@ impl ShellView {
                 )
             },
         );
-        let mut tab = match (self.status_session_name(cx), self.status_shows_connection()) {
+        // A document has no connection to report.
+        let shows_connection =
+            self.status_shows_connection() && self.active_topology_view(cx).is_none();
+        let mut tab = match (self.status_session_name(cx), shows_connection) {
             (Some(name), true) => SharedString::from(format!("{name} · {connection}")),
             (Some(name), false) => name,
             (None, true) => connection,
@@ -5022,7 +5080,7 @@ impl ShellView {
             return Vec::new();
         };
         // A Files tab shows its own banner, with its own Reconnect.
-        if self.is_files_tab(tab.id) {
+        if self.is_view_tab(tab.id) {
             return Vec::new();
         }
         if !matches!(
@@ -5057,7 +5115,7 @@ impl ShellView {
     #[must_use]
     pub fn banner_text(&self, cx: &App) -> Option<SharedString> {
         let tab = self.tab_strip.read(cx).active_tab()?;
-        if self.is_files_tab(tab.id)
+        if self.is_view_tab(tab.id)
             || !matches!(
                 tab.state,
                 TabConnectionState::Closed
@@ -5078,7 +5136,7 @@ impl ShellView {
     /// The message under a closed or failed tab, with the buttons its next action allows.
     fn tab_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.tab_strip.read(cx).active_tab()?.clone();
-        if self.is_files_tab(tab.id) {
+        if self.is_view_tab(tab.id) {
             return None;
         }
         if !matches!(
@@ -5336,6 +5394,17 @@ impl ShellView {
     }
 
     fn terminal_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(view) = self.active_topology_view(cx) {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .size_full()
+                .child(view)
+                .into_any_element();
+        }
         if let Some(view) = self.active_files_view(cx) {
             return div()
                 .flex()
@@ -5455,9 +5524,10 @@ impl ShellView {
             .into_any_element()
     }
 
-    /// The Session details, Host key and Split controls that work now, for the
+    /// The Session details, Host key and Split controls that work now (a document
+    /// tab has no Split), for the
     /// skin's chrome to place.
-    fn pane_controls(&self) -> Vec<AnyElement> {
+    fn pane_controls(&self, cx: &App) -> Vec<AnyElement> {
         let shown = &self.shown_actions;
         let mut controls = Vec::new();
         if shown.contains(ChromeAction::ShowSessionDetails) {
@@ -5466,7 +5536,7 @@ impl ShellView {
         if shown.contains(ChromeAction::ShowHostKey) {
             controls.push(self.host_key_popover.popover().into_any_element());
         }
-        if self.has_split_menu() {
+        if self.has_split_menu() && self.active_topology_view(cx).is_none() {
             controls.push(self.split_menu.clone().into_any_element());
         }
         controls
@@ -5490,6 +5560,13 @@ impl ShellView {
             |tab| tab.title.clone(),
         );
         (title, self.active_subtitle(cx))
+    }
+
+    /// The whole text of the heading when it is cut short: a topology's file path.
+    fn heading_tooltip(&self, cx: &App) -> Option<SharedString> {
+        let view = self.active_topology_view(cx)?;
+        let path = self.topology_path(view.read(cx).location())?;
+        Some(SharedString::from(path.display().to_string()))
     }
 
     /// Below the breakpoint the window is narrow: the sidebar collapses by
@@ -5602,7 +5679,18 @@ impl ShellView {
                     );
                 }
             }
-            empty.into_any_element()
+            // The topology library is there to use before the first session is saved.
+            if self.topologies.is_some() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .child(empty)
+                    .child(div().flex_1().min_h_0().child(sidebar))
+                    .into_any_element()
+            } else {
+                empty.into_any_element()
+            }
         };
         Some(div().flex_1().min_h_0().child(content).into_any_element())
     }
@@ -5632,9 +5720,10 @@ impl ShellView {
             f32::from(spacing.space_4 + spacing.space_6 * 2 + spacing.space_4)
         };
         let (title, subtitle) = self.heading(cx);
+        let tooltip = self.heading_tooltip(cx);
         let anchors = self.clip_history.iter().count()
             + self.snippets.iter().count()
-            + self.pane_controls().len()
+            + self.pane_controls(cx).len()
             + usize::from(self.shows_menu_button());
         let circle = Look::icon(ButtonVariant::Capsule);
         // The title gives way to the tabs in a narrow window.
@@ -5652,11 +5741,19 @@ impl ShellView {
             - f32::from(
                 u16::try_from(anchors).unwrap_or(0) * (theme.size.icon_button + spacing.space_2),
             );
-        let wanted: Vec<(ChromeAction, IconName)> = [
-            (ChromeAction::NewTab, IconName::Plus),
-            (ChromeAction::Find, IconName::Search),
-            (ChromeAction::CommandPalette, IconName::Command),
-        ]
+        let document = self.active_topology_view(cx).is_some();
+        let wanted: Vec<(ChromeAction, IconName)> = if document {
+            vec![
+                (ChromeAction::RevealTopologies, IconName::Folder),
+                (ChromeAction::CommandPalette, IconName::Command),
+            ]
+        } else {
+            vec![
+                (ChromeAction::NewTab, IconName::Plus),
+                (ChromeAction::Find, IconName::Search),
+                (ChromeAction::CommandPalette, IconName::Command),
+            ]
+        }
         .into_iter()
         .filter(|(action, _)| self.actions.contains(*action))
         .collect();
@@ -5684,7 +5781,7 @@ impl ShellView {
                     .flex_none()
                     .max_w(px(title_width))
                     .min_w_0()
-                    .child(title_block(theme, title, Some(subtitle))),
+                    .child(title_block(theme, title, Some(subtitle), tooltip.clone())),
             )
             .child(
                 div()
@@ -5699,9 +5796,9 @@ impl ShellView {
                     .map(|(action, icon)| self.action_button(*action, *icon, circle, cx))
                     .collect::<Vec<_>>(),
             )
-            .children(self.clip_history.clone())
-            .children(self.snippets.clone())
-            .children(self.pane_controls())
+            .children(self.clip_history.clone().filter(|_| !document))
+            .children(self.snippets.clone().filter(|_| !document))
+            .children(self.pane_controls(cx))
             .when(overflowed || self.shows_menu_button(), |header| {
                 header.child(self.app_menu_button(cx))
             });
@@ -5832,8 +5929,10 @@ impl ShellView {
                 IconName::Close,
             ));
         let (title, subtitle) = self.heading(cx);
+        let tooltip = self.heading_tooltip(cx);
         let content_width =
             f32::from(self.viewport.width) - if docked { self.sidebar_px() } else { 0. };
+        let document = self.active_topology_view(cx).is_some();
         let mut commands = vec![
             (ChromeAction::NewTab, IconName::Plus),
             (ChromeAction::QuickConnect, IconName::QuickConnect),
@@ -5844,10 +5943,16 @@ impl ShellView {
             (ChromeAction::CommandPalette, IconName::Command),
             (ChromeAction::FullScreen, IconName::FullScreen),
         ];
+        if document {
+            commands = vec![
+                (ChromeAction::RevealTopologies, IconName::Folder),
+                (ChromeAction::CommandPalette, IconName::Command),
+            ];
+        }
         commands.retain(|(action, _)| self.actions.contains(*action));
         let anchors = self.clip_history.iter().count()
             + self.snippets.iter().count()
-            + self.pane_controls().len();
+            + self.pane_controls(cx).len();
         // The title, the popover anchors (an icon and a short label) and the "…" menu.
         let reserved = f32::from(theme.size.tab_max - spacing.space_6)
             + f32::from(u16::try_from(anchors).unwrap_or(0) * theme.size.tab_min)
@@ -5877,7 +5982,7 @@ impl ShellView {
                 div()
                     .flex_1()
                     .min_w(px(f32::from(theme.size.tab_min)))
-                    .child(title_block(theme, title, Some(subtitle))),
+                    .child(title_block(theme, title, Some(subtitle), tooltip.clone())),
             )
             .children(
                 shown
@@ -5885,9 +5990,9 @@ impl ShellView {
                     .map(|(action, icon)| self.action_button(*action, *icon, look, cx))
                     .collect::<Vec<_>>(),
             )
-            .children(self.clip_history.clone())
-            .children(self.snippets.clone())
-            .children(self.pane_controls())
+            .children(self.clip_history.clone().filter(|_| !document))
+            .children(self.snippets.clone().filter(|_| !document))
+            .children(self.pane_controls(cx))
             // The "…" menu holds the whole menu tree, so an action that does not
             // fit in the row is always there.
             .child(self.app_menu_button(cx));
@@ -5959,6 +6064,7 @@ impl ShellView {
     fn render_gnome(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // The GNOME header keeps all its controls; the hamburger holds the menus.
         self.overflowed.clear();
+        let document = self.active_topology_view(cx).is_some();
         let theme = self.theme;
         let spacing = theme.spacing;
         let sidebar_shown = self.sidebar_shown(cx);
@@ -6029,6 +6135,16 @@ impl ShellView {
                     .child(self.tab_strip.clone()),
             )
             .children(
+                (document && self.actions.contains(ChromeAction::RevealTopologies)).then(|| {
+                    self.action_button(
+                        ChromeAction::RevealTopologies,
+                        IconName::Folder,
+                        Look::icon(ButtonVariant::Quiet),
+                        cx,
+                    )
+                }),
+            )
+            .children(
                 self.actions
                     .contains(ChromeAction::CommandPalette)
                     .then(|| {
@@ -6040,9 +6156,9 @@ impl ShellView {
                         )
                     }),
             )
-            .children(self.clip_history.clone())
-            .children(self.snippets.clone())
-            .children(self.pane_controls())
+            .children(self.clip_history.clone().filter(|_| !document))
+            .children(self.snippets.clone().filter(|_| !document))
+            .children(self.pane_controls(cx))
             .child(self.app_menu_button(cx))
             .children(
                 right_controls

@@ -670,6 +670,7 @@ fn workspace(
             data: None,
             bulk: None,
             serial: None,
+            topology: None,
         },
         |_| WindowOptions::default(),
     )

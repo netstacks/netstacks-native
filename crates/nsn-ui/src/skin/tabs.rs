@@ -33,6 +33,9 @@ pub enum TabConnectionState {
     Failed,
     /// The session ended.
     Closed,
+    /// A document tab (a topology file): it has no connection, so it shows
+    /// neither progress nor success (`docs/06` §10).
+    Document,
 }
 
 impl TabConnectionState {
@@ -46,6 +49,7 @@ impl TabConnectionState {
             Self::Reconnecting => "Reconnecting",
             Self::Failed => "Connection failed",
             Self::Closed => "Closed",
+            Self::Document => "Document",
         }
     }
 
@@ -59,6 +63,7 @@ impl TabConnectionState {
             Self::Connected => IconName::Ok,
             Self::Failed => IconName::Error,
             Self::Closed => IconName::Closed,
+            Self::Document => IconName::File,
         }
     }
 
@@ -70,7 +75,7 @@ impl TabConnectionState {
             Self::Connected => colors.success,
             Self::Failed => colors.danger,
             Self::Closed | Self::Prompting | Self::Reconnecting => colors.warning,
-            Self::Connecting => colors.fg.muted,
+            Self::Connecting | Self::Document => colors.fg.muted,
         }
     }
 }

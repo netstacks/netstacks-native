@@ -10,7 +10,6 @@ pub mod patch;
 pub mod records;
 pub mod secret;
 pub mod target;
-pub mod topology;
 
 pub use assistant::*;
 pub use capabilities::Capabilities;
@@ -23,4 +22,3 @@ pub use patch::{Patch, RequiredPatch};
 pub use records::*;
 pub use secret::Secret;
 pub use target::*;
-pub use topology::*;

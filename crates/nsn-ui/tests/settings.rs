@@ -1201,6 +1201,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             data: None,
             bulk: None,
             serial: None,
+            topology: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1404,6 +1405,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             data: None,
             bulk: None,
             serial: None,
+            topology: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1619,6 +1621,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             data: None,
             bulk: None,
             serial: None,
+            topology: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1974,6 +1977,7 @@ fn window_opacity_applies_on_every_slider_move_to_every_window(cx: &mut TestAppC
             session_logs: None,
             bulk: None,
             serial: None,
+            topology: None,
             mapped_keys: None,
             paste_presets: None,
             workspace: None,

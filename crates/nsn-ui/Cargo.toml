@@ -20,6 +20,7 @@ nsn-import = { path = "../nsn-import" }
 nsn-log = { path = "../nsn-log" }
 nsn-serial = { path = "../nsn-serial" }
 nsn-term = { path = "../nsn-term" }
+nsn-topology = { path = "../nsn-topology" }
 russh.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -28,6 +29,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+tempfile = "3"
 
 [lints]
 workspace = true

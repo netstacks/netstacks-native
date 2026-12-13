@@ -570,6 +570,18 @@ pub enum BackendError {
         /// Names of the records using this resource.
         users: Vec<String>,
     },
+    /// A resource of that name already exists.
+    #[error("{resource} already exists")]
+    AlreadyExists {
+        /// UI-safe resource name.
+        resource: String,
+    },
+    /// A file changed on disk after it was read, so nothing was written over it.
+    #[error("{resource} changed on disk")]
+    ChangedOnDisk {
+        /// UI-safe resource name.
+        resource: String,
+    },
     /// A stored secret is needed and the local vault is locked.
     #[error("the vault is locked")]
     VaultLocked,
@@ -609,6 +621,8 @@ impl UserFacing for BackendError {
             Self::InvalidInput { .. } => "Check the entered values",
             Self::Unavailable { .. } => "Service unavailable",
             Self::OperationFailed { .. } => "Operation failed",
+            Self::AlreadyExists { .. } => "Already exists",
+            Self::ChangedOnDisk { .. } => "File changed on disk",
             Self::VaultLocked => "Vault locked",
             Self::InUse { .. } => "Still in use",
             Self::FileRefused { .. } => "File operation refused",
@@ -648,6 +662,12 @@ impl UserFacing for BackendError {
                     "{operation} failed. {outcome} Include correlation id {correlation_id} in a support report."
                 )
             }
+            Self::AlreadyExists { resource } => {
+                format!("{resource} already exists. Choose another name; nothing was changed.")
+            }
+            Self::ChangedOnDisk { resource } => format!(
+                "{resource} was changed on disk after it was read, so nothing was written over it. Open it again to see the new version."
+            ),
             Self::VaultLocked => {
                 "The vault is locked. Unlock it with the master password and try again; nothing was changed.".to_owned()
             }
@@ -676,6 +696,7 @@ impl UserFacing for BackendError {
     fn next(&self) -> Option<NextAction> {
         match self {
             Self::NotFound { .. }
+            | Self::ChangedOnDisk { .. }
             | Self::Unavailable { .. }
             | Self::OperationFailed {
                 acted: Acted::Nothing,
@@ -683,6 +704,7 @@ impl UserFacing for BackendError {
             } => Some(NextAction::Retry),
             Self::OperationFailed { .. }
             | Self::InvalidInput { .. }
+            | Self::AlreadyExists { .. }
             | Self::InUse { .. }
             | Self::FileRefused { .. } => None,
             Self::VaultLocked => Some(NextAction::UnlockVault),
@@ -699,6 +721,8 @@ impl UserFacing for BackendError {
             Self::OperationFailed { .. } => "backend.operation_failed",
             Self::InUse { .. } => "backend.in_use",
             Self::FileRefused { .. } => "backend.file_refused",
+            Self::AlreadyExists { .. } => "backend.already_exists",
+            Self::ChangedOnDisk { .. } => "backend.changed_on_disk",
             Self::VaultLocked => "vault.locked",
             Self::Provider { code, .. } => code,
             Self::Controller(error) => error.code(),
@@ -975,6 +999,22 @@ mod tests {
                 "Vault locked",
                 "vault.locked",
                 Some(NextAction::UnlockVault),
+            ),
+            (
+                BackendError::AlreadyExists {
+                    resource: "topology".into(),
+                },
+                "Already exists",
+                "backend.already_exists",
+                None,
+            ),
+            (
+                BackendError::ChangedOnDisk {
+                    resource: "topology file".into(),
+                },
+                "File changed on disk",
+                "backend.changed_on_disk",
+                Some(NextAction::Retry),
             ),
             (
                 BackendError::NotFound {

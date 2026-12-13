@@ -568,7 +568,7 @@ impl Backend for FakeBackend {
         None
     }
 
-    fn topology(&self) -> Option<&dyn TopologyService> {
+    fn topology(&self) -> Option<&dyn TopologyLibrary> {
         None
     }
 

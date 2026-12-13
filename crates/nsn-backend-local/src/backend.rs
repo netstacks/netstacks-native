@@ -10,7 +10,7 @@ use nsn_backend::{
     Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, DataFiles,
     Enrichment, FileService, HighlightStore, HostKeyStore, LayoutStore, MappedKeyService,
     NetStacksImport, PastePresets, RecordingStore, SessionCatalog, SessionLogStore, SettingsStore,
-    SnippetStore, TerminalService, TopologyService, TunnelService, VaultService, WakeHub,
+    SnippetStore, TerminalService, TopologyLibrary, TunnelService, VaultService, WakeHub,
     WorkspaceState,
 };
 use nsn_core::{BackendIdentity, Capabilities};
@@ -38,6 +38,7 @@ use crate::session_log::{LocalSessionLogs, SessionLogHub};
 use crate::settings::LocalSettings;
 use crate::snippets::LocalSnippets;
 use crate::terminals::LocalTerminals;
+use crate::topology::LocalTopology;
 use crate::tunnels::LocalTunnels;
 use crate::vault_service::LocalVault;
 use crate::workspace_state::LocalWorkspaceState;
@@ -47,7 +48,8 @@ const EVENT_BUFFER: usize = 32;
 
 /// The capabilities the local backend serves.
 ///
-/// A local shell, host-key pinning, tunnels, SFTP, recordings and multi-send always work.
+/// A local shell, host-key pinning, tunnels, SFTP, recordings, multi-send and the
+/// topology file library (`TOPOLOGY_EDIT`: the folder beside `store.db`) always work.
 /// Credential reveal needs the vault to be unlocked. Serial sessions appear
 /// when the platform reports a port or a saved serial session exists.
 /// The assistant appears when a provider is enabled and usable: its key is in the
@@ -64,7 +66,8 @@ pub fn capabilities_for(
         | Capabilities::TUNNELS
         | Capabilities::SFTP
         | Capabilities::RECORDINGS
-        | Capabilities::BULK;
+        | Capabilities::BULK
+        | Capabilities::TOPOLOGY_EDIT;
     if vault_unlocked {
         capabilities |= Capabilities::CREDENTIAL_REVEAL;
     }
@@ -100,6 +103,7 @@ pub struct LocalBackend {
     files: LocalFiles,
     tunnels: LocalTunnels,
     bulk_exec: LocalBulkExec,
+    topology: LocalTopology,
     serial_available: Arc<AtomicBool>,
     assistant: LocalAssistant,
     events: broadcast::Sender<BackendEvent>,
@@ -148,7 +152,8 @@ impl LocalBackend {
             host_keys.clone(),
             events.subscribe(),
         );
-        let (directory, log_directory) = side_directories(store);
+        let (directory, log_directory, topology_directory) = side_directories(store);
+        let topology = LocalTopology::new(topology_directory);
         let recordings = Arc::new(RecordingHub::default());
         let session_logs = Arc::new(SessionLogHub::default());
         let terminals = Arc::new(LocalTerminals::new(
@@ -212,6 +217,7 @@ impl LocalBackend {
             files,
             tunnels,
             bulk_exec,
+            topology,
             events,
         }
     }
@@ -261,8 +267,8 @@ impl Backend for LocalBackend {
         Some(&self.files)
     }
 
-    fn topology(&self) -> Option<&dyn TopologyService> {
-        None
+    fn topology(&self) -> Option<&dyn TopologyLibrary> {
+        Some(&self.topology)
     }
 
     fn assistant(&self) -> Option<&dyn Assistant> {
@@ -338,10 +344,10 @@ impl Backend for LocalBackend {
     }
 }
 
-/// The recordings and session-log folders. The data directory keeps the
-/// database and these live beside it; an in-memory store has no directory, so
+/// The recordings, session-log and topology folders. The data directory keeps
+/// the database and these live beside it; an in-memory store has no directory, so
 /// those files use process-private temp folders.
-fn side_directories(store: &SharedStore) -> (PathBuf, PathBuf) {
+fn side_directories(store: &SharedStore) -> (PathBuf, PathBuf, PathBuf) {
     let parent = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -349,12 +355,17 @@ fn side_directories(store: &SharedStore) -> (PathBuf, PathBuf) {
         .and_then(std::path::Path::parent)
         .map(std::path::Path::to_path_buf);
     if let Some(parent) = parent {
-        return (parent.join("recordings"), parent.join("session-logs"));
+        return (
+            parent.join("recordings"),
+            parent.join("session-logs"),
+            parent.join("topologies"),
+        );
     }
     let temp = std::env::temp_dir();
     let pid = std::process::id();
     (
         temp.join(format!("netstacks-recordings-{pid}")),
         temp.join(format!("netstacks-session-logs-{pid}")),
+        temp.join(format!("netstacks-topologies-{pid}")),
     )
 }

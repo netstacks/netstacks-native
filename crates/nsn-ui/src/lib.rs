@@ -39,6 +39,8 @@ pub mod snippets_source;
 pub mod terminal_settings;
 mod titles;
 pub mod tokens;
+pub mod topology_source;
+mod topology_tree;
 pub mod tunnels_source;
 pub mod vault_source;
 pub mod views;
@@ -72,6 +74,7 @@ use settings_source::{BackendSettingsSource, SettingsSource};
 use skin::{ActionSet, install_chrome, window_options};
 use snippets_source::{BackendSnippetsSource, SnippetsSource};
 use tokens::{Skin, Theme, tokens};
+use topology_source::{BackendTopologySource, TopologySource};
 use tunnels_source::{BackendTunnelsSource, TunnelsSource};
 use vault_source::{BackendVaultSource, VaultSource};
 use widgets::Assets;
@@ -121,6 +124,8 @@ fn saved_layout_skin(
 /// through the local backend of `core`. If the core has none, or GPUI cannot
 /// install the static chrome or open the initial window, this prints the error
 /// to stderr and exits the process with a non-zero status.
+// One statement per service the window is given.
+#[allow(clippy::too_many_lines)]
 pub fn run(core: &AppCore) {
     let Some(source) = BackendTabSource::local(core) else {
         eprintln!("the application core has no local backend");
@@ -163,6 +168,9 @@ pub fn run(core: &AppCore) {
         BackendTunnelsSource::local(core).map(|tunnels| Rc::new(tunnels) as Rc<dyn TunnelsSource>);
     // The Files tabs exist when the backend serves SFTP.
     let files = BackendFilesSource::local(core).map(|files| Rc::new(files) as Rc<dyn FilesSource>);
+    // The Topologies section and its tabs exist when the backend serves topology files.
+    let topology = BackendTopologySource::local(core)
+        .map(|topology| Rc::new(topology) as Rc<dyn TopologySource>);
     // The serial forms enumerate the platform's ports when there is a local backend.
     let serial = BackendSerialPortSource::local(core)
         .map(|serial| Rc::new(serial) as Rc<dyn SerialPortSource>);
@@ -192,6 +200,9 @@ pub fn run(core: &AppCore) {
             }
             if files.is_some() {
                 actions = actions.with_files();
+            }
+            if topology.is_some() {
+                actions = actions.with_topology();
             }
             if recordings.is_some() {
                 actions = actions.with_recordings();
@@ -228,6 +239,7 @@ pub fn run(core: &AppCore) {
                     settings,
                     tunnels,
                     files,
+                    topology,
                     serial,
                 },
                 window_options,

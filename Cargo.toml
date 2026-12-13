@@ -16,6 +16,7 @@ members = [
     "crates/nsn-backend-controller",
     "crates/nsn-ui",
     "crates/nsn-update",
+    "crates/nsn-topology",
 ]
 default-members = [
     ".",
@@ -34,6 +35,7 @@ default-members = [
     "crates/nsn-backend-controller",
     "crates/nsn-ui",
     "crates/nsn-update",
+    "crates/nsn-topology",
 ]
 resolver = "3"
 

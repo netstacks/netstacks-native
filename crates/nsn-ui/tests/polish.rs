@@ -319,6 +319,7 @@ fn typing_works_after_launch_and_after_the_window_is_active_again(cx: &mut TestA
             data: None,
             bulk: None,
             serial: None,
+            topology: None,
         },
         |_| WindowOptions::default(),
     );

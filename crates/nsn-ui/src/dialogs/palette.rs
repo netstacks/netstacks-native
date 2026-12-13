@@ -251,6 +251,7 @@ impl PaletteDialog {
                 DialogEvent::Settings(SettingsTarget::TrustedHost(endpoint))
             }
             ItemKey::Layout(id) => DialogEvent::OpenLayout(id),
+            ItemKey::Topology(path) => DialogEvent::OpenTopology(path),
         });
         self.modal
             .update(cx, |modal, modal_cx| modal.close(window, modal_cx));

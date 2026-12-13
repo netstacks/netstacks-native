@@ -38,6 +38,7 @@ mod session;
 mod session_log;
 mod snippet;
 mod terminal_page;
+mod topology;
 mod tunnel;
 mod unpin;
 mod vault;
@@ -69,6 +70,7 @@ pub use secret::SecretDialog;
 pub use session::SessionDialog;
 pub use session_log::SessionLogDialog;
 pub use snippet::SnippetDialog;
+pub use topology::{TopologyDelete, TopologyDialog, TopologyJob};
 pub use tunnel::TunnelDialog;
 pub use unpin::UnpinDialog;
 pub use vault::{VaultDialog, VaultDialogKind};
@@ -112,6 +114,8 @@ pub enum DialogEvent {
     Settings(crate::settings::SettingsTarget),
     /// The command palette chose a saved layout: open it in a new window.
     OpenLayout(String),
+    /// The command palette chose a topology of the library: open it in a tab.
+    OpenTopology(String),
     /// Quick connect or the command palette chose a target: open a tab for it.
     Connect {
         /// What to open.

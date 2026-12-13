@@ -1014,7 +1014,8 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
         | Capabilities::TUNNELS
         | Capabilities::SFTP
         | Capabilities::RECORDINGS
-        | Capabilities::BULK;
+        | Capabilities::BULK
+        | Capabilities::TOPOLOGY_EDIT;
     let serial_on = if serial {
         base | Capabilities::SERIAL
     } else {
@@ -1032,7 +1033,7 @@ async fn capabilities_follow_the_vault_and_optional_services_are_absent() {
     );
     assert!(h.backend.tunnels().is_some());
     assert!(h.backend.files().is_some());
-    assert!(h.backend.topology().is_none());
+    assert!(h.backend.topology().is_some());
     assert!(h.backend.assistant().is_some());
     assert!(h.backend.recordings().is_some());
 

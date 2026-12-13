@@ -1013,5 +1013,7 @@ const fn state_rank(state: TabConnectionState) -> u8 {
         TabConnectionState::Connecting => 3,
         TabConnectionState::Prompting => 4,
         TabConnectionState::Connected => 5,
+        // A document has no session; it never outranks one.
+        TabConnectionState::Document => 6,
     }
 }

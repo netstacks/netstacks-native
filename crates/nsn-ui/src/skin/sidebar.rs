@@ -20,8 +20,8 @@ use super::{ChromeAction, TabConnectionState};
 use crate::tokens::{Skin, Theme};
 use crate::widgets::icon::icon_size;
 use crate::widgets::{
-    Button, ButtonVariant, DragPreview, Icon, IconName, TextField, TextFieldEvent, drop_line,
-    drop_zone, gpui_color, inset_focus_ring,
+    Button, ButtonVariant, DragPreview, Icon, IconName, TextField, TextFieldEvent, Tooltip,
+    drop_line, drop_zone, gpui_color, inset_focus_ring,
 };
 
 /// How long a drag rests on a collapsed folder before the folder opens.
@@ -56,6 +56,9 @@ pub enum RowKind {
     Folder,
     /// A saved session or a recent connection.
     Session,
+    /// A document in a folder, such as a topology file: it is renamed,
+    /// dragged and opened, and has no Connect button or star.
+    Document,
 }
 
 /// A button a section's heading carries, at its right end.
@@ -85,6 +88,9 @@ pub struct SidebarSection {
     /// Whether a click on the heading hides and shows the rows, as the
     /// sections of Finder's sidebar do.
     pub collapsible: bool,
+    /// Whether the heading and its tools show while the section has no rows,
+    /// so the first row can be made from them.
+    pub keep_empty: bool,
 }
 
 impl SidebarSection {
@@ -102,7 +108,15 @@ impl SidebarSection {
             searchable: false,
             tools: Vec::new(),
             collapsible: false,
+            keep_empty: false,
         }
+    }
+
+    /// Show the heading and its tools even while the section has no rows.
+    #[must_use]
+    pub const fn keep_empty(mut self) -> Self {
+        self.keep_empty = true;
+        self
     }
 
     /// Let a click on the heading hide and show the section's rows.
@@ -209,6 +223,15 @@ impl SidebarRow {
         self.kind = RowKind::Session;
         self.detail = detail;
         self.favorite = Some(favorite);
+        self
+    }
+
+    /// Make the row a document of a folder (a topology file), which can be
+    /// renamed, dragged and opened.
+    #[must_use]
+    pub const fn document(mut self) -> Self {
+        self.kind = RowKind::Document;
+        self.draggable = true;
         self
     }
 
@@ -616,6 +639,15 @@ impl Sidebar {
     /// Replace all source rows and drop the selection of rows that no longer exist.
     pub fn set_sections(&mut self, sections: Vec<SidebarSection>, cx: &mut Context<Self>) {
         self.sections = sections;
+        // The search covers the topology library when the sidebar shows it.
+        let placeholder = if self.sections.iter().any(|section| section.keep_empty) {
+            "Search"
+        } else {
+            "Search sessions"
+        };
+        self.search.update(cx, |search, search_cx| {
+            search.set_placeholder(placeholder, search_cx);
+        });
         let known = self
             .all_rows()
             .into_iter()
@@ -642,6 +674,14 @@ impl Sidebar {
     #[must_use]
     pub fn has_rows(&self) -> bool {
         self.sections.iter().any(|section| !section.rows.is_empty())
+    }
+
+    /// Whether any section other than `section` contains a row.
+    #[must_use]
+    pub fn has_rows_outside(&self, section: &str) -> bool {
+        self.sections
+            .iter()
+            .any(|other| other.id != section && !other.rows.is_empty())
     }
 
     /// The row with the keyboard cursor: the last one selected or moved to.
@@ -1006,7 +1046,13 @@ impl Sidebar {
         let query = self.needle();
         let mut shown = Vec::new();
         for (index, section) in self.sections.iter().enumerate() {
-            if section.rows.is_empty() || (!query.is_empty() && !section.searchable) {
+            if !query.is_empty() && !section.searchable {
+                continue;
+            }
+            if section.rows.is_empty() {
+                if section.keep_empty && query.is_empty() {
+                    shown.push((index, Vec::new()));
+                }
                 continue;
             }
             if query.is_empty() && self.is_collapsed(section) {
@@ -1512,41 +1558,35 @@ impl Sidebar {
             colors.bg.hover
         };
         let (always, on_hover) = self.row_buttons(row, cx);
-        let detail = row
+        // The host and port are in the row's tooltip, never drawn over the
+        // name: an inline label covered the name in a narrow sidebar.
+        if let Some(detail) = row
             .row
             .detail
             .clone()
-            .filter(|_| row.row.kind == RowKind::Session);
+            .filter(|_| row.row.kind == RowKind::Session)
+        {
+            let tip = SharedString::from(format!("{}\n{detail}", row.row.label));
+            element = element.tooltip(move |_window, cx| Tooltip::view(tip.clone(), theme, cx));
+        }
         element = element.children(always);
-        if detail.is_some() || !on_hover.is_empty() {
+        if !on_hover.is_empty() {
             // Out of the layout, over the row's right end, while it is hovered:
-            // the host and port, then the buttons. It covers at most half the
-            // row, so the name stays readable in a narrow sidebar.
+            // the buttons, on the row's own fill so the name ends under them.
             element = element.child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .right(px(f32::from(theme.spacing.space_1)))
-                    .max_w(gpui::relative(0.5))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(f32::from(theme.spacing.space_1)))
                     .pl(px(f32::from(theme.spacing.space_2)))
                     .rounded(px(f32::from(theme.radius.control)))
                     .bg(gpui_color(overlay_fill))
                     .opacity(0.)
                     .group_hover(group.clone(), |style| style.opacity(1.))
-                    .children(detail.map(|detail| {
-                        div()
-                            .min_w_0()
-                            .max_w(px(f32::from(theme.size.tab_max) / 2.))
-                            .truncate()
-                            .text_size(px(f32::from(theme.typography.caption)))
-                            .text_color(gpui_color(muted))
-                            .child(detail)
-                    }))
                     .child(
                         // A click on a button must not select the row under it.
                         div()
@@ -1745,7 +1785,7 @@ impl Render for Sidebar {
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
-        if !self.has_rows() {
+        if !self.has_rows() && !self.sections.iter().any(|section| section.keep_empty) {
             return Empty.into_any_element();
         }
         let theme = self.theme;

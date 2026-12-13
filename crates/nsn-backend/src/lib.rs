@@ -105,8 +105,8 @@ pub trait Backend: Send + Sync {
     /// SFTP service, absent when the backend cannot serve it.
     fn files(&self) -> Option<&dyn FileService>;
 
-    /// Topology service, absent when the backend cannot serve it.
-    fn topology(&self) -> Option<&dyn TopologyService>;
+    /// The topology file library, absent when the backend cannot serve it.
+    fn topology(&self) -> Option<&dyn TopologyLibrary>;
 
     /// Sanitized assistant service, absent when no provider is configured or permitted.
     fn assistant(&self) -> Option<&dyn Assistant>;

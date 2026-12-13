@@ -2,8 +2,8 @@
 //!
 //! [`LocalBackend`] implements `nsn_backend::Backend` over `nsn-store`,
 //! `nsn-vault`, `nsn-ssh` and `nsn-term`, including the SFTP file browser and
-//! session recordings, and the assistant (M3-T3). Topology is a later milestone and is
-//! absent (`None`), never stubbed.
+//! session recordings, the assistant (M3-T3) and the topology file library (`.drawio`
+//! files in a folder beside the database).
 //! Every SQLite statement and vault operation runs on the blocking pool, and
 //! secrets are resolved inside the session task, never on the UI thread.
 
@@ -40,6 +40,7 @@ mod snippets;
 mod ssh;
 mod telnet;
 mod terminals;
+mod topology;
 mod tunnels;
 mod vault_service;
 mod workspace_state;

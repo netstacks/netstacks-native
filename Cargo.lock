@@ -4309,6 +4309,7 @@ dependencies = [
  "nsn-core",
  "nsn-import",
  "nsn-term",
+ "nsn-topology",
  "serde",
  "serde_json",
  "tokio",
@@ -4336,6 +4337,7 @@ dependencies = [
  "nsn-store",
  "nsn-telnet",
  "nsn-term",
+ "nsn-topology",
  "nsn-vault",
  "rand 0.10.4",
  "reqwest",
@@ -4345,6 +4347,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.2",
+ "tempfile",
  "time",
  "tokio",
  "zeroize",
@@ -4430,6 +4433,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nsn-topology"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "quick-xml",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
 name = "nsn-ui"
 version = "0.0.0"
 dependencies = [
@@ -4442,9 +4456,11 @@ dependencies = [
  "nsn-log",
  "nsn-serial",
  "nsn-term",
+ "nsn-topology",
  "russh",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "zeroize",
 ]

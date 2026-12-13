@@ -22,7 +22,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 |---|---|---|---|---|---|
 | Saved sessions with folders, drag reorder | SQLite `sessions`, `folders`; `SessionPanel.tsx` | Keep | Local | Controller (`/session-definitions`, gap G-01) | Host, port, protocol, credential profile or override, jump, theme, font, scrollback, auto-reconnect, console fields. |
 | Quick Connect | `QuickConnectDialog.tsx`; `WsQuery.profile_id` | Keep | Local | Controller | A modal (D-085). |
-| Tab kinds: terminal, SFTP, topology, settings, AI chat | `App.tsx` tab union of 18 kinds | Change | Local | Controller | Only terminal, SFTP, topology and settings are tabs. Documents, scripts, MOP, API client, incidents, scratchpad, agent-run and workspace tabs are dropped (see §12). AI is a popover, not a tab (UI direction). |
+| Tab kinds: terminal, SFTP, topology, settings, AI chat | `App.tsx` tab union of 18 kinds | Change | Local | Controller | Only terminal, SFTP, topology and settings are tabs. Documents, scripts, MOP, API client, incidents, scratchpad, agent-run and workspace tabs are dropped (see §12). AI is a popover, not a tab (UI direction). M3-done (T10): the topology tab kind exists and opens a `.drawio` file, from the sidebar, the palette or File > Open… (in place, never copied); it says "No preview yet" with the device and link counts until the map (T12). |
 | Split panes (4 layouts, drag to edge) | `App.tsx` split state | Keep | Local | Controller | Horizontal, vertical, 2+1, 1+2. |
 | Tab groups and saved layouts | `GroupsPanel.tsx`, `LayoutsTab.tsx` | Change | Local | n/a | Saved window layouts stay; "groups" fold into folders of saved sessions. M2-done (T14): saved layouts hold targets only (`WorkspaceState`). |
 | Tab restore on relaunch (disconnected) | `lib/tabRestore.ts`, localStorage | Keep | Local | Controller (per profile) | Restored terminals reconnect only on user action. |
@@ -86,7 +86,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | Credential profiles (password, key path, passphrase, SNMP communities, auto commands, jump) | `credential_profiles`, `profile_credentials` | Keep | Local | Controller profiles (`/profiles/accessible`, gap G-04) | |
 | Mapped keys with encrypted command | `mapped_keys` | Keep | Local | Controller | M2-done (T13): global; a secret command is a `mapped-key` vault record, typed by the session task so it never reaches the UI. |
 | Secure notes (encrypted documents) | `documents.encrypted_content` | Drop | — | — | Documents are dropped (§12); notes belong to a password manager. |
-| API keys for AI providers, SMTP, NetBox | `api_keys` | Change | Local | n/a | AI provider keys only; SMTP and NetBox go with their features. |
+| API keys for AI providers, SMTP, NetBox | `api_keys` | Change | Local | n/a | AI provider keys (M3) and the NetBox API token (M3.5, with NetBox import); SMTP is not built. |
 | Private key files referenced by path | `sessions.key_path` | Change | Local | — | Keys are imported into the vault; a path reference stays available for agent-managed keys. |
 | SSH certificate auth signed by the controller | `cert_manager.rs` | Change | n/a | Controller (gap G-05) | Only if the controller re-implements its SSH CA (plan §5 port item); until then hidden by capability. |
 | SecureCRT import | `SecureCRTImportDialog.tsx` | Keep | Local | — | Add PuTTY and OpenSSH config import; MobaXterm and Xshell are v2 candidates. M2-done (T16): `nsn-import`, one shared Import dialog. |
@@ -126,7 +126,8 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | 3D topology (three.js) | `TopologyCanvas3D.tsx` | Drop | — | — | No GPU scene graph in the toolkits; low operator value. v2 candidate if asked. |
 | Live SNMP overlay (get, walk, interface stats) | `snmp/*`, `/ws/topology-live` | Change | Local | n/a | Pure-Rust SNMP v2c/v3 client in-process; polling, no WebSocket. |
 | Discovery: CDP/LLDP neighbours, SNMP neighbours, nmap, traceroute | `discovery/*`, `DiscoveryModal.tsx` | Change | Local | Controller discovery (`/discovery-*`) | Standalone keeps CLI and SNMP neighbour discovery; nmap (an external binary) is dropped. Enterprise launches controller discovery jobs. |
-| NetBox, LibreNMS, crawler imports | `netbox_sources`, `librenms_sources`, `netstacks_crawler_sources` | Drop | — | — | The crawler is retired (D-023); NetBox and LibreNMS are controller connector work (D-020), not a laptop feature. |
+| NetBox import | `netbox_sources` | Keep (owner, 2026-12-13: "we need this integration") | Local | n/a | Devices from a NetBox instance become saved sessions. Planned for M3.5 (`docs/05` §1); the sync rules are settled in that packet. The M2 read-only NetBox enrichment source stays as it is. |
+| LibreNMS and crawler imports | `librenms_sources`, `netstacks_crawler_sources` | Drop | — | — | The crawler is retired (D-023); LibreNMS is not wanted (owner, 2026-12-13: "only NetBox for now"). |
 | Traceroute dialog | `TracerouteDialog.tsx` | Keep | Local | n/a | Runs on the device through the session, not on the laptop. |
 
 ## 11. Settings, themes, clipboard, search
@@ -411,7 +412,7 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 | Keys: Down/Tab next, Up/Shift+Tab previous, Enter runs, Esc closes | One cursor spans hits then commands; disabled rows skipped. | Keep | M1.5-done | `components/CommandPalette.tsx:196` |
 | Empty state | "No commands found" when nothing matches and no hits. | Keep | M1.5-done | `components/CommandPalette.tsx:295` |
 | Search hits: session / device | Opens the session (`netstacks:open-session`). docs/00: palette lists sessions, settings and trusted hosts. | Keep | M1.5-done | `App.tsx:2981` |
-| Search hits: topology | Opens the topology tab. | Keep | M3 | `App.tsx:2987` |
+| Search hits: topology | Opens the topology tab. | Keep | M3-done (T10): the palette lists every topology of the library by name, and Enter opens its tab; not recorded in the history. | `App.tsx:2987` |
 | Search hits: mop / doc / script / workspace / quick-action / snippet | Opens a MOP, document or script tab; the last three have no opener. | Drop | Dropped | `App.tsx:2990` |
 | Search hits: settings pages and trusted hosts | Not in old hits; docs/00 adds them to the new palette. | New | M2-done (T14): settings pages and rows, trusted hosts and saved layouts; not recorded in the history. | docs/00-feature-inventory.md:142 |
 | Commands: File group | New Session, New Terminal Tab, Quick Connect..., Close Tab. | Keep | M1.5-done | `App.tsx:6161` |
@@ -421,7 +422,7 @@ Old behaviour: opened by Cmd+Shift+P or View > Command Palette; a centred overla
 | Commands: Window group | Show Next Tab, Show Previous Tab, Close All Tabs, Close Tabs to the Right, Reopen Closed Tab. | Keep | M1.5-done | `App.tsx:6368` |
 | Commands: Navigation group | Go to Tab 1..8 and Go to Last Tab (only when that many tabs exist). | Keep | M1.5-done | `App.tsx:6531` |
 | Commands: Show Sessions / Show Devices | Switches sidebar view and opens the sidebar; label depends on mode. | Change (**Show Sessions** in the View menu and the palette shows the sidebar and gives its tree the keyboard, M1.5-T8; there is one sidebar view, so no switch; Show Devices comes with the controller's devices, M5) | M1.5-done | `App.tsx:6611` |
-| Commands: Show Topology | Switches sidebar to topology. | Change | M3 | `App.tsx:6616` |
+| Commands: Show Topology | Switches sidebar to topology. | Change | M3-done (T10): **Show Topology** in the View menu and the palette shows the sidebar, opens its Topologies section and gives the tree the keyboard (the Topologies section is part of the one sidebar, so there is no view to switch) | `App.tsx:6616` |
 | Commands: Tools group (Snippets, Mapped Keys, Credential Vault, Recordings, Saved Layouts, Session Logs, Trusted Host Keys) | Each opens a Settings tab. Become settings-window pages. | Change | M2-done (T14) | `App.tsx:6404` |
 | Commands: AI group (Toggle AI Assistant, AI Settings, AI Memory, AI: Open Chat, AI: Open Chat Tab) | Open AI surfaces. Become the popover. | Change | M3 | `App.tsx:6481` |
 | Commands: Help group | NetStacks Documentation, About NetStacks. | Keep | M4 | `App.tsx:6646` |
@@ -1015,7 +1016,7 @@ The old enterprise sidebar replaces the session tree with a flat device list (no
 
 | Item | Old behaviour | Source |
 |---|---|---|
-| Topology panel in the rail | Sidebar panel listing topologies and discovery; becomes a tab in M3 (not a sidebar view). | `App.tsx:7222` |
+| Topology panel in the rail | Sidebar panel listing topologies and discovery. M3-done (T10): the list is the Topologies section of the one sidebar (not a separate view); topologies open as tabs. | `App.tsx:7222` |
 | Documents panel (Docs) | Sidebar list of documents with categories. | `components/DocsPanel.tsx:455` |
 | Changes panel | MOP and change list. | `App.tsx:7223` |
 | Agents panel | Agent runs and scheduled tasks list. | `components/AgentsPanel.tsx:1` |
@@ -1131,26 +1132,26 @@ Notes: the 2D canvas is Keep (docs/00 §10); detail cards and tooltips become po
 | Link detail card: Open in Tab | Opens full link-detail tab | Drop | Dropped | `components/LinkDetailCard.tsx:280` |
 | Link detail card: Save to Docs | Saves to Documents | Drop | Dropped | `components/LinkDetailCard.tsx:290` |
 | SNMP interface quick look (opened from terminal right-click on an interface name) | Floating popover with in/out rate (two-sample), errors in/out, discards; Refresh, Retry on failure, Esc closes | Keep (popover) | M3 | `components/InterfaceSnmpQuickLook.tsx:229` |
-| Topology panel: New Topology | Opens New Topology dialog | Change (no sidebar panel; entry from menu or toolbar) | M3 | `components/TopologyPanel.tsx:1147` |
+| Topology panel: New Topology | Opens New Topology dialog | Change (no sidebar panel; entry from menu or toolbar) | M3-done (T10): the Topologies heading's + button, the Sessions menu and the folder menu open a name-only modal that makes an empty `.drawio` file; the device checklist and discovery come with T14/T16 | `components/TopologyPanel.tsx:1147` |
 | Topology panel: Import topology JSON | File picker, imports JSON | Keep | M3 | `components/TopologyPanel.tsx:1154` |
 | Topology panel: Paste Traceroute / MTR | Opens traceroute dialog | Keep | M3 | `components/TopologyPanel.tsx:1188` |
-| Topology panel: New Folder | Creates a folder (inline name edit) | Change (list lives in a modal or picker) | M3 | `components/TopologyPanel.tsx:1195` |
-| Topology panel: Refresh | Reloads list | Keep | M3 | `components/TopologyPanel.tsx:1202` |
-| Topology panel: Sort toggle | Folders first or topologies first | Keep | M3 | `components/TopologyPanel.tsx:1210` |
-| Topology panel: Search topologies | Filter box | Keep | M3 | `components/TopologyPanel.tsx:1220` |
-| Topology panel: click / double-click row | Select; double-click opens as a topology tab | Keep | M3 | `components/TopologyPanel.tsx:994` |
-| Topology panel: drag row or folder | Drag topologies and folders to reorder or move into folders; multi-select for bulk delete | Keep | M3 | `components/TopologyPanel.tsx:1394` |
+| Topology panel: New Folder | Creates a folder (inline name edit) | Change (list lives in a modal or picker) | M3-done (T10): the heading's folder button and the folder menu's New Subfolder make a real folder under the topologies folder; the name is checked like a file name | `components/TopologyPanel.tsx:1195` |
+| Topology panel: Refresh | Reloads list | Keep | M3-done (T10): the heading's Refresh button; the folder is also read every 2 s, so a file another program adds, renames or deletes shows without it | `components/TopologyPanel.tsx:1202` |
+| Topology panel: Sort toggle | Folders first or topologies first | Keep | M3-done (T10): the heading's Sort button flips folders first and topologies first; names sort case-insensitively | `components/TopologyPanel.tsx:1210` |
+| Topology panel: Search topologies | Filter box | Keep | M3-done (T10): the sidebar's one search field filters the Topologies rows too, with folders of a match opened | `components/TopologyPanel.tsx:1220` |
+| Topology panel: click / double-click row | Select; double-click opens as a topology tab | Keep | M3-done (T10): Enter, double-click or Open on a topology opens its tab, or selects it when open; a folder opens and closes | `components/TopologyPanel.tsx:994` |
+| Topology panel: drag row or folder | Drag topologies and folders to reorder or move into folders; multi-select for bulk delete | Keep | M3-done (T10): drag topologies and folders into a folder or onto the top level, which moves the file; the list is alphabetical, so there is no reordering | `components/TopologyPanel.tsx:1394` |
 | Topology panel: Team Topologies section | Enterprise shared topologies with a "team" badge | Change (controller topology views) | M6 | `components/TopologyPanel.tsx:1302` |
 | Topology panel: Devices list for the open topology | Rows with status dot and "(connected)"; click selects, double-click connects | Change (no docked list; quick view popover) | M3 | `components/TopologyPanel.tsx:1324` |
-| Topology row right-click: Delete Selected (N) | Bulk delete when several selected | Keep | M3 | `components/TopologyPanel.tsx:1123` |
-| Topology row right-click: Rename | Inline rename | Keep | M3 | `components/TopologyPanel.tsx:1126` |
+| Topology row right-click: Delete Selected (N) | Bulk delete when several selected | Keep | M3-done (T10) | `components/TopologyPanel.tsx:1123` |
+| Topology row right-click: Rename | Inline rename | Keep | M3-done (T10): F2 or Rename renames the file in place; an open tab follows the new name | `components/TopologyPanel.tsx:1126` |
 | Topology row right-click: Publish to Team / Unpublish | Shares topology with team; enterprise only | Change (controller topology views) | M6 | `components/TopologyPanel.tsx:1127` |
-| Topology row right-click: Delete | Deletes with confirm | Keep | M3 | `components/TopologyPanel.tsx:1129` |
-| Folder right-click: New Subfolder | Creates a nested folder | Keep | M3 | `components/TopologyPanel.tsx:1133` |
-| Folder right-click: Rename Folder | Inline rename | Keep | M3 | `components/TopologyPanel.tsx:1135` |
-| Folder right-click: Expand All Folders | Expands tree | Keep | M3 | `components/TopologyPanel.tsx:1137` |
-| Folder right-click: Collapse All Folders | Collapses tree | Keep | M3 | `components/TopologyPanel.tsx:1138` |
-| Folder right-click: Delete Folder | Deletes folder with confirm | Keep | M3 | `components/TopologyPanel.tsx:1140` |
+| Topology row right-click: Delete | Deletes with confirm | Keep | M3-done (T10): a confirmation that says the file is removed for good; an open tab of it closes | `components/TopologyPanel.tsx:1129` |
+| Folder right-click: New Subfolder | Creates a nested folder | Keep | M3-done (T10) | `components/TopologyPanel.tsx:1133` |
+| Folder right-click: Rename Folder | Inline rename | Keep | M3-done (T10): Rename, in place | `components/TopologyPanel.tsx:1135` |
+| Folder right-click: Expand All Folders | Expands tree | Keep | M3-done (T10) | `components/TopologyPanel.tsx:1137` |
+| Folder right-click: Collapse All Folders | Collapses tree | Keep | M3-done (T10) | `components/TopologyPanel.tsx:1138` |
+| Folder right-click: Delete Folder | Deletes folder with confirm | Keep | M3-done (T10): the confirmation lists what the folder holds, and a folder that holds a file that is not a topology is refused so nothing stray is lost | `components/TopologyPanel.tsx:1140` |
 | New Topology dialog: Name field | Text, AI Tab-autocomplete, autofocus | Keep (no Tab-AI, see 16.13) | M3 | `components/NewTopologyDialog.tsx:154` |
 | New Topology dialog: sessions or devices checklist | "Active sessions to discover" (standalone) or "Devices to discover" (controller); n/m selected; Select All / Deselect All; search when more than 5 controller devices | Keep | M3 | `components/NewTopologyDialog.tsx:169` |
 | New Topology dialog: Discover Topology / Cancel | Starts discovery; disabled until name and one target; Cancel disabled while starting | Keep (modal; add to docs/06 §6 list) | M3 | `components/NewTopologyDialog.tsx:238` |
@@ -1689,7 +1690,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Documents tab (Auto-save Locations) | Category and folder per document source | Drop (documents dropped) | Dropped | `components/SettingsDocuments.tsx:66` |
 | Workspaces tab (Workspace Defaults) and Git Accounts | New workspace defaults, GitHub and GitLab accounts | Drop (workspaces and git dropped) | Dropped | `components/WorkspaceSettingsTab.tsx:107`, `components/GitAccountsSettingsTab.tsx:173` |
 | Troubleshooting tab | Inactivity Timeout (min), Auto-save on Timeout, Capture AI Conversations for AI troubleshooting sessions | Drop (documents and agents dropped) | Dropped | `components/SettingsTroubleshooting.tsx:87-112` |
-| Integrations: NetBox Sources | Add, Sync, Edit, Delete NetBox instances importing devices as sessions | Drop (docs/00 §10, controller work) | Dropped | `components/IntegrationsTab.tsx:649` |
+| Integrations: NetBox Sources | Add, Sync, Edit, Delete NetBox instances importing devices as sessions | Keep (owner, 2026-12-13: "we need this integration"; NetBox only, not LibreNMS) | M3.5 | `components/IntegrationsTab.tsx:649` |
 | Integrations: LibreNMS Sources | Name, API resource, Test, Edit, Delete | Drop | Dropped | `components/IntegrationsTab.tsx:693` |
 | Integrations: NetStacks-Crawler Sources | Name, API resource, Test, Edit, Delete | Drop (crawler retired, D-023) | Dropped | `components/IntegrationsTab.tsx:759` |
 | Integrations: Email Notifications (SMTP) | SMTP host, port, username, password, from email, from name | Drop (SMTP goes with email tool; docs/00 §7) | Dropped | `components/SmtpSettingsSection.tsx:224-308` |

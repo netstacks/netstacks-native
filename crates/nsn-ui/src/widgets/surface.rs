@@ -203,13 +203,19 @@ fn styled(role: TextRole, theme: Theme, line: Div) -> Div {
 
 /// A title over a muted subtitle, as in the macOS content header: the
 /// `type.heading` title, semibold, over a `type.caption` line in `fg.muted`.
+/// A `tooltip` gives the whole text when the lines are cut short (a file path).
 #[must_use]
 pub fn title_block(
     theme: Theme,
     title: impl Into<SharedString>,
     subtitle: Option<SharedString>,
+    tooltip: Option<SharedString>,
 ) -> impl IntoElement {
     div()
+        .id("title-block")
+        .when_some(tooltip, |block, tooltip| {
+            block.tooltip(move |_window, cx| super::Tooltip::view(tooltip.clone(), theme, cx))
+        })
         .flex()
         .flex_col()
         .min_w_0()

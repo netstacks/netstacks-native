@@ -87,6 +87,14 @@ impl ShellView {
     /// "SSH · admin@core-rtr-01:2200", "Local shell · ~/src", and the state
     /// when the session is not connected.
     pub(super) fn active_subtitle(&self, cx: &App) -> SharedString {
+        // A topology is a file: its subtitle is where the file is.
+        if let Some(view) = self.active_topology_view(cx) {
+            return self
+                .topology_path(view.read(cx).location())
+                .map_or_else(SharedString::default, |path| {
+                    SharedString::from(path.display().to_string())
+                });
+        }
         if let Some(view) = self.active_files_view(cx) {
             let view = view.read(cx);
             return SharedString::from(match view.cwd() {

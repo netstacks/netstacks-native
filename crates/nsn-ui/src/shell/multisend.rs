@@ -153,6 +153,14 @@ impl ShellView {
             .filter(|data| self.is_files_tab(data.id))
             .map(|data| (data.title.to_string(), "file browser".to_owned()));
         excluded.extend(files);
+        let topologies = self
+            .tab_strip
+            .read(cx)
+            .tabs()
+            .iter()
+            .filter(|data| self.is_topology_tab(data.id))
+            .map(|data| (data.title.to_string(), "topology".to_owned()));
+        excluded.extend(topologies);
         MultiSendPlan {
             enable,
             targets,

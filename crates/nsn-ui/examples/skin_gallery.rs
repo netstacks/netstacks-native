@@ -108,6 +108,7 @@ use nsn_core::{
     Secret, SessionId, SessionLog, SessionLogFormat, SessionProtocol,
 };
 use nsn_term::{Matchers, SelectionSide, TokenKind};
+use nsn_topology::{DeviceDraft, DeviceKind, Endpoint, Protocol, Topology, TopologyLocation};
 use nsn_ui::bulk_source::BulkSource;
 use nsn_ui::cosmic_theme::CosmicTheme;
 use nsn_ui::data_source::FakeDataSource;
@@ -136,6 +137,7 @@ use nsn_ui::skin::{
 };
 use nsn_ui::snippets_source::SnippetsSource;
 use nsn_ui::tokens::{Skin, Theme, tokens};
+use nsn_ui::topology_source::FolderTopologySource;
 use nsn_ui::vault_source::{VaultInfo, VaultReply, VaultSource};
 use nsn_ui::views::{FilesKey, TerminalViewEvent};
 use nsn_ui::widgets::{Assets, ContextMenuItem, MenuPlacement};
@@ -260,6 +262,11 @@ enum Scene {
     SidebarFolderMenu,
     SidebarRecentMenu,
     SidebarEmptyMenu,
+    SidebarTopologies,
+    TopologyMenu,
+    TopologyFolderMenu,
+    TopologyNew,
+    TopologyTabNoPreview,
     SidebarCollapsed,
     SidebarHidden,
     SidebarAutoHide,
@@ -470,6 +477,11 @@ fn options() -> Options {
             "sidebar-folder-menu" => scene = Scene::SidebarFolderMenu,
             "sidebar-recent-menu" => scene = Scene::SidebarRecentMenu,
             "sidebar-empty-menu" => scene = Scene::SidebarEmptyMenu,
+            "sidebar-topologies" => scene = Scene::SidebarTopologies,
+            "topology-menu" => scene = Scene::TopologyMenu,
+            "topology-folder-menu" => scene = Scene::TopologyFolderMenu,
+            "topology-new" => scene = Scene::TopologyNew,
+            "topology-tab-nopreview" => scene = Scene::TopologyTabNoPreview,
             "sidebar-collapsed" => scene = Scene::SidebarCollapsed,
             "sidebar-hidden" => scene = Scene::SidebarHidden,
             "sidebar-auto-hide" => scene = Scene::SidebarAutoHide,
@@ -1472,6 +1484,15 @@ fn act(
                 });
             }
         }
+        Scene::SidebarTopologies
+        | Scene::TopologyMenu
+        | Scene::TopologyFolderMenu
+        | Scene::TopologyNew => topology_scene(scene, skin, shell, window, cx),
+        Scene::TopologyTabNoPreview => shell.open_topology(
+            TopologyLocation::Library("Sites/dc1.drawio".to_owned()),
+            window,
+            cx,
+        ),
         Scene::SidebarHidden => shell.perform(ChromeAction::ToggleSidebar, window, cx),
         Scene::SidebarCollapsed => {
             if let Some(sidebar) = shell.sidebar() {
@@ -2127,6 +2148,23 @@ fn main() {
                 .with_broadcast()
                 .with_settings()
                 .with_workspace();
+            let topologies = matches!(
+                scene,
+                Scene::SidebarTopologies
+                    | Scene::TopologyMenu
+                    | Scene::TopologyFolderMenu
+                    | Scene::TopologyNew
+                    | Scene::TopologyTabNoPreview
+            )
+            .then(sample_library);
+            let actions = if topologies.is_some() {
+                actions.with_topology()
+            } else {
+                actions
+            };
+            // The library scenes show the sidebar with no saved sessions, so the
+            // Topologies section is in view under the empty state.
+            let empty = empty || (topologies.is_some() && scene != Scene::TopologyTabNoPreview);
             let actions = if scene == Scene::HostKeyPopover {
                 actions.with_host_keys()
             } else {
@@ -2171,6 +2209,9 @@ fn main() {
                         shell.set_snippets_source(Rc::new(FakeSnippets), window, cx);
                         shell.set_enrichment_source(Rc::new(FakeEnrichment), cx);
                         shell.set_files_source(shell_files, cx);
+                        if let Some(topologies) = topologies {
+                            shell.set_topology_source(topologies, cx);
+                        }
                         shell.set_recordings_source(Rc::new(FakeRecordings), window, cx);
                         shell.set_session_logs_source(Rc::new(FakeSessionLogs), window, cx);
                         shell.set_bulk_source(Rc::new(FakeBulk), window, cx);
@@ -3431,4 +3472,135 @@ fn give_settings(skin: Skin, shell: &mut ShellView, cx: &mut gpui::Context<Shell
         )
     });
     shell.set_settings(model, cx);
+}
+
+/// The Topologies section's scenes: the section with the Credentials, Recent
+/// and Favorites sections folded so it is in view, a row's menu, a folder's
+/// menu and the New Topology modal.
+fn topology_scene(
+    scene: Scene,
+    skin: Skin,
+    shell: &mut ShellView,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<ShellView>,
+) {
+    let Some(sidebar) = shell.sidebar() else {
+        return;
+    };
+    sidebar.update(cx, |sidebar, cx| {
+        for section in ["favorites", "recent", "profiles"] {
+            if !sidebar.section_collapsed(section) {
+                sidebar.toggle_section(section, cx);
+            }
+        }
+        match scene {
+            Scene::TopologyMenu => {
+                sidebar.select("topology:Sites/dc1.drawio", cx);
+                cx.emit(SidebarEvent::ContextMenu {
+                    id: Some("topology:Sites/dc1.drawio".to_owned()),
+                    position: topology_point(skin, false),
+                });
+            }
+            Scene::TopologyFolderMenu => {
+                sidebar.select("tfolder:Sites", cx);
+                cx.emit(SidebarEvent::ContextMenu {
+                    id: Some("tfolder:Sites".to_owned()),
+                    position: topology_point(skin, true),
+                });
+            }
+            Scene::TopologyNew => sidebar.select("tfolder:Sites", cx),
+            _ => sidebar.select("topology:Sites/dc1.drawio", cx),
+        }
+    });
+    if scene == Scene::TopologyNew {
+        shell.perform(ChromeAction::NewTopology, window, cx);
+        if let Some(dialog) = shell.topology_dialog()
+            && let Some(name) = dialog.read(cx).name_field()
+        {
+            name.update(cx, |field, cx| field.set_text("Branch offices", cx));
+        }
+    }
+}
+
+/// Where the `dc1` row, or the `Sites` folder row, is, for the scenes that open
+/// its menu.
+fn topology_point(skin: Skin, folder: bool) -> gpui::Point<gpui::Pixels> {
+    let (site, dc1) = match skin {
+        Skin::MacOs => (379., 409.),
+        Skin::Windows11 => (385., 421.),
+        Skin::Gnome => (449., 487.),
+    };
+    gpui::point(px(110.), px(if folder { site } else { dc1 }))
+}
+
+/// The topology library of the Topologies scenes, in a folder of its own: a
+/// `Sites` folder with two topologies (`dc1` has devices and links), a `Lab`
+/// folder and two topologies at the top.
+fn sample_library() -> Rc<FolderTopologySource> {
+    let folder =
+        std::env::temp_dir().join(format!("nsn-gallery-topologies-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let source = FolderTopologySource::open(folder).expect("the sample library opens");
+    let library = source.library();
+    for path in [
+        "Sites/dc1",
+        "Sites/dc2",
+        "Lab/spine-leaf",
+        "campus",
+        "wan-edge",
+    ] {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if !folder.is_empty() {
+            let _ = library.create_folder("", folder);
+        }
+        library.create(folder, name).expect("a sample topology");
+    }
+    let location = TopologyLocation::Library("Sites/dc1.drawio".to_owned());
+    let loaded = library.read(&location).expect("the sample reads");
+    library
+        .write(&location, &sample_topology(), Some(loaded.version))
+        .expect("the sample is written");
+    Rc::new(source)
+}
+
+/// The sample topology a tab reads: a spine-leaf pair with a firewall.
+fn sample_topology() -> Topology {
+    let mut topology = Topology::new("dc1");
+    let draft = |name: &str, kind: DeviceKind| DeviceDraft {
+        name: name.to_owned(),
+        kind,
+        address: None,
+        chassis_id: None,
+        session_id: None,
+        vendor: None,
+        platform: None,
+    };
+    let spines: Vec<String> = ["spine-1", "spine-2"]
+        .into_iter()
+        .map(|name| topology.add_device(draft(name, DeviceKind::Switch), 0))
+        .collect();
+    let leaves: Vec<String> = ["leaf-1", "leaf-2", "leaf-3", "leaf-4"]
+        .into_iter()
+        .map(|name| topology.add_device(draft(name, DeviceKind::Switch), 0))
+        .collect();
+    let firewall = topology.add_device(draft("fw-edge", DeviceKind::Firewall), 0);
+    for (index, leaf) in leaves.iter().enumerate() {
+        for spine in &spines {
+            topology.add_link(
+                Endpoint::new(spine, &format!("Eth1/{}", index + 1)),
+                Endpoint::new(leaf, "Eth1/49"),
+                Protocol::Lldp,
+                0,
+            );
+        }
+    }
+    for spine in &spines {
+        topology.add_link(
+            Endpoint::new(spine, "Eth1/32"),
+            Endpoint::new(&firewall, "Gi0/1"),
+            Protocol::Lldp,
+            0,
+        );
+    }
+    topology
 }

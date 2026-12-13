@@ -42,6 +42,7 @@ use crate::shell::{ShellEvent, ShellView, TabSource, WindowSeed, WindowSpawner};
 use crate::skin::{ActionSet, UserShortcuts, rebind_chrome, window_background};
 use crate::snippets_source::SnippetsSource;
 use crate::tokens::{Skin, Theme, tokens};
+use crate::topology_source::TopologySource;
 use crate::tunnels_source::TunnelsSource;
 use crate::vault_source::VaultSource;
 use crate::workspace_source::WorkspaceSource;
@@ -94,6 +95,8 @@ pub struct Services {
     pub tunnels: Option<Rc<dyn TunnelsSource>>,
     /// SFTP: the Files tabs.
     pub files: Option<Rc<dyn FilesSource>>,
+    /// The topology library: the Topologies section and its tabs (`docs/12` M3-T10).
+    pub topology: Option<Rc<dyn TopologySource>>,
     /// The serial ports the session and quick-connect forms enumerate.
     pub serial: Option<Rc<dyn SerialPortSource>>,
 }
@@ -821,6 +824,9 @@ impl Workspace {
                 }
                 if let Some(files) = &services.files {
                     shell.set_files_source(Rc::clone(files), cx);
+                }
+                if let Some(topology) = &services.topology {
+                    shell.set_topology_source(Rc::clone(topology), cx);
                 }
                 if let Some(recordings) = &services.recordings {
                     shell.set_recordings_source(Rc::clone(recordings), window, cx);

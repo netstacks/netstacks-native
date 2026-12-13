@@ -7,6 +7,7 @@ pub mod find_bar;
 pub mod snippets;
 pub mod table;
 pub mod terminal;
+pub mod topology;
 pub mod tunnels;
 
 use std::sync::Arc;
@@ -30,6 +31,7 @@ pub use terminal::{
     GridFit, MappedChords, TERMINAL_CONTEXT, TerminalAccessibility, TerminalView,
     TerminalViewEvent, TokenTarget, default_terminal_theme,
 };
+pub use topology::{TopologyState, TopologyView};
 pub use tunnels::TunnelsView;
 
 pub(crate) fn resolve_font_family(

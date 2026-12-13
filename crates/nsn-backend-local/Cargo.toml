@@ -23,6 +23,7 @@ nsn-serial = { path = "../nsn-serial" }
 nsn-store = { path = "../nsn-store" }
 nsn-telnet = { path = "../nsn-telnet" }
 nsn-term = { path = "../nsn-term" }
+nsn-topology = { path = "../nsn-topology" }
 nsn-vault = { path = "../nsn-vault" }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 nsn-log = { path = "../nsn-log" }
@@ -32,6 +33,7 @@ zeroize.workspace = true
 base64 = "0.22"
 sha2.workspace = true
 rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3"
 nsn-serial = { path = "../nsn-serial" }
 rand = { version = "0.10", features = ["thread_rng"] }
 russh.workspace = true
