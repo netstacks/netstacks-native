@@ -200,5 +200,21 @@ PLIST
     ln -f "$built/netstacks-native" "$app/Contents/MacOS/netstacks-native"
     exec "$app/Contents/MacOS/netstacks-native"
 fi
+if [ "$OS" = linux ]; then
+    # The window names itself netstacks-native (its Wayland app_id and X11
+    # class); the desktop finds the icon through a .desktop entry of that
+    # name. Install a user-level one that points at this checkout, so the
+    # panel, dock and app switcher show the NetStacks icon and the launcher
+    # starts this script. Rewritten only when it changes.
+    entry_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    entry="$entry_dir/netstacks-native.desktop"
+    here="$(pwd)"
+    wanted="$(sed -e "s|^Exec=.*|Exec=\"$here/terminal-dev.sh\"|" -e "s|^Icon=.*|Icon=$here/assets/icons/netstacks.png|" assets/icons/netstacks-native.desktop)"
+    if [ "$(cat "$entry" 2>/dev/null)" != "$wanted" ]; then
+        mkdir -p "$entry_dir"
+        printf '%s\n' "$wanted" > "$entry"
+        say "Installed the desktop entry (icon): $entry"
+    fi
+fi
 [ -n "${NSN_LOGIN_SHELL:-}" ] && export SHELL="$NSN_LOGIN_SHELL"
 exec cargo run --profile "$PROFILE" ${FEATURES[@]+"${FEATURES[@]}"}

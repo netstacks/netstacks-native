@@ -5,5 +5,5 @@ Comment=SSH, Telnet and serial terminal for network engineers
 Exec=netstacks-native
 Icon=netstacks-native
 Terminal=false
-Categories=Network;System;TerminalEmulator;
+Categories=System;TerminalEmulator;
 StartupWMClass=netstacks-native

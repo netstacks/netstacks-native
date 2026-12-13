@@ -511,7 +511,7 @@ The icon is the old app's (`netstacks-terminal/frontend/src-tauri/icons`), copie
 
 - **macOS:** the app bundle's `Contents/Resources/netstacks.icns` with `CFBundleIconFile`. The Test build workflow packages it, and `terminal-dev.sh` runs the dev build from a minimal bundle under the target directory (the binary hard-linked in) so the Dock shows it.
 - **Windows:** `embed-resource` 3.0.12 (MIT, a build dependency of the root package only; already in the lockfile through GPUI's Windows dependencies) compiles `netstacks.rc` into the executable from `build.rs`. On other targets it does nothing.
-- **Linux:** an installer copies `netstacks-native.desktop` to `applications/` and `netstacks.png` to `icons/hicolor/512x512/apps/netstacks-native.png`; there is no installer yet.
+- **Linux:** the window names itself `netstacks-native` (Wayland `app_id`, X11 class), and the desktop finds the icon through a `.desktop` entry of that name. `terminal-dev.sh` installs a user-level one (`$XDG_DATA_HOME/applications/netstacks-native.desktop`, rewritten only when it changes) from `assets/icons/netstacks-native.desktop`, with `Exec` set to the checkout's script and `Icon` to the absolute path of `netstacks.png`, so the panel, dock and app switcher show the icon and the launcher runs the dev build. An installer would copy the entry to `applications/` and `netstacks.png` to `icons/hicolor/512x512/apps/netstacks-native.png`; there is no installer yet.
 
 ## 7. Errors
 
