@@ -40,7 +40,7 @@ Workspace `netstacks-native/` (Rust 1.100.1, edition 2024, `#![forbid(unsafe_cod
 | `nsn-vault` | lib | Vault format, key hierarchy, keychain integration, old-format importer (`docs/03` §2) | `nsn-core` |
 | `nsn-store` | lib | SQLite (`rusqlite`, bundled) schema, versioned migrations, repositories for sessions, profiles, host keys, settings, clips, recordings | `nsn-core` |
 | `nsn-log` | lib | The logging macros, `LogField` and the rotating log file (`docs/03` §3). The only crate that depends on `tracing`; every crate that logs depends on it | — |
-| `nsn-ai` | lib | Provider clients (Anthropic, OpenAI-compatible, Ollama), the sanitizer, the read-only classifier, conversation storage adapters | `nsn-core` |
+| `nsn-ai` | lib | Provider clients (Anthropic, OpenAI-compatible, Ollama; `reqwest`, M3-T2), the sanitizer, the read-only classifier, conversation storage adapters | `nsn-core` |
 | `nsn-import` | lib | Pure parsers for SecureCRT XML, PuTTY, OpenSSH config and `known_hosts` into a neutral `Preview` (M2-T16) | — |
 | `nsn-backend-local` | lib | `impl Backend` for standalone: composes store, vault, ssh, telnet, serial, term, ai | all of the above |
 | `nsn-backend-controller` | lib | `impl Backend` for enterprise: HTTPS client, WebSocket streams, profiles, token minting, capability mapping | `nsn-core`, `nsn-backend`, `netstacks-contracts` |
@@ -462,6 +462,8 @@ Single-user, single-process, local: synchronous `rusqlite` on the blocking pool 
 ### 6.6 HTTP and WebSocket: `reqwest` (rustls) + `tokio-tungstenite`
 
 `reqwest` with `rustls-tls`, `cookies` (in-memory store per profile), `json`, `stream`; a custom `ServerCertVerifier` that enforces the pinned fingerprint for profiles that trust a self-signed controller certificate. `tokio-tungstenite` with the same rustls config for the terminal stream, headers set on the handshake (T-02).
+
+**Providers (M3-T2).** `nsn-ai` depends on `reqwest` 0.12 (the workspace entry: `rustls-tls-native-roots`, `json`; no `stream` feature, the client reads `Response::chunk()`), `async-trait`, `thiserror` and `tokio` (`macros`, `sync`, `time`), all already in the graph. The Anthropic, OpenAI-compatible and Ollama formats are decoded by our own incremental SSE and NDJSON parsers (about 150 lines each, tested at every chunk size) and read through `serde_json::Value` pointers (only the fields used), not by vendor SDK crates or `eventsource-stream`: a reconnecting event-source client would resend a prompt. Dev-dependencies for the in-process fake servers: `rcgen` 0.14 (MIT or Apache-2.0, the `ring` backend already in the lockfile) and `tokio-rustls` 0.26 with `ring`. No `openssl` or `native-tls`. The transport rules are in `docs/03` §4.5.
 
 ### 6.7 Keychain: `keyring-core` 1.x + platform stores
 
