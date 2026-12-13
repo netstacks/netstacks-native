@@ -49,6 +49,16 @@ impl ShellView {
         })
     }
 
+    /// The folder an import goes into: the folder that is the only selection,
+    /// else none, which is the root.
+    pub(super) fn import_folder(&self, cx: &App) -> Option<String> {
+        self.only_selected(cx)
+            .and_then(|id| match RowRef::parse(&id) {
+                Some(RowRef::Folder(folder)) => Some(folder.to_owned()),
+                _ => None,
+            })
+    }
+
     /// The selected row, when it is the only one.
     pub(super) fn only_selected(&self, cx: &App) -> Option<String> {
         let mut ids = self.selected_ids(cx);
@@ -210,6 +220,9 @@ impl ShellView {
             ChromeAction::ExportSessionsJson
             | ChromeAction::ExportSessionsCsv
             | ChromeAction::ImportSessions
+            | ChromeAction::ImportSecureCrt
+            | ChromeAction::ImportPutty
+            | ChromeAction::ImportOpenSshConfig
             | ChromeAction::DownloadCsvTemplate
             | ChromeAction::SortSessions
             | ChromeAction::RefreshSessions => true,
@@ -978,15 +991,12 @@ impl ShellView {
             ChromeAction::ExportSessionsCsv => {
                 self.choose_export(ExportScope::All, super::session_files::CSV_NAME, window, cx);
             }
+            ChromeAction::ImportSecureCrt
+            | ChromeAction::ImportPutty
+            | ChromeAction::ImportOpenSshConfig => self.perform_foreign_import(action, window, cx),
             ChromeAction::DownloadCsvTemplate => self.choose_template(window, cx),
             ChromeAction::ImportSessions => {
-                // A folder that is the only selection takes the import; else the root.
-                let into = self
-                    .only_selected(cx)
-                    .and_then(|id| match RowRef::parse(&id) {
-                        Some(RowRef::Folder(folder)) => Some(folder.to_owned()),
-                        _ => None,
-                    });
+                let into = self.import_folder(cx);
                 self.choose_import(into, window, cx);
             }
             ChromeAction::ExportSession => {

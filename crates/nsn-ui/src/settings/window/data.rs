@@ -99,7 +99,7 @@ impl SettingsWindow {
     }
 
     /// Say `note` in the status line of the window.
-    fn say(&mut self, note: impl Into<String>, cx: &mut Context<Self>) {
+    pub(super) fn say(&mut self, note: impl Into<String>, cx: &mut Context<Self>) {
         self.note = Some(SharedString::from(note.into()));
         cx.notify();
     }

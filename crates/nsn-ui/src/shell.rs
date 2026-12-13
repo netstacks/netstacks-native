@@ -36,9 +36,10 @@ use crate::command_safety::CommandWatch;
 use crate::dialogs::{
     BroadcastDialog, BroadcastDraft, BroadcastResultsDialog, CommandWarningDialog, DeleteDialog,
     DialogEvent, FilesDialog, FilesQuestion, FolderDialog, GuardHoldDialog, HostKeyDialog,
-    ImportResultsDialog, LayoutNameDialog, MultiSendDialog, PaletteDialog, PreviewTarget,
-    ProfileDialog, QuickConnectDialog, SaveSessionDialog, SecretDialog, SessionDialog,
-    SessionLogDialog, SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog, VaultDialogKind,
+    ImportDialog, ImportResultsDialog, LayoutNameDialog, MultiSendDialog, PaletteDialog,
+    PreviewTarget, ProfileDialog, QuickConnectDialog, SaveSessionDialog, SecretDialog,
+    SessionDialog, SessionLogDialog, SnippetDialog, TerminalPreview, UnpinDialog, VaultDialog,
+    VaultDialogKind,
 };
 use crate::files_source::FilesSource;
 use crate::host_key_source::HostKeySource;
@@ -259,6 +260,7 @@ enum DialogKind {
     BroadcastResults(Entity<BroadcastResultsDialog>),
     /// What an import of sessions created and skipped (`docs/11` M2-T15).
     ImportResults(Entity<ImportResultsDialog>),
+    Import(Entity<ImportDialog>),
 }
 
 /// The modal that is open. At most one is, besides the paste review.
@@ -1757,6 +1759,9 @@ impl ShellView {
             | ChromeAction::ExportSessionsJson
             | ChromeAction::ExportSessionsCsv
             | ChromeAction::ImportSessions
+            | ChromeAction::ImportSecureCrt
+            | ChromeAction::ImportPutty
+            | ChromeAction::ImportOpenSshConfig
             | ChromeAction::DownloadCsvTemplate
             | ChromeAction::ExportSession
             | ChromeAction::ExportFolder
@@ -2318,6 +2323,9 @@ impl ShellView {
             ChromeAction::ExportSessionsJson
             | ChromeAction::ExportSessionsCsv
             | ChromeAction::ImportSessions
+            | ChromeAction::ImportSecureCrt
+            | ChromeAction::ImportPutty
+            | ChromeAction::ImportOpenSshConfig
             | ChromeAction::DownloadCsvTemplate
             | ChromeAction::ExportSession
             | ChromeAction::ExportFolder => self.data.is_some(),
@@ -3041,7 +3049,8 @@ impl ShellView {
                 | DialogKind::Folder(_)
                 | DialogKind::Profile(_)
                 | DialogKind::Delete(_)
-                | DialogKind::SaveSession(_),
+                | DialogKind::SaveSession(_)
+                | DialogKind::Import(_),
                 DialogEvent::Answered { note },
             ) => {
                 self.note = note.clone().map(SharedString::from);
@@ -3174,6 +3183,7 @@ impl ShellView {
             Some(DialogKind::Broadcast(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::BroadcastResults(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::ImportResults(dialog)) => dialog.read(cx).modal(),
+            Some(DialogKind::Import(dialog)) => dialog.read(cx).modal(),
             Some(
                 DialogKind::Warning(dialog)
                 | DialogKind::BroadcastWarning(dialog, ..)
@@ -3206,6 +3216,7 @@ impl ShellView {
             Some(DialogKind::Broadcast(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::BroadcastResults(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::ImportResults(dialog)) => dialog.clone().into_any_element(),
+            Some(DialogKind::Import(dialog)) => dialog.clone().into_any_element(),
             Some(
                 DialogKind::Warning(dialog)
                 | DialogKind::BroadcastWarning(dialog, ..)

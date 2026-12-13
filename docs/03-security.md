@@ -154,5 +154,5 @@ The terminal model is the only interpreter of device bytes. OSC 52 (clipboard wr
 - Vault: wrong password fails at `check`; AAD mismatch fails; nonce uniqueness over 10⁶ writes; lock zeroizes (heap scan in a debug harness); device-key path requires both the keychain item and the file; importer round-trips a fixture old database with every secret table populated.
 - Logs and clips: canary test in §3.
 - Sanitizer: a corpus of device configurations per family (IOS, IOS XR, Junos, EOS, PAN-OS) with every secret form marked; zero misses on the corpus is a merge gate; known-secret match proven with an echoed password.
-- Host keys: Enter on a freshly opened modal cancels; changed key cannot be trusted without the typed prefix; `known_hosts` file hash is unchanged after a full import and a session.
+- Host keys: Enter on a freshly opened modal cancels; changed key cannot be trusted without the typed prefix; `known_hosts` file hash is unchanged after a full import and a session. M2-done (T16): the import test checks the file's hash and mtime before and after.
 - Assistant: no code path from a model response to the connection input other than the user's Enter (an architecture test asserts the `Assistant` trait has no access to `TerminalHandle::input`).

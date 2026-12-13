@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use nsn_backend::{
-    DataFiles, ExportScope, ImportReport, SessionCatalog, SessionCatalogSnapshot,
+    DataFiles, ExportScope, ImportReport, ImportRow, SessionCatalog, SessionCatalogSnapshot,
     SessionFileFormat, TunnelService,
 };
 use nsn_core::{
@@ -24,6 +24,7 @@ use nsn_vault::SharedStore;
 
 use crate::catalog::LocalCatalog;
 use crate::db::{Db, now};
+use crate::import_rows;
 use crate::session_files::{
     self, Catalogue, FileForward, FileSession, Scope, SessionsFile, folder_paths, protocol_of,
 };
@@ -59,6 +60,27 @@ impl LocalDataFiles {
             tunnels,
             location,
         }
+    }
+}
+
+impl LocalDataFiles {
+    /// An import run into `into_folder` (the root when none) over what exists now.
+    async fn importer(&self, into_folder: Option<String>) -> Result<Importer<'_>, BackendError> {
+        let snapshot = self.catalog.list().await?;
+        if let Some(folder) = &into_folder
+            && !snapshot.folders.iter().any(|known| &known.id == folder)
+        {
+            return Err(BackendError::NotFound {
+                resource: "the folder to import into".to_owned(),
+            });
+        }
+        let profiles = self
+            .db
+            .run("reading the credential profiles", |store| {
+                store.credential_profiles().list()
+            })
+            .await?;
+        Ok(Importer::new(self, snapshot, profiles, into_folder))
     }
 }
 
@@ -144,23 +166,42 @@ impl DataFiles for LocalDataFiles {
         }
         let (file, warnings) = session_files::parse(&text)
             .map_err(|error| invalid(format!("sessions file ({})", error.0)))?;
-        let snapshot = self.catalog.list().await?;
-        if let Some(folder) = &into_folder
-            && !snapshot.folders.iter().any(|known| &known.id == folder)
-        {
-            return Err(BackendError::NotFound {
-                resource: "the folder to import into".to_owned(),
-            });
-        }
-        let profiles = self
-            .db
-            .run("reading the credential profiles", |store| {
-                store.credential_profiles().list()
-            })
-            .await?;
-        let mut importer = Importer::new(self, snapshot, profiles, into_folder);
+        let mut importer = self.importer(into_folder).await?;
         importer.report.warnings = warnings;
         importer.run(file).await
+    }
+
+    async fn import_rows(
+        &self,
+        rows: Vec<ImportRow>,
+        into_folder: Option<String>,
+        profile: Option<String>,
+    ) -> Result<ImportReport, BackendError> {
+        let mut importer = self.importer(into_folder).await?;
+        let profile_name = match profile {
+            Some(id) => Some(
+                importer
+                    .profiles
+                    .iter()
+                    .find(|known| known.id == id)
+                    .map(|known| known.name.clone())
+                    .ok_or_else(|| BackendError::NotFound {
+                        resource: "the credential profile".to_owned(),
+                    })?,
+            ),
+            None => None,
+        };
+        importer.report.warnings = rows
+            .iter()
+            .flat_map(|row| {
+                row.warnings
+                    .iter()
+                    .map(move |warning| format!("Session '{}': {warning}", row.name))
+            })
+            .collect();
+        importer
+            .run(import_rows::file_for(&rows, profile_name.as_deref()))
+            .await
     }
 
     fn database_location(&self) -> Option<PathBuf> {

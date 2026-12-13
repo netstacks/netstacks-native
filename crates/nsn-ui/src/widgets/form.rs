@@ -164,6 +164,7 @@ pub struct Checkbox {
     focus: FocusHandle,
     toggle: ToggleHandler,
     disabled: bool,
+    indent: u8,
 }
 
 impl Checkbox {
@@ -182,7 +183,15 @@ impl Checkbox {
             focus: focus.clone(),
             toggle: Rc::new(toggle),
             disabled: false,
+            indent: 0,
         }
+    }
+
+    /// Indent the checkbox by `levels` steps, for a tree of them.
+    #[must_use]
+    pub const fn indent(mut self, levels: u8) -> Self {
+        self.indent = levels;
+        self
     }
 
     /// Grey the checkbox out: it shows its state and ignores clicks.
@@ -1417,6 +1426,7 @@ impl Painter {
         let colors = theme.colors;
         let toggle = checkbox.toggle;
         let disabled = checkbox.disabled;
+        let indent = Self::px(theme.spacing.space_5 * u16::from(checkbox.indent));
         let box_side = Self::px(theme.spacing.space_4);
         let selector = checkbox.label.clone();
         div()
@@ -1432,6 +1442,7 @@ impl Painter {
             .w_full()
             .min_w_0()
             .min_h(Self::px(theme.size.control))
+            .pl(indent)
             .gap(Self::px(theme.spacing.space_2))
             .rounded(Self::px(theme.radius.control))
             .focus_visible(move |style| style.shadow(gpui_focus_ring(theme)))

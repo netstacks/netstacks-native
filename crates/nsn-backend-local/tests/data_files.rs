@@ -791,3 +791,264 @@ async fn an_in_memory_store_has_no_file_to_stage() {
         Err(BackendError::Unavailable { .. })
     ));
 }
+
+// ---- M2-T16: other tools' sessions and known_hosts --------------------------
+
+mod other_tools {
+    use super::*;
+    use nsn_core::{HostKeySource, SessionProtocol};
+    use nsn_import::{ImportRow, Preview, Source, load, parse_known_hosts, read_known_hosts};
+    use sha2::{Digest, Sha256};
+
+    const SECURECRT: &str = r#"<VanDyke version="3.0"><key name="Sessions">
+      <key name="Lab"><key name="core1"><dword name="Is Session">1</dword>
+        <string name="Hostname">10.0.0.1</string><string name="Protocol Name">SSH2</string>
+        <dword name="[SSH2] Port">000008ae</dword></key></key>
+      <key name="edge"><dword name="Is Session">1</dword>
+        <string name="Hostname">10.0.0.2</string><string name="Protocol Name">Telnet</string></key>
+    </key></VanDyke>"#;
+
+    /// Apply `rows` one call each, as the dialog does, and add up the reports.
+    async fn apply(
+        h: &Harness,
+        rows: Vec<ImportRow>,
+        folder: Option<&str>,
+        profile: Option<&str>,
+    ) -> nsn_backend::ImportReport {
+        let mut total = nsn_backend::ImportReport::default();
+        for row in rows {
+            let report = files(h)
+                .import_rows(
+                    vec![row],
+                    folder.map(str::to_owned),
+                    profile.map(str::to_owned),
+                )
+                .await
+                .unwrap();
+            total.sessions_created += report.sessions_created;
+            total.folders_created += report.folders_created;
+            total.warnings.extend(report.warnings);
+        }
+        total
+    }
+
+    fn all(preview: &Preview) -> Vec<usize> {
+        (0..preview.sessions.len()).collect()
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nsn-import-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn securecrt_rows_create_folders_sessions_and_the_chosen_profile() {
+        let h = harness();
+        with_names(&h).await;
+        let dir = scratch("securecrt");
+        let file = dir.join("export.xml");
+        std::fs::write(&file, SECURECRT).unwrap();
+        let preview = load(Source::SecureCrt, &file).unwrap();
+        let report = apply(&h, preview.rows(&all(&preview)), None, Some("prof")).await;
+        assert_eq!((report.sessions_created, report.folders_created), (2, 1));
+        let snapshot = h.backend.sessions().list().await.unwrap();
+        let core = snapshot
+            .sessions
+            .iter()
+            .find(|s| s.name == "core1")
+            .unwrap();
+        let edge = snapshot.sessions.iter().find(|s| s.name == "edge").unwrap();
+        assert_eq!(
+            (core.host.as_deref(), core.port),
+            (Some("10.0.0.1"), Some(2222))
+        );
+        assert_eq!(edge.protocol, SessionProtocol::Telnet);
+        assert_eq!(
+            edge.folder_id, None,
+            "a session at the root stays at the root"
+        );
+        assert!(core.folder_id.is_some());
+        assert_eq!(core.credential_profile_id.as_deref(), Some("prof"));
+        assert_eq!(edge.credential_profile_id.as_deref(), Some("prof"));
+    }
+
+    #[tokio::test]
+    async fn rows_go_into_the_folder_asked_and_an_unknown_profile_or_folder_is_refused() {
+        let h = harness();
+        let preview = nsn_import::parse_securecrt(SECURECRT).unwrap();
+        let rows = preview.rows(&all(&preview));
+        let missing = files(&h)
+            .import_rows(rows.clone(), Some("nope".to_owned()), None)
+            .await;
+        assert!(matches!(missing, Err(BackendError::NotFound { .. })));
+        let no_profile = files(&h)
+            .import_rows(rows, None, Some("nope".to_owned()))
+            .await;
+        assert!(matches!(no_profile, Err(BackendError::NotFound { .. })));
+        assert_eq!(h.backend.sessions().list().await.unwrap().sessions.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_two_hop_proxy_jump_becomes_a_chain_of_jump_sessions() {
+        let h = harness();
+        let preview = nsn_import::parse_ssh_config(
+            "Host target\n  HostName 10.9.9.9\n  User me\n  ProxyJump bastion1,ops@bastion2:2222\nHost bastion1\n  HostName 192.0.2.1\n",
+            &mut |_| Vec::new(),
+        );
+        let chosen = preview.rows(&[0]);
+        assert_eq!(chosen.len(), 3, "the hops come along");
+        let report = apply(&h, chosen, None, None).await;
+        assert_eq!(report.sessions_created, 3);
+        let said = report.warnings.join("\n");
+        assert!(
+            said.contains("Session 'target': its login \"me\" was not imported"),
+            "{said}"
+        );
+        let snapshot = h.backend.sessions().list().await.unwrap();
+        let id_of = |name: &str| {
+            snapshot
+                .sessions
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        assert_eq!(id_of("bastion1").jump_session_id, None);
+        assert_eq!(
+            id_of("bastion2:2222").jump_session_id.as_deref(),
+            Some(id_of("bastion1").id.as_str())
+        );
+        assert_eq!(
+            id_of("target").jump_session_id.as_deref(),
+            Some(id_of("bastion2:2222").id.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_serial_putty_session_keeps_its_line_settings() {
+        let h = harness();
+        let preview = nsn_import::parse_putty_files(&[(
+            "tty%20one".to_owned(),
+            "Protocol=serial\nSerialLine=/dev/ttyUSB0\nSerialSpeed=115200\nSerialParity=2\nSerialStopHalfbits=4\nSerialFlowControl=2\n"
+                .to_owned(),
+        )]);
+        apply(&h, preview.rows(&[0]), None, None).await;
+        let snapshot = h.backend.sessions().list().await.unwrap();
+        let session = &snapshot.sessions[0];
+        assert_eq!(session.name, "tty one");
+        assert_eq!(session.protocol, SessionProtocol::Serial);
+        assert_eq!(session.serial_device.as_deref(), Some("/dev/ttyUSB0"));
+        assert_eq!(session.serial_baud_rate, Some(115_200));
+        assert_eq!(session.serial_stop_bits, Some(2));
+    }
+
+    fn known_hosts_text(extra: &str) -> String {
+        use base64::Engine as _;
+        let blob = |body: &[u8]| {
+            let mut bytes = 11_u32.to_be_bytes().to_vec();
+            bytes.extend_from_slice(b"ssh-ed25519");
+            bytes.extend_from_slice(body);
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        };
+        format!(
+            "router.example.com,192.0.2.1 ssh-ed25519 {}\n[switch.example.com]:2222 ssh-ed25519 {}\n|1|c2FsdA==|aGFzaA== ssh-ed25519 {}\n@cert-authority *.example.com ssh-ed25519 {}\n{extra}",
+            blob(b"one"),
+            blob(b"two"),
+            blob(b"three"),
+            blob(b"ca"),
+        )
+    }
+
+    fn sha256_of(path: &Path) -> Vec<u8> {
+        Sha256::digest(std::fs::read(path).unwrap()).to_vec()
+    }
+
+    #[tokio::test]
+    async fn known_hosts_import_trusts_keys_as_imported_and_never_touches_the_file() {
+        let h = harness();
+        let dir = scratch("known-hosts");
+        let file = dir.join("known_hosts");
+        std::fs::write(&file, known_hosts_text("")).unwrap();
+        let before = sha256_of(&file);
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+        let parsed = read_known_hosts(&file).unwrap();
+        assert_eq!(parsed.hashed, 1);
+        assert_eq!(parsed.keys.len(), 3);
+        assert_eq!(parsed.warnings.len(), 1);
+        assert!(parsed.warnings[0].contains("@cert-authority"));
+        let outcome = h
+            .backend
+            .host_keys()
+            .import_known_hosts(parsed.keys)
+            .await
+            .unwrap();
+        assert_eq!((outcome.added, outcome.already_trusted), (3, 0));
+
+        let listed = h.backend.host_keys().list().await.unwrap();
+        assert_eq!(listed.len(), 3);
+        assert!(
+            listed
+                .iter()
+                .all(|key| key.source == HostKeySource::Imported)
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|key| key.endpoint_host == "switch.example.com" && key.endpoint_port == 2222)
+        );
+        assert!(
+            listed
+                .iter()
+                .all(|key| key.fingerprint_sha256.as_str().starts_with("SHA256:"))
+        );
+
+        assert_eq!(sha256_of(&file), before, "the file's hash is unchanged");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            modified
+        );
+
+        let again = read_known_hosts(&file).unwrap();
+        let outcome = h
+            .backend
+            .host_keys()
+            .import_known_hosts(again.keys)
+            .await
+            .unwrap();
+        assert_eq!((outcome.added, outcome.already_trusted), (0, 3));
+        assert_eq!(h.backend.host_keys().list().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_different_key_for_a_trusted_host_is_reported_and_never_replaces_it() {
+        let h = harness();
+        let first = parse_known_hosts(&known_hosts_text(""));
+        h.backend
+            .host_keys()
+            .import_known_hosts(first.keys)
+            .await
+            .unwrap();
+        let swapped = parse_known_hosts(
+            &known_hosts_text("").replace("router.example.com", "other.example.com"),
+        );
+        let mut changed = swapped.keys;
+        changed.retain(|key| key.host == "other.example.com");
+        // Same host and type as a trusted key, different bytes.
+        let mut conflicting = changed[0].clone();
+        conflicting.host = "switch.example.com".to_owned();
+        conflicting.port = 2222;
+        let outcome = h
+            .backend
+            .host_keys()
+            .import_known_hosts(vec![conflicting])
+            .await
+            .unwrap();
+        assert_eq!((outcome.added, outcome.already_trusted), (0, 0));
+        assert_eq!(outcome.conflicts.len(), 1);
+        assert!(outcome.conflicts[0].contains("switch.example.com:2222"));
+        let kept = h.backend.host_keys().list().await.unwrap();
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().all(|key| key.source == HostKeySource::Imported));
+    }
+}

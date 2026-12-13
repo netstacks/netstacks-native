@@ -6,6 +6,7 @@
 //! once.
 
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nsn_backend::{AppCore, Backend};
@@ -14,6 +15,19 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use crate::sessions_source::{SourceFailure, SourceReply};
+
+/// What importing a `known_hosts` file did (`docs/11` M2-T16).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnownHostsOutcome {
+    /// Keys newly trusted, with source `imported`.
+    pub added: usize,
+    /// Keys that were already trusted.
+    pub already_trusted: usize,
+    /// Lines with a hashed host, which cannot be used.
+    pub hashed: usize,
+    /// Everything else that was left out, one line each.
+    pub warnings: Vec<String>,
+}
 
 /// The trusted-key operations the Host key popover and Settings use.
 pub trait HostKeySource {
@@ -28,6 +42,16 @@ pub trait HostKeySource {
 
     /// Stop trusting every key. Every later connection asks again.
     fn clear(&self) -> SourceReply<()>;
+
+    /// Trust the keys of the OpenSSH `known_hosts` file at `path`, one way:
+    /// the file is only read.
+    fn import_known_hosts(&self, _path: &Path) -> SourceReply<KnownHostsOutcome> {
+        let (reply, receiver) = oneshot::channel();
+        let _ = reply.send(Err(SourceFailure::other(
+            "Importing a known_hosts file is not available on this backend.",
+        )));
+        receiver
+    }
 }
 
 /// The trust store of one backend, run on the application runtime.
@@ -97,5 +121,37 @@ impl HostKeySource for BackendHostKeySource {
     fn clear(&self) -> SourceReply<()> {
         let backend = Arc::clone(&self.backend);
         self.reply(async move { backend.host_keys().clear().await })
+    }
+
+    fn import_known_hosts(&self, path: &Path) -> SourceReply<KnownHostsOutcome> {
+        let (backend, path): (_, PathBuf) = (Arc::clone(&self.backend), path.to_owned());
+        let runtime = self.runtime.clone();
+        let (reply, receiver) = oneshot::channel();
+        self.runtime.spawn(async move {
+            let read = runtime
+                .spawn_blocking(move || nsn_import::read_known_hosts(&path))
+                .await;
+            let outcome = match read {
+                Ok(Ok(parsed)) => backend
+                    .host_keys()
+                    .import_known_hosts(parsed.keys)
+                    .await
+                    .map(|done| {
+                        let mut warnings = parsed.warnings;
+                        warnings.extend(done.conflicts);
+                        KnownHostsOutcome {
+                            added: done.added,
+                            already_trusted: done.already_trusted,
+                            hashed: parsed.hashed,
+                            warnings,
+                        }
+                    })
+                    .map_err(|error| failure(&error)),
+                Ok(Err(error)) => Err(SourceFailure::other(error.to_string())),
+                Err(_) => Err(SourceFailure::other("The file could not be read")),
+            };
+            let _ = reply.send(outcome);
+        });
+        receiver
     }
 }

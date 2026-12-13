@@ -17,7 +17,7 @@ If a task cannot be done as specified, merge what is done, record here what is b
 
 ## State, 2026-12-12
 
-`main` holds **M2-T1 to T15**. T16 is next, and T17 and T18 are not started. The
+`main` holds **M2-T1 to T16**. T17 is next, and T18 is not started. The
 2026-12-11 handoff that this section replaces is spent: both tasks it listed as
 unverified snapshots were finished and merged (`M2-T8: Recordings and playback`
 `c64108f`, `M2-T7: Serial` `43feb14`, each with the `fix:` commits CI asked
@@ -132,7 +132,7 @@ Everything in the ground rules of `docs/09` and `docs/10` applies. In short, wit
 | Old-vault key derivation | `argon2` (existing) | 0.6, with explicit `Params::new(19456, 2, 1, Some(32))`, Argon2id v0x13 | MIT OR Apache-2.0 | The old crate used `argon2` 0.5 defaults. The parameters are stated, not defaulted (`docs/03` §2.6). | Yes, §6.8 | Existing. |
 | OpenSSH config | none: our own parser for `Host`, `HostName`, `Port`, `User`, `IdentityFile`, `ProxyJump` and `Include` | — | — | Considered: `ssh2-config` 0.9 (MIT; pulls in `dirs`, `glob`, `wildmatch`, `log`) and `russh-config` 0.65 (Apache-2.0; resolves one host at a time and carries ProxyCommand process helpers we must not use). | No: record in §6.2 | Own (T16). |
 | `known_hosts` lines | `ssh-key` through `russh::keys` (existing) | the `russh` pin | Apache-2.0 OR MIT | `docs/01` §6.2 already names it for this import. | Yes, §6.2 | Existing. |
-| SecureCRT XML export | `roxmltree` | 0.21 | MIT OR Apache-2.0 | A read-only DOM fits the `<key>` tree. Already in the lockfile through `usvg`. | No: record | Approved (T16). |
+| SecureCRT XML export | `roxmltree` | 0.20 (the lockfile version; M2-T16) | MIT OR Apache-2.0 | A read-only DOM fits the `<key>` tree. Already in the lockfile through `usvg`. | No: record | Approved (T16). |
 | SecureCRT `words.ini`, PuTTY session files | none: our own line parsers | — | — | Both are simple text formats (`frontend/src/lib/parseWordsIni.ts`). | n/a | Own (T3, T16). |
 | PuTTY sessions on Windows | `winreg` 0.56 (MIT; in the lockfile as a build dependency of `embed-resource`), or a `.reg` export | — | — | Windows PuTTY keeps sessions only in `HKCU\Software\SimonTatham\PuTTY\Sessions`. Reading it through `winreg` is a dependency, but our own `cfg(windows)` code would call a Win32 API through it. | No | **OWNER DECISION.** Recommend importing a `.reg` export (`reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg`, UTF-16LE text), parsed the same way on every OS, plus `~/.putty/sessions` on macOS and Linux. Direct registry reading would become a `docs/05` §5 v2 row. |
 | Session CSV import and export | `csv` | 1.4 | Unlicense OR MIT | Quoting and escaping done right, for a format users edit in spreadsheets. | No: record | Approved (T15). |
@@ -1258,6 +1258,25 @@ The owner's open item "the SFTP UI (M2)" (`docs/00` §16, Owner decisions) is an
 Also test cancel mid-import, and the shared dialog's keyboard and focus.
 
 **Gallery:** `import-dialog`, `import-progress`, `import-results`, `trusted-hosts-import`.
+
+**Status, 2026-12-12: built.** New crate `nsn-import` (pure parsers: SecureCRT XML via `roxmltree`, PuTTY session files and `.reg` in UTF-16LE, OpenSSH config with `Include`, `ProxyJump` chains and `Match` skipped with a warning, and `known_hosts`) producing a neutral `Preview`. `DataFiles::import_rows` and `HostKeyStore::import_known_hosts` are served by Local, reusing the T15 `Importer`. One shared `ImportDialog` (Preview, Importing, Finished) and a `KnownHostsImportDialog`. Entry points: Settings > General > Import, the Tools menu, the palette, and Trusted Hosts > Import from known_hosts…. Gallery scenes `import-dialog`, `import-progress`, `import-results` and `trusted-hosts-import`.
+
+T16 deviations:
+
+- The Tools "Import ▸" submenu is three flat items (Import from SecureCRT…, PuTTY…, OpenSSH Config…) in a Tools section, because `menu_plan` has no nested level.
+- The preview "tree" is folder checkboxes with indented session checkboxes (`Checkbox::indent`), not a TreeTable. Select All and Select None are two buttons; a folder checkbox toggles its subtree; every session starts selected.
+- The file or folder prompt (`prompt_for_paths`) happens before the dialog opens, so the dialog starts at the preview step.
+- Jump sessions a chosen session goes through are imported automatically and counted in Import (N). A `ProxyJump` hop that is not a `Host` alias becomes a synthesized session with a warning. `User` and `IdentityFile` become warnings; passwords are never read.
+- Import is one backend call per row so Cancel can finish the current row; a failing row stops the import and says so in the results.
+- The known_hosts dialog has a path field holding `~/.ssh/known_hosts` (expanded on import) plus Browse…, because GPUI path prompts take no start directory. The file is only read; a test checks its hash and mtime are unchanged. Hashed lines are skipped and counted; `@cert-authority` and `@revoked` are skipped with a warning.
+- A different key for an already trusted host and key type is reported as a conflict and never replaces the trusted key.
+- Settings > General order is Import, Layouts, Data (Import above Layouts so the existing layouts test still scrolls to its rows).
+- PuTTY mark and space parity, 1.5 stop bits and DSR/DTR flow control degrade with a warning.
+- New shared widget API: `Modal::set_buttons`, `set_dismiss_keeps_open`, `refocus`, `button_labels`, and `Checkbox::indent`.
+- `roxmltree` is 0.20 (the lockfile version), not 0.21.
+- The file choosers have no automated test; tests call the path-taking methods.
+
+T16 gates: 1432 tests pass, clippy pedantic and fmt clean.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T16)`.
 

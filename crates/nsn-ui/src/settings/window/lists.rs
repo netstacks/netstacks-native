@@ -234,6 +234,7 @@ impl SettingsWindow {
                         | Hosted::Snippet(_)
                         | Hosted::Highlight(_)
                         | Hosted::HighlightImport(_)
+                        | Hosted::Import(_)
                         | Hosted::MappedKey(_)
                         | Hosted::PastePreset(_)
                 )

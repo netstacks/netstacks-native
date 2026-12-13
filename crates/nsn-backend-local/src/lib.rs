@@ -22,6 +22,7 @@ mod files;
 mod guard;
 mod highlights;
 mod host_keys;
+mod import_rows;
 mod jump;
 mod layouts;
 mod local_shell;

@@ -1,0 +1,181 @@
+//! Importing from other tools in the settings window (`docs/11` M2-T16):
+//! Settings > General > Import (`SecureCRT`…, `PuTTY`…, OpenSSH Config…) and
+//! Settings > Trusted Hosts > Import from `known_hosts`….
+
+use std::path::Path;
+
+use gpui::{AppContext, Context, Entity, PathPromptOptions, Window};
+use nsn_import::Source;
+
+use super::{Hosted, SettingsWindow};
+use crate::dialogs::{ImportDialog, ImportRequest, KnownHostsImportDialog};
+use crate::widgets::{Button, Field, Form};
+
+impl SettingsWindow {
+    /// The Import group of the General page, when the backend keeps session files.
+    pub(super) fn import_extras(&mut self, form: Form, cx: &mut Context<Self>) -> Form {
+        if self.services.data.is_none() {
+            return form;
+        }
+        let theme = self.theme;
+        let mut rows = Form::new();
+        for (source, id, help) in [
+            (
+                Source::SecureCrt,
+                "import-securecrt",
+                "Read a SecureCRT XML export: folders, hosts, ports and protocols. Passwords are never read.",
+            ),
+            (
+                Source::Putty,
+                "import-putty",
+                "Read PuTTY session files (~/.putty/sessions) or a .reg export from any system.",
+            ),
+            (
+                Source::OpenSsh,
+                "import-openssh",
+                "Read an OpenSSH client configuration: Host blocks, ProxyJump chains and Include files.",
+            ),
+        ] {
+            let label = match source {
+                Source::SecureCrt => "SecureCRT\u{2026}",
+                Source::Putty => "PuTTY\u{2026}",
+                Source::OpenSsh => "OpenSSH Config\u{2026}",
+            };
+            rows = rows.field(Field::row(source.name()).help(help).accessory(
+                Button::new(id, label, theme).on_click(cx.listener(
+                    move |_this, _event, window, cx| Self::choose_import(source, window, cx),
+                )),
+            ));
+        }
+        form.section(Some("Import"), rows)
+    }
+
+    /// The Import from `known_hosts`… row of the Trusted Hosts page, when the
+    /// backend can import host keys.
+    pub(super) fn known_hosts_extras(&mut self, form: Form, cx: &mut Context<Self>) -> Form {
+        if self.services.host_keys.is_none() {
+            return form;
+        }
+        let theme = self.theme;
+        form.section(
+            Some("Import"),
+            Form::new().field(
+                Field::row("known_hosts")
+                    .help("Trust the keys of an OpenSSH known_hosts file. The file is only read, never changed.")
+                    .accessory(
+                        Button::new("hosts-import", "Import from known_hosts\u{2026}", theme)
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.open_known_hosts_import(window, cx);
+                            })),
+                    ),
+            ),
+        )
+    }
+
+    /// Ask for a file or folder of `source`'s sessions, then preview it.
+    fn choose_import(source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: source != Source::OpenSsh,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.preview_import(source, &path, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Read what `source` keeps at `path`, then open the Import dialog over it.
+    pub fn preview_import(
+        &mut self,
+        source: Source,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(data) = self.services.data.clone() else {
+            return;
+        };
+        let reply = data.load_import(source, path);
+        let path = path.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = reply.await;
+            let _ = this.update_in(cx, |this, window, cx| match outcome {
+                Ok(Ok(preview)) => {
+                    if !this.can_open() {
+                        return;
+                    }
+                    let request = ImportRequest {
+                        source,
+                        path,
+                        preview,
+                        profiles: this.profiles.clone(),
+                        into_folder: None,
+                    };
+                    let theme = this.theme;
+                    let dialog = cx.new(|dialog_cx| {
+                        ImportDialog::new(request, data, theme, window, dialog_cx)
+                    });
+                    let opener = this.root_focus.clone();
+                    dialog.update(cx, |dialog, dialog_cx| {
+                        dialog.open(&opener, window, dialog_cx);
+                    });
+                    this.present(&dialog, Hosted::Import(dialog.clone()), window, cx);
+                }
+                Ok(Err(failure)) => this.say(failure.text, cx),
+                Err(_) => this.say("The import did not answer.", cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Open Import from `known_hosts`….
+    pub fn open_known_hosts_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.services.host_keys.clone() else {
+            return;
+        };
+        if !self.can_open() {
+            return;
+        }
+        let theme = self.theme;
+        let dialog =
+            cx.new(|dialog_cx| KnownHostsImportDialog::new(source, theme, window, dialog_cx));
+        let opener = self.root_focus.clone();
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(
+            &dialog,
+            Hosted::KnownHostsImport(dialog.clone()),
+            window,
+            cx,
+        );
+    }
+
+    /// The open Import dialog, for tests.
+    #[must_use]
+    pub fn import_dialog(&self) -> Option<Entity<ImportDialog>> {
+        match self.dialog.as_ref().map(|hosted| &hosted.kind) {
+            Some(Hosted::Import(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open Import from `known_hosts` dialog, for tests.
+    #[must_use]
+    pub fn known_hosts_import_dialog(&self) -> Option<Entity<KnownHostsImportDialog>> {
+        match self.dialog.as_ref().map(|hosted| &hosted.kind) {
+            Some(Hosted::KnownHostsImport(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
+    }
+}

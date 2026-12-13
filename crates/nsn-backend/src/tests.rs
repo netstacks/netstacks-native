@@ -382,6 +382,16 @@ impl HostKeyStore for FakeBackend {
         Ok(keys.len() != previous_len)
     }
 
+    async fn import_known_hosts(
+        &self,
+        keys: Vec<crate::KnownHostKey>,
+    ) -> Result<crate::KnownHostsImport, BackendError> {
+        Ok(crate::KnownHostsImport {
+            added: keys.len(),
+            ..crate::KnownHostsImport::default()
+        })
+    }
+
     async fn clear(&self) -> Result<(), BackendError> {
         self.keys().clear();
         Ok(())

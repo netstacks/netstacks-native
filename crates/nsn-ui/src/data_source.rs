@@ -9,13 +9,15 @@
 //! Choosing a file is the caller's business (GPUI's own choosers); this layer
 //! reads and writes the chosen file's text and hands the backend what it needs.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nsn_backend::{AppCore, Backend, ExportScope, ImportReport, SessionFileFormat};
+use nsn_backend::{AppCore, Backend, ExportScope, ImportReport, ImportRow, SessionFileFormat};
 use nsn_core::{BackendError, BackendIdentity};
+use nsn_import::{Preview, Source};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
@@ -39,6 +41,20 @@ pub trait DataSource {
         &self,
         path: &Path,
         into_folder: Option<String>,
+    ) -> SourceReply<ImportReport>;
+
+    /// Read what another tool keeps at `path` (a file, or a folder) for the
+    /// Import dialog to preview (`docs/11` M2-T16).
+    fn load_import(&self, source: Source, path: &Path) -> SourceReply<Preview>;
+
+    /// Create `rows`, in `into_folder` or at the root, with the credential
+    /// profile `profile` (an identifier). The Import dialog sends one row per
+    /// call so that Cancel can stop between rows.
+    fn import_rows(
+        &self,
+        rows: Vec<ImportRow>,
+        into_folder: Option<String>,
+        profile: Option<String>,
     ) -> SourceReply<ImportReport>;
 
     /// The database file, when there is one.
@@ -190,6 +206,39 @@ impl DataSource for BackendDataSource {
         })
     }
 
+    fn load_import(&self, source: Source, path: &Path) -> SourceReply<Preview> {
+        let path = path.to_owned();
+        let (reply, receiver) = oneshot::channel();
+        let work = self
+            .runtime
+            .spawn_blocking(move || nsn_import::load(source, &path));
+        self.runtime.spawn(async move {
+            let outcome = match work.await {
+                Ok(Ok(preview)) => Ok(preview),
+                Ok(Err(error)) => Err(SourceFailure::other(error.to_string())),
+                Err(_) => Err(SourceFailure::other("The file could not be read")),
+            };
+            let _ = reply.send(outcome);
+        });
+        receiver
+    }
+
+    fn import_rows(
+        &self,
+        rows: Vec<ImportRow>,
+        into_folder: Option<String>,
+        profile: Option<String>,
+    ) -> SourceReply<ImportReport> {
+        let backend = Arc::clone(&self.backend);
+        self.reply(async move {
+            let files = backend.data_files().ok_or_else(unavailable)?;
+            files
+                .import_rows(rows, into_folder, profile)
+                .await
+                .map_err(|error| failure(&error))
+        })
+    }
+
     fn database_location(&self) -> Option<PathBuf> {
         self.backend.data_files()?.database_location()
     }
@@ -252,6 +301,10 @@ pub enum DataCall {
     WriteTemplate(PathBuf),
     /// `import_sessions`, with the path and the folder.
     ImportSessions(PathBuf, Option<String>),
+    /// `load_import`, with the tool and the path.
+    LoadImport(Source, PathBuf),
+    /// `import_rows`, with the names of the rows, the folder and the profile.
+    ImportRows(Vec<String>, Option<String>, Option<String>),
     /// `export_backup`, with the path.
     ExportBackup(PathBuf),
     /// `export_seed`, with the path.
@@ -262,11 +315,20 @@ pub enum DataCall {
     StageFactoryReset,
 }
 
+/// A row whose answer a [`FakeDataSource`] is holding.
+struct HeldRow {
+    reply: oneshot::Sender<Result<ImportReport, SourceFailure>>,
+    report: ImportReport,
+}
+
 /// Session files and transfers kept in memory, for tests and the gallery. It
 /// records its calls and answers with what it was given.
 pub struct FakeDataSource {
     location: Option<PathBuf>,
     report: RefCell<ImportReport>,
+    preview: RefCell<Preview>,
+    hold_after: Cell<Option<usize>>,
+    held: RefCell<VecDeque<HeldRow>>,
     refusal: RefCell<Option<String>>,
     calls: RefCell<Vec<DataCall>>,
 }
@@ -278,6 +340,9 @@ impl FakeDataSource {
         Self {
             location: Some(location.into()),
             report: RefCell::new(ImportReport::default()),
+            preview: RefCell::new(Preview::default()),
+            hold_after: Cell::new(None),
+            held: RefCell::new(VecDeque::new()),
             refusal: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
         }
@@ -286,6 +351,27 @@ impl FakeDataSource {
     /// Answer every import with `report`.
     pub fn report_for_imports(&self, report: ImportReport) {
         *self.report.borrow_mut() = report;
+    }
+
+    /// Answer every `load_import` with `preview`.
+    pub fn preview_for_loads(&self, preview: Preview) {
+        *self.preview.borrow_mut() = preview;
+    }
+
+    /// Answer `answered` calls of `import_rows` at once, then hold the answer
+    /// to every later one until [`Self::release_row`]: the dialog is then
+    /// mid-import, as a slow disk would leave it.
+    pub fn hold_rows_after(&self, answered: usize) {
+        self.hold_after.set(Some(answered));
+    }
+
+    /// Answer the oldest held `import_rows`, with a report of one session
+    /// created. It does nothing when none is held.
+    pub fn release_row(&self) {
+        let held = self.held.borrow_mut().pop_front();
+        if let Some(held) = held {
+            let _ = held.reply.send(Ok(held.report));
+        }
     }
 
     /// Refuse every call with `text`.
@@ -330,6 +416,49 @@ impl DataSource for FakeDataSource {
             DataCall::ImportSessions(path.to_owned(), into_folder),
             report,
         )
+    }
+
+    fn load_import(&self, source: Source, path: &Path) -> SourceReply<Preview> {
+        let preview = self.preview.borrow().clone();
+        self.answer(DataCall::LoadImport(source, path.to_owned()), preview)
+    }
+
+    fn import_rows(
+        &self,
+        rows: Vec<ImportRow>,
+        into_folder: Option<String>,
+        profile: Option<String>,
+    ) -> SourceReply<ImportReport> {
+        let names = rows.iter().map(|row| row.name.clone()).collect();
+        let report = ImportReport {
+            sessions_created: rows.len(),
+            warnings: rows
+                .iter()
+                .flat_map(|row| {
+                    row.warnings
+                        .iter()
+                        .map(|warning| format!("Session '{}': {warning}", row.name))
+                })
+                .collect(),
+            folders_created: rows.iter().filter(|row| !row.folder.is_empty()).count(),
+        };
+        let held = match self.hold_after.get() {
+            Some(0) => true,
+            Some(left) => {
+                self.hold_after.set(Some(left - 1));
+                false
+            }
+            None => false,
+        };
+        if held {
+            self.calls
+                .borrow_mut()
+                .push(DataCall::ImportRows(names, into_folder, profile));
+            let (reply, receiver) = oneshot::channel();
+            self.held.borrow_mut().push_back(HeldRow { reply, report });
+            return receiver;
+        }
+        self.answer(DataCall::ImportRows(names, into_folder, profile), report)
     }
 
     fn database_location(&self) -> Option<PathBuf> {

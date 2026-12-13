@@ -41,6 +41,7 @@ Workspace `netstacks-native/` (Rust 1.100.1, edition 2024, `#![forbid(unsafe_cod
 | `nsn-store` | lib | SQLite (`rusqlite`, bundled) schema, versioned migrations, repositories for sessions, profiles, host keys, settings, clips, recordings | `nsn-core` |
 | `nsn-log` | lib | The logging macros, `LogField` and the rotating log file (`docs/03` §3). The only crate that depends on `tracing`; every crate that logs depends on it | — |
 | `nsn-ai` | lib | Provider clients (Anthropic, OpenAI-compatible, Ollama), the sanitizer, the read-only classifier, conversation storage adapters | `nsn-core` |
+| `nsn-import` | lib | Pure parsers for SecureCRT XML, PuTTY, OpenSSH config and `known_hosts` into a neutral `Preview` (M2-T16) | — |
 | `nsn-backend-local` | lib | `impl Backend` for standalone: composes store, vault, ssh, telnet, serial, term, ai | all of the above |
 | `nsn-backend-controller` | lib | `impl Backend` for enterprise: HTTPS client, WebSocket streams, profiles, token minting, capability mapping | `nsn-core`, `nsn-backend`, `netstacks-contracts` |
 | `nsn-ui` | lib | Widget set on GPUI (`docs/02`), theme tokens, the three skins, views (terminal, table, topology), modals and popovers, keymaps. The only crate that imports the toolkit | `nsn-core`, `nsn-backend`, `nsn-term` |

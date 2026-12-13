@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/nsn-core",
+    "crates/nsn-import",
     "crates/nsn-backend",
     "crates/nsn-term",
     "crates/nsn-ssh",
@@ -19,6 +20,7 @@ members = [
 default-members = [
     ".",
     "crates/nsn-core",
+    "crates/nsn-import",
     "crates/nsn-backend",
     "crates/nsn-term",
     "crates/nsn-ssh",

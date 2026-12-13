@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use nsn_core::{BackendError, HostKeyEndpoint, HostKeyRecord, PresentedHostKey};
 use tokio::sync::{broadcast, mpsc};
 
+use crate::data_files::KnownHostKey;
 use crate::terminal::SessionEvent;
 
 /// Maximum time an SSH handshake waits for a host-key answer.
@@ -77,6 +78,18 @@ pub enum HostKeyDecision {
     Prompt(mpsc::Receiver<HostKeyAnswer>),
 }
 
+/// What importing host keys from another trust store did (`docs/11` M2-T16).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnownHostsImport {
+    /// Keys newly trusted, with source `imported`.
+    pub added: usize,
+    /// Keys that were already trusted, left as they were.
+    pub already_trusted: usize,
+    /// Keys left out because the host already trusts a different key of the
+    /// same type: a changed key is never replaced by an import. One line each.
+    pub conflicts: Vec<String>,
+}
+
 /// Trusted-host management and SSH handshake decisions.
 #[async_trait]
 pub trait HostKeyStore: Send + Sync {
@@ -92,6 +105,14 @@ pub trait HostKeyStore: Send + Sync {
 
     /// Unpin one exact trusted record, returning whether it existed.
     async fn unpin(&self, key: &HostKeyRecord) -> Result<bool, BackendError>;
+
+    /// Trust the keys of another store one way, with source `imported`. A key
+    /// that conflicts with a trusted one of the same host and type is left out
+    /// and reported; nothing is replaced.
+    async fn import_known_hosts(
+        &self,
+        keys: Vec<KnownHostKey>,
+    ) -> Result<KnownHostsImport, BackendError>;
 
     /// Clear every trusted key for this backend.
     async fn clear(&self) -> Result<(), BackendError>;

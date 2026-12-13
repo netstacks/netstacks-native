@@ -8,6 +8,7 @@ use gpui::{
 use nsn_backend::ImportReport;
 
 use super::DialogEvent;
+use crate::host_key_source::KnownHostsOutcome;
 use crate::tokens::Theme;
 use crate::widgets::{Code, Form, Modal, ModalEvent, ModalSize, Tone};
 
@@ -32,8 +33,66 @@ pub fn title(report: &ImportReport) -> &'static str {
 }
 
 /// How many `noun`s, with the plural when it is not one.
-fn counted(count: usize, noun: &str) -> String {
+pub(crate) fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// The body of the results: what was created, then every warning. The Import
+/// dialog shows the same body as its last step.
+pub(crate) fn results_form(report: &ImportReport) -> Form {
+    let form = Form::new()
+        .value("Sessions created", report.sessions_created.to_string())
+        .value("Folders created", report.folders_created.to_string());
+    if report.warnings.is_empty() {
+        return form.toned(Tone::Muted, "Nothing was skipped or changed.");
+    }
+    form.section(
+        Some(counted(report.warnings.len(), "warning")),
+        Form::new().code(
+            None::<&str>,
+            Code::new(
+                "import-warnings",
+                "Import warnings",
+                report.warnings.join("\n"),
+            )
+            .max_height(WARNINGS_HEIGHT),
+        ),
+    )
+}
+
+/// The body of what importing a `known_hosts` file did: the counts, then what
+/// was left out.
+pub(crate) fn known_hosts_form(outcome: &KnownHostsOutcome) -> Form {
+    let form = Form::new()
+        .value("Keys trusted", outcome.added.to_string())
+        .value("Already trusted", outcome.already_trusted.to_string())
+        .value("Hashed hosts skipped", outcome.hashed.to_string());
+    let form = if outcome.hashed > 0 {
+        form.help(
+            "A hashed host cannot be turned back into a name, so its key cannot be trusted by name. Connect to it once and accept its key.",
+        )
+    } else {
+        form
+    };
+    with_warnings(form, &outcome.warnings)
+}
+
+fn with_warnings(form: Form, warnings: &[String]) -> Form {
+    if warnings.is_empty() {
+        return form;
+    }
+    form.section(
+        Some(counted(warnings.len(), "warning")),
+        Form::new().code(
+            None::<&str>,
+            Code::new(
+                "known-hosts-warnings",
+                "Import warnings",
+                warnings.join("\n"),
+            )
+            .max_height(WARNINGS_HEIGHT),
+        ),
+    )
 }
 
 impl ImportResultsDialog {
@@ -50,28 +109,7 @@ impl ImportResultsDialog {
                 "import-results",
                 title(&report),
                 "Close",
-                move |_window, _cx| {
-                    let report = &body_report;
-                    let mut form = Form::new()
-                        .value("Sessions created", report.sessions_created.to_string())
-                        .value("Folders created", report.folders_created.to_string());
-                    if report.warnings.is_empty() {
-                        return form.toned(Tone::Muted, "Nothing was skipped or changed.");
-                    }
-                    form = form.section(
-                        Some(counted(report.warnings.len(), "warning")),
-                        Form::new().code(
-                            None::<&str>,
-                            Code::new(
-                                "import-warnings",
-                                "Import warnings",
-                                report.warnings.join("\n"),
-                            )
-                            .max_height(WARNINGS_HEIGHT),
-                        ),
-                    );
-                    form
-                },
+                move |_window, _cx| results_form(&body_report),
                 theme,
                 modal_cx,
             )

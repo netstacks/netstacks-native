@@ -1361,3 +1361,57 @@ fn slider_keys_and_clicks_move_and_report(cx: &mut TestAppContext) {
     assert_eq!(position(cx), 67_500);
     assert_eq!(changes.borrow().last(), Some(&67_500));
 }
+
+#[gpui::test]
+fn a_dismiss_that_keeps_the_modal_open_reports_and_stays(cx: &mut TestAppContext) {
+    let (fixture, cx) = modal_fixture(ModalFixtureKind::Dialog { fields: 1 }, cx);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let modal = fixture.read_with(cx, |fixture, _| fixture.modal.clone());
+    let _subscription = cx.cx.update(|app| {
+        app.subscribe(&modal, {
+            let events = events.clone();
+            move |_modal, event: &ModalEvent, _cx| events.borrow_mut().push(*event)
+        })
+    });
+    let modal = open_modal(&fixture, cx);
+    modal.update(cx, |modal, cx| modal.set_dismiss_keeps_open(true, cx));
+    modal.update_in(cx, Modal::dismiss);
+    cx.simulate_keystrokes("escape");
+    flush(cx);
+    assert!(modal.read_with(cx, |modal, _| modal.is_open()));
+    assert_eq!(
+        *events.borrow(),
+        [ModalEvent::Dismissed, ModalEvent::Dismissed]
+    );
+
+    modal.update(cx, |modal, cx| modal.set_dismiss_keeps_open(false, cx));
+    modal.update_in(cx, Modal::dismiss);
+    flush(cx);
+    assert!(!modal.read_with(cx, |modal, _| modal.is_open()));
+}
+
+#[gpui::test]
+fn the_buttons_can_be_relabelled_and_the_confirm_button_dropped_between_steps(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, cx) = modal_fixture(ModalFixtureKind::Dialog { fields: 1 }, cx);
+    let modal = open_modal(&fixture, cx);
+    assert!(modal.read_with(cx, |modal, _| modal.button_labels().1.is_none()));
+    modal.update(cx, |modal, cx| {
+        modal.set_buttons("Cancel", Some("Import (2)".into()), cx);
+    });
+    flush(cx);
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.button_labels()),
+        ("Cancel".into(), Some("Import (2)".into()))
+    );
+    assert!(modal.read_with(cx, |modal, _| modal.confirm_enabled()));
+    modal.update(cx, |modal, cx| {
+        modal.set_buttons("Close", None, cx);
+    });
+    assert_eq!(
+        modal.read_with(cx, |modal, _| modal.button_labels()),
+        ("Close".into(), None)
+    );
+    assert!(!modal.read_with(cx, |modal, _| modal.confirm_enabled()));
+}

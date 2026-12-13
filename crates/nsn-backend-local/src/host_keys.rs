@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use nsn_backend::{
     HopLabel, HostKeyAnswer, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, HostKeyStore,
-    SessionEvent, SessionPrompt,
+    KnownHostKey, KnownHostsImport, SessionEvent, SessionPrompt,
 };
 use nsn_core::{
     Acted, BackendError, HostKeyEndpoint, HostKeyRecord, HostKeySource, PresentedHostKey,
@@ -176,6 +176,51 @@ impl HostKeyStore for LocalHostKeys {
                     &key.key_type,
                     key.fingerprint_sha256.as_str(),
                 )
+            })
+            .await
+    }
+
+    async fn import_known_hosts(
+        &self,
+        keys: Vec<KnownHostKey>,
+    ) -> Result<KnownHostsImport, BackendError> {
+        self.db
+            .run("importing trusted host keys", move |store| {
+                let repository = store.host_keys();
+                let mut outcome = KnownHostsImport::default();
+                for key in keys {
+                    let port = i64::from(key.port);
+                    let stored = repository.list_for_endpoint(&key.host, port)?;
+                    let same_type = stored.iter().find(|known| known.key_type == key.key_type);
+                    match same_type {
+                        Some(known) if known.public_key == key.public_key => {
+                            outcome.already_trusted += 1;
+                        }
+                        Some(known) => outcome.conflicts.push(format!(
+                            "{}:{} already trusts a different {} key ({}), so {} was not imported",
+                            key.host,
+                            key.port,
+                            key.key_type,
+                            known.fingerprint_sha256,
+                            key.fingerprint,
+                        )),
+                        None => {
+                            let stamp = now();
+                            repository.create(&NewHostKey {
+                                endpoint_host: key.host,
+                                endpoint_port: port,
+                                key_type: key.key_type,
+                                public_key: key.public_key,
+                                fingerprint_sha256: key.fingerprint,
+                                first_seen: stamp,
+                                last_seen: stamp,
+                                source: HostKeySource::Imported,
+                            })?;
+                            outcome.added += 1;
+                        }
+                    }
+                }
+                Ok(outcome)
             })
             .await
     }

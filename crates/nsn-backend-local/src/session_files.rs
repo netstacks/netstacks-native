@@ -164,7 +164,7 @@ pub(crate) struct FileSession {
 
 impl FileSession {
     /// A session with the values a new one starts from.
-    fn new(name: String) -> Self {
+    pub(crate) fn new(name: String) -> Self {
         Self {
             name,
             auto_reconnect: true,

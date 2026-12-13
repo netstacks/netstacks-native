@@ -21,6 +21,7 @@
 mod clipboard;
 mod data;
 mod highlighting;
+mod import;
 mod layouts;
 mod lists;
 mod mapped_keys;
@@ -50,9 +51,9 @@ use super::{Section, Served, SettingsModel, SettingsTarget};
 use crate::clip_source::ClipSource;
 use crate::data_source::DataSource;
 use crate::dialogs::{
-    ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, JumpHostDialog,
-    MappedKeyDialog, PastePresetDialog, ProfileDialog, SnippetDialog, TunnelDialog, UnpinDialog,
-    VaultDialog,
+    ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, ImportDialog,
+    JumpHostDialog, KnownHostsImportDialog, MappedKeyDialog, PastePresetDialog, ProfileDialog,
+    SnippetDialog, TunnelDialog, UnpinDialog, VaultDialog,
 };
 use crate::enrichment_source::EnrichmentSource;
 use crate::highlights_source::HighlightsSource;
@@ -152,6 +153,8 @@ enum Hosted {
     Snippet(Entity<SnippetDialog>),
     Highlight(Entity<HighlightDialog>),
     HighlightImport(Entity<HighlightImportDialog>),
+    Import(Entity<ImportDialog>),
+    KnownHostsImport(Entity<KnownHostsImportDialog>),
     Unpin(Entity<UnpinDialog>),
     Alert(Entity<Modal>),
     Password(Entity<ChangePasswordDialog>),
@@ -613,6 +616,8 @@ impl SettingsWindow {
             Hosted::Snippet(dialog) => dialog.read(cx).modal(),
             Hosted::Highlight(dialog) => dialog.read(cx).modal(),
             Hosted::HighlightImport(dialog) => dialog.read(cx).modal(),
+            Hosted::Import(dialog) => dialog.read(cx).modal(),
+            Hosted::KnownHostsImport(dialog) => dialog.read(cx).modal(),
             Hosted::Unpin(dialog) => dialog.read(cx).modal(),
             Hosted::Alert(modal) => modal.clone(),
             Hosted::Password(dialog) => dialog.read(cx).modal(),
@@ -631,6 +636,8 @@ impl SettingsWindow {
             Hosted::Snippet(dialog) => dialog.clone().into_any_element(),
             Hosted::Highlight(dialog) => dialog.clone().into_any_element(),
             Hosted::HighlightImport(dialog) => dialog.clone().into_any_element(),
+            Hosted::Import(dialog) => dialog.clone().into_any_element(),
+            Hosted::KnownHostsImport(dialog) => dialog.clone().into_any_element(),
             Hosted::Unpin(dialog) => dialog.clone().into_any_element(),
             Hosted::Alert(modal) => modal.clone().into_any_element(),
             Hosted::Password(dialog) => dialog.clone().into_any_element(),
@@ -664,7 +671,10 @@ impl SettingsWindow {
             Section::Profiles => return self.profiles_form(cx),
             Section::JumpHosts => return self.jump_hosts_form(cx),
             Section::Tunnels => return self.tunnels_form(cx),
-            Section::TrustedHosts => return self.host_keys_form(cx),
+            Section::TrustedHosts => {
+                let form = self.host_keys_form(cx);
+                return self.known_hosts_extras(form, cx);
+            }
             Section::Snippets => return self.snippets_form(cx),
             Section::Highlighting => return self.highlighting_form(cx),
             Section::Recordings => return self.recordings_form(cx),
@@ -679,6 +689,7 @@ impl SettingsWindow {
                 form = self.wipe_extras(form, cx);
             }
             Section::General => {
+                form = self.import_extras(form, cx);
                 form = self.layouts_extras(form, cx);
                 form = self.data_extras(form, cx);
             }

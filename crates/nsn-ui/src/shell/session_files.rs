@@ -10,10 +10,11 @@ use std::rc::Rc;
 
 use gpui::{AppContext, Context, PathPromptOptions, SharedString, Window};
 use nsn_backend::{ExportScope, ImportReport};
+use nsn_import::{Preview, Source};
 
 use super::{DialogKind, ShellView};
 use crate::data_source::DataSource;
-use crate::dialogs::ImportResultsDialog;
+use crate::dialogs::{ImportDialog, ImportRequest, ImportResultsDialog};
 
 /// The name an export of JSON suggests.
 pub const JSON_NAME: &str = "netstacks-sessions.json";
@@ -99,6 +100,127 @@ impl ShellView {
             });
         })
         .detach();
+    }
+
+    /// Ask for a file or folder of another tool's sessions, then preview it.
+    /// A folder that is the only selection takes the import (`into_folder`).
+    pub(super) fn choose_foreign_import(
+        &mut self,
+        source: Source,
+        into_folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.data.is_none() {
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: source != Source::OpenSsh,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.preview_import(source, &path, into_folder, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Read what `source` keeps at `path`, then open the Import dialog over it.
+    pub fn preview_import(
+        &mut self,
+        source: Source,
+        path: &Path,
+        into_folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        let reply = data.load_import(source, path);
+        let path = path.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = reply.await;
+            let _ = this.update_in(cx, |shell, window, cx| match outcome {
+                Ok(Ok(preview)) => {
+                    shell.show_import(source, path, preview, into_folder, window, cx);
+                }
+                Ok(Err(failure)) => shell.set_status_note(failure.text, cx),
+                Err(_) => shell.set_status_note("The import did not answer.", cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Open the Import dialog over `preview`, read from `path`.
+    pub fn show_import(
+        &mut self,
+        source: Source,
+        path: std::path::PathBuf,
+        preview: Preview,
+        into_folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        if !self.can_open_dialog(cx) {
+            return;
+        }
+        let profiles = self.catalog().map_or_default(|data| data.profiles.clone());
+        let request = ImportRequest {
+            source,
+            path,
+            preview,
+            profiles,
+            into_folder,
+        };
+        let theme = self.theme;
+        let opener = self.dialog_opener(window, cx);
+        let dialog = cx.new(|dialog_cx| ImportDialog::new(request, data, theme, window, dialog_cx));
+        let subscription = Self::subscribe_dialog(&dialog, window, cx);
+        dialog.update(cx, |dialog, dialog_cx| {
+            dialog.open(&opener, window, dialog_cx);
+        });
+        self.present(DialogKind::Import(dialog), subscription, window, cx);
+    }
+
+    /// Ask for what the importer `action` reads, into the folder that is the
+    /// only selection (else the root).
+    pub(super) fn perform_foreign_import(
+        &mut self,
+        action: crate::skin::ChromeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::skin::ChromeAction;
+        let source = match action {
+            ChromeAction::ImportSecureCrt => Source::SecureCrt,
+            ChromeAction::ImportPutty => Source::Putty,
+            ChromeAction::ImportOpenSshConfig => Source::OpenSsh,
+            _ => return,
+        };
+        let into = self.import_folder(cx);
+        self.choose_foreign_import(source, into, window, cx);
+    }
+
+    /// The open Import dialog, for tests and tools.
+    #[must_use]
+    pub fn import_dialog(&self) -> Option<gpui::Entity<ImportDialog>> {
+        match self.dialog.as_ref().map(|active| &active.kind) {
+            Some(DialogKind::Import(dialog)) => Some(dialog.clone()),
+            _ => None,
+        }
     }
 
     /// Write the sessions of `scope` to `path`, saying so in the status line.

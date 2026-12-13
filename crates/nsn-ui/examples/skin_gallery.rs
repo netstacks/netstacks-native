@@ -69,7 +69,9 @@
 //! `broadcast-results` (its results, one row open)
 //! and `tab-multisend` (tabs with the multi-send link).
 //! `settings-general-data` (the Data group), `factory-reset` (its typed-confirmation
-//! alert) and `import-results` (the import results modal with warnings).
+//! alert), `import-dialog` (the shared Import dialog over a `SecureCRT` export),
+//! `import-progress` (it part-way through, with Cancel), `import-results` (it
+//! finished, with warnings) and `trusted-hosts-import` (Import from `known_hosts`).
 //! Everything comes from fakes: no network, no PTY, no files.
 
 use std::cell::{Cell, RefCell};
@@ -84,8 +86,8 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, WindowBounds, px, size,
 };
 use nsn_backend::{
-    ConflictAnswer, ConflictPrompt, FileEvent, ImportReport, TransferDirection, TransferId,
-    TransferOutcome, TransferRequest,
+    ConflictAnswer, ConflictPrompt, FileEvent, TransferDirection, TransferId, TransferOutcome,
+    TransferRequest,
 };
 use nsn_backend::{
     DeviceKeyAvailability, EnrichRequest, EnrichSource, Fact, GuardAnswer, GuardPrompt,
@@ -224,7 +226,11 @@ enum Scene {
     PaletteHistory,
     /// The macOS drawn menu, with the Tools group.
     MenuTools,
-    /// The results of a session import, with some warnings.
+    /// The shared Import dialog over a `SecureCRT` export, every session chosen.
+    ImportDialog,
+    /// The Import dialog part-way through, with Cancel.
+    ImportProgress,
+    /// The Import dialog's results of a session import, with some warnings.
     ImportResults,
     PaletteSettingsHit,
     Snippets,
@@ -316,6 +322,7 @@ enum SettingsScene {
     VaultWipe,
     Data,
     FactoryReset,
+    TrustedHostsImport,
 }
 
 struct Options {
@@ -413,7 +420,10 @@ fn options() -> Options {
             }
             "settings-general-data" => scene = Scene::Settings(SettingsScene::Data),
             "factory-reset" => scene = Scene::Settings(SettingsScene::FactoryReset),
+            "import-dialog" => scene = Scene::ImportDialog,
+            "import-progress" => scene = Scene::ImportProgress,
             "import-results" => scene = Scene::ImportResults,
+            "trusted-hosts-import" => scene = Scene::Settings(SettingsScene::TrustedHostsImport),
             "vault-wipe" => scene = Scene::Settings(SettingsScene::VaultWipe),
             "settings-layouts" => scene = Scene::Settings(SettingsScene::Layouts),
             "settings-general-statusbar" => scene = Scene::Settings(SettingsScene::StatusBar),
@@ -1511,20 +1521,23 @@ fn act(
             }
             shell.perform(ChromeAction::CommandPalette, window, cx);
         }
-        Scene::ImportResults => shell.show_import_results(
-            ImportReport {
-                sessions_created: 12,
-                folders_created: 3,
-                warnings: vec![
-                    "Row 4: skipped, it has no name or no host".to_owned(),
-                    "core-sw-3: the profile \"Lab\" was not found, so the default is used"
-                        .to_owned(),
-                    "core-sw-3: mapped keys and snippets were left out".to_owned(),
-                ],
-            },
-            window,
-            cx,
-        ),
+        Scene::ImportDialog | Scene::ImportProgress | Scene::ImportResults => {
+            let preview =
+                nsn_import::parse_securecrt(SECURECRT_EXPORT).expect("a SecureCRT export");
+            shell.show_import(
+                nsn_import::Source::SecureCrt,
+                "/home/casey/Documents/securecrt-sessions.xml".into(),
+                preview,
+                None,
+                window,
+                cx,
+            );
+            if scene != Scene::ImportDialog
+                && let Some(dialog) = shell.import_dialog()
+            {
+                dialog.update(cx, |dialog, dialog_cx| dialog.start(window, dialog_cx));
+            }
+        }
         Scene::PaletteSettingsHit => {
             shell.perform(ChromeAction::CommandPalette, window, cx);
             if let Some(palette) = shell.palette_dialog() {
@@ -2082,9 +2095,14 @@ fn main() {
                         shell.set_session_logs_source(Rc::new(FakeSessionLogs), window, cx);
                         shell.set_bulk_source(Rc::new(FakeBulk), window, cx);
                         shell.set_workspace_source(Rc::new(sample_workspace()), window, cx);
-                        shell.set_data_source(Rc::new(FakeDataSource::new(
+                        let data = Rc::new(FakeDataSource::new(
                             "/home/casey/.local/share/netstacks-native/store.db",
-                        )));
+                        ));
+                        if scene == Scene::ImportProgress {
+                            // Two sessions are made and the third is under way.
+                            data.hold_rows_after(2);
+                        }
+                        shell.set_data_source(data);
                         shell.set_served(Served {
                             sessions: true,
                             vault: true,
@@ -2374,6 +2392,23 @@ impl SettingsSource for FakeSettings {
     fn watch(&self, _changes: EventSender<Vec<String>>) {}
 }
 
+/// A `SecureCRT` export as a person has it: nested folders, a Telnet session, a
+/// session at the root and one without a hostname.
+const SECURECRT_EXPORT: &str = r#"<VanDyke version="3.0"><key name="Sessions">
+  <key name="Lab"><key name="Core">
+    <key name="core-rtr-1"><dword name="Is Session">00000001</dword><string name="Hostname">10.1.0.1</string><string name="Protocol Name">SSH2</string></key>
+    <key name="core-rtr-2"><dword name="Is Session">00000001</dword><string name="Hostname">10.1.0.2</string><string name="Protocol Name">SSH2</string><dword name="[SSH2] Port">000008ae</dword></key>
+    <key name="core-sw-3"><dword name="Is Session">00000001</dword><string name="Hostname">10.1.0.3</string><string name="Protocol Name">Telnet</string></key>
+  </key>
+  <key name="edge-sw-1"><dword name="Is Session">00000001</dword><string name="Hostname">10.2.0.1</string><string name="Protocol Name">SSH2</string></key>
+  <key name="edge-sw-2"><dword name="Is Session">00000001</dword><string name="Hostname">10.2.0.2</string><string name="Protocol Name">SSH2</string></key></key>
+  <key name="Branches">
+    <key name="branch-fw"><dword name="Is Session">00000001</dword><string name="Hostname">172.16.0.1</string><string name="Protocol Name">SSH2</string></key>
+    <key name="branch-unfinished"><dword name="Is Session">00000001</dword><string name="Protocol Name">SSH2</string></key>
+  </key>
+  <key name="jump-box"><dword name="Is Session">00000001</dword><string name="Hostname">192.0.2.10</string><string name="Protocol Name">SSH2</string></key>
+</key></VanDyke>"#;
+
 /// The trusted keys the Trusted Hosts section lists.
 struct FakeTrust;
 
@@ -2522,6 +2557,10 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
                 view.select(Section::Clipboard, window, cx);
                 let preset = view.paste_presets().first().cloned();
                 view.open_paste_preset(preset, window, cx);
+            }
+            SettingsScene::TrustedHostsImport => {
+                view.select(Section::TrustedHosts, window, cx);
+                view.open_known_hosts_import(window, cx);
             }
             SettingsScene::FactoryReset => {
                 view.select(Section::General, window, cx);

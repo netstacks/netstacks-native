@@ -4220,6 +4220,7 @@ dependencies = [
  "alacritty_terminal",
  "async-trait",
  "nsn-core",
+ "nsn-import",
  "nsn-term",
  "serde",
  "serde_json",
@@ -4235,11 +4236,13 @@ name = "nsn-backend-local"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "getrandom 0.4.3",
  "hickory-resolver",
  "nsn-ai",
  "nsn-backend",
  "nsn-core",
+ "nsn-import",
  "nsn-log",
  "nsn-serial",
  "nsn-ssh",
@@ -4253,6 +4256,7 @@ dependencies = [
  "russh-sftp",
  "serde",
  "serde_json",
+ "sha2 0.11.2",
  "time",
  "tokio",
  "zeroize",
@@ -4266,6 +4270,16 @@ dependencies = [
  "secrecy",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "nsn-import"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "roxmltree 0.20.0",
+ "sha2 0.11.2",
+ "tempfile",
 ]
 
 [[package]]
@@ -4335,6 +4349,7 @@ dependencies = [
  "gpui_platform",
  "nsn-backend",
  "nsn-core",
+ "nsn-import",
  "nsn-log",
  "nsn-serial",
  "nsn-term",

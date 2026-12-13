@@ -271,6 +271,12 @@ actions!(
         ExportSessionsCsv,
         /// Read sessions from a CSV or JSON file.
         ImportSessions,
+        /// Import sessions from a SecureCRT XML export.
+        ImportSecureCrt,
+        /// Import sessions from PuTTY session files or a .reg export.
+        ImportPutty,
+        /// Import sessions from an OpenSSH client configuration.
+        ImportOpenSshConfig,
         /// Write the example CSV.
         DownloadCsvTemplate,
         /// Write the selected session to a file.
@@ -528,6 +534,12 @@ pub enum ChromeAction {
     ExportSessionsCsv,
     /// Read sessions from a CSV or JSON file, into the selected folder or the root.
     ImportSessions,
+    /// Import sessions from a `SecureCRT` XML export, through the Import dialog.
+    ImportSecureCrt,
+    /// Import sessions from `PuTTY` session files or a `.reg` export.
+    ImportPutty,
+    /// Import sessions from an OpenSSH client configuration.
+    ImportOpenSshConfig,
     /// Write the example CSV that shows the columns an import reads.
     DownloadCsvTemplate,
     /// Write the selected session to a file.
@@ -660,6 +672,9 @@ impl ChromeAction {
             Self::ExportSessionsJson => "Export Sessions as JSON…",
             Self::ExportSessionsCsv => "Export Sessions as CSV…",
             Self::ImportSessions => "Import Sessions…",
+            Self::ImportSecureCrt => "Import from SecureCRT…",
+            Self::ImportPutty => "Import from PuTTY…",
+            Self::ImportOpenSshConfig => "Import from OpenSSH Config…",
             Self::DownloadCsvTemplate => "Download Example CSV Template…",
             Self::ExportSession => "Export Session…",
             Self::ExportFolder => "Export Folder…",
@@ -780,6 +795,9 @@ impl ChromeAction {
         Self::ExportSessionsJson,
         Self::ExportSessionsCsv,
         Self::ImportSessions,
+        Self::ImportSecureCrt,
+        Self::ImportPutty,
+        Self::ImportOpenSshConfig,
         Self::DownloadCsvTemplate,
         Self::ExportSession,
         Self::ExportFolder,
@@ -996,6 +1014,9 @@ impl ChromeAction {
             Self::ExportSessionsJson => Box::new(ExportSessionsJson),
             Self::ExportSessionsCsv => Box::new(ExportSessionsCsv),
             Self::ImportSessions => Box::new(ImportSessions),
+            Self::ImportSecureCrt => Box::new(ImportSecureCrt),
+            Self::ImportPutty => Box::new(ImportPutty),
+            Self::ImportOpenSshConfig => Box::new(ImportOpenSshConfig),
             Self::DownloadCsvTemplate => Box::new(DownloadCsvTemplate),
             Self::ExportSession => Box::new(ExportSession),
             Self::ExportFolder => Box::new(ExportFolder),
@@ -1230,6 +1251,9 @@ impl ActionSet {
             ChromeAction::ExportSessionsJson,
             ChromeAction::ExportSessionsCsv,
             ChromeAction::ImportSessions,
+            ChromeAction::ImportSecureCrt,
+            ChromeAction::ImportPutty,
+            ChromeAction::ImportOpenSshConfig,
             ChromeAction::DownloadCsvTemplate,
             ChromeAction::ExportSession,
             ChromeAction::ExportFolder,
@@ -2069,13 +2093,20 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
         ),
         (
             "Tools",
-            vec![vec![
-                ChromeAction::MappedKeysSettings,
-                ChromeAction::TrustedHostsSettings,
-                ChromeAction::RecordingsSettings,
-                ChromeAction::SessionLogsSettings,
-                ChromeAction::SavedLayoutsSettings,
-            ]],
+            vec![
+                vec![
+                    ChromeAction::MappedKeysSettings,
+                    ChromeAction::TrustedHostsSettings,
+                    ChromeAction::RecordingsSettings,
+                    ChromeAction::SessionLogsSettings,
+                    ChromeAction::SavedLayoutsSettings,
+                ],
+                vec![
+                    ChromeAction::ImportSecureCrt,
+                    ChromeAction::ImportPutty,
+                    ChromeAction::ImportOpenSshConfig,
+                ],
+            ],
         ),
         (
             "Window",

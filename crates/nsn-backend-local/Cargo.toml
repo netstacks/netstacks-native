@@ -17,6 +17,7 @@ hickory-resolver.workspace = true
 nsn-ai = { path = "../nsn-ai" }
 nsn-backend = { path = "../nsn-backend" }
 nsn-core = { path = "../nsn-core" }
+nsn-import = { path = "../nsn-import" }
 nsn-ssh = { path = "../nsn-ssh" }
 nsn-serial = { path = "../nsn-serial" }
 nsn-store = { path = "../nsn-store" }
@@ -28,6 +29,8 @@ nsn-log = { path = "../nsn-log" }
 zeroize.workspace = true
 
 [dev-dependencies]
+base64 = "0.22"
+sha2.workspace = true
 nsn-serial = { path = "../nsn-serial" }
 rand = { version = "0.10", features = ["thread_rng"] }
 russh.workspace = true

@@ -157,10 +157,13 @@ pub struct Modal {
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
 
 /// Behaviour switches the owner sets with the `with_` builders and setters.
+// Each switch is set on its own by the owner; they are not one state.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Default)]
 struct ModalFlags {
     confirm_keeps_open: bool,
     confirm_blocked: bool,
+    dismiss_keeps_open: bool,
     danger: bool,
 }
 
@@ -496,6 +499,10 @@ impl Modal {
             cx.notify();
             return;
         }
+        if self.flags.dismiss_keeps_open {
+            cx.emit(ModalEvent::Dismissed);
+            return;
+        }
         self.finish_close(ModalEvent::Dismissed, window, cx);
     }
 
@@ -516,6 +523,51 @@ impl Modal {
             } else {
                 self.finish_close(ModalEvent::Confirmed, window, cx);
             }
+        }
+    }
+
+    /// Keep the modal open when its dismiss action is activated, for a dialog
+    /// whose dismiss button is a Cancel for work under way (`docs/11` M2-T16).
+    ///
+    /// [`ModalEvent::Dismissed`] is emitted as before, but the owner decides when
+    /// to end the modal, with [`Modal::close`]. Escape and the button take the
+    /// same path.
+    pub fn set_dismiss_keeps_open(&mut self, keeps_open: bool, cx: &mut Context<Self>) {
+        if self.flags.dismiss_keeps_open != keeps_open {
+            self.flags.dismiss_keeps_open = keeps_open;
+            cx.notify();
+        }
+    }
+
+    /// Relabel the buttons for the next step of a dialog that has steps: the
+    /// dismiss button, and the confirm button, or none to show only dismiss.
+    ///
+    /// Focus stays where it is; call [`Modal::refocus`] when the step changes
+    /// what can take it.
+    pub fn set_buttons(
+        &mut self,
+        dismiss_label: impl Into<SharedString>,
+        confirm_label: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_label = dismiss_label.into();
+        self.confirm_label = confirm_label;
+        cx.notify();
+    }
+
+    /// The labels of the dismiss and confirm buttons now; no confirm label
+    /// means the modal shows only its dismiss button.
+    #[must_use]
+    pub fn button_labels(&self) -> (SharedString, Option<SharedString>) {
+        (self.dismiss_label.clone(), self.confirm_label.clone())
+    }
+
+    /// Move focus to where a freshly opened modal puts it, as when a dialog
+    /// with steps shows its next step.
+    pub fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            let initial = self.initial_focus_handle();
+            self.schedule_focus(&initial, window, cx);
         }
     }
 

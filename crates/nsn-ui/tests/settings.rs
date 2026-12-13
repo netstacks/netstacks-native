@@ -2595,3 +2595,114 @@ fn cancelling_a_factory_reset_stages_nothing(cx: &mut TestAppContext) {
     assert_eq!(h.data.calls(), vec![]);
     assert!(h.view.read_with(cx, |view, _| view.alert()).is_none());
 }
+
+// ----- Settings > General > Import and Trusted Hosts > Import (M2-T16) ---------
+
+#[gpui::test]
+fn the_import_group_lists_the_three_importers_when_files_are_served(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::General, cx);
+    h.view.update(cx, |view, _| view.scroll_page_to_end());
+    flush(cx);
+    for name in [
+        "button: SecureCRT…",
+        "button: PuTTY…",
+        "button: OpenSSH Config…",
+    ] {
+        assert!(cx.debug_bounds(name).is_some(), "{name} is drawn");
+    }
+
+    let (h, cx) = harness_full(Skin::Gnome, &[], true, false, cx);
+    h.select(Section::General, cx);
+    h.view.update(cx, |view, _| view.scroll_page_to_end());
+    flush(cx);
+    assert!(cx.debug_bounds("button: SecureCRT…").is_none());
+    assert!(cx.debug_bounds("button: PuTTY…").is_none());
+}
+
+#[gpui::test]
+fn a_chosen_file_is_read_and_opens_the_shared_import_dialog(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Windows11, &[], cx);
+    h.data.preview_for_loads(nsn_import::Preview {
+        sessions: vec![nsn_import::ImportSession {
+            name: "core1".to_owned(),
+            folder: vec!["Lab".to_owned()],
+            target: nsn_import::Target::Ssh {
+                host: "10.0.0.1".to_owned(),
+                port: 22,
+            },
+            jump: None,
+            warnings: Vec::new(),
+        }],
+        warnings: Vec::new(),
+    });
+    h.view.update_in(cx, |view, window, cx| {
+        view.preview_import(
+            nsn_import::Source::Putty,
+            std::path::Path::new("/home/casey/.putty/sessions"),
+            window,
+            cx,
+        );
+    });
+    flush(cx);
+    assert_eq!(
+        h.data.calls(),
+        [DataCall::LoadImport(
+            nsn_import::Source::Putty,
+            "/home/casey/.putty/sessions".into()
+        )]
+    );
+    let dialog = h
+        .view
+        .read_with(cx, |view, _| view.import_dialog())
+        .expect("the Import dialog");
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.labels()),
+        ["Lab (1)", "core1 \u{b7} ssh 10.0.0.1:22"]
+    );
+
+    // A refused read says why in the status line and opens nothing.
+    dialog
+        .read_with(cx, |dialog, _| dialog.modal())
+        .update_in(cx, nsn_ui::widgets::Modal::dismiss);
+    flush(cx);
+    h.data.refuse_with("Could not read /nope: NotFound");
+    h.view.update_in(cx, |view, window, cx| {
+        view.preview_import(
+            nsn_import::Source::OpenSsh,
+            std::path::Path::new("/nope"),
+            window,
+            cx,
+        );
+    });
+    flush(cx);
+    assert!(
+        h.view
+            .read_with(cx, |view, _| view.import_dialog())
+            .is_none()
+    );
+    let note = h
+        .view
+        .read_with(cx, |view, _| view.note())
+        .expect("a note")
+        .to_string();
+    assert!(note.contains("NotFound"), "{note}");
+}
+
+#[gpui::test]
+fn trusted_hosts_offers_the_known_hosts_import_with_the_openssh_default(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::TrustedHosts, cx);
+    click("button: Import from known_hosts…", cx);
+    let dialog = h
+        .view
+        .read_with(cx, |view, _| view.known_hosts_import_dialog())
+        .expect("the known_hosts dialog");
+    let shown = dialog
+        .read_with(cx, |dialog, _| dialog.path_field())
+        .read_with(cx, |field, _| field.text().to_owned());
+    assert!(
+        shown.ends_with(".ssh/known_hosts") || shown.is_empty(),
+        "{shown}"
+    );
+}

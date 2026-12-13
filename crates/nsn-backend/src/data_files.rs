@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use nsn_core::BackendError;
+pub use nsn_import::{ImportRow, KnownHostKey};
 
 /// The text format of a sessions file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,19 @@ pub trait DataFiles: Send + Sync {
         &self,
         text: String,
         into_folder: Option<String>,
+    ) -> Result<ImportReport, BackendError>;
+
+    /// Create the sessions of `rows` (`docs/11` M2-T16), each after the jump
+    /// session it names, inside `into_folder` or at the root, with the
+    /// credential profile `profile` (an identifier) as their login. A row that
+    /// cannot be created is skipped and reported. Rows are applied by one call
+    /// each so a caller can stop between them; a jump session named by a row is
+    /// found among the sessions that exist.
+    async fn import_rows(
+        &self,
+        rows: Vec<ImportRow>,
+        into_folder: Option<String>,
+        profile: Option<String>,
     ) -> Result<ImportReport, BackendError>;
 
     /// The database file, or `None` when it is not a file.

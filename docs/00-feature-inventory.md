@@ -89,7 +89,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | API keys for AI providers, SMTP, NetBox | `api_keys` | Change | Local | n/a | AI provider keys only; SMTP and NetBox go with their features. |
 | Private key files referenced by path | `sessions.key_path` | Change | Local | — | Keys are imported into the vault; a path reference stays available for agent-managed keys. |
 | SSH certificate auth signed by the controller | `cert_manager.rs` | Change | n/a | Controller (gap G-05) | Only if the controller re-implements its SSH CA (plan §5 port item); until then hidden by capability. |
-| SecureCRT import | `SecureCRTImportDialog.tsx` | Keep | Local | — | Add PuTTY and OpenSSH config import; MobaXterm and Xshell are v2 candidates. |
+| SecureCRT import | `SecureCRTImportDialog.tsx` | Keep | Local | — | Add PuTTY and OpenSSH config import; MobaXterm and Xshell are v2 candidates. M2-done (T16): `nsn-import`, one shared Import dialog. |
 
 ## 8. AI assistant and sanitizer
 
@@ -111,7 +111,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 
 | Feature | Old implementation | Verdict | Standalone | Enterprise | Notes |
 |---|---|---|---|---|---|
-| Store in the user's `~/.ssh/known_hosts`, rewritten in full, `host:port` form, comments lost | `ssh/host_keys.rs:445` | Change | Local | Controller | Own SQLite table; optional one-way import from `known_hosts`. Never write the user's OpenSSH file. |
+| Store in the user's `~/.ssh/known_hosts`, rewritten in full, `host:port` form, comments lost | `ssh/host_keys.rs:445` | Change | Local | Controller | Own SQLite table; optional one-way import from `known_hosts`. Never write the user's OpenSSH file. M2-done (T16): Trusted Hosts > Import from known_hosts…; read-only, hashed lines skipped and counted, source "imported". |
 | Unknown or changed key prompt, 120 s handshake timeout, polled every 750 ms | `approvals.rs`, `HostKeyPromptModal.tsx` | Change | Local | Controller (`POST /host-keys`) | In-process channel, no polling. Modal: Cancel focused, Enter never trusts (UI direction). A changed key shows old and new fingerprints and needs a typed confirmation. |
 | SHA256 fingerprints | `host_keys.rs` | Keep | Local | Controller | Plus the randomart for visual comparison. |
 | One key per host:port | `HostKeyClassification` | Change | Local | Controller (64 per endpoint) | Several key types per endpoint, as OpenSSH and the controller allow. |
@@ -1262,12 +1262,12 @@ Notes: docs/06 §6 modal list: Quick connect, New or edit session, Unknown host 
 | Onboarding: Connect NetBox step, concepts step | NetBox setup, API Resources explainer | Drop | Dropped | `components/OnboardingWizard.tsx:229` |
 | Launch dialog | "Launch Group": options Open alongside, Replace current tabs, Open in new window, checkbox "Don't ask again", Cancel | Keep (session group launch; not on docs/06 list) | M2 | `components/LaunchDialog.tsx:35` |
 | About modal | Version, "Built with" list, Open Source Licenses accordions; Close button autofocused | Keep (needs a Rust crates and licences list) | M4 | `components/AboutModal.tsx:50` |
-| SecureCRT import dialog: choose XML file | File picker for .xml export | Keep (docs/00 §7 importers: SecureCRT, PuTTY, OpenSSH) | M2 | `components/SecureCRTImportDialog.tsx:534` |
-| SecureCRT import: Credential Profile select | Profile applied to imported sessions | Keep | M2 | `components/SecureCRTImportDialog.tsx:564` |
-| SecureCRT import: Folders to Import tree with Select All, Select None | Checkbox tree; summary "N sessions selected" | Keep | M2 | `components/SecureCRTImportDialog.tsx:582` |
-| SecureCRT import: Import (N), Cancel | Disabled until a file, selection and profile are set | Keep | M2 | `components/SecureCRTImportDialog.tsx:642` |
-| SecureCRT import: progress and Cancel | Progress bar with text; Cancel finishes current row | Keep | M2 | `components/SecureCRTImportDialog.tsx:653` |
-| SecureCRT import: results and Done | Folders and sessions created counts, Warnings list | Keep | M2 | `components/SecureCRTImportDialog.tsx:620` |
+| SecureCRT import dialog: choose XML file | File picker for .xml export | Keep (docs/00 §7 importers: SecureCRT, PuTTY, OpenSSH) | M2-done (T16) | `components/SecureCRTImportDialog.tsx:534` |
+| SecureCRT import: Credential Profile select | Profile applied to imported sessions | Keep | M2-done (T16) | `components/SecureCRTImportDialog.tsx:564` |
+| SecureCRT import: Folders to Import tree with Select All, Select None | Checkbox tree; summary "N sessions selected" | Keep | M2-done (T16) | `components/SecureCRTImportDialog.tsx:582` |
+| SecureCRT import: Import (N), Cancel | Disabled until a file, selection and profile are set | Keep | M2-done (T16) | `components/SecureCRTImportDialog.tsx:642` |
+| SecureCRT import: progress and Cancel | Progress bar with text; Cancel finishes current row | Keep | M2-done (T16) | `components/SecureCRTImportDialog.tsx:653` |
+| SecureCRT import: results and Done | Folders and sessions created counts, Warnings list | Keep | M2-done (T16) | `components/SecureCRTImportDialog.tsx:620` |
 | Troubleshooting dialog "Start Troubleshooting Session" | Session Name (AI autocomplete), Terminals to Capture checklist with Select All, Include AI conversations checkbox, auto-timeout line; Start Recording, Cancel | Drop (an AI-linked capture feature; not in docs/00; gap) | Dropped | `components/TroubleshootingDialog.tsx:105` |
 | Troubleshooting indicator and settings tab | Banner while a troubleshooting session records | Drop | Dropped | `components/TroubleshootingIndicator.tsx:1` |
 | Update checker banner | Appears 3 s after launch: "Update Available, Version X is ready to install"; Install Now with progress bar, Later; error line | Keep (docs/06 §6 "Update available" modal) | M4 | `components/UpdateChecker.tsx:145` |
@@ -1593,13 +1593,13 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
 | Import sessions from a file: Import... (button) | JSON or CSV import | Keep | M2-done (T15): File menu and sidebar menus; JSON 2.0 or CSV, the old 1.0 JSON is read. | `components/IntegrationsTab.tsx:832` |
-| Import from SecureCRT: Import... (button) | Reads SecureCRT export | Keep (importers M2) | General / M2 | `components/IntegrationsTab.tsx:835` |
+| Import from SecureCRT: Import... (button) | Reads SecureCRT export | Keep (importers M2) | General / M2-done (T16) | `components/IntegrationsTab.tsx:835` |
 | Export sessions to a file: Export... (button) | JSON or CSV export | Keep | M2-done (T15): File menu: Export Sessions as JSON… and as CSV…. | `components/IntegrationsTab.tsx:838` |
 | Backup and Seed: Database Location (path text, Browse, open folder) | Show or move the database location | Change (one data directory per OS) | M2-done (T15): shown read-only with Show in Finder, Explorer or Files; moving it is dropped. | `components/IntegrationsTab.tsx:850-870` |
 | Export database (radio Full backup with secrets or Shareable seed without secrets) | Two export kinds | Keep | M2-done (T15): Export Backup… and Export Seed… are two buttons, not radios. | `components/IntegrationsTab.tsx:880-890` |
 | Import database... (button) | Replaces current data after backup; restart applies | Keep | M2-done (T15): staged, applied at the next start after a `store.db.bak-<stamp>` copy. | `components/IntegrationsTab.tsx:897` |
 | Factory reset... (danger button) | Wipes all data after backup | Keep | M2-done (T15): typed "factory reset"; stages an empty database, the current one is backed up at the next start. | `components/IntegrationsTab.tsx:900` |
-| (gap) Importers for PuTTY, OpenSSH config, old NetStacks app | Not in old app; M2 plan | Keep (new) | General / M2 | n/a |
+| (gap) Importers for PuTTY, OpenSSH config, old NetStacks app | Not in old app; M2 plan | Keep (new) | General / M2-done (T16) | n/a |
 
 #### 16.15.20 AI tab
 
