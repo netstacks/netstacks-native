@@ -134,7 +134,8 @@ fn apply(
             *grid = window_size(size);
             task.resize_model(size);
         }
-        TermInput::Signal(_) => {}
+        // A mapped key is resolved to bytes before the task sees it.
+        TermInput::Signal(_) | TermInput::MappedKey(_) => {}
         // Hold the break line for its duration, then continue reading.
         TermInput::Break => {
             if port.send_break().is_err() {

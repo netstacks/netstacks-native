@@ -30,6 +30,9 @@ pub trait ClipSource {
 
     /// Delete an entry.
     fn delete(&self, id: &str) -> ClipReply<()>;
+
+    /// Delete every unpinned entry; the reply carries how many went.
+    fn clear_unpinned(&self) -> ClipReply<usize>;
 }
 
 /// The history of one backend, run on the application runtime.
@@ -111,6 +114,16 @@ impl ClipSource for BackendClipSource {
             match backend.clips() {
                 Some(clips) => clips.delete(&id).await.map(|_| ()),
                 None => Ok(()),
+            }
+        })
+    }
+
+    fn clear_unpinned(&self) -> ClipReply<usize> {
+        let backend = self.backend();
+        self.reply(async move {
+            match backend.clips() {
+                Some(clips) => clips.clear_unpinned().await,
+                None => Ok(0),
             }
         })
     }

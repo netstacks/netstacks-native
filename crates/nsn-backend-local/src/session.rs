@@ -7,6 +7,7 @@ use nsn_core::{ConnectError, SessionId, TermSize};
 use nsn_term::{ClipboardType, FairMutex, Osc52Policy, TerminalEvent, TerminalModel, WindowSize};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::mapped_keys::LocalMappedKeys;
 use crate::recordings::SessionRecording;
 use crate::session_log::SessionLogLink;
 
@@ -40,18 +41,23 @@ impl SessionTask {
     /// A task and the handle that belongs to it.
     ///
     /// The handle's event receiver exists before the task starts, so no event is missed.
+    /// Input passes through `mapped`, which types the secret mapped keys the
+    /// UI names by id; it spawns, so this runs inside the runtime.
     pub(crate) fn new(
         id: SessionId,
         size: TermSize,
         scrollback: usize,
         wake: Arc<WakeHub>,
+        mapped: LocalMappedKeys,
     ) -> (Self, TerminalHandle) {
         let model = Arc::new(FairMutex::new(TerminalModel::new(
             usize::from(size.columns.max(2)),
             usize::from(size.rows.max(1)),
             scrollback,
         )));
-        let (input_tx, input_rx) = mpsc::channel(INPUT_BUFFER);
+        let (input_tx, ui_rx) = mpsc::channel(INPUT_BUFFER);
+        let (task_tx, input_rx) = mpsc::channel(INPUT_BUFFER);
+        tokio::spawn(mapped.forward(ui_rx, task_tx));
         let (events, event_rx) = broadcast::channel(EVENT_BUFFER);
         let (completion_tx, completion_rx) = oneshot::channel();
         let stats = Arc::new(SessionStats::default());

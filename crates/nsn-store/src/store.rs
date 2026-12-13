@@ -8,9 +8,10 @@ use rusqlite::Connection;
 use crate::error::{Result, StoreError, io};
 use crate::repository::{
     ClipRepository, ControllerProfileRepository, CredentialProfileRepository, FolderRepository,
-    HighlightRuleRepository, HostKeyRepository, JumpHostRepository, RecordingRepository,
-    SavedSessionRepository, SettingRepository, SnippetRepository, TerminalThemeRepository,
-    TunnelRepository, VaultMetaRepository, VaultRecordRepository, WindowLayoutRepository,
+    HighlightRuleRepository, HostKeyRepository, JumpHostRepository, MappedKeyRepository,
+    PastePresetRepository, RecordingRepository, SavedSessionRepository, SettingRepository,
+    SnippetRepository, TerminalThemeRepository, TunnelRepository, VaultMetaRepository,
+    VaultRecordRepository, WindowLayoutRepository,
 };
 use crate::schema;
 
@@ -213,6 +214,18 @@ impl Store {
     #[must_use]
     pub fn controller_profiles(&self) -> ControllerProfileRepository<'_> {
         ControllerProfileRepository::new(&self.connection)
+    }
+
+    /// Access global mapped keys.
+    #[must_use]
+    pub fn mapped_keys(&self) -> MappedKeyRepository<'_> {
+        MappedKeyRepository::new(&self.connection)
+    }
+
+    /// Access paste presets.
+    #[must_use]
+    pub fn paste_presets(&self) -> PastePresetRepository<'_> {
+        PastePresetRepository::new(&self.connection)
     }
 
     /// Access saved text snippets.

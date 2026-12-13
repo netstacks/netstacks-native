@@ -17,7 +17,7 @@ If a task cannot be done as specified, merge what is done, record here what is b
 
 ## State, 2026-12-12
 
-`main` holds **M2-T1 to T12**. T13 is next, and T14 to T18 are not started. The
+`main` holds **M2-T1 to T13**. T14 is next, and T15 to T18 are not started. The
 2026-12-11 handoff that this section replaces is spent: both tasks it listed as
 unverified snapshots were finished and merged (`M2-T8: Recordings and playback`
 `c64108f`, `M2-T7: Serial` `43feb14`, each with the `fix:` commits CI asked
@@ -1043,6 +1043,14 @@ The owner's open item "the SFTP UI (M2)" (`docs/00` §16, Owner decisions) is an
 **Gallery:** `settings-keyboard-mapped`, `mapped-key-form`, `settings-clipboard`, `paste-preset-editor`, `paste-review-presets`.
 
 **Acceptance:** the four gates, and the rows read `M2-done (T13)`.
+
+**Status, 2026-12-12: built.** Migration 13 adds `mapped_keys` and 14 adds `paste_presets` with the five built-ins (`SCHEMA_VERSION` 14). `Backend::mapped_keys()` (`MappedKeyService`: list, create, update, delete, reveal; `MappedCommand::Plain`, `Secret` or `KeepSecret`) and `Backend::paste_presets()` (`PastePresets`: list, save, delete, restore built-ins) are served by Local. A secret command is a `mapped-key` vault record; `TabCommand::MappedKey(id)` becomes `TermInput::MappedKey(id)`, and the forwarder in `nsn-backend-local/src/mapped_keys.rs` types the command and Enter into the session task, so it never reaches the UI and Guard checks it there. A plain command passes the command warning first (`shell/mapped_keys.rs`); mapped keys act on the focused tab only. Settings > Keyboard has the Mapped Keys group with the New, Edit and Reveal dialog (chord conflicts refused with T7's message); Settings > Clipboard has Clear History…, the flavour switch, the preset list, Add Preset and Restore Built-in Presets, with the preset editor dialog. The paste review's two toggles are replaced by a preset picker, and `nsn_term::paste::PasteStep` and `apply_steps` replace `PasteHygiene`, with golden files under `crates/nsn-term/tests/data/paste/`. The canary saves a secret mapped key and counts seven vault records. Gates on this host (Linux): `cargo fmt --check`, `cargo clippy --all-targets -j3 -- -D warnings`, `cargo test -j3` (1298 passed) and `cargo deny check`, all green; CI still does not start (state note above), so macOS and Windows are unproven. Gallery scenes `settings-keyboard-mapped`, `mapped-key-form`, `settings-clipboard`, `paste-preset-editor` and `paste-review-presets` were captured on the three skins, dark and light. Not done:
+- The packet listed seven paste steps; `paste.rs` has an eighth, **Normalize line endings** (`normalize-lf`), which the built-ins use.
+- No "Confirm single-line pastes too" switch (open question 5's stricter option). "Enable advanced paste" and "Confirm multi-line pastes" are not built, by design: the review for a line break is mandatory.
+- **Tools > Mapped Keys…** opens Settings > Keyboard but does not scroll to the Mapped Keys group.
+- Saving a secret mapped key with the vault locked (or missing) shows an inline message in the form ("Unlock the vault to save a secret command."), not the unlock modal.
+- The Add Preset test calls `open_paste_preset` directly, because the button lies below the fold of the test window; it asserts the button's bounds exist first.
+- Firing a secret mapped key with the vault locked shows "Unlock the vault to use <chord>" in the status line with an **Unlock** button, as scoped, and sends nothing. The check reads the window's last vault state; if the vault locks between that and the runtime reading it, the key types nothing and the backend logs only the error code, with no message in the UI.
 
 ## M2-T14. Workspace state and remaining settings
 

@@ -1,0 +1,7 @@
+admin@fw> show run
+{master:0}
+user@r1> show configuration | display set
+show configuration | display set
+{master:0}
+set system host-name r1
+set interfaces ge-0/0/0 unit 0

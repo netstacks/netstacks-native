@@ -26,6 +26,8 @@ use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
 use crate::layout::{SavedBounds, SavedLayout};
 use crate::layout_source::LayoutSource;
+use crate::mapped_keys_source::MappedKeysSource;
+use crate::paste_presets_source::PastePresetsSource;
 use crate::recordings_source::RecordingSource;
 use crate::serial_source::SerialPortSource;
 use crate::session_logs_source::SessionLogSource;
@@ -74,6 +76,10 @@ pub struct Services {
     pub recordings: Option<Rc<dyn RecordingSource>>,
     /// The session logs a backend keeps (`docs/11` M2-T11).
     pub session_logs: Option<Rc<dyn SessionLogSource>>,
+    /// The mapped keys a backend keeps (`docs/11` M2-T13).
+    pub mapped_keys: Option<Rc<dyn MappedKeysSource>>,
+    /// The paste presets a backend keeps (`docs/11` M2-T13).
+    pub paste_presets: Option<Rc<dyn PastePresetsSource>>,
     /// Broadcast Command, when the backend serves it (`docs/11` M2-T12).
     pub bulk: Option<Rc<dyn BulkSource>>,
     /// The application settings.
@@ -511,6 +517,9 @@ impl Workspace {
             highlights: self.services.highlights.clone(),
             recordings: self.services.recordings.clone(),
             session_logs: self.services.session_logs.clone(),
+            mapped_keys: self.services.mapped_keys.clone(),
+            paste_presets: self.services.paste_presets.clone(),
+            clips: self.services.clips.clone(),
             vault: self.services.vault.clone(),
             tunnels: self.services.tunnels.clone(),
         };
@@ -741,6 +750,12 @@ impl Workspace {
                 }
                 if let Some(bulk) = &services.bulk {
                     shell.set_bulk_source(Rc::clone(bulk), window, cx);
+                }
+                if let Some(mapped_keys) = &services.mapped_keys {
+                    shell.set_mapped_keys_source(Rc::clone(mapped_keys), window, cx);
+                }
+                if let Some(paste_presets) = &services.paste_presets {
+                    shell.set_paste_presets_source(Rc::clone(paste_presets), window, cx);
                 }
                 if let Some(session_logs) = &services.session_logs {
                     shell.set_session_logs_source(Rc::clone(session_logs), window, cx);

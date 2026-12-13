@@ -25,6 +25,7 @@ use nsn_core::{
     Acted, CredentialKind, CredentialProfile, HostKeyEndpoint, HostKeyFingerprint, HostKeyRecord,
     HostKeySource as TrustSource, LogFile, LogRequest, Secret, SessionId, SessionLog, Tunnel,
 };
+use nsn_ui::dialogs::MappedKeyDialog;
 use nsn_ui::enrichment_source::EnrichmentSource;
 use nsn_ui::highlights_source::HighlightsSource;
 use nsn_ui::host_key_source::HostKeySource;
@@ -468,6 +469,203 @@ impl RecordingSource for FakeRecordings {
     }
 }
 
+/// Paste presets held in memory: the built-ins and one of the user's own.
+struct FakePastePresets {
+    rows: RefCell<Vec<nsn_core::PastePreset>>,
+    restored: Cell<u32>,
+}
+
+fn preset_row(
+    id: &str,
+    name: &str,
+    steps: &[&str],
+    auto_for: &[&str],
+    built_in: bool,
+) -> nsn_core::PastePreset {
+    let own = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+    nsn_core::PastePreset {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        steps: own(steps),
+        auto_for: own(auto_for),
+        built_in,
+    }
+}
+
+impl FakePastePresets {
+    fn sample() -> Self {
+        Self {
+            rows: RefCell::new(vec![
+                preset_row(
+                    "ios-clean",
+                    "IOS clean paste",
+                    &["normalize-lf", "strip-trailing-ws"],
+                    &["cisco-ios", "arista"],
+                    true,
+                ),
+                preset_row("raw", "Raw", &[], &[], true),
+                preset_row("mine", "Mine", &["dedent"], &[], false),
+            ]),
+            restored: Cell::new(0),
+        }
+    }
+}
+
+impl nsn_ui::paste_presets_source::PastePresetsSource for FakePastePresets {
+    fn list(&self) -> SourceReply<Vec<nsn_core::PastePreset>> {
+        answered(Ok(self.rows.borrow().clone()))
+    }
+
+    fn save(&self, id: Option<&str>, draft: nsn_backend::PastePresetDraft) -> SourceReply<()> {
+        let mut rows = self.rows.borrow_mut();
+        match rows.iter_mut().find(|row| Some(row.id.as_str()) == id) {
+            Some(row) => {
+                row.name = draft.name;
+                row.steps = draft.steps;
+                row.auto_for = draft.auto_for;
+            }
+            None => rows.push(nsn_core::PastePreset {
+                id: "new".to_owned(),
+                name: draft.name,
+                steps: draft.steps,
+                auto_for: draft.auto_for,
+                built_in: false,
+            }),
+        }
+        answered(Ok(()))
+    }
+
+    fn delete(&self, id: &str) -> SourceReply<()> {
+        self.rows
+            .borrow_mut()
+            .retain(|row| row.id != id || row.built_in);
+        answered(Ok(()))
+    }
+
+    fn restore_built_ins(&self) -> SourceReply<()> {
+        self.restored.set(self.restored.get() + 1);
+        answered(Ok(()))
+    }
+}
+
+/// A clipboard history held in memory: two unpinned clips and a pinned one.
+struct FakeClipHistory {
+    entries: RefCell<Vec<nsn_backend::ClipEntry>>,
+}
+
+impl FakeClipHistory {
+    fn sample() -> Self {
+        let clip = |id: &str, pinned: bool| nsn_backend::ClipEntry {
+            id: id.to_owned(),
+            content: format!("text {id}"),
+            origin: nsn_backend::ClipOrigin::Selection,
+            tab: "core-rtr".to_owned(),
+            copied_at: 1,
+            pinned,
+        };
+        Self {
+            entries: RefCell::new(vec![clip("a", false), clip("b", true), clip("c", false)]),
+        }
+    }
+}
+
+impl nsn_ui::clip_source::ClipSource for FakeClipHistory {
+    fn record(&self, _copy: nsn_backend::ClipCopy) {}
+
+    fn list(&self) -> nsn_ui::clip_source::ClipReply<Vec<nsn_backend::ClipEntry>> {
+        answered(Ok(self.entries.borrow().clone()))
+    }
+
+    fn set_pinned(&self, _id: &str, _pinned: bool) -> nsn_ui::clip_source::ClipReply<()> {
+        answered(Ok(()))
+    }
+
+    fn delete(&self, _id: &str) -> nsn_ui::clip_source::ClipReply<()> {
+        answered(Ok(()))
+    }
+
+    fn clear_unpinned(&self) -> nsn_ui::clip_source::ClipReply<usize> {
+        let mut entries = self.entries.borrow_mut();
+        let before = entries.len();
+        entries.retain(|entry| entry.pinned);
+        answered(Ok(before - entries.len()))
+    }
+}
+
+/// Mapped keys held in memory, with the one secret command revealed as `hunter2`.
+#[derive(Default)]
+struct FakeMappedKeys {
+    rows: RefCell<Vec<nsn_core::MappedKey>>,
+    saved: RefCell<Vec<(String, String, String)>>,
+}
+
+impl FakeMappedKeys {
+    fn sample() -> Self {
+        let key =
+            |id: &str, chord: &str, description: &str, command: Option<&str>| nsn_core::MappedKey {
+                id: id.to_owned(),
+                chord: chord.to_owned(),
+                description: description.to_owned(),
+                command: command.map(str::to_owned),
+            };
+        Self {
+            rows: RefCell::new(vec![
+                key("a", "ctrl-alt-1", "Version", Some("show version")),
+                key("b", "ctrl-alt-2", "Enable", None),
+            ]),
+            saved: RefCell::default(),
+        }
+    }
+}
+
+impl nsn_ui::mapped_keys_source::MappedKeysSource for FakeMappedKeys {
+    fn list(&self) -> SourceReply<Vec<nsn_core::MappedKey>> {
+        answered(Ok(self.rows.borrow().clone()))
+    }
+
+    fn save(&self, id: Option<&str>, draft: nsn_backend::MappedKeyDraft) -> SourceReply<()> {
+        let kind = match &draft.command {
+            nsn_backend::MappedCommand::Plain(text) => format!("plain {text}"),
+            nsn_backend::MappedCommand::Secret(text) => {
+                format!("secret {}", text.expose_secret())
+            }
+            nsn_backend::MappedCommand::KeepSecret => "keep".to_owned(),
+        };
+        self.saved
+            .borrow_mut()
+            .push((draft.chord.clone(), draft.description.clone(), kind));
+        let mut rows = self.rows.borrow_mut();
+        let command = match draft.command {
+            nsn_backend::MappedCommand::Plain(text) => Some(text),
+            _ => None,
+        };
+        let key = nsn_core::MappedKey {
+            id: id.unwrap_or("new").to_owned(),
+            chord: draft.chord,
+            description: draft.description,
+            command,
+        };
+        match rows.iter_mut().find(|row| Some(row.id.as_str()) == id) {
+            Some(row) => *row = key,
+            None => rows.push(key),
+        }
+        answered(Ok(()))
+    }
+
+    fn delete(&self, id: &str) -> SourceReply<()> {
+        self.rows.borrow_mut().retain(|row| row.id != id);
+        answered(Ok(()))
+    }
+
+    fn can_reveal(&self) -> bool {
+        true
+    }
+
+    fn reveal(&self, _id: &str) -> SourceReply<nsn_core::Secret<String>> {
+        answered(Ok(nsn_core::Secret::new("hunter2".to_owned())))
+    }
+}
+
 /// Session logs held in memory: deletes change them (`docs/11` M2-T11).
 #[derive(Default)]
 struct FakeSessionLogs {
@@ -622,6 +820,9 @@ struct Harness {
     trust: Rc<FakeTrust>,
     recordings: Rc<FakeRecordings>,
     session_logs: Rc<FakeSessionLogs>,
+    mapped_keys: Rc<FakeMappedKeys>,
+    presets: Rc<FakePastePresets>,
+    clips: Rc<FakeClipHistory>,
     vault: Rc<FakeVault>,
 }
 
@@ -639,6 +840,16 @@ fn harness<'a>(
     rows: &[(&str, &str)],
     cx: &'a mut TestAppContext,
 ) -> (Harness, &'a mut VisualTestContext) {
+    harness_with(skin, rows, true, cx)
+}
+
+/// The harness, with the clipboard history and paste presets served or not.
+fn harness_with<'a>(
+    skin: Skin,
+    rows: &[(&str, &str)],
+    clipboard_served: bool,
+    cx: &'a mut TestAppContext,
+) -> (Harness, &'a mut VisualTestContext) {
     let settings = FakeSettings::with(rows);
     let trust = Rc::new(FakeTrust::default());
     trust
@@ -648,6 +859,9 @@ fn harness<'a>(
     let vault = FakeVault::new();
     let recordings = Rc::new(FakeRecordings::sample());
     let session_logs = Rc::new(FakeSessionLogs::sample());
+    let mapped_keys = Rc::new(FakeMappedKeys::sample());
+    let presets = Rc::new(FakePastePresets::sample());
+    let clips = Rc::new(FakeClipHistory::sample());
     let actions = app_actions(skin);
     let source: Rc<dyn SettingsSource> = settings.clone();
     let model = cx.update(|app| {
@@ -665,6 +879,9 @@ fn harness<'a>(
         tunnels: Some(Rc::new(FakeTunnels)),
         recordings: Some(recordings.clone()),
         session_logs: Some(session_logs.clone()),
+        mapped_keys: Some(mapped_keys.clone()),
+        paste_presets: clipboard_served.then(|| presets.clone() as Rc<_>),
+        clips: clipboard_served.then(|| clips.clone() as Rc<_>),
     };
     let window_model = model.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -688,6 +905,9 @@ fn harness<'a>(
             trust,
             recordings,
             session_logs,
+            mapped_keys,
+            presets,
+            clips,
             vault,
         },
         cx,
@@ -953,6 +1173,8 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             files: None,
             recordings: None,
             session_logs: None,
+            mapped_keys: None,
+            paste_presets: None,
             bulk: None,
             serial: None,
         },
@@ -1140,6 +1362,8 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             files: None,
             recordings: None,
             session_logs: None,
+            mapped_keys: None,
+            paste_presets: None,
             bulk: None,
             serial: None,
         },
@@ -1351,6 +1575,8 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             files: None,
             recordings: None,
             session_logs: None,
+            mapped_keys: None,
+            paste_presets: None,
             bulk: None,
             serial: None,
         },
@@ -1708,6 +1934,8 @@ fn window_opacity_applies_on_every_slider_move_to_every_window(cx: &mut TestAppC
             session_logs: None,
             bulk: None,
             serial: None,
+            mapped_keys: None,
+            paste_presets: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1772,5 +2000,305 @@ fn window_opacity_applies_on_every_slider_move_to_every_window(cx: &mut TestAppC
         cx.update(|app| model.read(app).settings().window_opacity()),
         Some(85),
         "a disabled slider stores nothing"
+    );
+}
+
+// ----- mapped keys (M2-T13) ---------------------------------------------------
+
+#[gpui::test]
+fn the_keyboard_page_lists_mapped_keys_and_reveals_only_secret_ones(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Keyboard, cx);
+    assert_eq!(h.view.read_with(cx, |view, _| view.mapped_keys().len()), 2);
+    assert!(cx.debug_bounds("form-field: Ctrl+Alt+1").is_some());
+    assert!(cx.debug_bounds("form-field: Ctrl+Alt+2").is_some());
+    assert!(cx.debug_bounds("button: New Mapped Key…").is_some());
+    assert!(cx.debug_bounds("button: mapped-key-reveal-a").is_none());
+    assert!(
+        cx.debug_bounds("button: Reveal…").is_some(),
+        "only the secret key reveals"
+    );
+}
+
+#[gpui::test]
+fn a_new_mapped_key_records_a_chord_and_saves_its_command(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Keyboard, cx);
+    h.view.update_in(cx, |view, window, cx| {
+        view.open_mapped_key(None, window, cx);
+    });
+    flush(cx);
+    let dialog = h
+        .view
+        .read_with(cx, |view, _| view.mapped_key_dialog())
+        .expect("the form");
+    dialog.update(cx, MappedKeyDialog::start_recording);
+    assert!(dialog.read_with(cx, |dialog, _| dialog.is_recording()));
+    cx.simulate_keystrokes("ctrl-alt-9");
+    flush(cx);
+    assert_eq!(
+        dialog
+            .read_with(cx, |dialog, _| dialog.chosen_chord())
+            .as_deref(),
+        Some("ctrl-alt-9")
+    );
+    let command = dialog.read_with(cx, |dialog, _| dialog.command_field());
+    command.update(cx, |field, cx| field.set_text("show clock", cx));
+    dialog.update_in(cx, MappedKeyDialog::submit);
+    flush(cx);
+    assert_eq!(
+        h.mapped_keys.saved.borrow().as_slice(),
+        [(
+            "ctrl-alt-9".to_owned(),
+            String::new(),
+            "plain show clock".to_owned()
+        )]
+    );
+    assert_eq!(h.view.read_with(cx, |view, _| view.mapped_keys().len()), 3);
+}
+
+#[gpui::test]
+fn a_chord_an_app_shortcut_or_another_mapped_key_holds_is_refused(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Keyboard, cx);
+    h.view.update_in(cx, |view, window, cx| {
+        view.open_mapped_key(None, window, cx);
+    });
+    flush(cx);
+    let dialog = h
+        .view
+        .read_with(cx, |view, _| view.mapped_key_dialog())
+        .expect("the form");
+    let record = |chord: &'static str, cx: &mut VisualTestContext| {
+        dialog.update(cx, MappedKeyDialog::start_recording);
+        cx.simulate_keystrokes(chord);
+        flush(cx);
+    };
+    let app = nsn_ui::skin::shortcut(ChromeAction::NewTab, Skin::Gnome)
+        .expect("New Tab has a chord")
+        .gpui;
+    record(app, cx);
+    let note = dialog
+        .read_with(cx, |dialog, _| dialog.chord_note())
+        .expect("a refusal");
+    assert!(note.contains("is already New Tab"), "{note}");
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.chosen_chord()),
+        None
+    );
+
+    record("ctrl-alt-1", cx);
+    let note = dialog
+        .read_with(cx, |dialog, _| dialog.chord_note())
+        .expect("a refusal");
+    assert!(note.contains("the mapped key Version"), "{note}");
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.chosen_chord()),
+        None
+    );
+
+    // Saving without a chord is refused too.
+    dialog.update_in(cx, MappedKeyDialog::submit);
+    flush(cx);
+    assert!(h.mapped_keys.saved.borrow().is_empty());
+}
+
+#[gpui::test]
+fn reveal_shows_a_masked_command_that_is_cleared_on_close(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Keyboard, cx);
+    let secret = h
+        .view
+        .read_with(cx, |view, _| view.mapped_keys()[1].clone());
+    h.view.update_in(cx, |view, window, cx| {
+        view.reveal_mapped_key(secret, window, cx);
+    });
+    flush(cx);
+    let dialog = h
+        .view
+        .read_with(cx, |view, _| view.mapped_key_dialog())
+        .expect("the reveal dialog");
+    let field = dialog.read_with(cx, |dialog, _| dialog.command_field());
+    assert_eq!(
+        field.read_with(cx, |field, _| field.text().to_owned()),
+        "hunter2"
+    );
+    press("escape", cx);
+    assert!(
+        h.view
+            .read_with(cx, |view, _| view.mapped_key_dialog())
+            .is_none()
+    );
+    assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "");
+}
+
+#[gpui::test]
+fn deleting_a_mapped_key_asks_first(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Keyboard, cx);
+    let first = h
+        .view
+        .read_with(cx, |view, _| view.mapped_keys()[0].clone());
+    h.view.update_in(cx, |view, window, cx| {
+        view.confirm_delete_mapped_key(&first, window, cx);
+    });
+    flush(cx);
+    let alert = h
+        .view
+        .read_with(cx, |view, _| view.alert())
+        .expect("the alert");
+    assert_eq!(h.mapped_keys.rows.borrow().len(), 2);
+    alert.update_in(cx, nsn_ui::widgets::Modal::confirm);
+    flush(cx);
+    assert_eq!(h.mapped_keys.rows.borrow().len(), 1);
+}
+
+// ----- Settings > Clipboard (M2-T13) ---------------------------------------------
+
+#[gpui::test]
+fn the_clipboard_page_lists_the_presets_and_offers_delete_only_for_the_users_own(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Clipboard, cx);
+    assert_eq!(
+        h.view.read_with(cx, |view, _| view.paste_presets().len()),
+        3
+    );
+    assert!(cx.debug_bounds("form-field: IOS clean paste").is_some());
+    assert!(cx.debug_bounds("form-field: Mine").is_some());
+    assert!(cx.debug_bounds("button: Add Preset").is_some());
+    assert!(
+        cx.debug_bounds("button: Restore Built-in Presets…")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("button: Edit the preset Raw").is_some());
+    assert!(cx.debug_bounds("button: Delete the preset Mine").is_some());
+    assert!(cx.debug_bounds("button: Delete the preset Raw").is_none());
+    assert!(
+        cx.debug_bounds("button: Delete the preset IOS clean paste")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn clear_history_deletes_the_unpinned_clips_and_disables_at_zero(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Clipboard, cx);
+    assert_eq!(h.view.read_with(cx, |view, _| view.unpinned_clips()), 2);
+    click("button: Clear History…", cx);
+    assert!(h.view.read_with(cx, |view, _| view.has_dialog()));
+    click("button: Delete 2 unpinned clips", cx);
+    assert!(!h.view.read_with(cx, |view, _| view.has_dialog()));
+    let left: Vec<_> = h
+        .clips
+        .entries
+        .borrow()
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect();
+    assert_eq!(left, ["b"], "the pinned clip stays");
+    assert_eq!(h.view.read_with(cx, |view, _| view.unpinned_clips()), 0);
+    assert_eq!(
+        h.view.read_with(cx, |view, _| view.note()).as_deref(),
+        Some("Deleted 2 unpinned clips")
+    );
+
+    // At zero the button is disabled: a click opens nothing.
+    click("button: Clear History…", cx);
+    assert!(!h.view.read_with(cx, |view, _| view.has_dialog()));
+}
+
+#[gpui::test]
+fn add_preset_saves_the_name_flavours_and_steps_in_order(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Clipboard, cx);
+    assert!(cx.debug_bounds("button: Add Preset").is_some());
+    h.view.update_in(cx, |view, window, cx| {
+        view.open_paste_preset(None, window, cx);
+    });
+    flush(cx);
+    let dialog = h
+        .view
+        .read_with(cx, |view, _| view.paste_preset_dialog())
+        .expect("the form");
+    let name = dialog.read_with(cx, |dialog, _| dialog.name_field());
+    name.update(cx, |field, cx| field.set_text("Lab", cx));
+    dialog.update(cx, |dialog, _| {
+        dialog.set_step(nsn_term::PasteStep::StripComments, true);
+        dialog.set_step(nsn_term::PasteStep::NormalizeLineEndings, true);
+        dialog.set_flavour(nsn_term::CliFlavour::Linux, true);
+    });
+    dialog.update_in(cx, nsn_ui::dialogs::PastePresetDialog::submit);
+    flush(cx);
+    assert!(!h.view.read_with(cx, |view, _| view.has_dialog()));
+    let saved = h.presets.rows.borrow().last().cloned().expect("a preset");
+    assert_eq!(saved.name, "Lab");
+    assert_eq!(
+        saved.steps,
+        ["normalize-lf", "strip-comments"],
+        "in the steps' order"
+    );
+    assert_eq!(saved.auto_for, ["linux"]);
+    assert_eq!(
+        h.view.read_with(cx, |view, _| view.paste_presets().len()),
+        4
+    );
+}
+
+#[gpui::test]
+fn a_preset_needs_a_name(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Clipboard, cx);
+    h.view.update_in(cx, |view, window, cx| {
+        view.open_paste_preset(None, window, cx);
+    });
+    flush(cx);
+    let dialog = h
+        .view
+        .read_with(cx, |view, _| view.paste_preset_dialog())
+        .expect("the form");
+    dialog.update_in(cx, nsn_ui::dialogs::PastePresetDialog::submit);
+    flush(cx);
+    assert!(
+        h.view.read_with(cx, |view, _| view.has_dialog()),
+        "stays open"
+    );
+    assert_eq!(h.presets.rows.borrow().len(), 3);
+}
+
+#[gpui::test]
+fn deleting_a_preset_and_restoring_the_built_ins_ask_first(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    h.select(Section::Clipboard, cx);
+    click("button: Delete the preset Mine", cx);
+    click("button: Delete", cx);
+    assert!(h.presets.rows.borrow().iter().all(|row| row.id != "mine"));
+
+    click("button: Restore Built-in Presets…", cx);
+    assert_eq!(h.presets.restored.get(), 0, "nothing before the answer");
+    click("button: Restore", cx);
+    assert_eq!(h.presets.restored.get(), 1);
+}
+
+#[gpui::test]
+fn the_page_hides_what_the_backend_cannot_serve(cx: &mut TestAppContext) {
+    let (h, cx) = harness_with(Skin::Gnome, &[], false, cx);
+    assert!(
+        !h.view
+            .read_with(cx, |view, _| view.sections().contains(&Section::Clipboard))
+    );
+    h.select(Section::Clipboard, cx);
+    assert!(cx.debug_bounds("button: Clear History…").is_none());
+    assert!(cx.debug_bounds("button: Add Preset").is_none());
+}
+
+#[gpui::test]
+fn the_recording_and_flavour_preset_settings_default_on(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, &[], cx);
+    assert_eq!(h.value(keys::CLIPS_RECORD, cx), Some(Value::Bool(true)));
+    assert_eq!(
+        h.value(keys::PASTE_FLAVOUR_PRESET, cx),
+        Some(Value::Bool(true))
     );
 }

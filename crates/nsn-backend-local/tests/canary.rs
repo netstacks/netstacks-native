@@ -80,6 +80,8 @@ struct Markers {
     sftp_password: String,
     /// Telnet auto-login password, sent at the device's prompt (`docs/11` M2-T6).
     telnet_password: String,
+    /// The command of a secret mapped key, kept in the vault (`docs/11` M2-T13).
+    mapped_key_command: String,
 }
 
 impl Markers {
@@ -94,10 +96,11 @@ impl Markers {
             tunnel_password: marker("TUNNELPW"),
             sftp_password: marker("SFTPPW"),
             telnet_password: marker("TELNETPW"),
+            mapped_key_command: marker("MAPPEDKEY"),
         }
     }
 
-    fn all(&self) -> [(&'static str, &str); 9] {
+    fn all(&self) -> [(&'static str, &str); 10] {
         [
             ("ssh password", &self.password),
             ("wrong ssh password", &self.wrong_password),
@@ -108,6 +111,7 @@ impl Markers {
             ("tunnel profile password", &self.tunnel_password),
             ("sftp browser password", &self.sftp_password),
             ("telnet auto-login password", &self.telnet_password),
+            ("mapped key command", &self.mapped_key_command),
         ]
     }
 }
@@ -1380,6 +1384,32 @@ impl Rig {
         );
     }
 
+    /// Save a secret mapped key whose command is a marker, and read it back
+    /// through the service the way the list and Reveal do. The scan then finds
+    /// the marker in no row, log or file: the command is only in the vault
+    /// record, and the listing carries none (`docs/11` M2-T13).
+    async fn keep_a_mapped_key(&self) {
+        let service = self
+            .backend
+            .mapped_keys()
+            .expect("the local backend maps keys");
+        let saved = service
+            .create(nsn_backend::MappedKeyDraft {
+                chord: "ctrl-shift-9".to_owned(),
+                description: "Canary".to_owned(),
+                command: nsn_backend::MappedCommand::Secret(Secret::new(
+                    self.markers.mapped_key_command.clone(),
+                )),
+            })
+            .await
+            .expect("create the mapped key");
+        assert!(saved.is_secret());
+        let listed = service.list().await.expect("list");
+        assert_eq!(listed, std::slice::from_ref(&saved));
+        let revealed = service.reveal(&saved.id).await.expect("reveal");
+        assert_eq!(revealed.expose_secret(), &self.markers.mapped_key_command);
+    }
+
     /// Flush the log, then scan every file and row while the database is open
     /// (its `-wal` and `-shm` exist), close the database, and scan the files again.
     fn scan_everything(mut self) -> Vec<String> {
@@ -1416,7 +1446,7 @@ impl Rig {
     fn scan_rows(&self, found: &mut Vec<String>) {
         let store = self.store.lock().expect("store");
         let records = store.vault_records().list().expect("vault records");
-        assert_eq!(records.len(), 6);
+        assert_eq!(records.len(), 7);
         for record in &records {
             found.extend(leaks(
                 &self.markers,
@@ -1426,6 +1456,15 @@ impl Rig {
         }
         let meta = store.vault_meta().get().expect("meta").expect("vault meta");
         found.extend(leaks(&self.markers, "vault_meta", &meta.envelope));
+        for mapped in store.mapped_keys().list().expect("mapped keys") {
+            assert_eq!(mapped.command, None, "a secret command is not in the row");
+            for (column, value) in [
+                ("mapped_keys.chord", &mapped.chord),
+                ("mapped_keys.description", &mapped.description),
+            ] {
+                found.extend(leaks(&self.markers, column, value.as_bytes()));
+            }
+        }
         for clip in store.clips().list().expect("clips") {
             found.extend(leaks(
                 &self.markers,
@@ -1446,6 +1485,7 @@ async fn no_marker_reaches_a_log_a_clip_or_the_sqlite_files() {
     rig.broadcast_a_command().await;
     rig.record_a_session().await;
     rig.log_a_session().await;
+    rig.keep_a_mapped_key().await;
     rig.check_the_controls().await;
     let found = rig.scan_everything();
     assert!(found.is_empty(), "markers leaked: {found:#?}");

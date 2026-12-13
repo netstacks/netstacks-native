@@ -41,6 +41,11 @@ pub enum TermInput {
     ///
     /// A transport that has no break line (SSH, the local shell) ignores it.
     Break,
+    /// Type the command of the secret mapped key with this id, then Enter
+    /// (`docs/11` M2-T13). The runtime resolves the command from the vault and
+    /// writes it the way typed input is written, so Guard checks it there; the
+    /// command never reaches the UI.
+    MappedKey(String),
 }
 
 /// Kind of a secret-bearing authentication prompt.

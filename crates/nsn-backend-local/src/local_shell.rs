@@ -162,7 +162,8 @@ fn apply(
             }
         }
         // The local shell's PTY has no break line; a requested break does nothing.
-        TermInput::Break => {}
+        // A mapped key is resolved to bytes before the task sees it.
+        TermInput::Break | TermInput::MappedKey(_) => {}
     }
 }
 

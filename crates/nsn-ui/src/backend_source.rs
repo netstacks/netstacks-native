@@ -203,6 +203,7 @@ fn term_input(command: TabCommand) -> TermInput {
         }),
         TabCommand::Signal(signal) => TermInput::Signal(signal),
         TabCommand::Break => TermInput::Break,
+        TabCommand::MappedKey(id) => TermInput::MappedKey(id),
     }
 }
 

@@ -25,6 +25,7 @@ use crate::files::SftpRegistry;
 use crate::host_keys::LocalHostKeys;
 use crate::jump::{JumpRef, resolve_chain};
 use crate::local_shell;
+use crate::mapped_keys::LocalMappedKeys;
 use crate::recordings::RecordingHub;
 use crate::serial;
 use crate::session::{DEFAULT_SCROLLBACK, SessionTask};
@@ -208,6 +209,7 @@ pub(crate) struct LocalTerminals {
     local_shell: Option<Shell>,
     recordings: Arc<RecordingHub>,
     session_logs: Arc<SessionLogHub>,
+    mapped: LocalMappedKeys,
     next_id: AtomicU64,
 }
 
@@ -224,6 +226,7 @@ impl LocalTerminals {
         local_shell: Option<Shell>,
         recordings: Arc<RecordingHub>,
         session_logs: Arc<SessionLogHub>,
+        mapped: LocalMappedKeys,
     ) -> Self {
         Self {
             db,
@@ -236,6 +239,7 @@ impl LocalTerminals {
             local_shell,
             recordings,
             session_logs,
+            mapped,
             next_id: AtomicU64::new(1),
         }
     }
@@ -257,6 +261,7 @@ impl LocalTerminals {
             size,
             DEFAULT_SCROLLBACK,
             Arc::clone(&self.wake),
+            self.mapped.clone(),
         );
         task.set_recording(self.recordings.register(&task.id, None));
         task.set_session_log(self.session_logs.register(&task.id, None));
@@ -288,6 +293,7 @@ impl LocalTerminals {
             size,
             target.scrollback,
             Arc::clone(&self.wake),
+            self.mapped.clone(),
         );
         // A Telnet tab has no saved-session catalogue entry, so its log carries
         // no saved-session id and writes with the default theme.
@@ -385,6 +391,7 @@ impl LocalTerminals {
             size,
             target.scrollback,
             Arc::clone(&self.wake),
+            self.mapped.clone(),
         );
         task.set_recording(
             self.recordings
@@ -449,6 +456,7 @@ impl LocalTerminals {
             size,
             scrollback.max(1),
             Arc::clone(&self.wake),
+            self.mapped.clone(),
         );
         // A serial tab has no saved-session catalogue entry, so its log carries
         // no saved-session id and writes with the default theme.

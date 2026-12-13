@@ -106,6 +106,8 @@ impl SettingsWindow {
         self.reload_recordings(window, cx);
         self.reload_session_logs(window, cx);
         self.reload_highlights(window, cx);
+        self.reload_mapped_keys(window, cx);
+        self.reload_clipboard(window, cx);
         self.reload_tunnels(window, cx);
         self.refresh_vault(window, cx);
     }
@@ -231,6 +233,8 @@ impl SettingsWindow {
                         | Hosted::Snippet(_)
                         | Hosted::Highlight(_)
                         | Hosted::HighlightImport(_)
+                        | Hosted::MappedKey(_)
+                        | Hosted::PastePreset(_)
                 )
             ) {
                 cx.emit(SettingsWindowEvent::CatalogChanged);

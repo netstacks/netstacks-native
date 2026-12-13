@@ -137,7 +137,10 @@ impl FakeSource {
             .try_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-                TabCommand::Resize(_) | TabCommand::Signal(_) | TabCommand::Break => None,
+                TabCommand::Resize(_)
+                | TabCommand::Signal(_)
+                | TabCommand::Break
+                | TabCommand::MappedKey(_) => None,
             })
             .collect()
     }

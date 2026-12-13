@@ -1229,3 +1229,48 @@ pub enum BulkEvent {
     /// A target finished.
     Finished(BulkResult),
 }
+
+/// A global mapped key: a chord that types a command into the focused tab
+/// (`docs/11` M2-T13). A secret command is never carried here: only whether
+/// there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MappedKey {
+    /// Stable identifier.
+    pub id: String,
+    /// The key chord in the shortcut grammar, such as `ctrl-shift-1`.
+    pub chord: String,
+    /// What the key is for; may be empty.
+    pub description: String,
+    /// The command, or `None` when it is secret and held in the vault.
+    pub command: Option<String>,
+}
+
+impl MappedKey {
+    /// Whether the command is secret.
+    #[must_use]
+    pub const fn is_secret(&self) -> bool {
+        self.command.is_none()
+    }
+}
+
+/// A paste preset: an ordered list of clean-up steps, picked for the paste
+/// review and chosen automatically for some CLI flavours (`docs/11` M2-T13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastePreset {
+    /// Stable identifier.
+    pub id: String,
+    /// The name the picker and the settings page show.
+    pub name: String,
+    /// The step ids, in the order they run.
+    pub steps: Vec<String>,
+    /// The CLI flavour ids this preset is picked for.
+    pub auto_for: Vec<String>,
+    /// Whether it ships with the app: such a preset cannot be deleted.
+    pub built_in: bool,
+}
+
+impl PastePreset {
+    /// The id of the Raw preset: no steps, and the one a paste starts on when
+    /// no preset names the tab's flavour.
+    pub const RAW_ID: &'static str = "raw";
+}

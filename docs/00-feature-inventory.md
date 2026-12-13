@@ -84,7 +84,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | Five failed unlocks, 60 s cooldown; idle lock | `local.rs`, `useIdleTimeout.ts` | Keep | Local | — | |
 | Touch ID unlock storing the raw master password in Keychain without an ACL | `biometric.rs` | Change | Local (macOS) | — | The OS keychain holds a wrapping key, not the password, through the `keyring` crate; biometric gating is v2 (needs platform code). |
 | Credential profiles (password, key path, passphrase, SNMP communities, auto commands, jump) | `credential_profiles`, `profile_credentials` | Keep | Local | Controller profiles (`/profiles/accessible`, gap G-04) | |
-| Mapped keys with encrypted command | `mapped_keys` | Keep | Local | Controller | |
+| Mapped keys with encrypted command | `mapped_keys` | Keep | Local | Controller | M2-done (T13): global; a secret command is a `mapped-key` vault record, typed by the session task so it never reaches the UI. |
 | Secure notes (encrypted documents) | `documents.encrypted_content` | Drop | — | — | Documents are dropped (§12); notes belong to a password manager. |
 | API keys for AI providers, SMTP, NetBox | `api_keys` | Change | Local | n/a | AI provider keys only; SMTP and NetBox go with their features. |
 | Private key files referenced by path | `sessions.key_path` | Change | Local | — | Keys are imported into the vault; a path reference stays available for agent-managed keys. |
@@ -138,7 +138,7 @@ The old app's shape worth remembering: a React webview talking over loopback HTT
 | 12 terminal colour themes plus custom | `terminalThemes.ts` | Keep | Local | Controller | Same list; custom themes as JSON. |
 | macOS vibrancy and Windows Mica | Tauri window effects | Change | Local | Controller | Only where the toolkit offers it as a window option (`docs/02`). |
 | Clipboard history with provenance, retention, pinning, credential scrubbing | `components/clip/*` | Keep | Local | Controller | Scrubbed with the sanitizer's credentials-only mode before storage. |
-| Paste hygiene presets and multi-line paste confirm | `clipTransforms.ts`, `PastePreview.tsx` | Keep | Local | Controller | Modal at two or more lines. |
+| Paste hygiene presets and multi-line paste confirm | `clipTransforms.ts`, `PastePreview.tsx` | Keep | Local | Controller | Modal at two or more lines. M2-done (T13): presets are a `paste_presets` table with five built-ins and a preset picker in the review; the review for any line break stays mandatory. |
 | OSC 52 clipboard writes | `Terminal.tsx` | Keep | Local | Controller | Opt-in per session, as alacritty_terminal's `Osc52` config allows. |
 | Terminal find (case, regex) | `FindBar.tsx` | Keep | Local | Controller | alacritty_terminal regex search. |
 | Command palette merging commands and search hits | `search.rs` | Change | Local | Controller | Commands, sessions, settings and trusted hosts; no documents, MOPs or scripts. |
@@ -301,7 +301,7 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | Session > Start Troubleshooting... (Cmd+Shift+K) | Opens troubleshooting-session dialog (AI-led troubleshooting with recording). No home in docs/00. | Drop | Dropped | `App.tsx:6356` |
 | Tools > API Client... | Opens the API client. | Drop | Dropped | `App.tsx:6396` |
 | Tools > Snippets... | Opens Settings at Snippets. No home in docs/00. | Drop | Dropped | `App.tsx:6404` |
-| Tools > Mapped Keys... | Opens Settings at Mapped Keys. | Keep | M2 | `App.tsx:6409` |
+| Tools > Mapped Keys... | Opens Settings at Mapped Keys. | Keep | M2-done (T13): opens Settings > Keyboard; does not scroll to the group. | `App.tsx:6409` |
 | Tools > Credential Vault... | Opens Settings at Security (vault). | Change | M1-done | `App.tsx:6413` |
 | Tools > Trusted Host Keys... | Opens Settings at Host Keys. | Keep | M2 | `App.tsx:6433` |
 | Tools > Recordings... | Opens Settings at Recordings. | Keep | M2 | `App.tsx:6418` |
@@ -379,8 +379,8 @@ Defaults are in `hooks/useKeyboard.ts:84` `DEFAULT_KEYBINDINGS`, built with `bot
 | Save Tabs as Group (Cmd+Shift+D) | Saves open tabs as a named group; standalone only. Conflicts with new app split-vertical chord. | Change | M2 | `hooks/useKeyboard.ts:129` |
 | Fixed reserved chords (Cmd+Alt+N new window, Cmd+C/X/A/Z, Cmd+Shift+Z, Cmd+Q or Alt+F4, Cmd+H, Cmd+M) | Offered to the rebind editor so a new chord cannot silently lose. | Keep | M2 | `hooks/useKeyboard.ts:158` |
 | Settings > Keyboard page | Search box, actions grouped Terminal/Navigation/View/Sessions/AI/Documents, per-row chord kbd, Edit (press keys, Save/Cancel, conflict error), Reset, Reset All. Enterprise hides standalone-only rows. | Keep | M2 | `components/KeyboardSettings.tsx:127` |
-| Settings > Mapped Keys page | List chord to command (optionally vault secret, Reveal/Hide), Edit, Delete confirm, add form with chord capture; duplicates refused. | Keep | M2 | `components/SettingsMappedKeys.tsx:216` |
-| Mapped key firing in terminal | Matching chord in xterm sends the saved command plus Enter instead of the key; secret commands fetched from vault on demand (toast if locked). | Keep | M2 | `components/Terminal.tsx:2486` |
+| Settings > Mapped Keys page | List chord to command (optionally vault secret, Reveal/Hide), Edit, Delete confirm, add form with chord capture; duplicates refused. | Keep | M2-done (T13) | `components/SettingsMappedKeys.tsx:216` |
+| Mapped key firing in terminal | Matching chord in xterm sends the saved command plus Enter instead of the key; secret commands fetched from vault on demand (toast if locked). | Keep | M2-done (T13): a locked vault shows "Unlock the vault to use <chord>" in the status line, with Unlock. | `components/Terminal.tsx:2486` |
 | Ctrl/Cmd+mouse wheel in terminal | Changes the terminal font size 8 to 32 px, per terminal. | Keep | M1.5-done | `components/Terminal.tsx:2668` |
 | Terminal inline autocomplete: Tab accepts, Esc dismisses | When ghost suggestion shows, Tab accepts the first, Esc clears. No home in docs/00. | Drop | Dropped | `components/Terminal.tsx:3496` |
 | Terminal capture mode: Ctrl/Cmd+D completes, Esc cancels | Output-capture mode for saving to docs. | Drop | Dropped | `components/Terminal.tsx:2628` |
@@ -520,7 +520,7 @@ Right-click menu on the terminal (no detection under pointer). Order as built in
 | OSC 52 clipboard write | Handler decodes base64 and copies; ignores read requests | Keep (opt-in per session) | M2-done (T1: "Allow programs to copy to the clipboard (OSC 52)" on the session Terminal page writes `osc52_policy`) | `components/Terminal.tsx:2447` |
 | Mouse reporting to apps | Mouse tracking modes forwarded by xterm | Keep | M1-done | `components/Terminal.tsx:2658` |
 | Force Touch (macOS force click) | Popover with Search the Web, Copy and custom actions | Drop (macOS only gesture; platform code) | Dropped | `components/Terminal.tsx:2700` |
-| Mapped keys | Per-profile chord sends a stored command plus Enter; secret ones revealed from vault | Keep | M2 | `components/Terminal.tsx:2486` |
+| Mapped keys | Per-profile chord sends a stored command plus Enter; secret ones revealed from vault | Keep | M2-done (T13) | `components/Terminal.tsx:2486` |
 | Multi-send toggle (Cmd/Ctrl+Shift+M) | Per tab flag; keystrokes in one enabled terminal are broadcast to the other enabled ones; link icon on tab | Keep (confirmation modal lists targets) | M2-done (T12) | `hooks/useMultiSend.tsx:36` — Eligibility is the window backend's `BULK` capability (one backend per window); the confirm modal lists targets and the excluded tabs with the reason (not connected, playback, file browser). A tab keeps its flag while closed, failed or reconnecting and receives input only while connected. |
 | Broadcast Command dialog | Send one command to chosen sessions | Keep | M2-done (T12) | `components/BroadcastCommandDialog.tsx:88` — Opens its own SSH connection per target (at most 10 at once); host keys are trusted-only (an unknown or changed key is an error for that target, never prompted or stored); Telnet, serial, console and local are excluded with a reason; output is capped at 1 MiB per target; Enforce-mode Guard holds any interface-shutdown line statically, as there are no session facts to prove the way in stands. |
 | Capture syntax: >> docs/path and command then redirect to docs/path | Typed redirect saves output to a document; indicator with byte count, Ctrl+D complete, Esc cancel | Drop (documents dropped) | Dropped | `components/Terminal.tsx:2072` |
@@ -1322,8 +1322,8 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Prompts | AI (quick prompts only) | Change | AI / M3 | `components/PromptsSettingsTab.tsx:445` |
 | Snippets | General (snippets list) | Keep | M1.5-done | `components/SnippetsSettingsTab.tsx:113` |
 | Custom Actions | none | Drop (backed by scripts and quick actions) | Dropped | `components/CustomCommandsSettingsTab.tsx:515` |
-| Keyboard | Keyboard | Keep | Keyboard / M1.5-done (T7: rebinding per skin; mapped keys M2) | `components/KeyboardSettings.tsx:130` |
-| Mapped Keys | Keyboard (mapped keys sub-list) | Keep | Keyboard / M2 | `components/SettingsMappedKeys.tsx:221` |
+| Keyboard | Keyboard | Keep | Keyboard / M1.5-done (T7: rebinding per skin; mapped keys M2-done (T13)) | `components/KeyboardSettings.tsx:130` |
+| Mapped Keys | Keyboard (mapped keys sub-list) | Keep | Keyboard / M2-done (T13) | `components/SettingsMappedKeys.tsx:221` |
 | Profiles | Profiles | Keep | Profiles / M1.5-done (T7: list, edit, duplicate, delete through the profile dialog) | `components/ProfilesTab.tsx:116` |
 | Jump Hosts | Jump hosts | Keep | Jump hosts / M2-done (T5) | `components/JumpHostsTab.tsx:232` |
 | Tunnels | Tunnels | Change | Tunnels / M2-done (T9) | `components/SettingsTunnels.tsx:286` |
@@ -1338,7 +1338,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Workspaces | none | Drop | Dropped | `components/WorkspaceSettingsTab.tsx:107` |
 | Integrations (NetBox, LibreNMS, Crawler, session import/export, Backup and Seed, SMTP) | General (import/export/backup only) | Change | General / M2; sources Dropped | `components/IntegrationsTab.tsx:649,830,845` |
 | Troubleshooting | none | Drop (AI documents) | Dropped | `components/SettingsTroubleshooting.tsx:78` |
-| Clipboard | Clipboard | Keep | Clipboard / M1.5-done (T7: retention count and age, scrubbing shown; the rest M2) | `components/ClipboardSettingsTab.tsx:126` |
+| Clipboard | Clipboard | Keep | Clipboard / M1.5-done (T7: retention count and age, scrubbing shown; the rest M2-done (T13)) | `components/ClipboardSettingsTab.tsx:126` |
 | Enterprise (controller connection, TLS) | Controllers | Change | Controllers / M5 | `components/SettingsConnection.tsx:151` |
 | Account (enterprise only: sign out, profiles, SSH certs) | Controllers | Change | Controllers / M5 | `components/SettingsPanel.tsx:772` |
 
@@ -1432,25 +1432,25 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| New shortcut form: key combo capture (button, Clear), Command to send (text), Description (text, optional), Secret toggle (command stored encrypted), Add | Binds a chord to text sent to the terminal in every session, effective immediately | Keep (stored encrypted, docs/00 §7) | Keyboard / M2 | `components/SettingsMappedKeys.tsx:329-380` |
-| List row: chord, description, command (hidden if secret), Reveal for secret, Edit, Delete | Edit re-captures chord, command, description, secret flag; Delete removes | Keep (Reveal needs unlocked vault) | Keyboard / M2 | `components/SettingsMappedKeys.tsx:307-323` |
-| Duplicate or conflicting chord check | Refuses a chord already used by an app shortcut or another mapped key | Keep | Keyboard / M2 | `components/SettingsMappedKeys.tsx:23,36` |
+| New shortcut form: key combo capture (button, Clear), Command to send (text), Description (text, optional), Secret toggle (command stored encrypted), Add | Binds a chord to text sent to the terminal in every session, effective immediately | Keep (stored encrypted, docs/00 §7) | Keyboard / M2-done (T13) | `components/SettingsMappedKeys.tsx:329-380` |
+| List row: chord, description, command (hidden if secret), Reveal for secret, Edit, Delete | Edit re-captures chord, command, description, secret flag; Delete removes | Keep (Reveal needs unlocked vault) | Keyboard / M2-done (T13) | `components/SettingsMappedKeys.tsx:307-323` |
+| Duplicate or conflicting chord check | Refuses a chord already used by an app shortcut or another mapped key | Keep | Keyboard / M2-done (T13) | `components/SettingsMappedKeys.tsx:23,36` |
 
 #### 16.15.7 Clipboard tab
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Record copies in history (toggle, default on) | Enables clipboard history | Keep | Clipboard / M2 (history popover M1-done) | `components/ClipboardSettingsTab.tsx:138` |
+| Record copies in history (toggle, default on) | Enables clipboard history | Keep | Clipboard / M2-done (T13) (history popover M1-done) | `components/ClipboardSettingsTab.tsx:138` |
 | Keep unpinned clips for (number hours 1-720, default 24) | Expiry for unpinned clips; pinned never expire | Keep | Clipboard / M1.5-done (T7: in days, 1-365, default 30, as the store already kept it) | `components/ClipboardSettingsTab.tsx:145` |
 | Maximum unpinned clips (number 10-5000, default 500) | Cap on stored clips | Keep | Clipboard / M1.5-done (T7: default 200, as the store already kept it) | `components/ClipboardSettingsTab.tsx:148` |
-| Clear history (danger button "Delete N unpinned clips") | Deletes unpinned clips; disabled at zero | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:151` |
-| Enable advanced paste (toggle, default on) | Off: every paste chord is plain paste, no preset, no dialog | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:181` |
-| Confirm multi-line pastes (toggle, default on) | Opens paste dialog before sending | Keep (review modal at 2 lines M1-done) | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:191` |
-| Confirm when the paste has at least (number lines, default 2) | Threshold; 1 confirms single-line too | Keep (threshold fixed at 2 in new app) | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:202` |
-| Apply the flavor's preset on paste (toggle, default on) | Auto-pick transform preset from session CLI flavor | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:214` |
-| Paste Presets: Restore built-in presets (button) | Restores the 5 built-ins: IOS clean paste, Junos set-mode, PAN-OS, Linux shell, Raw | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:230`, `lib/clipTransforms.ts:127-152` |
-| Paste Presets: + Add preset (button) | Creates custom preset | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:238` |
-| Preset row: Preset name (text), Auto for (CLI flavor chips), Steps (checkbox list, ordered), Delete | Steps: strip trailing whitespace, collapse blank lines, tabs to spaces, strip comment lines, remove common indentation, strip prompts and echoed commands, Junos display set cleanup | Keep | Clipboard / M2 | `components/ClipboardSettingsTab.tsx:253-290`, `lib/clipTransforms.ts:64-112` |
+| Clear history (danger button "Delete N unpinned clips") | Deletes unpinned clips; disabled at zero | Keep | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:151` |
+| Enable advanced paste (toggle, default on) | Off: every paste chord is plain paste, no preset, no dialog | Change (not built: the review for a line break is mandatory, docs/03 §7) | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:181` |
+| Confirm multi-line pastes (toggle, default on) | Opens paste dialog before sending | Change (not built: the review modal at 2 lines stays, docs/03 §7) | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:191` |
+| Confirm when the paste has at least (number lines, default 2) | Threshold; 1 confirms single-line too | Keep (threshold fixed at 2 in new app) | Clipboard / M2-done (T13): no "confirm single-line pastes too" switch yet | `components/ClipboardSettingsTab.tsx:202` |
+| Apply the flavor's preset on paste (toggle, default on) | Auto-pick transform preset from session CLI flavor | Keep | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:214` |
+| Paste Presets: Restore built-in presets (button) | Restores the 5 built-ins: IOS clean paste, Junos set-mode, PAN-OS, Linux shell, Raw | Keep | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:230`, `lib/clipTransforms.ts:127-152` |
+| Paste Presets: + Add preset (button) | Creates custom preset | Keep | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:238` |
+| Preset row: Preset name (text), Auto for (CLI flavor chips), Steps (checkbox list, ordered), Delete | Steps: strip trailing whitespace, collapse blank lines, tabs to spaces, strip comment lines, remove common indentation, strip prompts and echoed commands, Junos display set cleanup | Keep (plus Normalize line endings, an eighth step) | Clipboard / M2-done (T13) | `components/ClipboardSettingsTab.tsx:253-290`, `lib/clipTransforms.ts:64-112` |
 
 #### 16.15.8 Profiles tab (credential profiles)
 

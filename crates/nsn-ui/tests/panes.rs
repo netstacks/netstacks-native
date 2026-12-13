@@ -660,6 +660,8 @@ fn workspace(
             files: None,
             recordings: None,
             session_logs: None,
+            mapped_keys: None,
+            paste_presets: None,
             bulk: None,
             serial: None,
         },

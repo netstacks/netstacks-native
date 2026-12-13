@@ -381,6 +381,10 @@ pub mod keys {
     pub const CLIPS_MAX_COUNT: &str = "clips.max_count";
     /// Days an unpinned clip is kept (read by the backend's clipboard history).
     pub const CLIPS_MAX_AGE_DAYS: &str = "clips.max_age_days";
+    /// Whether copies from a terminal are kept in the clipboard history.
+    pub const CLIPS_RECORD: &str = "clips.record";
+    /// Whether the paste review starts on the preset picked for the tab's CLI flavour.
+    pub const PASTE_FLAVOUR_PRESET: &str = "paste.apply_flavour_preset";
     /// Seconds of idle time before SSH sends a keepalive; `0` sends none.
     pub const SSH_KEEPALIVE: &str = "ssh.keepalive_seconds";
     /// Seconds an SSH connection may take to open.
@@ -758,6 +762,15 @@ fn fixed_declarations() -> Vec<Setting> {
         .keywords(&["connect", "timeout", "ssh", "wait"])
         .session_overrides(),
         declare(
+            keys::CLIPS_RECORD,
+            Kind::Bool,
+            Value::Bool(true),
+            (Clipboard, "History"),
+            "Record copies in history",
+            "Keep what you copy from a terminal in the clipboard history. Turn it off to stop recording; what is kept stays until you clear it.",
+        )
+        .keywords(&["clipboard history", "record", "copies", "off"]),
+        declare(
             keys::CLIPS_MAX_COUNT,
             Kind::Int { min: 10, max: 5000 },
             Value::Int(200),
@@ -775,6 +788,15 @@ fn fixed_declarations() -> Vec<Setting> {
             "Unpinned clips older than this are removed, from 1 to 365 days.",
         )
         .keywords(&["clipboard history", "retention", "age", "expire"]),
+        declare(
+            keys::PASTE_FLAVOUR_PRESET,
+            Kind::Bool,
+            Value::Bool(true),
+            (Clipboard, "Paste"),
+            "Apply the flavour's preset on paste",
+            "Start the paste review on the preset whose Auto for list names the tab's CLI flavour; otherwise on Raw. Review always opens for text with a line break.",
+        )
+        .keywords(&["paste review", "preset", "flavour", "flavor", "cli"]),
         declare(
             keys::HIGHLIGHT_ENABLED,
             Kind::Bool,

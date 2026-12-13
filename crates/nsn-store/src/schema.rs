@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 14;
 
 struct Migration {
     version: u32,
@@ -438,6 +438,51 @@ ALTER TABLE saved_sessions ADD COLUMN reconnect_delay INTEGER
 ALTER TABLE credential_profiles ADD COLUMN auto_reconnect INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE credential_profiles ADD COLUMN reconnect_delay INTEGER
     CHECK (reconnect_delay IS NULL OR reconnect_delay BETWEEN 1 AND 60);
+",
+    },
+    Migration {
+        // Mapped keys (M2-T13): a global chord that types a command. The
+        // command is null when it is secret; it then lives in the vault record.
+        version: 13,
+        rebuilds_tables: false,
+        sql: r"
+CREATE TABLE mapped_keys (
+    id TEXT PRIMARY KEY,
+    chord TEXT NOT NULL UNIQUE,
+    command TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    is_secret INTEGER NOT NULL DEFAULT 0,
+    vault_record_id TEXT REFERENCES vault_records(id) ON DELETE SET NULL,
+    position INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+",
+    },
+    Migration {
+        // Paste presets (M2-T13): ordered clean-up steps and the CLI flavours
+        // a preset is picked for, both comma-separated. The five built-ins are
+        // seeded here and mirrored by `paste_presets::BUILT_INS`.
+        version: 14,
+        rebuilds_tables: false,
+        sql: r"
+CREATE TABLE paste_presets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    steps TEXT NOT NULL DEFAULT '',
+    auto_for TEXT NOT NULL DEFAULT '',
+    built_in INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL
+);
+INSERT INTO paste_presets (id, name, steps, auto_for, built_in, position) VALUES
+    ('ios-clean', 'IOS clean paste',
+     'normalize-lf,strip-trailing-ws,collapse-blank-lines,strip-comments',
+     'cisco-ios,cisco-ios-xr,cisco-nxos,arista', 1, 0),
+    ('junos-set', 'Junos set-mode',
+     'normalize-lf,strip-trailing-ws,display-set-to-set', 'juniper', 1, 1),
+    ('panos', 'PAN-OS', 'normalize-lf,strip-trailing-ws', 'paloalto,fortinet', 1, 2),
+    ('linux-shell', 'Linux shell', 'normalize-lf', 'linux', 1, 3),
+    ('raw', 'Raw', '', '', 1, 4);
 ",
     },
 ];

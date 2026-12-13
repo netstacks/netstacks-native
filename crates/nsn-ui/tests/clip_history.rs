@@ -9,10 +9,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
-use gpui::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use nsn_backend::{ClipCopy, ClipEntry, ClipOrigin};
 use nsn_term::{FairMutex, TerminalModel};
 use nsn_ui::clip_source::{ClipReply, ClipSource};
+use nsn_ui::inbox::EventSender;
+use nsn_ui::sessions_source::SourceReply;
+use nsn_ui::settings::{Registry, SettingsModel, keys};
+use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{ShellView, TabCommand, TabEvent, TabEventSender, TabRequest, TabSource};
 use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, menu_tree, shortcut};
 use nsn_ui::tokens::{Skin, Theme, tokens};
@@ -91,6 +95,13 @@ impl ClipSource for FakeClips {
     fn delete(&self, id: &str) -> ClipReply<()> {
         self.entries.borrow_mut().retain(|entry| entry.id != id);
         answered(Ok(()))
+    }
+
+    fn clear_unpinned(&self) -> ClipReply<usize> {
+        let mut entries = self.entries.borrow_mut();
+        let before = entries.len();
+        entries.retain(|entry| entry.pinned);
+        answered(Ok(before - entries.len()))
     }
 }
 
@@ -214,7 +225,10 @@ impl Harness {
             .try_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(bytes),
-                TabCommand::Resize(_) | TabCommand::Signal(_) | TabCommand::Break => None,
+                TabCommand::Resize(_)
+                | TabCommand::Signal(_)
+                | TabCommand::Break
+                | TabCommand::MappedKey(_) => None,
             })
             .collect()
     }
@@ -328,7 +342,7 @@ fn enter_inserts_a_single_line_entry_through_the_paste_path(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_multi_line_entry_goes_through_paste_review_so_hygiene_still_applies(cx: &mut TestAppContext) {
+fn a_multi_line_entry_goes_through_paste_review(cx: &mut TestAppContext) {
     let (h, cx) = harness(
         Skin::MacOs,
         vec![entry("a", "conf t  \nhostname lab\n", 20, false)],
@@ -343,7 +357,11 @@ fn a_multi_line_entry_goes_through_paste_review_so_hygiene_still_applies(cx: &mu
         .read_with(cx, |shell, _| shell.paste_review())
         .expect("the review is open");
     assert_eq!(review.text, "conf t  \nhostname lab\n");
-    assert_eq!(review.cleaned(), "conf t\nhostname lab");
+    assert_eq!(
+        review.cleaned(),
+        review.text,
+        "no presets: the text goes as copied"
+    );
     let modal = h.shell.read_with(cx, |shell, _| shell.paste_modal());
     assert!(modal.read_with(cx, |modal, _| modal.is_open()));
 }
@@ -570,4 +588,58 @@ fn a_window_without_a_history_ignores_the_action_and_shows_no_control(cx: &mut T
             .read_with(cx, |shell, _| shell.clip_history())
             .is_none()
     );
+}
+
+/// A settings table that answers with fixed rows and accepts every write.
+struct FixedSettings(Vec<(String, String)>);
+
+impl SettingsSource for FixedSettings {
+    fn with_prefix(&self, prefix: &str) -> SourceReply<Vec<(String, String)>> {
+        let (reply, receiver) = oneshot::channel();
+        let rows = self
+            .0
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix))
+            .cloned()
+            .collect();
+        assert!(reply.send(Ok(rows)).is_ok());
+        receiver
+    }
+
+    fn set(&self, _key: &str, _value: &str) -> SourceReply<()> {
+        let (reply, receiver) = oneshot::channel();
+        assert!(reply.send(Ok(())).is_ok());
+        receiver
+    }
+
+    fn reset(&self, _keys: Vec<String>) -> SourceReply<()> {
+        let (reply, receiver) = oneshot::channel();
+        assert!(reply.send(Ok(())).is_ok());
+        receiver
+    }
+
+    fn watch(&self, _changes: EventSender<Vec<String>>) {}
+}
+
+#[gpui::test]
+fn turning_record_copies_off_stops_the_recording(cx: &mut TestAppContext) {
+    let (h, cx) = harness(Skin::Gnome, Vec::new(), cx);
+    let source: Rc<dyn SettingsSource> = Rc::new(FixedSettings(vec![(
+        keys::CLIPS_RECORD.to_owned(),
+        "false".to_owned(),
+    )]));
+    let model = cx.update(|_, app| {
+        let registry = Registry::new(Skin::Gnome, &ActionSet::local_shell(Skin::Gnome, false));
+        app.new(|cx| SettingsModel::new(Rc::new(registry), Some(source), cx))
+    });
+    h.shell
+        .update(cx, |shell, cx| shell.set_settings(model, cx));
+    flush(cx);
+    assert!(
+        h.source.tabs.borrow()[0]
+            .events
+            .send(TabEvent::Clipboard("from the device".to_owned()))
+    );
+    flush(cx);
+    assert!(h.clips.recorded.borrow().is_empty(), "nothing is recorded");
 }

@@ -97,7 +97,10 @@ impl FakeSource {
             .try_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(bytes),
-                TabCommand::Resize(_) | TabCommand::Signal(_) | TabCommand::Break => None,
+                TabCommand::Resize(_)
+                | TabCommand::Signal(_)
+                | TabCommand::Break
+                | TabCommand::MappedKey(_) => None,
             })
             .collect()
     }

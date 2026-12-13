@@ -24,6 +24,8 @@ mod host_keys;
 mod jump;
 mod layouts;
 mod local_shell;
+mod mapped_keys;
+mod paste_presets;
 mod recordings;
 mod serial;
 mod session;

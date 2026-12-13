@@ -34,6 +34,11 @@ impl ShellView {
         self.current.flag(setting_keys::COMMAND_SAFETY)
     }
 
+    /// The CLI flavour the saved session behind `tab` declares.
+    pub(super) fn flavour_of(&self, tab: u64) -> CliFlavour {
+        self.device_of(tab).flavour
+    }
+
     /// The CLI flavour of `tab`'s saved session and the name the production
     /// check reads: the session's name, or the host of a direct connection.
     fn device_of(&self, tab: u64) -> Device {
@@ -362,7 +367,9 @@ impl ShellView {
     #[must_use]
     pub fn command_warning_dialog(&self) -> Option<gpui::Entity<CommandWarningDialog>> {
         match self.dialog.as_ref().map(|active| &active.kind) {
-            Some(DialogKind::Warning(dialog)) => Some(dialog.clone()),
+            Some(DialogKind::Warning(dialog) | DialogKind::MappedKeyWarning(dialog, _)) => {
+                Some(dialog.clone())
+            }
             _ => None,
         }
     }

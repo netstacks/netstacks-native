@@ -246,7 +246,8 @@ async fn pump(
                         break SessionCloseReason::ConnectionLost;
                     }
                 }
-                Some(TermInput::Signal(_)) => {}
+                // A mapped key is resolved to bytes before the task sees it.
+                Some(TermInput::Signal(_) | TermInput::MappedKey(_)) => {}
                 None => break SessionCloseReason::UserClosed,
             },
         }

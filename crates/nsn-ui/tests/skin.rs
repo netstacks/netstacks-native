@@ -762,6 +762,61 @@ fn tab_source_output_reaches_the_model_and_writes_reach_the_source(cx: &mut Test
     assert!(wrote, "typed input reaches the source");
 }
 
+/// The five built-in presets, read only.
+struct FakePresets;
+
+fn built_in(id: &str, name: &str, steps: &[&str], auto_for: &[&str]) -> nsn_core::PastePreset {
+    let own = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+    nsn_core::PastePreset {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        steps: own(steps),
+        auto_for: own(auto_for),
+        built_in: true,
+    }
+}
+
+fn answered_ok<T: Send + 'static>(value: T) -> nsn_ui::sessions_source::SourceReply<T> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    assert!(sender.send(Ok(value)).is_ok());
+    receiver
+}
+
+impl nsn_ui::paste_presets_source::PastePresetsSource for FakePresets {
+    fn list(&self) -> nsn_ui::sessions_source::SourceReply<Vec<nsn_core::PastePreset>> {
+        answered_ok(vec![
+            built_in(
+                "ios-clean",
+                "IOS clean paste",
+                &[
+                    "normalize-lf",
+                    "strip-trailing-ws",
+                    "collapse-blank-lines",
+                    "strip-comments",
+                ],
+                &["cisco-ios"],
+            ),
+            built_in("linux-shell", "Linux shell", &["normalize-lf"], &["linux"]),
+            built_in("raw", "Raw", &[], &[]),
+        ])
+    }
+
+    fn save(
+        &self,
+        _id: Option<&str>,
+        _draft: nsn_backend::PastePresetDraft,
+    ) -> nsn_ui::sessions_source::SourceReply<()> {
+        answered_ok(())
+    }
+
+    fn delete(&self, _id: &str) -> nsn_ui::sessions_source::SourceReply<()> {
+        answered_ok(())
+    }
+
+    fn restore_built_ins(&self) -> nsn_ui::sessions_source::SourceReply<()> {
+        answered_ok(())
+    }
+}
 /// Open a shell on a fake source and return the pieces the find, copy and paste tests drive.
 fn fake_shell(
     skin: Skin,
@@ -770,7 +825,7 @@ fn fake_shell(
     let source = Rc::new(FakeSource::default());
     let shell_source = source.clone();
     let (shell, cx) = cx.add_window_view(move |window, cx| {
-        ShellView::new(
+        let mut shell = ShellView::new(
             skin,
             theme(skin),
             ActionSet::local_shell(skin, false),
@@ -778,7 +833,9 @@ fn fake_shell(
             None,
             window,
             cx,
-        )
+        );
+        shell.set_paste_presets_source(Rc::new(FakePresets), window, cx);
+        shell
     });
     (shell, source, cx)
 }
@@ -796,7 +853,10 @@ fn written(source: &FakeSource) -> Vec<Vec<u8>> {
         .try_iter()
         .filter_map(|command| match command {
             TabCommand::Write(bytes) => Some(bytes),
-            TabCommand::Resize(_) | TabCommand::Signal(_) | TabCommand::Break => None,
+            TabCommand::Resize(_)
+            | TabCommand::Signal(_)
+            | TabCommand::Break
+            | TabCommand::MappedKey(_) => None,
         })
         .collect()
 }
@@ -977,7 +1037,7 @@ fn two_lines_open_the_review_with_cancel_focused_and_enter_on_cancel_sends_nothi
         .read_with(cx, |shell, _| shell.paste_review())
         .expect("review state");
     assert_eq!(review.line_count(), 2);
-    assert_eq!(review.cleaned(), "echo a\necho b");
+    assert_eq!(review.cleaned(), "echo a  \necho b\n");
 
     press_enter(cx);
     assert!(!modal.read_with(cx, |modal, _| modal.is_open()));
@@ -991,7 +1051,7 @@ fn two_lines_open_the_review_with_cancel_focused_and_enter_on_cancel_sends_nothi
 }
 
 #[gpui::test]
-fn toggling_presets_changes_the_preview_and_confirm_sends_the_encoded_bytes(
+fn choosing_a_preset_changes_the_preview_and_confirm_sends_the_encoded_bytes(
     cx: &mut TestAppContext,
 ) {
     let (shell, source, cx) = fake_shell(Skin::Gnome, cx);
@@ -1003,31 +1063,40 @@ fn toggling_presets_changes_the_preview_and_confirm_sends_the_encoded_bytes(
             .expect("review state")
             .cleaned()
     };
+    // No flavour names a preset, so the review starts on Raw.
+    assert_eq!(cleaned(cx), text);
+    let picker = shell.read_with(cx, |shell, _| shell.paste_picker());
+    assert_eq!(
+        picker.read_with(cx, |picker, _| picker.selected().to_owned()),
+        "raw"
+    );
+
+    // Shift+Tab from Cancel reaches the picker; Enter opens its list.
+    cx.simulate_keystrokes("shift-tab");
+    flush(cx);
+    let anchor = cx.update(|_, app| picker.read(app).focus_handle(app));
+    cx.update(|window, _| assert!(anchor.is_focused(window), "the picker is focused"));
+    press_enter(cx);
+    assert!(picker.read_with(cx, |picker, cx| picker.popover().read(cx).is_open()));
+    cx.simulate_keystrokes("escape");
+    flush(cx);
+
+    picker.update(cx, |picker, cx| picker.choose("ios-clean", cx));
+    flush(cx);
     assert_eq!(cleaned(cx), "echo a\necho b");
+    picker.update(cx, |picker, cx| picker.choose("raw", cx));
+    flush(cx);
+    assert_eq!(cleaned(cx), text, "Raw gives the text as copied");
+    picker.update(cx, |picker, cx| picker.choose("linux-shell", cx));
+    flush(cx);
 
-    // Shift+Tab from Cancel reaches the strip toggle, then the trim toggle.
-    cx.simulate_keystrokes("shift-tab");
-    flush(cx);
-    press_enter(cx);
-    assert_eq!(cleaned(cx), "echo a\necho b\n", "final line break kept");
-    cx.simulate_keystrokes("shift-tab");
-    flush(cx);
-    press_enter(cx);
-    assert_eq!(cleaned(cx), text, "both presets off gives the raw text");
-    cx.simulate_keystrokes("enter");
-    cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse("enter").expect("Enter keystroke"),
-    });
-    flush(cx);
-    assert_eq!(cleaned(cx), "echo a\necho b\n", "trim back on");
-
-    // Trim, strip, Cancel, Paste: three Tabs reach Paste.
-    for _ in 0..3 {
+    // Picker, Cancel, Paste: Tab twice from the picker reaches Paste.
+    for _ in 0..2 {
         cx.simulate_keystrokes("tab");
         flush(cx);
     }
     press_enter(cx);
-    assert_eq!(written(&source), vec![b"echo a\recho b\r".to_vec()]);
+    assert_eq!(written(&source), vec![b"echo a  \recho b\r".to_vec()]);
     assert!(
         shell
             .read_with(cx, |shell, _| shell.paste_review())
@@ -1047,7 +1116,7 @@ fn confirm_uses_bracketed_paste_when_the_device_asked_for_it(cx: &mut TestAppCon
     press_enter(cx);
     assert_eq!(
         written(&source),
-        vec![b"\x1b[200~one\ntwo\x1b[201~".to_vec()]
+        vec![b"\x1b[200~one\ntwo\n\x1b[201~".to_vec()]
     );
 }
 
@@ -1059,7 +1128,7 @@ fn raw_paste_skips_the_presets_but_not_the_modal(cx: &mut TestAppContext) {
     let review = shell
         .read_with(cx, |shell, _| shell.paste_review())
         .expect("review state");
-    assert_eq!(review.hygiene, nsn_term::PasteHygiene::default());
+    assert_eq!(review.preset.as_deref(), Some("raw"));
     assert_eq!(review.cleaned(), text);
     cx.simulate_keystrokes("tab");
     flush(cx);

@@ -1,0 +1,11 @@
+
+
+hostname r1
+   
+
+
+interface e0
+	
+ip a
+
+

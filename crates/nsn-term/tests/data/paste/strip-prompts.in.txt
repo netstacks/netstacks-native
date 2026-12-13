@@ -1,0 +1,6 @@
+r1#show run
+hostname r1
+banner motd #
+description WAN>Core
+r1(config-if)#shutdown
+r1#

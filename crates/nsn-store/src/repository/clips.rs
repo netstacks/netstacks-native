@@ -160,6 +160,15 @@ impl<'connection> ClipRepository<'connection> {
         )?)
     }
 
+    /// Delete every unpinned clip and return how many were deleted.
+    /// # Errors
+    /// Returns an error if SQLite rejects the operation.
+    pub fn delete_all_unpinned(&self) -> Result<usize> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM clips WHERE pinned = 0", [])?)
+    }
+
     /// Apply retention and return how many clips were deleted.
     ///
     /// Unpinned clips created before `oldest_kept` are deleted, then every
@@ -198,6 +207,32 @@ mod tests {
     use super::*;
     use crate::repository::{create_test_session, test_store};
 
+    #[test]
+    fn delete_all_unpinned_keeps_the_pinned() {
+        let store = test_store();
+        let repository = store.clips();
+        for (id, pinned) in [("a", false), ("b", true), ("c", false)] {
+            repository
+                .create(&NewClip {
+                    id: id.into(),
+                    content: format!("text {id}"),
+                    source: "selection".into(),
+                    session_id: None,
+                    created_at: 1,
+                    pinned,
+                })
+                .unwrap();
+        }
+        assert_eq!(repository.delete_all_unpinned().unwrap(), 2);
+        assert_eq!(repository.delete_all_unpinned().unwrap(), 0);
+        let left: Vec<_> = repository
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(left, ["b"]);
+    }
     #[test]
     fn clip_round_trip_and_set_clear_keep() {
         let store = test_store();

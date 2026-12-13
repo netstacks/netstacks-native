@@ -1,0 +1,4 @@
+    interface e0
+      ip address 10.0.0.1
+
+    no shutdown

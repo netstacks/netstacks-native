@@ -1,0 +1,6 @@
+! header
+hostname r1
+  ! indented
+interface e0
+# a hash is not a comment here
+!

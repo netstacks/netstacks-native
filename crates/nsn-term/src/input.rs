@@ -255,49 +255,6 @@ pub fn paste_line_count(text: &str) -> usize {
     }
 }
 
-/// The paste-hygiene presets that exist today (`docs/03` §7).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PasteHygiene {
-    /// Remove spaces and tabs at the end of every line.
-    pub trim: bool,
-    /// Remove line breaks at the very end so the last line is not run at once.
-    pub strip_trailing_newline: bool,
-}
-
-impl PasteHygiene {
-    /// Apply the enabled presets to `text`. Line breaks are kept as they came.
-    #[must_use]
-    pub fn apply(self, text: &str) -> String {
-        let mut cleaned = if self.trim {
-            let mut out = String::with_capacity(text.len());
-            let mut pending = String::new();
-            for character in text.chars() {
-                match character {
-                    ' ' | '\t' => pending.push(character),
-                    '\n' | '\r' => {
-                        pending.clear();
-                        out.push(character);
-                    }
-                    _ => {
-                        out.push_str(&pending);
-                        pending.clear();
-                        out.push(character);
-                    }
-                }
-            }
-            out
-        } else {
-            text.to_owned()
-        };
-        if self.strip_trailing_newline {
-            while cleaned.ends_with(['\n', '\r']) {
-                cleaned.pop();
-            }
-        }
-        cleaned
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,29 +390,6 @@ mod tests {
         assert_eq!(paste_line_count("a\nb"), 2);
         assert_eq!(paste_line_count("a\r\nb\r\n"), 2);
         assert_eq!(paste_line_count("a\rb\rc"), 3);
-    }
-
-    #[test]
-    fn hygiene_presets_trim_and_strip() {
-        let text = "a  \t\nb \n\n";
-        let none = PasteHygiene::default();
-        assert_eq!(none.apply(text), text);
-        let trim = PasteHygiene {
-            trim: true,
-            strip_trailing_newline: false,
-        };
-        assert_eq!(trim.apply(text), "a\nb\n\n");
-        let strip = PasteHygiene {
-            trim: false,
-            strip_trailing_newline: true,
-        };
-        assert_eq!(strip.apply(text), "a  \t\nb ");
-        let both = PasteHygiene {
-            trim: true,
-            strip_trailing_newline: true,
-        };
-        assert_eq!(both.apply(text), "a\nb");
-        assert_eq!(both.apply("  keep leading  "), "  keep leading");
     }
 
     #[test]

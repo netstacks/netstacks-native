@@ -8,6 +8,8 @@ mod folders;
 mod highlight_rules;
 mod host_keys;
 mod jump_hosts;
+mod mapped_keys;
+mod paste_presets;
 mod recordings;
 mod saved_sessions;
 mod settings;
@@ -30,6 +32,7 @@ pub use highlight_rules::{
 };
 pub use host_keys::{HostKeyPatch, HostKeyRepository, NewHostKey};
 pub use jump_hosts::JumpHostRepository;
+pub use mapped_keys::{MappedKey, MappedKeyPatch, MappedKeyRepository, NewMappedKey};
 pub use nsn_core::{
     CredentialKind, CredentialProfile, Folder, FolderPatch, HostKeyRecord as HostKey,
     HostKeySource, JumpHost, JumpHostPatch, NewFolder, NewJumpHost, NewSavedSession, NewTunnel,
@@ -37,6 +40,7 @@ pub use nsn_core::{
     SerialFlowControl, SerialParity, SessionProtocol, TreeNode, Tunnel, TunnelDirection,
     TunnelPatch,
 };
+pub use paste_presets::PastePresetRepository;
 pub use recordings::{NewRecording, RecordingPatch, RecordingRepository};
 pub use saved_sessions::SavedSessionRepository;
 pub use settings::{NewSetting, Setting, SettingPatch, SettingRepository};

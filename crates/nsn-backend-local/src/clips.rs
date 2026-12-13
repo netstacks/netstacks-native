@@ -151,6 +151,14 @@ impl ClipboardHistory for LocalClips {
             })
             .await
     }
+
+    async fn clear_unpinned(&self) -> Result<usize, BackendError> {
+        self.db
+            .run("clearing the clipboard history", |store| {
+                store.clips().delete_all_unpinned()
+            })
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -250,6 +258,17 @@ mod tests {
 
     fn contents(entries: Vec<ClipEntry>) -> Vec<String> {
         entries.into_iter().map(|entry| entry.content).collect()
+    }
+
+    #[tokio::test]
+    async fn clearing_removes_the_unpinned_and_keeps_the_pinned() {
+        let (history, store) = history();
+        insert(&store, "old", 1, false);
+        insert(&store, "keep", 2, true);
+        insert(&store, "new", 3, false);
+        assert_eq!(history.clear_unpinned().await.unwrap(), 2);
+        assert_eq!(contents(history.list().await.unwrap()), ["keep"]);
+        assert_eq!(history.clear_unpinned().await.unwrap(), 0);
     }
 
     #[tokio::test]

@@ -245,6 +245,8 @@ actions!(
         StopSessionLog,
         /// Open the settings window on its Session logs page.
         SessionLogsSettings,
+        /// Open the settings window on its Keyboard page, at the Mapped Keys group.
+        MappedKeysSettings,
         /// Turn multi-send on or off for the active tab.
         ToggleMultiSend,
         /// Turn multi-send on or off for every pane of the active tab.
@@ -475,6 +477,8 @@ pub enum ChromeAction {
     StopSessionLog,
     /// Open the settings window on its Session logs page.
     SessionLogsSettings,
+    /// Open the settings window on its Keyboard page, at the Mapped Keys group.
+    MappedKeysSettings,
     /// Turn multi-send on or off for the active tab.
     ToggleMultiSend,
     /// Turn multi-send on or off for every pane of the active tab.
@@ -594,6 +598,7 @@ impl ChromeAction {
             Self::StartSessionLog => "Start Session Log…",
             Self::StopSessionLog => "Stop Session Log",
             Self::SessionLogsSettings => "Session Logs…",
+            Self::MappedKeysSettings => "Mapped Keys…",
             Self::ToggleMultiSend => "Toggle Multi-Send",
             Self::ToggleMultiSendAll => "Toggle Multi-Send on All",
             Self::BroadcastCommand => "Broadcast Command…",
@@ -701,6 +706,7 @@ impl ChromeAction {
         Self::StartSessionLog,
         Self::StopSessionLog,
         Self::SessionLogsSettings,
+        Self::MappedKeysSettings,
         Self::ToggleMultiSend,
         Self::ToggleMultiSendAll,
         Self::BroadcastCommand,
@@ -904,6 +910,7 @@ impl ChromeAction {
             Self::StartSessionLog => Box::new(StartSessionLog),
             Self::StopSessionLog => Box::new(StopSessionLog),
             Self::SessionLogsSettings => Box::new(SessionLogsSettings),
+            Self::MappedKeysSettings => Box::new(MappedKeysSettings),
             Self::ToggleMultiSend => Box::new(ToggleMultiSend),
             Self::ToggleMultiSendAll => Box::new(ToggleMultiSendAll),
             Self::BroadcastCommand => Box::new(BroadcastCommand),
@@ -1113,6 +1120,13 @@ impl ActionSet {
             ChromeAction::StopSessionLog,
             ChromeAction::SessionLogsSettings,
         ]);
+        self
+    }
+
+    /// The Mapped Keys… action, for a backend that keeps mapped keys.
+    #[must_use]
+    pub fn with_mapped_keys(mut self) -> Self {
+        self.actions.insert(ChromeAction::MappedKeysSettings);
         self
     }
 
@@ -1927,7 +1941,13 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 ChromeAction::LockVault,
             ]],
         ),
-        ("Tools", vec![vec![ChromeAction::SessionLogsSettings]]),
+        (
+            "Tools",
+            vec![vec![
+                ChromeAction::SessionLogsSettings,
+                ChromeAction::MappedKeysSettings,
+            ]],
+        ),
         (
             "Window",
             vec![
@@ -2157,10 +2177,24 @@ impl UserShortcuts {
         skin: Skin,
         actions: &ActionSet,
     ) -> Option<ChromeAction> {
+        self.holder(Some(action), chord, skin, actions)
+    }
+
+    /// The action that `chord` already runs on `skin` among `actions`, as
+    /// [`UserShortcuts::conflict`] counts them, when there is one: what a
+    /// mapped key's chord must not take (`docs/11` M2-T13).
+    #[must_use]
+    pub fn holder(
+        &self,
+        except: Option<ChromeAction>,
+        chord: &KeyChord,
+        skin: Skin,
+        actions: &ActionSet,
+    ) -> Option<ChromeAction> {
         let wanted = chord_keys(chord.gpui)?;
         let bound = actions
             .iter()
-            .filter(|other| *other != action)
+            .filter(|other| Some(*other) != except)
             .filter_map(|other| self.chord(other, skin).map(|bound| (other, bound)))
             .chain(
                 text_field_shortcuts(skin)
@@ -2169,7 +2203,7 @@ impl UserShortcuts {
                     .copied(),
             );
         for (other, bound) in bound {
-            if other != action && chord_keys(bound.gpui).as_ref() == Some(&wanted) {
+            if Some(other) != except && chord_keys(bound.gpui).as_ref() == Some(&wanted) {
                 return Some(other);
             }
         }
@@ -2190,7 +2224,12 @@ fn chord_keys(text: &str) -> Option<(Modifiers, String)> {
 #[must_use]
 pub fn user_chord(action: ChromeAction, text: &str, skin: Skin) -> Option<KeyChord> {
     let keystroke = Keystroke::parse_with_os(text.trim(), OperatingSystem::Mac).ok()?;
-    chord_for(action, keystroke.modifiers, &keystroke.key, skin)
+    chord_for(
+        context_of(action, skin),
+        keystroke.modifiers,
+        &keystroke.key,
+        skin,
+    )
 }
 
 /// The chord a key press records, or `None` for a modifier on its own, or a
@@ -2200,15 +2239,18 @@ pub fn recorded_chord(action: ChromeAction, keystroke: &Keystroke, skin: Skin) -
     if keystroke.is_modifier_key() {
         return None;
     }
-    chord_for(action, keystroke.modifiers, &keystroke.key, skin)
+    chord_for(
+        context_of(action, skin),
+        keystroke.modifiers,
+        &keystroke.key,
+        skin,
+    )
 }
 
-fn chord_for(
-    action: ChromeAction,
-    modifiers: Modifiers,
-    key: &str,
-    skin: Skin,
-) -> Option<KeyChord> {
+/// The chord text (GPUI's syntax) for a key and the modifiers held, or `None`
+/// for a key with no modifier other than Shift (except the function keys),
+/// which would take a key from the terminal.
+fn chord_gpui(modifiers: Modifiers, key: &str) -> Option<String> {
     let function_key = key.len() > 1
         && key.starts_with('f')
         && key[1..].chars().all(|digit| digit.is_ascii_digit());
@@ -2217,25 +2259,75 @@ fn chord_for(
         return None;
     }
     let mut gpui = String::new();
-    let mut display = String::new();
-    let parts = [
-        (modifiers.control, "ctrl-", "\u{2303}", "Ctrl+"),
-        (modifiers.alt, "alt-", "\u{2325}", "Alt+"),
-        (modifiers.shift, "shift-", "\u{21e7}", "Shift+"),
-        (modifiers.platform, "cmd-", "\u{2318}", "Win+"),
-    ];
-    for (held, name, mac, other) in parts {
+    for (held, name) in [
+        (modifiers.control, "ctrl-"),
+        (modifiers.alt, "alt-"),
+        (modifiers.shift, "shift-"),
+        (modifiers.platform, "cmd-"),
+    ] {
         if held {
             gpui.push_str(name);
-            display.push_str(if skin == Skin::MacOs { mac } else { other });
         }
     }
     gpui.push_str(key);
+    Some(gpui)
+}
+
+/// The chord a key press is, as the text a mapped key is stored under, or
+/// `None` for a modifier on its own or a key [`recorded_chord`] refuses.
+#[must_use]
+pub fn chord_text(keystroke: &Keystroke) -> Option<String> {
+    if keystroke.is_modifier_key() {
+        return None;
+    }
+    chord_gpui(keystroke.modifiers, &keystroke.key)
+}
+
+/// The chord a key press records for a mapped key, or `None` as for
+/// [`recorded_chord`]. It is bound to no key context.
+#[must_use]
+pub fn mapped_chord(keystroke: &Keystroke, skin: Skin) -> Option<KeyChord> {
+    if keystroke.is_modifier_key() {
+        return None;
+    }
+    chord_for(None, keystroke.modifiers, &keystroke.key, skin)
+}
+
+/// A stored mapped-key chord as `skin` shows it, or `None` when `text` is not
+/// a chord.
+#[must_use]
+pub fn mapped_chord_from_text(text: &str, skin: Skin) -> Option<KeyChord> {
+    let keystroke = Keystroke::parse_with_os(text.trim(), OperatingSystem::Mac).ok()?;
+    chord_for(None, keystroke.modifiers, &keystroke.key, skin)
+}
+
+fn context_of(action: ChromeAction, skin: Skin) -> Option<&'static str> {
+    shortcut(action, skin).and_then(|chord| chord.context)
+}
+
+fn chord_for(
+    context: Option<&'static str>,
+    modifiers: Modifiers,
+    key: &str,
+    skin: Skin,
+) -> Option<KeyChord> {
+    let gpui = chord_gpui(modifiers, key)?;
+    let mut display = String::new();
+    for (held, mac, other) in [
+        (modifiers.control, "\u{2303}", "Ctrl+"),
+        (modifiers.alt, "\u{2325}", "Alt+"),
+        (modifiers.shift, "\u{21e7}", "Shift+"),
+        (modifiers.platform, "\u{2318}", "Win+"),
+    ] {
+        if held {
+            display.push_str(if skin == Skin::MacOs { mac } else { other });
+        }
+    }
     display.push_str(&key_label(key, skin));
     Some(KeyChord {
         gpui: intern(gpui),
         display: intern(display),
-        context: shortcut(action, skin).and_then(|chord| chord.context),
+        context,
     })
 }
 

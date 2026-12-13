@@ -1,0 +1,4 @@
+show run  	
+hostname r1   
+  ip a	
+

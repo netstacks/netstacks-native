@@ -79,4 +79,8 @@ pub trait ClipboardHistory: Send + Sync {
 
     /// Delete an entry. Returns whether it existed.
     async fn delete(&self, id: &str) -> Result<bool, BackendError>;
+
+    /// Delete every unpinned entry and return how many were deleted. Pinned
+    /// entries stay.
+    async fn clear_unpinned(&self) -> Result<usize, BackendError>;
 }

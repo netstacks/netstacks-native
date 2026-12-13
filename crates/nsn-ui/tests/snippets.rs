@@ -243,7 +243,10 @@ impl Harness {
             .try_iter()
             .filter_map(|command| match command {
                 TabCommand::Write(bytes) => Some(bytes),
-                TabCommand::Resize(_) | TabCommand::Signal(_) | TabCommand::Break => None,
+                TabCommand::Resize(_)
+                | TabCommand::Signal(_)
+                | TabCommand::Break
+                | TabCommand::MappedKey(_) => None,
             })
             .collect()
     }
@@ -500,7 +503,11 @@ fn a_multi_line_snippet_opens_paste_review_and_sends_nothing_until_confirmed(
         .read_with(cx, |shell, _| shell.paste_review())
         .expect("the review is open");
     assert_eq!(review.text, "conf t  \nhostname lab");
-    assert_eq!(review.cleaned(), "conf t\nhostname lab");
+    assert_eq!(
+        review.cleaned(),
+        review.text,
+        "no presets: the text goes as copied"
+    );
     let modal = h.shell.read_with(cx, |shell, _| shell.paste_modal());
     assert!(modal.read_with(cx, |modal, _| modal.is_open()));
 }

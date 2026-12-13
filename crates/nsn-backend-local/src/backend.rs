@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use nsn_backend::{
     Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, Enrichment,
-    FileService, HighlightStore, HostKeyStore, LayoutStore, RecordingStore, SessionCatalog,
-    SessionLogStore, SettingsStore, SnippetStore, TerminalService, TopologyService, TunnelService,
-    VaultService, WakeHub,
+    FileService, HighlightStore, HostKeyStore, LayoutStore, MappedKeyService, PastePresets,
+    RecordingStore, SessionCatalog, SessionLogStore, SettingsStore, SnippetStore, TerminalService,
+    TopologyService, TunnelService, VaultService, WakeHub,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
@@ -26,6 +26,8 @@ use crate::files::{LocalFiles, SftpRegistry};
 use crate::highlights::LocalHighlights;
 use crate::host_keys::LocalHostKeys;
 use crate::layouts::LocalLayouts;
+use crate::mapped_keys::LocalMappedKeys;
+use crate::paste_presets::LocalPastePresets;
 use crate::recordings::{LocalRecordings, RecordingHub};
 use crate::session_log::{LocalSessionLogs, SessionLogHub};
 use crate::settings::LocalSettings;
@@ -72,6 +74,8 @@ pub struct LocalBackend {
     settings: LocalSettings,
     highlights: LocalHighlights,
     snippets: LocalSnippets,
+    mapped_keys: LocalMappedKeys,
+    paste_presets: LocalPastePresets,
     recordings: LocalRecordings,
     session_logs: LocalSessionLogs,
     terminals: Arc<LocalTerminals>,
@@ -109,6 +113,8 @@ impl LocalBackend {
         let layouts = LocalLayouts::new(db.clone());
         let settings = LocalSettings::new(db.clone());
         let snippets = LocalSnippets::new(db.clone());
+        let mapped_keys = LocalMappedKeys::new(db.clone(), vault.clone());
+        let paste_presets = LocalPastePresets::new(db.clone());
         let highlights = LocalHighlights::new(db.clone());
         let catalog = LocalCatalog::new(db.clone(), Arc::clone(&serial_available));
         let credentials = LocalCredentials::new(db.clone(), vault.clone());
@@ -154,6 +160,7 @@ impl LocalBackend {
             shell,
             Arc::clone(&recordings),
             Arc::clone(&session_logs),
+            mapped_keys.clone(),
         ));
         let bulk_exec = LocalBulkExec::new(Arc::clone(&terminals));
         let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
@@ -171,6 +178,8 @@ impl LocalBackend {
             layouts,
             settings,
             snippets,
+            mapped_keys,
+            paste_presets,
             highlights,
             recordings,
             session_logs,
@@ -258,6 +267,14 @@ impl Backend for LocalBackend {
 
     fn highlights(&self) -> Option<&dyn HighlightStore> {
         Some(&self.highlights)
+    }
+
+    fn mapped_keys(&self) -> Option<&dyn MappedKeyService> {
+        Some(&self.mapped_keys)
+    }
+
+    fn paste_presets(&self) -> Option<&dyn PastePresets> {
+        Some(&self.paste_presets)
     }
 
     fn bulk_exec(&self) -> Option<&dyn BulkExec> {

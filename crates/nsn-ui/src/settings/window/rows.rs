@@ -1139,17 +1139,6 @@ impl SettingsWindow {
             Form::new().code(None::<SharedString>, theme_preview(&theme)),
         )
     }
-
-    /// The scrubber, which is always on for the history.
-    pub(super) fn clipboard_extras(form: Form) -> Form {
-        form.section(
-            Some("Privacy"),
-            Form::new().field(
-                Field::new("Credential scrubbing", Control::Short("Always on".into()))
-                    .help("Passwords, secrets and keys are removed from a copy before it is kept."),
-            ),
-        )
-    }
 }
 
 /// The options of a picker setting, in the order they are offered.

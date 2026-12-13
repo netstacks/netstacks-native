@@ -54,6 +54,11 @@
 //! console icon), `playback-tab` (a recording playing back in a read-only tab),
 //! `badge-rec` (the REC badge while a session records),
 //! `session-details-recording` (Session details with its recording row on),
+//! `settings-keyboard-mapped` (the Mapped Keys group, scrolled into view),
+//! `mapped-key-form` (the New Mapped Key modal),
+//! `settings-clipboard` (the Clipboard page: history rows, Clear History…, the paste
+//! presets), `paste-preset-editor` (the Edit paste preset modal) and
+//! `paste-review-presets` (the paste review with its preset picker),
 //! `settings-recordings` (the Recordings page of the settings window),
 //! `log-start` (the Start Session Log modal), `badge-log` (the LOG badge while
 //! a session logs), `session-details-log` (Session details with its log file
@@ -275,6 +280,8 @@ enum Scene {
     BroadcastResults,
     /// Tabs with multi-send on, each with its link icon.
     TabMultiSend,
+    /// The paste review, with its preset picker on a preset that cleans.
+    PasteReviewPresets,
     /// The settings window on a section, or on a search.
     Settings(SettingsScene),
 }
@@ -288,6 +295,9 @@ enum SettingsScene {
     HighlightEditor,
     HighlightColour,
     HighlightImport,
+    MappedKeys,
+    MappedKeyForm,
+    PastePresetEditor,
 }
 
 struct Options {
@@ -386,6 +396,10 @@ fn options() -> Options {
             "tab-drop" => scene = Scene::TabDrop,
             "settings" => scene = Scene::Settings(SettingsScene::Section(Section::General)),
             "settings-search" => scene = Scene::Settings(SettingsScene::Search),
+            "settings-keyboard-mapped" => scene = Scene::Settings(SettingsScene::MappedKeys),
+            "mapped-key-form" => scene = Scene::Settings(SettingsScene::MappedKeyForm),
+            "paste-preset-editor" => scene = Scene::Settings(SettingsScene::PastePresetEditor),
+            "paste-review-presets" => scene = Scene::PasteReviewPresets,
             other if other.starts_with("settings-") => {
                 let id = other.trim_start_matches("settings-");
                 let Some(section) = Section::from_id(id) else {
@@ -1457,6 +1471,15 @@ fn act(
             }
         }
         Scene::Snippets | Scene::SnippetForm => shell.perform(ChromeAction::Snippets, window, cx),
+        Scene::PasteReviewPresets => {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                "! uplink\ninterface Gi0/1  \n  description core\n\n\n  no shutdown  \n".to_owned(),
+            ));
+            shell.perform(ChromeAction::Paste, window, cx);
+            shell
+                .paste_picker()
+                .update(cx, |picker, cx| picker.choose("ios-clean", cx));
+        }
         Scene::TabMenu => open_tab_menu(shell, window, cx),
         Scene::Split => split_panes(shell, window, cx),
         Scene::PaneMenu => {
@@ -1988,6 +2011,7 @@ fn main() {
                         shell.set_recordings_source(Rc::new(FakeRecordings), window, cx);
                         shell.set_session_logs_source(Rc::new(FakeSessionLogs), window, cx);
                         shell.set_bulk_source(Rc::new(FakeBulk), window, cx);
+                        shell.set_paste_presets_source(Rc::new(FakePastePresets), window, cx);
                         if matches!(scene, Scene::TerminalHighlight | Scene::HighlightTooltip) {
                             shell.set_highlights_source(
                                 Rc::new(FakeHighlights::sample()),
@@ -2328,6 +2352,9 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         tunnels: Some(Rc::new(FakeTunnels)),
         recordings: Some(Rc::new(FakeRecordings)),
         session_logs: Some(Rc::new(FakeSessionLogs)),
+        mapped_keys: Some(Rc::new(FakeMappedKeys)),
+        paste_presets: Some(Rc::new(FakePastePresets)),
+        clips: Some(Rc::new(FakeClips)),
     };
     let mut options = window_options(skin);
     let (width, height) = match skin {
@@ -2375,6 +2402,19 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
                 view.select(Section::Highlighting, window, cx);
                 let rule = view.highlight_rules().first().cloned();
                 view.open_highlight(rule, false, window, cx);
+            }
+            SettingsScene::MappedKeys => {
+                view.select(Section::Keyboard, window, cx);
+                view.scroll_page_to_end();
+            }
+            SettingsScene::MappedKeyForm => {
+                view.select(Section::Keyboard, window, cx);
+                view.open_mapped_key(None, window, cx);
+            }
+            SettingsScene::PastePresetEditor => {
+                view.select(Section::Clipboard, window, cx);
+                let preset = view.paste_presets().first().cloned();
+                view.open_paste_preset(preset, window, cx);
             }
             SettingsScene::HighlightImport => {
                 view.select(Section::Highlighting, window, cx);
@@ -2853,5 +2893,156 @@ fn drop_files(scene: Scene, skin: Skin, window: &mut gpui::Window, cx: &mut App)
     }
     for event in events {
         window.dispatch_event(event, cx);
+    }
+}
+
+/// Mapped keys for the settings page: one in the clear, one secret
+/// (`docs/11` M2-T13).
+struct FakeMappedKeys;
+
+impl nsn_ui::mapped_keys_source::MappedKeysSource for FakeMappedKeys {
+    fn list(&self) -> SourceReply<Vec<nsn_core::MappedKey>> {
+        let key =
+            |id: &str, chord: &str, description: &str, command: Option<&str>| nsn_core::MappedKey {
+                id: id.to_owned(),
+                chord: chord.to_owned(),
+                description: description.to_owned(),
+                command: command.map(str::to_owned),
+            };
+        reply(Ok(vec![
+            key("a", "ctrl-alt-1", "Show version", Some("show version")),
+            key("b", "ctrl-alt-2", "Enable", None),
+        ]))
+    }
+
+    fn save(&self, _id: Option<&str>, _draft: nsn_backend::MappedKeyDraft) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn can_reveal(&self) -> bool {
+        true
+    }
+
+    fn reveal(&self, _id: &str) -> SourceReply<Secret<String>> {
+        reply(Ok(Secret::new("enable secret".to_owned())))
+    }
+}
+
+/// The built-in paste presets and one of the user's own, for the Clipboard page
+/// and the paste review (`docs/11` M2-T13).
+struct FakePastePresets;
+
+impl nsn_ui::paste_presets_source::PastePresetsSource for FakePastePresets {
+    fn list(&self) -> SourceReply<Vec<nsn_core::PastePreset>> {
+        let preset = |id: &str, name: &str, steps: &[&str], auto_for: &[&str], built_in: bool| {
+            let own = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+            nsn_core::PastePreset {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                steps: own(steps),
+                auto_for: own(auto_for),
+                built_in,
+            }
+        };
+        reply(Ok(vec![
+            preset(
+                "ios-clean",
+                "IOS clean paste",
+                &[
+                    "normalize-lf",
+                    "strip-trailing-ws",
+                    "collapse-blank-lines",
+                    "strip-comments",
+                ],
+                &["cisco-ios", "cisco-ios-xr", "cisco-nxos", "arista"],
+                true,
+            ),
+            preset(
+                "junos-set",
+                "Junos set-mode",
+                &["normalize-lf", "strip-trailing-ws", "display-set-to-set"],
+                &["juniper"],
+                true,
+            ),
+            preset(
+                "panos",
+                "PAN-OS",
+                &["normalize-lf", "strip-trailing-ws"],
+                &["paloalto", "fortinet"],
+                true,
+            ),
+            preset(
+                "linux-shell",
+                "Linux shell",
+                &["normalize-lf"],
+                &["linux"],
+                true,
+            ),
+            preset("raw", "Raw", &[], &[], true),
+            preset(
+                "lab",
+                "Lab snippets",
+                &["normalize-lf", "dedent"],
+                &[],
+                false,
+            ),
+        ]))
+    }
+
+    fn save(&self, _id: Option<&str>, _draft: nsn_backend::PastePresetDraft) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn delete(&self, _id: &str) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+
+    fn restore_built_ins(&self) -> SourceReply<()> {
+        reply(Ok(()))
+    }
+}
+
+/// A clipboard history with clips to clear.
+struct FakeClips;
+
+impl nsn_ui::clip_source::ClipSource for FakeClips {
+    fn record(&self, _copy: nsn_backend::ClipCopy) {}
+
+    fn list(&self) -> nsn_ui::clip_source::ClipReply<Vec<nsn_backend::ClipEntry>> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let clip = |id: &str, pinned: bool| nsn_backend::ClipEntry {
+            id: id.to_owned(),
+            content: format!("show version {id}"),
+            origin: nsn_backend::ClipOrigin::Selection,
+            tab: "core-rtr".to_owned(),
+            copied_at: 1,
+            pinned,
+        };
+        let _ = sender.send(Ok(vec![
+            clip("a", false),
+            clip("b", true),
+            clip("c", false),
+        ]));
+        receiver
+    }
+
+    fn set_pinned(&self, _id: &str, _pinned: bool) -> nsn_ui::clip_source::ClipReply<()> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let _ = sender.send(Ok(()));
+        receiver
+    }
+
+    fn delete(&self, _id: &str) -> nsn_ui::clip_source::ClipReply<()> {
+        self.set_pinned("", false)
+    }
+
+    fn clear_unpinned(&self) -> nsn_ui::clip_source::ClipReply<usize> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let _ = sender.send(Ok(2));
+        receiver
     }
 }

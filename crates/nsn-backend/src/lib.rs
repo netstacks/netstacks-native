@@ -13,6 +13,8 @@ pub mod files;
 pub mod highlighting;
 pub mod host_keys;
 pub mod layouts;
+pub mod mapped_keys;
+pub mod paste_presets;
 pub mod recordings;
 pub mod session_logs;
 pub mod settings;
@@ -38,6 +40,8 @@ pub use files::*;
 pub use highlighting::*;
 pub use host_keys::*;
 pub use layouts::*;
+pub use mapped_keys::*;
+pub use paste_presets::*;
 pub use recordings::*;
 pub use session_logs::*;
 pub use settings::*;
@@ -166,6 +170,18 @@ pub trait Backend: Send + Sync {
     /// Broadcast Command: one command run on many saved sessions, each over its
     /// own connection (`docs/11` M2-T12). Local only; absent for a controller.
     fn bulk_exec(&self) -> Option<&dyn BulkExec> {
+        None
+    }
+
+    /// Mapped keys: chords that type a command (`docs/11` M2-T13). Local only;
+    /// absent for a controller.
+    fn mapped_keys(&self) -> Option<&dyn MappedKeyService> {
+        None
+    }
+
+    /// Paste presets for the paste review (`docs/11` M2-T13). Local only;
+    /// absent for a controller.
+    fn paste_presets(&self) -> Option<&dyn PastePresets> {
         None
     }
 

@@ -26,8 +26,7 @@ use nsn_core::{
     SessionLog, UserFacing,
 };
 use nsn_term::{
-    FairMutex, Link, PasteHygiene, Shell, TerminalModel, TerminalTheme, WindowSize,
-    paste_line_count, paste_needs_review,
+    FairMutex, Link, Shell, TerminalModel, TerminalTheme, WindowSize, paste_needs_review,
 };
 
 use crate::bulk_source::BulkSource;
@@ -70,10 +69,10 @@ use crate::views::{
 };
 use crate::widgets::icon::icon_size;
 use crate::widgets::{
-    Badge, Button, ButtonVariant, Checkbox, Code, ContextMenu, ContextMenuEvent, ContextMenuItem,
-    EmptyState, Form, Icon, IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent,
-    ModalSize, Popover, PopoverItem, PopoverKind, ResizeDrag, ResizeGhost, Surface, TextRole, Tone,
-    badge_row, resize_handle, surface, text, title_block, wrapped_text,
+    Badge, Button, ButtonVariant, ContextMenu, ContextMenuEvent, ContextMenuItem, EmptyState, Icon,
+    IconName, InfoPopover, InfoSpec, MenuPlacement, Modal, ModalEvent, Picker, PickerEvent,
+    Popover, PopoverItem, PopoverKind, ResizeDrag, ResizeGhost, Surface, TextRole, Tone, badge_row,
+    resize_handle, surface, text, title_block, wrapped_text,
 };
 use nsn_core::HostKeyRecord;
 
@@ -84,7 +83,9 @@ mod enrich;
 mod files;
 mod groups;
 mod highlights;
+mod mapped_keys;
 mod multisend;
+mod paste;
 mod reconnect;
 mod recordings;
 mod safety;
@@ -95,6 +96,7 @@ mod tree;
 pub use arrange::PaneHeaderAccessibility;
 pub(crate) use details::{format_bytes, format_date, format_uptime};
 pub use groups::{MovedTab, WindowSeed, WindowSpawner};
+pub use paste::PasteReview;
 pub(crate) use recordings::clock_time;
 
 /// Events emitted by the application shell.
@@ -229,6 +231,8 @@ enum DialogKind {
     SaveSession(Entity<SaveSessionDialog>),
     /// The command warning, before a risky line is sent.
     Warning(Entity<CommandWarningDialog>),
+    /// The command warning over a mapped key's command, which it sends once answered.
+    MappedKeyWarning(Entity<CommandWarningDialog>, String),
     /// Session Guard held a line.
     Hold(Entity<GuardHoldDialog>),
     /// A Files tab's question, or the upload of files dropped on a terminal.
@@ -465,35 +469,6 @@ fn new_model(scrollback: usize) -> Arc<FairMutex<TerminalModel>> {
     Arc::new(FairMutex::new(TerminalModel::new(80, 24, scrollback)))
 }
 
-/// The paste the review modal is showing: the clipboard text, the hygiene
-/// presets applied to it and the tab it will go to.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PasteReview {
-    /// The clipboard text as copied.
-    pub text: String,
-    /// The hygiene presets currently applied.
-    pub hygiene: PasteHygiene,
-    /// The lines the command warning would stop, each with why. Empty when none.
-    pub findings: Vec<String>,
-    /// Whether any finding is a dangerous command.
-    pub dangerous: bool,
-    tab: u64,
-}
-
-impl PasteReview {
-    /// The text that will be sent, after the hygiene presets.
-    #[must_use]
-    pub fn cleaned(&self) -> String {
-        self.hygiene.apply(&self.text)
-    }
-
-    /// The number of lines in [`PasteReview::cleaned`].
-    #[must_use]
-    pub fn line_count(&self) -> usize {
-        paste_line_count(&self.cleaned())
-    }
-}
-
 /// A request from the shell to a tab's I/O source.
 #[derive(Debug)]
 pub enum TabCommand {
@@ -505,6 +480,9 @@ pub enum TabCommand {
     Signal(TermSignal),
     /// Hold the serial break line (`docs/11` M2-T7). Transports without one ignore it.
     Break,
+    /// Type the command of the secret mapped key with this id, then Enter
+    /// (`docs/11` M2-T13). The runtime reads it from the vault.
+    MappedKey(String),
 }
 
 /// A report from a tab's I/O source, delivered on the GPUI foreground.
@@ -703,6 +681,10 @@ pub struct ShellView {
     recordings: Option<Rc<dyn RecordingSource>>,
     /// The session logs a backend keeps, for logging (`docs/11` M2-T11).
     session_logs: Option<Rc<dyn SessionLogSource>>,
+    /// The mapped keys a backend keeps (`docs/11` M2-T13).
+    mapped: Option<mapped_keys::MappedKeyState>,
+    /// What the status line says about a mapped key waiting for the vault.
+    mapped_hint: Option<SharedString>,
     /// Broadcast Command, when the backend serves it (`docs/11` M2-T12).
     bulk: Option<Rc<dyn BulkSource>>,
     /// Reads the results of the broadcast that is open; dropping it stops the targets.
@@ -721,6 +703,10 @@ pub struct ShellView {
     files_drop: Option<files::FilesDrop>,
     paste_modal: Entity<Modal>,
     paste_review: Rc<RefCell<Option<PasteReview>>>,
+    /// The preset picker of the paste review.
+    paste_picker: Entity<Picker>,
+    /// The paste presets, when the backend keeps them.
+    paste_presets: Option<paste::PresetState>,
     prompts: VecDeque<PendingPrompt>,
     dialog: Option<ActiveDialog>,
     /// A form that waits behind the vault modal it asked for.
@@ -769,6 +755,7 @@ pub struct ShellView {
     serial_ports: Vec<nsn_core::SerialPortInfo>,
     _tab_strip_subscription: Subscription,
     _paste_modal_subscription: Subscription,
+    _paste_picker_subscription: Subscription,
     _activation_subscription: Subscription,
     _appearance_subscription: Subscription,
     _context_menu_subscription: Subscription,
@@ -825,7 +812,16 @@ impl ShellView {
         );
         let root_focus = cx.focus_handle().tab_stop(true);
         let paste_review = Rc::new(RefCell::new(None));
-        let paste_modal = build_paste_modal(theme, &paste_review, &root_focus, cx);
+        let paste_picker = paste::build_picker(theme, cx);
+        let paste_modal = paste::build_modal(theme, &paste_review, &paste_picker, &root_focus, cx);
+        let paste_picker_subscription = cx.subscribe_in(
+            &paste_picker,
+            window,
+            |this, picker, _: &PickerEvent, _window, cx| {
+                let chosen = picker.read(cx).selected().to_owned();
+                this.choose_paste_preset(&chosen, cx);
+            },
+        );
         let paste_modal_subscription =
             cx.subscribe_in(&paste_modal, window, |this, _modal, event, window, cx| {
                 this.on_paste_modal_event(*event, window, cx);
@@ -874,6 +870,8 @@ impl ShellView {
             snippets: None,
             recordings: None,
             session_logs: None,
+            mapped: None,
+            mapped_hint: None,
             bulk: None,
             broadcast_run: None,
             enrich: None,
@@ -884,6 +882,8 @@ impl ShellView {
             files_drop: None,
             paste_modal,
             paste_review,
+            paste_picker,
+            paste_presets: None,
             prompts: VecDeque::new(),
             dialog: None,
             parked: None,
@@ -913,6 +913,7 @@ impl ShellView {
             serial_ports: Vec::new(),
             _tab_strip_subscription: tab_strip_subscription,
             _paste_modal_subscription: paste_modal_subscription,
+            _paste_picker_subscription: paste_picker_subscription,
             _activation_subscription: activation_subscription,
             _appearance_subscription: appearance_subscription,
             _context_menu_subscription: context_menu_subscription,
@@ -1725,6 +1726,11 @@ impl ShellView {
             ChromeAction::ToggleMultiSend => self.toggle_multi_send(window, cx),
             ChromeAction::ToggleMultiSendAll => self.toggle_multi_send_all(window, cx),
             ChromeAction::BroadcastCommand => self.open_broadcast(window, cx),
+            ChromeAction::MappedKeysSettings => {
+                if let Some(spawner) = &self.spawner {
+                    spawner.open_settings_section(crate::settings::Section::Keyboard, cx);
+                }
+            }
             ChromeAction::SessionLogsSettings => {
                 if let Some(spawner) = &self.spawner {
                     spawner.open_settings_section(crate::settings::Section::SessionLogs, cx);
@@ -2165,6 +2171,7 @@ impl ShellView {
             | ChromeAction::StopSessionLog
             | ChromeAction::SessionLogsSettings => self.session_logs.is_some(),
             ChromeAction::BroadcastCommand => self.bulk.is_some(),
+            ChromeAction::MappedKeysSettings => self.mapped.is_some(),
             ChromeAction::ToggleSidebar
             | ChromeAction::ShowSessions
             | ChromeAction::QuickConnect
@@ -2881,6 +2888,9 @@ impl ShellView {
             }
             (DialogKind::BroadcastResults(_), _) => self.broadcast_run = None,
             (DialogKind::Warning(_), event) => self.on_warning_answer(finished.tab, event, cx),
+            (DialogKind::MappedKeyWarning(_, command), event) => {
+                self.on_mapped_warning_answer(finished.tab, command, event, cx);
+            }
             (DialogKind::MultiSend(dialog), event) => {
                 let plan = dialog.read(cx).plan().clone();
                 self.on_multi_send_answer(&plan, event, window, cx);
@@ -2951,7 +2961,7 @@ impl ShellView {
                 DialogKind::Secret(dialog) => {
                     dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
                 }
-                DialogKind::Warning(dialog) => {
+                DialogKind::Warning(dialog) | DialogKind::MappedKeyWarning(dialog, _) => {
                     dialog.update(cx, |dialog, dialog_cx| dialog.cancel(window, dialog_cx));
                 }
                 DialogKind::Hold(dialog) => {
@@ -2985,9 +2995,11 @@ impl ShellView {
             Some(DialogKind::MultiSend(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Broadcast(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::BroadcastResults(dialog)) => dialog.read(cx).modal(),
-            Some(DialogKind::Warning(dialog) | DialogKind::BroadcastWarning(dialog, ..)) => {
-                dialog.read(cx).modal()
-            }
+            Some(
+                DialogKind::Warning(dialog)
+                | DialogKind::BroadcastWarning(dialog, ..)
+                | DialogKind::MappedKeyWarning(dialog, _),
+            ) => dialog.read(cx).modal(),
             Some(DialogKind::Hold(dialog)) => dialog.read(cx).modal(),
             Some(DialogKind::Files(dialog)) => dialog.read(cx).modal(),
             None => self.paste_modal.clone(),
@@ -3013,9 +3025,11 @@ impl ShellView {
             Some(DialogKind::MultiSend(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Broadcast(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::BroadcastResults(dialog)) => dialog.clone().into_any_element(),
-            Some(DialogKind::Warning(dialog) | DialogKind::BroadcastWarning(dialog, ..)) => {
-                dialog.clone().into_any_element()
-            }
+            Some(
+                DialogKind::Warning(dialog)
+                | DialogKind::BroadcastWarning(dialog, ..)
+                | DialogKind::MappedKeyWarning(dialog, _),
+            ) => dialog.clone().into_any_element(),
             Some(DialogKind::Hold(dialog)) => dialog.clone().into_any_element(),
             Some(DialogKind::Files(dialog)) => dialog.clone().into_any_element(),
             None => gpui::Empty.into_any_element(),
@@ -3106,7 +3120,12 @@ impl ShellView {
             return;
         };
         match info {
-            Ok(info) => vault.info = Some(info),
+            Ok(info) => {
+                if info.state.unlocked {
+                    self.mapped_hint = None;
+                }
+                vault.info = Some(info);
+            }
             Err(failure) => {
                 vault.info = None;
                 self.note = Some(SharedString::from(format!(
@@ -3468,6 +3487,8 @@ impl ShellView {
     pub fn catalog_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_sessions(window, cx);
         self.reload_highlights(window, cx);
+        self.reload_mapped_keys(window, cx);
+        self.reload_paste_presets(window, cx);
         if self.snippets.is_some() {
             self.snippets_changed(window, cx);
         }
@@ -4103,6 +4124,7 @@ impl ShellView {
         match *event {
             TabStripEvent::Selected(_) => {
                 self.note = None;
+                self.mapped_hint = None;
                 self.focus_active_terminal(window, cx);
                 self.refresh_actions(window, cx);
                 cx.emit(ShellEvent::LayoutChanged);
@@ -4162,6 +4184,10 @@ impl ShellView {
             TerminalViewEvent::Input(bytes) => {
                 self.echo_locally(id, bytes, cx);
                 self.on_typed(id, bytes, window, cx);
+                None
+            }
+            TerminalViewEvent::MappedKey(key) => {
+                self.fire_mapped_key(id, key, window, cx);
                 None
             }
             TerminalViewEvent::Resized {
@@ -4359,6 +4385,9 @@ impl ShellView {
         let Some(history) = &self.clip_history else {
             return;
         };
+        if !self.current.flag(setting_keys::CLIPS_RECORD) {
+            return;
+        }
         let tab = self
             .tabs
             .iter()
@@ -4401,7 +4430,7 @@ impl ShellView {
 
     /// Paste text into the active tab. A single line goes straight through the
     /// model's paste encoding. Text with a line break opens the paste review;
-    /// `raw` starts it with both hygiene presets off.
+    /// `raw` starts it on the Raw preset.
     fn paste_text(&mut self, text: String, raw: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = self.active_pane_id(cx) else {
             return;
@@ -4413,29 +4442,7 @@ impl ShellView {
             self.send_paste(active, &text, cx);
             return;
         }
-        let Some(terminal) = self.terminal(active) else {
-            return;
-        };
-        let hygiene = if raw {
-            PasteHygiene::default()
-        } else {
-            PasteHygiene {
-                trim: true,
-                strip_trailing_newline: true,
-            }
-        };
-        let (findings, dangerous) = self.paste_findings(active, &text);
-        *self.paste_review.borrow_mut() = Some(PasteReview {
-            text,
-            hygiene,
-            findings,
-            dangerous,
-            tab: active,
-        });
-        let opener = terminal.read(cx).focus_handle(cx);
-        self.paste_modal
-            .update(cx, |modal, modal_cx| modal.open(&opener, window, modal_cx));
-        cx.notify();
+        self.open_paste_review(active, text, raw, window, cx);
     }
 
     /// Paste `text` into `tab_id`, and into the panes multi-send adds to it.
@@ -4478,6 +4485,12 @@ impl ShellView {
     #[must_use]
     pub fn paste_modal(&self) -> Entity<Modal> {
         self.paste_modal.clone()
+    }
+
+    /// The preset picker of the paste review.
+    #[must_use]
+    pub fn paste_picker(&self) -> Entity<Picker> {
+        self.paste_picker.clone()
     }
 
     /// The find bar of the active tab, if a tab remains.
@@ -4623,6 +4636,10 @@ impl ShellView {
         {
             tab = SharedString::from(format!("Recording · {tab}"));
         }
+        let tab = match &self.mapped_hint {
+            Some(hint) => SharedString::from(format!("{hint} · {tab}")),
+            None => tab,
+        };
         let status = match &self.note {
             Some(note) => SharedString::from(format!("{note} · {tab}")),
             None => tab,
@@ -4788,6 +4805,7 @@ impl ShellView {
         let fwd_dots = self.status_forward_dots(cx);
         let tunnels_button = self.status_tunnels_button(cx);
         let files_button = self.status_files_button(cx);
+        let unlock_button = self.status_unlock_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -4811,6 +4829,7 @@ impl ShellView {
             .children(fwd_dots)
             .children(tunnels_button)
             .children(files_button)
+            .children(unlock_button)
             .children(size.map(|size| {
                 text(
                     TextRole::Caption,
@@ -4890,6 +4909,7 @@ impl ShellView {
         let fwd_dots = self.status_forward_dots(cx);
         let tunnels_button = self.status_tunnels_button(cx);
         let files_button = self.status_files_button(cx);
+        let unlock_button = self.status_unlock_button(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -4908,6 +4928,7 @@ impl ShellView {
             .children(fwd_dots)
             .children(tunnels_button)
             .children(files_button)
+            .children(unlock_button)
             .children(size.map(|size| {
                 text(
                     TextRole::Caption,
@@ -6041,93 +6062,6 @@ fn split_items(
             item
         })
         .collect()
-}
-
-fn build_paste_modal(
-    theme: Theme,
-    review: &Rc<RefCell<Option<PasteReview>>>,
-    fallback: &FocusHandle,
-    cx: &mut Context<ShellView>,
-) -> Entity<Modal> {
-    let trim_focus = cx.focus_handle().tab_stop(true);
-    let strip_focus = cx.focus_handle().tab_stop(true);
-    let body_review = review.clone();
-    let body_trim = trim_focus.clone();
-    let body_strip = strip_focus.clone();
-    cx.new(|modal_cx| {
-        Modal::alert(
-            "paste-review",
-            "Paste review",
-            "Cancel",
-            "Paste",
-            move |_window, _cx| paste_review_body(&body_review, &body_trim, &body_strip),
-            theme,
-            modal_cx,
-        )
-        .with_size(ModalSize::Medium)
-        .with_description("Review multi-line text before it is sent to the terminal")
-        .with_action(trim_focus)
-        .with_action(strip_focus)
-        .with_fallback_focus(fallback)
-    })
-}
-
-fn paste_review_body(
-    review: &Rc<RefCell<Option<PasteReview>>>,
-    trim_focus: &FocusHandle,
-    strip_focus: &FocusHandle,
-) -> Form {
-    let Some(current) = review.borrow().clone() else {
-        return Form::new();
-    };
-    let lines = current.line_count();
-    let summary = if lines == 1 {
-        "1 line".to_owned()
-    } else {
-        format!("{lines} lines")
-    };
-    let toggle = |id: &'static str,
-                  label: &'static str,
-                  on: bool,
-                  focus: &FocusHandle,
-                  flip: fn(&mut PasteHygiene)| {
-        let review = review.clone();
-        Checkbox::new(id, label, on, focus, move |_window, _cx| {
-            if let Some(current) = review.borrow_mut().as_mut() {
-                flip(&mut current.hygiene);
-            }
-        })
-    };
-    let mut body = Form::new().status("paste-review-lines", Tone::Muted, summary);
-    if !current.findings.is_empty() {
-        let tone = if current.dangerous {
-            Tone::Danger
-        } else {
-            Tone::Warning
-        };
-        body = body.toned(tone, "The command warning would stop these lines:");
-        for finding in &current.findings {
-            body = body.toned(tone, format!("\u{2022} {finding}"));
-        }
-    }
-    body.checkbox(toggle(
-        "paste-trim",
-        "Trim trailing spaces on each line",
-        current.hygiene.trim,
-        trim_focus,
-        |hygiene| hygiene.trim = !hygiene.trim,
-    ))
-    .checkbox(toggle(
-        "paste-strip-newline",
-        "Remove the final line break",
-        current.hygiene.strip_trailing_newline,
-        strip_focus,
-        |hygiene| hygiene.strip_trailing_newline = !hygiene.strip_trailing_newline,
-    ))
-    .code(
-        None::<SharedString>,
-        Code::new("paste-review-text", "Text to paste", current.cleaned()).max_height(320.),
-    )
 }
 
 /// The drawn application menu: the menu tree, item for item, with each

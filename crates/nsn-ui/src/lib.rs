@@ -20,8 +20,10 @@ pub mod idle;
 pub mod inbox;
 pub mod layout;
 pub mod layout_source;
+pub mod mapped_keys_source;
 pub mod palette;
 pub mod panes;
+pub mod paste_presets_source;
 pub mod playback;
 pub mod recordings_source;
 pub mod serial_source;
@@ -55,7 +57,9 @@ use files_source::{BackendFilesSource, FilesSource};
 use highlights_source::{BackendHighlightsSource, HighlightsSource};
 use host_key_source::{BackendHostKeySource, HostKeySource};
 use layout_source::{BackendLayoutSource, LayoutSource};
+use mapped_keys_source::{BackendMappedKeysSource, MappedKeysSource};
 use nsn_backend::AppCore;
+use paste_presets_source::{BackendPastePresetsSource, PastePresetsSource};
 use recordings_source::{BackendRecordingSource, RecordingSource};
 use serial_source::{BackendSerialPortSource, SerialPortSource};
 use session_logs_source::{BackendSessionLogSource, SessionLogSource};
@@ -146,11 +150,7 @@ pub fn run(core: &AppCore) {
     // Recordings exist only when the backend keeps them.
     let recordings = BackendRecordingSource::local(core)
         .map(|recordings| Rc::new(recordings) as Rc<dyn RecordingSource>);
-    // Session logs exist only when the backend keeps them (`docs/11` M2-T11).
-    let session_logs = BackendSessionLogSource::local(core)
-        .map(|session_logs| Rc::new(session_logs) as Rc<dyn SessionLogSource>);
-    // Broadcast Command exists only when the backend serves it (`docs/11` M2-T12).
-    let bulk = BackendBulkSource::local(core).map(|bulk| Rc::new(bulk) as Rc<dyn BulkSource>);
+    let optional = Optional::of(core);
     // The terminal settings have their defaults when the backend keeps none.
     let settings = BackendSettingsSource::local(core)
         .map(|settings| Rc::new(settings) as Rc<dyn SettingsSource>);
@@ -195,7 +195,7 @@ pub fn run(core: &AppCore) {
             if multi_send {
                 actions = actions.with_multi_send();
             }
-            actions = with_served(actions, session_logs.is_some(), bulk.is_some());
+            actions = optional.actions(actions);
             if let Err(error) = install_chrome(cx, skin, &actions) {
                 eprintln!("failed to install NetStacks chrome: {error}");
                 std::process::exit(1);
@@ -215,8 +215,10 @@ pub fn run(core: &AppCore) {
                     layouts,
                     enrichment,
                     recordings,
-                    session_logs,
-                    bulk,
+                    session_logs: optional.session_logs,
+                    mapped_keys: optional.mapped_keys,
+                    paste_presets: optional.paste_presets,
+                    bulk: optional.bulk,
                     settings,
                     tunnels,
                     files,
@@ -230,17 +232,41 @@ pub fn run(core: &AppCore) {
         });
 }
 
-/// The actions of the features the backend may or may not serve, added only
-/// for those it does.
-fn with_served(actions: ActionSet, session_logs: bool, bulk: bool) -> ActionSet {
-    let actions = if session_logs {
-        actions.with_session_logs()
-    } else {
-        actions
-    };
-    if bulk {
-        actions.with_broadcast()
-    } else {
+/// The optional features a backend serves: the session logs (`docs/11`
+/// M2-T11), Broadcast Command (M2-T12) and mapped keys (M2-T13). Each is
+/// absent when the backend does not serve it.
+struct Optional {
+    session_logs: Option<Rc<dyn SessionLogSource>>,
+    mapped_keys: Option<Rc<dyn MappedKeysSource>>,
+    paste_presets: Option<Rc<dyn PastePresetsSource>>,
+    bulk: Option<Rc<dyn BulkSource>>,
+}
+
+impl Optional {
+    fn of(core: &AppCore) -> Self {
+        Self {
+            session_logs: BackendSessionLogSource::local(core)
+                .map(|source| Rc::new(source) as Rc<dyn SessionLogSource>),
+            mapped_keys: BackendMappedKeysSource::local(core)
+                .map(|source| Rc::new(source) as Rc<dyn MappedKeysSource>),
+            paste_presets: BackendPastePresetsSource::local(core)
+                .map(|source| Rc::new(source) as Rc<dyn PastePresetsSource>),
+            bulk: BackendBulkSource::local(core)
+                .map(|source| Rc::new(source) as Rc<dyn BulkSource>),
+        }
+    }
+
+    /// The actions of the features the backend serves, added only for those.
+    fn actions(&self, mut actions: ActionSet) -> ActionSet {
+        if self.session_logs.is_some() {
+            actions = actions.with_session_logs();
+        }
+        if self.bulk.is_some() {
+            actions = actions.with_broadcast();
+        }
+        if self.mapped_keys.is_some() {
+            actions = actions.with_mapped_keys();
+        }
         actions
     }
 }

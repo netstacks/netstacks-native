@@ -53,7 +53,7 @@ impl SourceFailure {
         }
     }
 
-    fn from_backend(error: &BackendError) -> Self {
+    pub(crate) fn from_backend(error: &BackendError) -> Self {
         let kind = match error {
             BackendError::VaultLocked => FailureKind::VaultLocked,
             BackendError::NotFound { resource } if resource == "vault" => FailureKind::VaultMissing,

@@ -18,8 +18,10 @@
 //! profiles, trusted hosts, snippets) and the vault's actions reuse the
 //! application's dialogs.
 
+mod clipboard;
 mod highlighting;
 mod lists;
+mod mapped_keys;
 mod recordings;
 mod rows;
 mod session_logs;
@@ -36,16 +38,22 @@ use gpui::{
     div, prelude::*, px,
 };
 use nsn_backend::{HighlightRule, Snippet, TunnelSnapshot};
-use nsn_core::{CredentialProfile, HostKeyRecord, JumpHost, LogFile, Recording};
+use nsn_core::{
+    CredentialProfile, HostKeyRecord, JumpHost, LogFile, MappedKey, PastePreset, Recording,
+};
 
 use super::{Section, SettingsModel};
+use crate::clip_source::ClipSource;
 use crate::dialogs::{
     ChangePasswordDialog, DeleteDialog, HighlightDialog, HighlightImportDialog, JumpHostDialog,
-    ProfileDialog, SnippetDialog, TunnelDialog, UnpinDialog, VaultDialog,
+    MappedKeyDialog, PastePresetDialog, ProfileDialog, SnippetDialog, TunnelDialog, UnpinDialog,
+    VaultDialog,
 };
 use crate::enrichment_source::EnrichmentSource;
 use crate::highlights_source::HighlightsSource;
 use crate::host_key_source::HostKeySource;
+use crate::mapped_keys_source::MappedKeysSource;
+use crate::paste_presets_source::PastePresetsSource;
 use crate::recordings_source::RecordingSource;
 use crate::session_logs_source::SessionLogSource;
 use crate::sessions_source::{CatalogData, SessionsSource};
@@ -82,6 +90,12 @@ pub struct SettingsServices {
     pub recordings: Option<Rc<dyn RecordingSource>>,
     /// The session logs (`docs/11` M2-T11).
     pub session_logs: Option<Rc<dyn SessionLogSource>>,
+    /// The mapped keys (`docs/11` M2-T13).
+    pub mapped_keys: Option<Rc<dyn MappedKeysSource>>,
+    /// The paste presets (`docs/11` M2-T13).
+    pub paste_presets: Option<Rc<dyn PastePresetsSource>>,
+    /// The clipboard history, for Clear History….
+    pub clips: Option<Rc<dyn ClipSource>>,
     /// The vault.
     pub vault: Option<Rc<dyn VaultSource>>,
     /// Standalone SSH tunnels.
@@ -110,6 +124,8 @@ enum Hosted {
     Alert(Entity<Modal>),
     Password(Entity<ChangePasswordDialog>),
     Vault(Entity<VaultDialog>),
+    MappedKey(Entity<MappedKeyDialog>),
+    PastePreset(Entity<PastePresetDialog>),
 }
 
 struct HostedDialog {
@@ -149,6 +165,10 @@ pub struct SettingsWindow {
     renaming: Option<(String, Entity<TextField>)>,
     /// The session log files as last read.
     session_logs: Vec<LogFile>,
+    mapped_keys: Vec<MappedKey>,
+    paste_presets: Vec<PastePreset>,
+    /// Unpinned clips in the history, for Clear History….
+    unpinned_clips: usize,
     /// The field that narrows the Session logs list.
     session_log_filter: Entity<TextField>,
     /// The saved sessions a rule can be limited to, as `(id, name)`.
@@ -346,6 +366,9 @@ impl SettingsWindow {
             recording_filter,
             renaming: None,
             session_logs: Vec::new(),
+            mapped_keys: Vec::new(),
+            paste_presets: Vec::new(),
+            unpinned_clips: 0,
             session_log_filter,
             saved_sessions: Vec::new(),
             highlight_filter,
@@ -393,6 +416,11 @@ impl SettingsWindow {
         self.theme
     }
 
+    /// Scroll the page to its last row, for the gallery.
+    pub fn scroll_page_to_end(&self) {
+        self.page_scroll.scroll_to_bottom();
+    }
+
     /// The search field, for tests.
     #[must_use]
     pub fn search_field(&self) -> Entity<TextField> {
@@ -414,6 +442,9 @@ impl SettingsWindow {
                 Section::SessionLogs => self.services.session_logs.is_some(),
                 Section::Security => self.services.vault.is_some(),
                 Section::Enrichment => self.services.enrichment.is_some(),
+                Section::Clipboard => {
+                    self.services.clips.is_some() || self.services.paste_presets.is_some()
+                }
                 _ => true,
             })
             .collect()
@@ -428,6 +459,9 @@ impl SettingsWindow {
         self.section = section;
         self.page_scroll.set_offset(gpui::Point::default());
         window.set_window_title(&self.window_title());
+        if section == Section::Keyboard {
+            self.reload_mapped_keys(window, cx);
+        }
         if section == Section::SessionLogs {
             self.reload_session_logs(window, cx);
         }
@@ -476,6 +510,8 @@ impl SettingsWindow {
             Hosted::Alert(modal) => modal.clone(),
             Hosted::Password(dialog) => dialog.read(cx).modal(),
             Hosted::Vault(dialog) => dialog.read(cx).modal(),
+            Hosted::MappedKey(dialog) => dialog.read(cx).modal(),
+            Hosted::PastePreset(dialog) => dialog.read(cx).modal(),
         })
     }
 
@@ -492,6 +528,8 @@ impl SettingsWindow {
             Hosted::Alert(modal) => modal.clone().into_any_element(),
             Hosted::Password(dialog) => dialog.clone().into_any_element(),
             Hosted::Vault(dialog) => dialog.clone().into_any_element(),
+            Hosted::MappedKey(dialog) => dialog.clone().into_any_element(),
+            Hosted::PastePreset(dialog) => dialog.clone().into_any_element(),
         })
     }
 
@@ -528,9 +566,10 @@ impl SettingsWindow {
         form = self.registry_groups(section, form, cx);
         match section {
             Section::Appearance => form = self.appearance_extras(form, window, cx),
-            Section::Clipboard => form = Self::clipboard_extras(form),
+            Section::Clipboard => form = self.clipboard_extras(form, cx),
             Section::Security => form = self.security_extras(form, cx),
             Section::SessionLogs => form = self.session_logs_extras(form, cx),
+            Section::Keyboard => form = self.mapped_keys_extras(form, cx),
             _ => {}
         }
         self.reset_section_row(section, form, cx)

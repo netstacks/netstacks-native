@@ -392,6 +392,22 @@ impl Modal {
         self
     }
 
+    /// Replace the registered body actions, for an alert whose set of body
+    /// buttons changes between openings.
+    ///
+    /// Focus stays where it is; the next Tab follows the new order.
+    pub fn set_body_actions(
+        &mut self,
+        handles: impl IntoIterator<Item = FocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        self.body_actions = handles
+            .into_iter()
+            .map(|handle| handle.tab_stop(true))
+            .collect();
+        cx.notify();
+    }
+
     /// Set the content focus target used when the opener is no longer rendered.
     #[must_use]
     pub fn with_fallback_focus(mut self, handle: &FocusHandle) -> Self {

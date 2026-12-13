@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Element, ElementId, EntityId, EventEmitter,
-    FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, KeyDownEvent, Keystroke, LayoutId, Modifiers, ModifiersChangedEvent,
+    FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, Global, GlobalElementId,
+    Hsla, InspectorElementId, KeyDownEvent, Keystroke, LayoutId, Modifiers, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role,
     ScrollEvent, ShapedLine, SharedString, Size, StrikethroughStyle, Style, TextAlign, TextRun,
     UnderlineStyle, Window, div, fill, outline, point, prelude::*, px, relative, rgb, size,
@@ -105,6 +105,9 @@ pub enum TerminalViewEvent {
     },
     /// Encoded keyboard or mouse-report input for the session's PTY.
     Input(Vec<u8>),
+    /// A chord of a mapped key was pressed (`docs/11` M2-T13): the key's id. No
+    /// bytes are sent for it; the shell decides what the key does.
+    MappedKey(String),
     /// The pointer asked for the context menu: a right-click that the device
     /// did not take, at `position` (window coordinates), over `link` if there is one.
     ContextMenu {
@@ -132,6 +135,36 @@ pub enum TerminalViewEvent {
     SelectionChanged,
     /// The terminal's zoom changed, so a saved layout should keep it.
     Zoomed,
+}
+
+/// The chords of the mapped keys, by key id, which every terminal of the
+/// application listens for (`docs/11` M2-T13). The shell sets it as a GPUI
+/// global whenever the mapped keys are read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MappedChords(Vec<(String, String)>);
+
+impl Global for MappedChords {}
+
+impl MappedChords {
+    /// The `(chord, key id)` pairs. A chord is in GPUI's syntax, as
+    /// [`crate::skin::chord_text`] writes it.
+    #[must_use]
+    pub const fn new(chords: Vec<(String, String)>) -> Self {
+        Self(chords)
+    }
+
+    /// The id of the mapped key `keystroke` presses, if any.
+    #[must_use]
+    pub fn key_for(&self, keystroke: &Keystroke) -> Option<&str> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let pressed = crate::skin::chord_text(keystroke)?;
+        self.0
+            .iter()
+            .find(|(chord, _)| *chord == pressed)
+            .map(|(_, id)| id.as_str())
+    }
 }
 
 /// An identifier in the text and where it is on the window.
@@ -773,6 +806,19 @@ impl TerminalView {
                 }
                 _ => {}
             }
+        }
+        // A mapped chord is the user's own command key: it is checked before
+        // the key is encoded, and it is never sent as the key.
+        if self.accepts_input()
+            && let Some(id) = cx
+                .try_global::<MappedChords>()
+                .and_then(|chords| chords.key_for(&event.keystroke))
+                .map(str::to_owned)
+        {
+            self.dismiss_token(cx);
+            cx.stop_propagation();
+            cx.emit(TerminalViewEvent::MappedKey(id));
+            return;
         }
         let mode = self.lock_model().mode();
         if let Some(bytes) = terminal_key_bytes(&event.keystroke, mode)
