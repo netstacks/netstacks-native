@@ -27,8 +27,8 @@ pub use table::{
     TableRowAccessibility, TableSource, TableView,
 };
 pub use terminal::{
-    MappedChords, TERMINAL_CONTEXT, TerminalAccessibility, TerminalView, TerminalViewEvent,
-    TokenTarget, default_terminal_theme,
+    GridFit, MappedChords, TERMINAL_CONTEXT, TerminalAccessibility, TerminalView,
+    TerminalViewEvent, TokenTarget, default_terminal_theme,
 };
 pub use tunnels::TunnelsView;
 

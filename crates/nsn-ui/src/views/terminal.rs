@@ -30,6 +30,16 @@ use crate::tokens::Theme;
 use crate::views::resolve_font_family;
 use crate::widgets::Tooltip;
 
+/// Whether the grid follows the view's bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridFit {
+    /// Refit the grid whenever the bounds change.
+    Follow,
+    /// Keep the grid as it is while the bounds change frame by frame (a
+    /// sliding sidebar), so the session sees one resize when the hold ends.
+    Hold,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct TerminalGeometry {
     bounds: Bounds<Pixels>,
@@ -229,6 +239,8 @@ pub struct TerminalView {
     resolved_font_family: SharedString,
     focus: FocusHandle,
     geometry: Rc<RefCell<TerminalGeometry>>,
+    /// The grid is kept as it is while the view is resized by an animation.
+    fit: GridFit,
     scroll: ScrollAccumulator,
     selection: SelectionState,
     last_reported_cell: Option<(usize, usize)>,
@@ -315,6 +327,7 @@ impl TerminalView {
             resolved_font_family,
             focus: cx.focus_handle(),
             geometry: Rc::new(RefCell::new(TerminalGeometry::default())),
+            fit: GridFit::Follow,
             scroll: ScrollAccumulator::default(),
             selection: SelectionState::default(),
             last_reported_cell: None,
@@ -744,6 +757,15 @@ impl TerminalView {
 
     fn lock_model(&self) -> impl DerefMut<Target = TerminalModel> + '_ {
         self.model.lock()
+    }
+
+    /// Choose whether the grid follows the view's bounds or is held (see
+    /// [`GridFit`]); a hold ends in one refit, not one per frame.
+    pub fn set_grid_fit(&mut self, fit: GridFit, cx: &mut Context<Self>) {
+        if self.fit != fit {
+            self.fit = fit;
+            cx.notify();
+        }
     }
 
     fn flush_pending_resize(&mut self, cx: &mut Context<Self>) {
@@ -1306,6 +1328,7 @@ impl Render for TerminalView {
                 font_size,
                 line_height,
                 ligatures: self.ligatures,
+                fit: self.fit,
                 geometry,
             });
         root.children(self.link_overlay(pad_x, pad_y, cell, theme))
@@ -1734,6 +1757,7 @@ struct TerminalElement {
     font_size: Pixels,
     line_height: Pixels,
     ligatures: bool,
+    fit: GridFit,
     geometry: Rc<RefCell<TerminalGeometry>>,
 }
 
@@ -1836,7 +1860,11 @@ impl Element for TerminalElement {
         let cell_width = text_system
             .advance(font_id, self.font_size, 'M')
             .map_or(self.font_size * 0.6, |advance| advance.width);
-        let grid_size = fitted_grid(bounds, cell_width, self.line_height);
+        let fitted = fitted_grid(bounds, cell_width, self.line_height);
+        let grid_size = match self.geometry.borrow().fitted_size {
+            Some(held) if self.fit == GridFit::Hold => held,
+            _ => fitted,
+        };
         let size_changed = {
             let mut geometry = self.geometry.borrow_mut();
             let size_changed = geometry.fitted_size != Some(grid_size);

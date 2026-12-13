@@ -65,7 +65,7 @@ use crate::tokens::{Skin, Theme};
 use crate::tunnels_source::TunnelsSource;
 use crate::vault_source::{VaultInfo, VaultSource};
 use crate::views::{
-    ClipHistoryView, EnrichCard, FindBar, FindBarEvent, SnippetsView, TerminalView,
+    ClipHistoryView, EnrichCard, FindBar, FindBarEvent, GridFit, SnippetsView, TerminalView,
     TerminalViewEvent, TokenTarget, TunnelsView, default_terminal_theme, resolve_font_family,
 };
 use crate::widgets::icon::icon_size;
@@ -96,6 +96,8 @@ mod reconnect;
 mod recordings;
 mod safety;
 mod session_logs;
+mod sidebar_motion;
+use sidebar_motion::SidebarMotion;
 mod snippets;
 mod tree;
 
@@ -666,6 +668,12 @@ pub struct ShellView {
     sidebar_opened_narrow: bool,
     /// The auto-hidden sidebar: shown over the content, and under the pointer.
     peek: Peek,
+    /// How the sidebar slides open and closed.
+    sidebar_motion: SidebarMotion,
+    /// How open the sidebar is in this frame: 0 closed, 1 open.
+    sidebar_open: f32,
+    /// The terminals keep their grid while the sidebar pushes the content.
+    fit: GridFit,
     /// The loop that hides the shown sidebar once nothing keeps it open.
     peek_close: Option<Task<()>>,
     /// The window's size at the last render, for the responsive layout.
@@ -887,6 +895,9 @@ impl ShellView {
             sidebar_visible: true,
             sidebar_opened_narrow: false,
             peek: Peek::default(),
+            sidebar_motion: SidebarMotion::new(true, Instant::now()),
+            sidebar_open: 1.,
+            fit: GridFit::Follow,
             peek_close: None,
             viewport: gpui::DEFAULT_WINDOW_SIZE,
             traffic_lights: None,
@@ -3520,6 +3531,70 @@ impl ShellView {
         self.current.flag(setting_keys::SIDEBAR_AUTO_HIDE)
     }
 
+    /// Move the sidebar's slide on to this frame, ask for the next frame while
+    /// it moves, and keep the terminals' grids from refitting on every one of
+    /// them. Focus and input already follow the target, not this slide.
+    fn advance_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let shown = self.sidebar_shown(cx);
+        let duration = if shown {
+            self.theme.motion.normal()
+        } else {
+            self.theme.motion.fast()
+        };
+        let layout = (self.auto_hide(), self.sessions.is_some());
+        self.sidebar_motion.retarget(shown, layout, duration, now);
+        self.sidebar_open = self.sidebar_motion.openness(now);
+        let moving = self.sidebar_motion.is_moving(now);
+        if moving {
+            window.request_animation_frame();
+        }
+        // A docked sidebar resizes the content on every frame; the terminal
+        // keeps the grid it had until the slide settles, then fits once. An
+        // overlay does not move the content.
+        let hold = if moving && !self.auto_hide() {
+            GridFit::Hold
+        } else {
+            GridFit::Follow
+        };
+        if hold != self.fit {
+            self.fit = hold;
+            for tab in &self.tabs {
+                tab.terminal
+                    .update(cx, |terminal, cx| terminal.set_grid_fit(hold, cx));
+            }
+        }
+    }
+
+    /// How open the sidebar is in the last frame: 0 closed, 1 open, between while it slides.
+    #[must_use]
+    pub fn sidebar_openness(&self) -> f32 {
+        self.sidebar_open
+    }
+
+    /// Whether the terminals are holding their grid for the sidebar's slide.
+    #[must_use]
+    pub fn terminal_fit_held(&self) -> bool {
+        self.fit == GridFit::Hold
+    }
+
+    /// The slot a docked sidebar slides in: as wide as it is open, cutting off
+    /// the panel, so the content moves with its edge. An auto-hidden sidebar
+    /// floats over the content and needs no slot.
+    fn sidebar_slot(&self, panel: impl IntoElement) -> AnyElement {
+        if self.auto_hide() {
+            return panel.into_any_element();
+        }
+        div()
+            .relative()
+            .flex_none()
+            .overflow_hidden()
+            .h_full()
+            .w(px(self.sidebar_px() * self.sidebar_open))
+            .child(panel)
+            .into_any_element()
+    }
+
     /// Whether the sidebar takes room from the content: shown and not over it.
     fn sidebar_docked(&self, cx: &App) -> bool {
         self.sidebar_shown(cx) && !self.auto_hide()
@@ -5536,14 +5611,18 @@ impl ShellView {
     fn render_macos(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let spacing = theme.spacing;
-        let sidebar_shown = self.sidebar_shown(cx);
+        let open = self.sidebar_open;
         let docked = self.sidebar_docked(cx);
         self.place_traffic_lights(docked, window);
         let inset = f32::from(spacing.space_2);
-        let content_left = if docked {
-            inset * 2. + self.sidebar_px()
-        } else {
+        let sidebar_span = inset * 2. + self.sidebar_px();
+        // Where the content ends up, for what fits in the header; the content
+        // itself follows the sidebar as it slides.
+        let settled_left = if docked { sidebar_span } else { 0. };
+        let content_left = if self.auto_hide() {
             0.
+        } else {
+            sidebar_span * open
         };
         // While the sidebar is hidden the traffic lights sit in the header's
         // left end; the header's content starts after them.
@@ -5565,7 +5644,7 @@ impl ShellView {
             theme.size.tab_max + spacing.space_5
         });
         let available = f32::from(self.viewport.width)
-            - content_left
+            - settled_left
             - header_left
             - f32::from(spacing.space_4)
             - title_width
@@ -5651,7 +5730,7 @@ impl ShellView {
         .child(self.terminal_content(cx))
         .children(banner)
         .child(footer);
-        let sidebar = sidebar_shown.then(|| {
+        let sidebar = (open > 0.).then(|| {
             surface(
                 Surface::FloatingSidebar {
                     solid: self.auto_hide(),
@@ -5664,10 +5743,11 @@ impl ShellView {
                 this.sidebar_hover(*hovered, window, cx);
             }))
             .absolute()
-            .left(px(inset))
+            .left(px(inset - sidebar_span * (1. - open)))
             .top(px(inset))
             .bottom(px(inset))
             .w(px(self.sidebar_px()))
+            .when(open < 1., |panel| panel.opacity(fade(open)))
             .child(self.sidebar_handle(cx))
             .flex()
             .flex_col()
@@ -5823,35 +5903,33 @@ impl ShellView {
             .child(self.terminal_content(cx))
             .children(banner)
             .children(self.status_line_shown().then(|| self.status_bar(cx)));
-        let overlay = sidebar_shown && !docked;
-        let navigation = sidebar_shown.then(|| {
-            let panel = if overlay {
-                surface(Surface::DockedSidebar { solid: true }, theme)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .bottom_0()
-                    .occlude()
+        let open = self.sidebar_open;
+        let navigation = (open > 0.).then(|| {
+            let panel = if self.auto_hide() {
+                surface(Surface::DockedSidebar { solid: true }, theme).occlude()
             } else {
                 div()
             };
-            panel
+            let panel = panel
                 .id("sidebar-panel")
                 .on_hover(cx.listener(|this, hovered, window, cx| {
                     this.sidebar_hover(*hovered, window, cx);
                 }))
                 .flex()
                 .flex_col()
-                .flex_none()
-                .when(!overlay, gpui::Styled::relative)
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(-self.sidebar_px() * (1. - open)))
                 .w(px(self.sidebar_px()))
-                .h_full()
+                .when(open < 1., |panel| panel.opacity(fade(open)))
                 .child(self.sidebar_handle(cx))
                 .p(px(f32::from(spacing.space_2)))
                 .gap(px(f32::from(spacing.space_2)))
-                .children(self.sidebar_tree(cx))
+                .children(self.sidebar_tree(cx));
+            self.sidebar_slot(panel)
         });
-        let (navigation, navigation_over) = if overlay {
+        let (navigation, navigation_over) = if self.auto_hide() {
             (None, navigation)
         } else {
             (navigation, None)
@@ -5884,8 +5962,6 @@ impl ShellView {
         let theme = self.theme;
         let spacing = theme.spacing;
         let sidebar_shown = self.sidebar_shown(cx);
-        let docked = self.sidebar_docked(cx);
-        let overlay = sidebar_shown && !docked;
         let show_sidebar = (!sidebar_shown && self.sessions.is_some())
             .then(|| self.sidebar_toggle(false, false, cx));
         let hide_sidebar = sidebar_shown.then(|| self.sidebar_toggle(true, false, cx));
@@ -5985,23 +6061,28 @@ impl ShellView {
             .child(self.terminal_content(cx))
             .children(banner)
             .children(self.status_line_shown().then(|| self.status_bar(cx)));
-        let panel = surface(Surface::DockedSidebar { solid: overlay }, theme)
-            .id("sidebar-panel")
-            .on_hover(cx.listener(|this, hovered, window, cx| {
-                this.sidebar_hover(*hovered, window, cx);
-            }))
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(self.sidebar_px()))
-            .h_full();
-        let panel = if overlay {
-            panel.absolute().top_0().left_0().bottom_0().occlude()
-        } else {
-            panel.relative()
-        };
-        let sidebar = sidebar_shown.then(|| {
-            panel
+        let open = self.sidebar_open;
+        let panel = surface(
+            Surface::DockedSidebar {
+                solid: self.auto_hide(),
+            },
+            theme,
+        )
+        .id("sidebar-panel")
+        .on_hover(cx.listener(|this, hovered, window, cx| {
+            this.sidebar_hover(*hovered, window, cx);
+        }))
+        .flex()
+        .flex_col()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(-self.sidebar_px() * (1. - open)))
+        .w(px(self.sidebar_px()))
+        .when(open < 1., |panel| panel.opacity(fade(open)))
+        .when(self.auto_hide(), gpui::InteractiveElement::occlude);
+        let sidebar = (open > 0.).then(|| {
+            let panel = panel
                 .child(self.sidebar_handle(cx))
                 .child(
                     move_window(div().id("gnome-sidebar-header"))
@@ -6020,9 +6101,10 @@ impl ShellView {
                         // As wide as the button, so the title stays centred.
                         .child(div().flex_none().w(px(f32::from(theme.size.button)))),
                 )
-                .children(self.sidebar_tree(cx))
+                .children(self.sidebar_tree(cx));
+            self.sidebar_slot(panel)
         });
-        let (docked_sidebar, over_sidebar) = if overlay {
+        let (docked_sidebar, over_sidebar) = if self.auto_hide() {
             (None, sidebar)
         } else {
             (sidebar, None)
@@ -6053,6 +6135,7 @@ impl Render for ShellView {
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport = window.viewport_size();
+        self.advance_sidebar(window, cx);
         if !self.is_narrow() {
             // Opening the sidebar in a narrow window lasts until the window is wide again.
             self.sidebar_opened_narrow = false;
@@ -6358,6 +6441,11 @@ impl Look {
 }
 
 /// The actions of `wanted` that are not in `shown`.
+/// How opaque a sliding sidebar is at `open`: a light fade that is mostly the slide.
+fn fade(open: f32) -> f32 {
+    0.4 + 0.6 * open
+}
+
 fn dropped(
     wanted: &[(ChromeAction, IconName)],
     shown: &[(ChromeAction, IconName)],

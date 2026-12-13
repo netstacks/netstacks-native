@@ -20,6 +20,7 @@ use nsn_ui::settings_source::SettingsSource;
 use nsn_ui::shell::{ShellView, TabCommand, TabEventSender, TabRequest, TabSource};
 use nsn_ui::skin::{ActionSet, ChromeAction, install_chrome, menu_tree};
 use nsn_ui::tokens::{Skin, Theme, tokens};
+use nsn_ui::views::TerminalViewEvent;
 use nsn_ui::widgets::{Button, ButtonVariant, IconName};
 use tokio::sync::oneshot;
 
@@ -420,6 +421,8 @@ fn the_auto_hidden_sidebar_shows_over_the_content_and_hides_after_the_pointer_le
         // The edge strip shows it; the pointer inside keeps it.
         move_to(2., cx);
         assert!(shown(cx), "{skin:?}: the hot zone shows it");
+        // The overlay slides in; the test clock moves only when told.
+        wait(300, cx);
         move_to(100., cx);
         wait(1000, cx);
         assert!(shown(cx), "{skin:?}: the pointer on it keeps it");
@@ -450,4 +453,120 @@ fn the_auto_hidden_sidebar_shows_over_the_content_and_hides_after_the_pointer_le
         perform(&shell, ChromeAction::ToggleSidebar, cx);
         assert!(!shown(cx), "{skin:?}: the pinned sidebar toggles as before");
     }
+}
+
+// ----- the sidebar's slide -------------------------------------------------------------
+
+fn openness(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> f32 {
+    shell.read_with(cx, |shell, _| shell.sidebar_openness())
+}
+
+fn resizes_of(shell: &Entity<ShellView>, cx: &mut VisualTestContext) -> Rc<std::cell::Cell<usize>> {
+    let count = Rc::new(std::cell::Cell::new(0));
+    let terminal = shell
+        .read_with(cx, ShellView::active_terminal)
+        .expect("a terminal");
+    let seen = count.clone();
+    cx.update(|_, app| {
+        app.subscribe(&terminal, move |_, event: &TerminalViewEvent, _| {
+            if matches!(event, TerminalViewEvent::Resized { .. }) {
+                seen.set(seen.get() + 1);
+            }
+        })
+        .detach();
+    });
+    count
+}
+
+#[gpui::test]
+fn the_pinned_sidebar_slides_and_the_terminal_resizes_once_per_toggle(cx: &mut TestAppContext) {
+    for skin in SKINS {
+        let mut app = cx.clone();
+        let (shell, cx) = shell(skin, 1440., 900., &mut app);
+        let resizes = resizes_of(&shell, cx);
+        assert!((openness(&shell, cx) - 1.).abs() < 1e-6, "{skin:?}");
+
+        // Input state follows the target at once; the slide trails it.
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        assert!(!shell.read_with(cx, ShellView::sidebar_shown));
+        assert!(openness(&shell, cx) > 0.9, "{skin:?}: starts at open");
+        assert!(shell.read_with(cx, |shell, _| shell.terminal_fit_held()));
+        wait(40, cx);
+        let middle = openness(&shell, cx);
+        assert!(middle > 0. && middle < 1., "{skin:?}: mid-slide {middle}");
+        assert_eq!(resizes.get(), 0, "{skin:?}: no resize while it moves");
+
+        // Turning round mid-slide goes on from here, not from an end.
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        assert!((openness(&shell, cx) - middle).abs() < 0.05, "{skin:?}");
+        wait(400, cx);
+        assert!((openness(&shell, cx) - 1.).abs() < 1e-6, "{skin:?}");
+        assert!(shell.read_with(cx, ShellView::sidebar_shown));
+        assert!(!shell.read_with(cx, |shell, _| shell.terminal_fit_held()));
+        assert_eq!(resizes.get(), 0, "{skin:?}: it ended where it began");
+
+        // Closing for good: one refit, when the slide has settled.
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        wait(60, cx);
+        assert_eq!(resizes.get(), 0, "{skin:?}");
+        wait(400, cx);
+        assert!(openness(&shell, cx).abs() < 1e-6, "{skin:?}");
+        assert_eq!(resizes.get(), 1, "{skin:?}: one resize for the toggle");
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        wait(400, cx);
+        assert!((openness(&shell, cx) - 1.).abs() < 1e-6, "{skin:?}");
+        assert_eq!(resizes.get(), 2, "{skin:?}: and one for the way back");
+    }
+}
+
+#[gpui::test]
+fn reduced_motion_and_auto_hide_change_the_sidebar_at_once(cx: &mut TestAppContext) {
+    for skin in SKINS {
+        let mut app = cx.clone();
+        let (shell, cx) = shell(skin, 1440., 900., &mut app);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.set_theme(
+                tokens(skin, Theme::dark()).with_reduced_motion(),
+                window,
+                cx,
+            );
+        });
+        flush(cx);
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        assert!(openness(&shell, cx).abs() < 1e-6, "{skin:?}: instant");
+        assert!(!shell.read_with(cx, |shell, _| shell.terminal_fit_held()));
+        perform(&shell, ChromeAction::ToggleSidebar, cx);
+        assert!(
+            (openness(&shell, cx) - 1.).abs() < 1e-6,
+            "{skin:?}: instant"
+        );
+    }
+
+    // The auto-hide overlay slides too, without holding the terminals.
+    let mut app = cx.clone();
+    let (shell, cx) = shell(Skin::Gnome, 1440., 900., &mut app);
+    let source: Rc<dyn SettingsSource> = Rc::new(MemorySettings::default());
+    let actions = ActionSet::local_shell(Skin::Gnome, false).with_sessions();
+    let model = cx.update(|_, app| {
+        app.new(|cx| {
+            SettingsModel::new(
+                Rc::new(Registry::new(Skin::Gnome, &actions)),
+                Some(source),
+                cx,
+            )
+        })
+    });
+    shell.update(cx, |shell, shell_cx| {
+        shell.set_settings(model.clone(), shell_cx);
+    });
+    flush(cx);
+    auto_hide(&model, true, cx);
+    assert!(openness(&shell, cx).abs() < 1e-6, "hidden at once when set");
+    perform(&shell, ChromeAction::ToggleSidebar, cx);
+    wait(30, cx);
+    let middle = openness(&shell, cx);
+    assert!(middle > 0. && middle < 1., "{middle}");
+    assert!(!shell.read_with(cx, |shell, _| shell.terminal_fit_held()));
+    wait(400, cx);
+    assert!((openness(&shell, cx) - 1.).abs() < 1e-6);
 }
