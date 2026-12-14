@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use nsn_backend::{AppCore, Backend};
 use nsn_core::{BackendError, BackendIdentity};
+use nsn_topology::export::{self, Format};
 use nsn_topology::{
-    FileVersion, Library, LibraryError, LibraryListing, LoadedTopology, Topology, TopologyEntry,
-    TopologyLocation,
+    Direction, FileVersion, Library, LibraryError, LibraryListing, LoadedTopology, Topology,
+    TopologyEntry, TopologyLocation,
 };
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -65,6 +66,16 @@ pub trait TopologySource {
 
     /// Delete a folder with what it holds.
     fn delete_folder(&self, path: &str) -> SourceReply<()>;
+
+    /// Write `topology` to `path` in `format`, off the UI thread. Devices with
+    /// no position are placed in `direction` first.
+    fn export(
+        &self,
+        topology: Topology,
+        format: Format,
+        direction: Direction,
+        path: PathBuf,
+    ) -> SourceReply<()>;
 }
 
 /// The topology library of one backend, run on the application runtime.
@@ -190,6 +201,28 @@ impl TopologySource for BackendTopologySource {
         let path = path.to_owned();
         library!(self, |library| library.delete_folder(path))
     }
+
+    fn export(
+        &self,
+        topology: Topology,
+        format: Format,
+        direction: Direction,
+        path: PathBuf,
+    ) -> SourceReply<()> {
+        let (reply, receiver) = oneshot::channel();
+        let runtime = self.runtime.clone();
+        runtime.spawn(async move {
+            let outcome = tokio::task::spawn_blocking(move || {
+                export::write_to(&topology, format, direction, &path)
+            })
+            .await
+            .map_err(|_| SourceFailure::other("The export did not finish."))
+            .and_then(|result| result.map_err(|error| SourceFailure::other(error.to_string())));
+            // The caller may have gone; nobody is waiting then.
+            let _ = reply.send(outcome);
+        });
+        receiver
+    }
 }
 
 /// A topology library over a folder, answered at once on the calling thread,
@@ -284,5 +317,19 @@ impl TopologySource for FolderTopologySource {
 
     fn delete_folder(&self, path: &str) -> SourceReply<()> {
         answered(self.library.delete_folder(path))
+    }
+
+    fn export(
+        &self,
+        topology: Topology,
+        format: Format,
+        direction: Direction,
+        path: PathBuf,
+    ) -> SourceReply<()> {
+        let (reply, receiver) = oneshot::channel();
+        let outcome = export::write_to(&topology, format, direction, &path)
+            .map_err(|error| SourceFailure::other(error.to_string()));
+        let _ = reply.send(outcome);
+        receiver
     }
 }

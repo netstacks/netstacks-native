@@ -7,13 +7,18 @@
 //! folder library. It has no toolkit and no database dependency.
 
 pub mod drawio;
+pub mod export;
 pub mod identity;
 pub mod ids;
+pub mod layout;
 pub mod library;
 pub mod model;
+pub mod style;
+pub mod svg;
 pub mod xml;
 
 pub use identity::{Candidate, Match, Observed};
+pub use layout::{Direction, place};
 pub use library::{
     EXTENSION, FileVersion, Library, LibraryError, LibraryListing, LoadedTopology, TopologyEntry,
     TopologyLocation,

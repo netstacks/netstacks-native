@@ -134,6 +134,8 @@ pub enum IconName {
     Record,
     /// Multi-send is on for a tab.
     Link,
+    /// The AI settings; a provider.
+    Sparkle,
 }
 
 macro_rules! icon_files {
@@ -220,6 +222,7 @@ icon_files! {
     Stop => "stop",
     Record => "record",
     Link => "link",
+    Sparkle => "sparkle",
 }
 
 /// The application's assets: the icon set, compiled in.

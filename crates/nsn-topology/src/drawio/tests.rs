@@ -266,3 +266,92 @@ fn rediscovery_matches_a_device_read_from_the_file() {
     assert_eq!(observed.id(), topology.devices[0].id);
     assert_eq!(read_back.devices.len(), 2);
 }
+
+#[test]
+fn a_name_is_written_as_html_and_read_back_as_text() {
+    assert_eq!(
+        html_label("a <b> & \"c\"\nd"),
+        "a &lt;b&gt; &amp; \"c\"<br>d"
+    );
+    for name in [
+        "plain",
+        "a <b> & \"c\"\nd",
+        "x &amp; y",
+        "&lt;",
+        "ünï — ok",
+        "a&b;c",
+    ] {
+        assert_eq!(label_text(&html_label(name)), name, "{name}");
+    }
+    assert_eq!(label_text("<b>bold</b> &nbsp;x<br/>y"), "bold  x\ny");
+    assert_eq!(label_text("lone < sign"), "lone < sign");
+}
+
+/// A file the draw.io desktop app (31.1.8, `drawio -x -f xml -u`) wrote after
+/// opening a file that `NetStacks` had written: draw.io re-serialised every
+/// cell, reordered attributes and changed the page settings.
+const SAVED_BY_DRAWIO: &str = include_str!("../../tests/fixtures/drawio-desktop-save.drawio");
+
+#[test]
+fn a_file_saved_by_the_drawio_desktop_app_keeps_the_attributes_and_the_hidden_cell() {
+    assert!(
+        SAVED_BY_DRAWIO.contains("host=\"Electron\""),
+        "draw.io wrote it"
+    );
+    let topology = read(SAVED_BY_DRAWIO).unwrap();
+    assert_eq!(topology.id, "ns-topo-00000001", "the hidden cell survived");
+    assert!(topology.discovered_at.is_some());
+    assert_eq!(topology.devices.len(), 10);
+    assert_eq!(topology.links.len(), 11);
+    assert_eq!(topology.ids_ever.len(), 21);
+    assert!(topology.ids_removed.is_empty());
+    assert_eq!(topology.other_cells.len(), 0);
+    let first = &topology.devices[0];
+    assert_eq!(first.id, "ns-dev-00000001");
+    assert_eq!(first.kind, DeviceKind::Switch);
+    assert_eq!(first.address.as_deref(), Some("10.0.0.1"));
+    assert_eq!(topology.devices[9].state, State::Vanished);
+    // Reading draw.io's own copy finds our style names unchanged: no device
+    // or link carries a style of its own, so each is the table's.
+    assert!(topology.devices.iter().all(|device| device.style.is_none()));
+    assert!(topology.links.iter().all(|link| link.style.is_none()));
+    assert!(
+        topology
+            .devices
+            .iter()
+            .all(|device| device.geometry.is_some())
+    );
+    // The hidden cell stays hidden when we write it back.
+    let rewritten = write(&topology);
+    assert!(rewritten.contains("visible=\"0\""));
+    assert_eq!(read(&rewritten).unwrap().devices, topology.devices);
+}
+
+#[test]
+fn the_style_names_in_the_table_are_the_ones_draw_io_kept() {
+    let saved = xml::parse(SAVED_BY_DRAWIO).unwrap();
+    let mut styles = Vec::new();
+    let mut stack = vec![&saved];
+    while let Some(element) = stack.pop() {
+        if element.name == "mxCell"
+            && let Some(style) = element.attr("style")
+        {
+            styles.push(style.to_owned());
+        }
+        stack.extend(element.elements());
+    }
+    for kind in [
+        DeviceKind::Switch,
+        DeviceKind::Router,
+        DeviceKind::Firewall,
+        DeviceKind::Cloud,
+        DeviceKind::Server,
+        DeviceKind::AccessPoint,
+        DeviceKind::LoadBalancer,
+    ] {
+        let wanted = crate::style::device_style(kind);
+        assert!(styles.contains(&wanted), "{kind:?}: {wanted}");
+    }
+    let vanished = crate::style::default_device_style(DeviceKind::Unknown, State::Vanished);
+    assert!(styles.contains(&vanished), "{vanished}");
+}

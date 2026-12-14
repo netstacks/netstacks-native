@@ -9,10 +9,15 @@ license.workspace = true
 [dependencies]
 getrandom.workspace = true
 quick-xml = "0.41"
+resvg = "0.49"
+rust-sugiyama = "0.4.0"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["formatting", "parsing"] }
 
 [dev-dependencies]
+roxmltree = "0.21"
 tempfile = "3"
 
 [lints]

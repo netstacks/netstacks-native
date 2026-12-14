@@ -9,12 +9,12 @@ use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
     Subscription, Window,
 };
-use nsn_topology::LibraryListing;
+use nsn_topology::{LibraryListing, Topology, TopologyEntry, TopologyLocation};
 use tokio::sync::oneshot;
 
 use super::DialogEvent;
 use super::form::{FormState, Saving, SharedForm, await_save, field};
-use crate::sessions_source::SourceFailure;
+use crate::sessions_source::{SourceFailure, SourceReply};
 use crate::tokens::Theme;
 use crate::topology_source::TopologySource;
 use crate::widgets::{Field, Form, Modal, ModalEvent, ModalSize, TextField, TextFieldEvent};
@@ -25,7 +25,7 @@ const NAME: &str = "Name";
 const LISTED: usize = 8;
 
 /// What the dialog is for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TopologyJob {
     /// Make an empty topology in a folder (empty for the top).
     NewTopology {
@@ -39,6 +39,30 @@ pub enum TopologyJob {
     },
     /// Delete topologies and folders after showing what they hold.
     Delete(Vec<TopologyDelete>),
+    /// Save an unsaved topology under a name, in a folder (empty for the top).
+    Save {
+        /// The strip id of the topology's tab.
+        tab: u64,
+        /// The library folder.
+        folder: String,
+        /// What to write, devices already placed.
+        topology: Box<Topology>,
+    },
+    /// Ask before closing the tab of an unsaved topology.
+    Discard {
+        /// The strip id of the topology's tab.
+        tab: u64,
+        /// The topology's name.
+        name: String,
+    },
+}
+
+/// Which name form to build.
+#[derive(Clone, Copy)]
+enum NameKind {
+    Topology,
+    Folder,
+    Save,
 }
 
 /// One thing a delete confirmation removes.
@@ -139,9 +163,20 @@ impl TopologyDialog {
         let form: SharedForm = Rc::new(RefCell::new(FormState::default()));
         let mut subscriptions = Vec::new();
         let (modal, name) = match &job {
-            TopologyJob::NewTopology { .. } | TopologyJob::NewFolder { .. } => {
-                let folder = matches!(job, TopologyJob::NewFolder { .. });
-                let (modal, name) = Self::name_form(folder, &form, theme, cx);
+            TopologyJob::NewTopology { .. }
+            | TopologyJob::NewFolder { .. }
+            | TopologyJob::Save { .. } => {
+                let kind = match &job {
+                    TopologyJob::NewFolder { .. } => NameKind::Folder,
+                    TopologyJob::Save { .. } => NameKind::Save,
+                    _ => NameKind::Topology,
+                };
+                let (modal, name) = Self::name_form(kind, &form, theme, cx);
+                if let TopologyJob::Save { topology, .. } = &job {
+                    name.update(cx, |field, field_cx| {
+                        field.set_text(&topology.name, field_cx);
+                    });
+                }
                 subscriptions.push(cx.subscribe_in(
                     &name,
                     window,
@@ -154,6 +189,7 @@ impl TopologyDialog {
                 (modal, Some(name))
             }
             TopologyJob::Delete(items) => (Self::confirmation(items, &form, theme, cx), None),
+            TopologyJob::Discard { name, .. } => (Self::discard(name, &form, theme, cx), None),
         };
         subscriptions.push(cx.subscribe_in(
             &modal,
@@ -173,25 +209,33 @@ impl TopologyDialog {
 
     /// The modal that asks for the name of a topology, or of a folder.
     fn name_form(
-        folder: bool,
+        kind: NameKind,
         form: &SharedForm,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> (Entity<Modal>, Entity<TextField>) {
-        let (title, id, placeholder, description) = if folder {
-            (
+        let (title, id, placeholder, description, confirm) = match kind {
+            NameKind::Folder => (
                 "New topology folder",
                 "new-topology-folder",
                 "Sites",
                 "The folder is made in the topologies folder",
-            )
-        } else {
-            (
+                "Create",
+            ),
+            NameKind::Topology => (
                 "New topology",
                 "new-topology",
                 "Core site",
                 "It is saved as a .drawio file in the topologies folder",
-            )
+                "Create",
+            ),
+            NameKind::Save => (
+                "Save topology",
+                "save-topology",
+                "Core site",
+                "It is saved as a .drawio file in the topologies folder",
+                "Save",
+            ),
         };
         let name = field(format!("{id}-name"), NAME, placeholder, theme, cx);
         let (body_form, body_name) = (Rc::clone(form), name.clone());
@@ -200,7 +244,7 @@ impl TopologyDialog {
                 id,
                 title,
                 "Cancel",
-                "Create",
+                confirm,
                 move |_window, _cx| {
                     let form = body_form.borrow();
                     Form::new()
@@ -252,6 +296,37 @@ impl TopologyDialog {
                         body = body.text(line.clone());
                     }
                     body.error(body_form.borrow().form_error())
+                },
+                theme,
+                modal_cx,
+            )
+            .with_size(ModalSize::Small)
+            .with_danger()
+            .with_confirm_keeps_open()
+        })
+    }
+
+    /// The alert that asks before an unsaved topology is discarded; it opens on Cancel.
+    fn discard(
+        name: &str,
+        form: &SharedForm,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Entity<Modal> {
+        let line = format!(
+            "{name} was made by discovery and has not been saved. Closing the tab discards it; nothing is kept on disk."
+        );
+        let body_form = Rc::clone(form);
+        cx.new(|modal_cx| {
+            Modal::alert(
+                "discard-topology",
+                "Discard changes?",
+                "Keep",
+                "Discard",
+                move |_window, _cx| {
+                    Form::new()
+                        .text(line.clone())
+                        .error(body_form.borrow().form_error())
                 },
                 theme,
                 modal_cx,
@@ -315,8 +390,65 @@ impl TopologyDialog {
                 let reply = self.source.create_folder(&parent, &name);
                 await_save(self, reply, note, window, cx);
             }
+            TopologyJob::Save {
+                folder, topology, ..
+            } => {
+                let Some(name) = self.checked_name(cx) else {
+                    return;
+                };
+                let note = format!("Saved topology {name}");
+                let reply = self.save_new(&folder, &name, *topology, cx);
+                await_save(self, reply, note, window, cx);
+            }
+            TopologyJob::Discard { name, .. } => {
+                let (reply, answered) = oneshot::channel::<Result<(), SourceFailure>>();
+                // The receiver is held below; nothing is written.
+                let _ = reply.send(Ok(()));
+                await_save(self, answered, format!("Discarded {name}"), window, cx);
+            }
             TopologyJob::Delete(items) => self.delete(&items, window, cx),
         }
+    }
+
+    /// Make the file through the library, which refuses a name in use whatever its
+    /// case, then write the topology into it. A file that was made and could not be
+    /// filled is removed again, so a failed save leaves nothing behind.
+    fn save_new(
+        &self,
+        folder: &str,
+        name: &str,
+        mut topology: Topology,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Result<(), SourceFailure>> {
+        name.clone_into(&mut topology.name);
+        let created = self.source.create(folder, name);
+        let source = Rc::clone(&self.source);
+        let (sender, receiver) = oneshot::channel();
+        cx.spawn(async move |_this, _cx| {
+            let outcome = Self::fill_new(&source, created, topology).await;
+            let _ = sender.send(outcome);
+        })
+        .detach();
+        receiver
+    }
+
+    async fn fill_new(
+        source: &Rc<dyn TopologySource>,
+        created: SourceReply<TopologyEntry>,
+        topology: Topology,
+    ) -> Result<(), SourceFailure> {
+        let entry = answer(created.await)?;
+        let location = TopologyLocation::Library(entry.path.clone());
+        let filled = async {
+            let loaded = answer(source.read(location.clone()).await)?;
+            answer(source.write(location, topology, Some(loaded.version)).await)
+        }
+        .await;
+        if let Err(failure) = filled {
+            let _ = source.delete(&entry.path).await;
+            return Err(failure);
+        }
+        Ok(())
     }
 
     fn checked_name(&mut self, cx: &mut Context<Self>) -> Option<String> {
@@ -409,4 +541,11 @@ impl Render for TopologyDialog {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.modal.clone()
     }
+}
+
+/// A library answer as a result: a reply that never came is a failure.
+fn answer<T>(
+    reply: Result<Result<T, SourceFailure>, oneshot::error::RecvError>,
+) -> Result<T, SourceFailure> {
+    reply.unwrap_or_else(|_| Err(SourceFailure::other("The topology library did not answer.")))
 }

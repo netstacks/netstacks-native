@@ -78,6 +78,7 @@ use crate::widgets::{
 };
 use nsn_core::HostKeyRecord;
 
+mod ai;
 mod arrange;
 mod broadcast;
 mod details;
@@ -716,6 +717,7 @@ pub struct ShellView {
     recordings: Option<Rc<dyn RecordingSource>>,
     /// The session logs a backend keeps, for logging (`docs/11` M2-T11).
     session_logs: Option<Rc<dyn SessionLogSource>>,
+    ai: Option<ai::AiState>,
     /// The mapped keys a backend keeps (`docs/11` M2-T13).
     mapped: Option<mapped_keys::MappedKeyState>,
     /// Saved layouts and what the palette remembers.
@@ -924,6 +926,7 @@ impl ShellView {
             snippets: None,
             recordings: None,
             session_logs: None,
+            ai: None,
             mapped: None,
             workspace: None,
             data: None,
@@ -1802,6 +1805,10 @@ impl ShellView {
             | ChromeAction::RefreshTopologies
             | ChromeAction::OpenTopologyFile
             | ChromeAction::OpenTopology
+            | ChromeAction::ExportTopologyDrawio
+            | ChromeAction::ExportTopologySvg
+            | ChromeAction::ExportTopologyPng
+            | ChromeAction::ExportTopologyJson
             | ChromeAction::RevealTopologies => self.perform_topology(action, window, cx),
             ChromeAction::ImportNetStacks => self.open_netstacks_import(window, cx),
             ChromeAction::CloseTab | ChromeAction::CloseAllAndExit => {
@@ -1905,6 +1912,9 @@ impl ShellView {
                 if let Some(spawner) = &self.spawner {
                     spawner.open_settings_section(crate::settings::Section::Keyboard, cx);
                 }
+            }
+            ChromeAction::AiSettings => {
+                self.open_settings_page(crate::settings::Section::AiProviders, cx);
             }
             ChromeAction::TrustedHostsSettings => {
                 self.open_settings_page(crate::settings::Section::TrustedHosts, cx);
@@ -2372,6 +2382,7 @@ impl ShellView {
             | ChromeAction::ExportSession
             | ChromeAction::ExportFolder => self.data.is_some(),
             ChromeAction::MappedKeysSettings => self.mapped.is_some(),
+            ChromeAction::AiSettings => self.ai.is_some(),
             ChromeAction::SaveLayout
             | ChromeAction::OpenLayout
             | ChromeAction::SavedLayoutsSettings => self.workspace.is_some(),
@@ -2420,6 +2431,10 @@ impl ShellView {
             | ChromeAction::RefreshTopologies
             | ChromeAction::OpenTopologyFile
             | ChromeAction::OpenTopology
+            | ChromeAction::ExportTopologyDrawio
+            | ChromeAction::ExportTopologySvg
+            | ChromeAction::ExportTopologyPng
+            | ChromeAction::ExportTopologyJson
             | ChromeAction::RevealTopologies
             | ChromeAction::ShowTopology => self.topologies.is_some(),
             _ => true,
@@ -3150,10 +3165,24 @@ impl ShellView {
             }
             (DialogKind::Topology(dialog), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
-                if let TopologyJob::Delete(items) = dialog.read(cx).job().clone() {
-                    self.topologies_deleted(&items, cx);
+                match dialog.read(cx).job().clone() {
+                    TopologyJob::Delete(items) => self.topologies_deleted(&items, cx),
+                    TopologyJob::Save { tab, folder, .. } => {
+                        let name = dialog
+                            .read(cx)
+                            .name_field()
+                            .map_or_default(|field| field.read(cx).text().trim().to_owned());
+                        self.topology_saved(tab, &folder, &name, cx);
+                    }
+                    TopologyJob::Discard { tab, .. } => self.discard_topology_tab(tab),
+                    TopologyJob::NewTopology { .. } | TopologyJob::NewFolder { .. } => {}
                 }
                 self.reload_topologies(cx);
+            }
+            (DialogKind::Topology(dialog), DialogEvent::Cancelled) => {
+                if let TopologyJob::Discard { tab, .. } = dialog.read(cx).job().clone() {
+                    self.keep_topology_tab(tab, window, cx);
+                }
             }
             (DialogKind::Snippet(_), DialogEvent::Answered { note }) => {
                 self.note = note.clone().map(SharedString::from);
@@ -5242,6 +5271,7 @@ impl ShellView {
         let files_button = self.status_files_button(cx);
         let unlock_button = self.status_unlock_button(cx);
         let vault_button = self.status_vault_button(cx);
+        let ai_chip = self.status_ai_chip(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -5267,6 +5297,7 @@ impl ShellView {
             .children(tunnels_button)
             .children(files_button)
             .children(unlock_button)
+            .children(ai_chip)
             .children(vault_button)
             .children(size.map(|size| {
                 text(
@@ -5352,6 +5383,7 @@ impl ShellView {
         let files_button = self.status_files_button(cx);
         let unlock_button = self.status_unlock_button(cx);
         let vault_button = self.status_vault_button(cx);
+        let ai_chip = self.status_ai_chip(cx);
         let size = self
             .active_terminal(cx)
             .map(|terminal| terminal.read(cx).grid_size());
@@ -5379,6 +5411,7 @@ impl ShellView {
             .children(tunnels_button)
             .children(files_button)
             .children(unlock_button)
+            .children(ai_chip)
             .children(vault_button)
             .children(size.map(|size| {
                 text(
@@ -5565,7 +5598,7 @@ impl ShellView {
     /// The whole text of the heading when it is cut short: a topology's file path.
     fn heading_tooltip(&self, cx: &App) -> Option<SharedString> {
         let view = self.active_topology_view(cx)?;
-        let path = self.topology_path(view.read(cx).location())?;
+        let path = self.topology_path(view.read(cx).location()?)?;
         Some(SharedString::from(path.display().to_string()))
     }
 

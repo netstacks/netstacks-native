@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ai_settings;
 pub mod assistant;
 pub mod bulk_exec;
 pub mod catalog;
@@ -32,6 +33,7 @@ use async_trait::async_trait;
 use nsn_core::{BackendIdentity, Capabilities};
 use tokio::sync::broadcast;
 
+pub use ai_settings::*;
 pub use assistant::*;
 pub use bulk_exec::*;
 pub use catalog::*;
@@ -110,6 +112,13 @@ pub trait Backend: Send + Sync {
 
     /// Sanitized assistant service, absent when no provider is configured or permitted.
     fn assistant(&self) -> Option<&dyn Assistant>;
+
+    /// The assistant's provider settings, absent when the backend serves none
+    /// (`docs/12` M3-T4). Present even while no provider is set up: it is how one
+    /// is.
+    fn ai_settings(&self) -> Option<&dyn AiSettings> {
+        None
+    }
 
     /// Recording catalogue and playback, absent when not served.
     fn recordings(&self) -> Option<&dyn RecordingStore>;

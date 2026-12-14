@@ -89,8 +89,11 @@ impl ShellView {
     pub(super) fn active_subtitle(&self, cx: &App) -> SharedString {
         // A topology is a file: its subtitle is where the file is.
         if let Some(view) = self.active_topology_view(cx) {
+            let Some(location) = view.read(cx).location() else {
+                return SharedString::new_static("Unsaved \u{b7} not on disk");
+            };
             return self
-                .topology_path(view.read(cx).location())
+                .topology_path(location)
                 .map_or_else(SharedString::default, |path| {
                     SharedString::from(path.display().to_string())
                 });

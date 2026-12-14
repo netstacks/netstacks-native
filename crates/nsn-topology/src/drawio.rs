@@ -16,6 +16,7 @@ use crate::ids::mint;
 use crate::model::{
     Device, DeviceKind, Endpoint, Frame, Geometry, Link, Protocol, State, Timestamp, Topology,
 };
+use crate::style;
 use crate::xml::{self, Element, Node, XmlError};
 
 /// The id of the hidden cell that holds the topology's own facts.
@@ -23,12 +24,7 @@ pub const META_ID: &str = "ns-meta";
 /// The version of the attribute scheme written to `netstacks_format`.
 pub const FORMAT_VERSION: &str = "1";
 
-const DEFAULT_DEVICE_STYLE: &str =
-    "rounded=1;whiteSpace=wrap;html=1;verticalLabelPosition=bottom;verticalAlign=top;";
-const DEFAULT_LINK_STYLE: &str = "endArrow=none;html=1;";
 const META_STYLE: &str = "text;html=1;";
-const DEFAULT_WIDTH: f64 = 80.0;
-const DEFAULT_HEIGHT: f64 = 60.0;
 
 /// Why a file is not read as a topology.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -45,14 +41,14 @@ pub enum ReadError {
     Compressed,
 }
 
-fn rfc3339(seconds: Timestamp) -> String {
+pub(crate) fn rfc3339(seconds: Timestamp) -> String {
     OffsetDateTime::from_unix_timestamp(seconds)
         .ok()
         .and_then(|moment| moment.format(&Rfc3339).ok())
         .unwrap_or_default()
 }
 
-fn parse_time(text: &str) -> Option<Timestamp> {
+pub(crate) fn parse_time(text: &str) -> Option<Timestamp> {
     OffsetDateTime::parse(text.trim(), &Rfc3339)
         .ok()
         .map(OffsetDateTime::unix_timestamp)
@@ -147,10 +143,12 @@ fn read_device(element: &Element) -> Option<Device> {
     let cell = inner_cell(element)?;
     let id = element.attr("netstacks_device_id")?.to_owned();
     let attr = |key: &str| non_empty(element.attr(key).map(str::to_owned));
+    let kind = DeviceKind::from_key(element.attr("netstacks_kind").unwrap_or_default());
+    let state = State::from_key(element.attr("netstacks_state").unwrap_or_default());
     Some(Device {
         id,
-        name: element.attr("label").unwrap_or_default().to_owned(),
-        kind: DeviceKind::from_key(element.attr("netstacks_kind").unwrap_or_default()),
+        name: label_text(element.attr("label").unwrap_or_default()),
+        kind,
         address: attr("netstacks_address"),
         chassis_id: attr("netstacks_chassis_id"),
         session_id: attr("netstacks_session_id"),
@@ -158,9 +156,9 @@ fn read_device(element: &Element) -> Option<Device> {
         platform: attr("netstacks_platform"),
         first_seen: element.attr("netstacks_first_seen").and_then(parse_time),
         last_seen: element.attr("netstacks_last_seen").and_then(parse_time),
-        state: State::from_key(element.attr("netstacks_state").unwrap_or_default()),
+        state,
         geometry: geometry_of(cell),
-        style: custom_style(cell, DEFAULT_DEVICE_STYLE),
+        style: custom_style(cell, &style::default_device_style(kind, state)),
         extra: extras(element, &DEVICE_KEYS),
     })
 }
@@ -168,6 +166,7 @@ fn read_device(element: &Element) -> Option<Device> {
 fn read_link(element: &Element) -> Option<Link> {
     let cell = inner_cell(element)?;
     let id = element.attr("netstacks_link_id")?.to_owned();
+    let state = State::from_key(element.attr("netstacks_state").unwrap_or_default());
     let end = |cell_key: &str, device_key: &str, interface_key: &str| Endpoint {
         device: cell
             .attr(cell_key)
@@ -183,8 +182,8 @@ fn read_link(element: &Element) -> Option<Link> {
         protocol: Protocol::from_key(element.attr("netstacks_protocol").unwrap_or_default()),
         first_seen: element.attr("netstacks_first_seen").and_then(parse_time),
         last_seen: element.attr("netstacks_last_seen").and_then(parse_time),
-        state: State::from_key(element.attr("netstacks_state").unwrap_or_default()),
-        style: custom_style(cell, DEFAULT_LINK_STYLE),
+        state,
+        style: custom_style(cell, &style::default_link_style(state)),
         label: element.attr("label").map(str::to_owned),
         extra: extras(element, &LINK_KEYS),
     })
@@ -358,7 +357,10 @@ fn device_cell(device: &Device) -> Element {
     let mut cell = Element::new("mxCell")
         .with_attr(
             "style",
-            device.style.as_deref().unwrap_or(DEFAULT_DEVICE_STYLE),
+            device
+                .style
+                .clone()
+                .unwrap_or_else(|| style::default_device_style(device.kind, device.state)),
         )
         .with_attr("vertex", "1")
         .with_attr("parent", "1");
@@ -370,7 +372,7 @@ fn device_cell(device: &Device) -> Element {
 
 fn device_object(device: &Device) -> Element {
     let mut object = Element::new("object")
-        .with_attr("label", device.name.clone())
+        .with_attr("label", html_label(&device.name))
         .with_attr("id", device.id.clone())
         .with_attr("netstacks_device_id", device.id.clone())
         .with_attr("netstacks_kind", device.kind.key());
@@ -412,7 +414,7 @@ fn link_object(link: &Link) -> Element {
     let label = link
         .label
         .clone()
-        .unwrap_or_else(|| default_link_label(link));
+        .unwrap_or_else(|| html_label(&default_link_label(link)));
     let mut object = Element::new("object")
         .with_attr("label", label)
         .with_attr("id", link.id.clone())
@@ -431,7 +433,12 @@ fn link_object(link: &Link) -> Element {
     object.set_attr("netstacks_state", link.state.key());
     object.attrs.extend(link.extra.iter().cloned());
     let cell = Element::new("mxCell")
-        .with_attr("style", link.style.as_deref().unwrap_or(DEFAULT_LINK_STYLE))
+        .with_attr(
+            "style",
+            link.style
+                .clone()
+                .unwrap_or_else(|| style::default_link_style(link.state)),
+        )
         .with_attr("edge", "1")
         .with_attr("parent", "1")
         .with_attr("source", link.a.device.clone())
@@ -555,10 +562,64 @@ pub fn write(topology: &Topology) -> String {
     xml::write(&to_element(topology))
 }
 
-/// The size a device is drawn at when its geometry has none.
-#[must_use]
-pub fn default_size() -> (f64, f64) {
-    (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+/// A name as the `label` of a cell whose style has `html=1`: draw.io reads the
+/// label as HTML, so `<` and `&` are escaped and a newline is a `<br>`.
+fn html_label(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\n' => out.push_str("<br>"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The text of a `label` that draw.io holds as HTML: line breaks become newlines,
+/// other tags are dropped and the entities decoded.
+fn label_text(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut rest = label;
+    while let Some(character) = rest.chars().next() {
+        if character == '<'
+            && let Some(end) = rest.find('>')
+        {
+            let tag = rest[1..end]
+                .trim()
+                .trim_end_matches('/')
+                .trim()
+                .to_ascii_lowercase();
+            if tag == "br" {
+                out.push('\n');
+            }
+            rest = &rest[end + 1..];
+        } else if character == '&'
+            && let Some(end) = rest.find(';').filter(|end| *end <= 8)
+            && let Some(decoded) = entity(&rest[1..end])
+        {
+            out.push(decoded);
+            rest = &rest[end + 1..];
+        } else {
+            out.push(character);
+            rest = &rest[character.len_utf8()..];
+        }
+    }
+    out
+}
+
+fn entity(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" | "#39" => Some('\''),
+        "nbsp" => Some(' '),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

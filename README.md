@@ -1,5 +1,7 @@
 # netstacks-native
 
+> **Shelved, 2026-12-13.** M2 is complete and M3 stopped part-way. The reasons, and what to decide before resuming, are in `docs/05-plan.md` §1 (status).
+
 Design repository for the native NetStacks terminal: a single pure-Rust desktop
 binary that runs standalone (SSH/Telnet/SFTP, vault, AI assistant, topology) or
 as a thin client to one or more NetStacks Enterprise controllers.

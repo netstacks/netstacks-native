@@ -32,6 +32,11 @@ pub struct AiProvider {
     /// Names of the custom headers (custom kind), as a JSON array. The values
     /// are in the vault record `ai.<id>:headers`.
     pub header_names: String,
+    /// Whether the server's certificate is verified. Only a self-hosted
+    /// provider can have this off (`docs/03` §4.5).
+    pub verify_tls: bool,
+    /// An extra certificate authority as PEM text, or empty. Public, not a secret.
+    pub ca_pem: String,
     /// Creation timestamp.
     pub created_at: i64,
     /// Last modification timestamp.
@@ -89,7 +94,7 @@ impl<'connection> AiRepository<'connection> {
     pub fn providers(&self) -> Result<Vec<AiProvider>> {
         let mut statement = self.connection.prepare(
             "SELECT id, kind, name, base_url, enabled, default_model, models, max_tokens, \
-             header_names, created_at, updated_at FROM ai_providers \
+             header_names, created_at, updated_at, verify_tls, ca_pem FROM ai_providers \
              ORDER BY name COLLATE NOCASE, id",
         )?;
         let rows = statement.query_map([], map_provider)?;
@@ -103,13 +108,14 @@ impl<'connection> AiRepository<'connection> {
     pub fn put_provider(&self, provider: &AiProvider) -> Result<()> {
         self.connection.execute(
             "INSERT INTO ai_providers (id, kind, name, base_url, enabled, default_model, models, \
-             max_tokens, header_names, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             max_tokens, header_names, created_at, updated_at, verify_tls, ca_pem) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
              ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, name = excluded.name, \
              base_url = excluded.base_url, enabled = excluded.enabled, \
              default_model = excluded.default_model, models = excluded.models, \
              max_tokens = excluded.max_tokens, header_names = excluded.header_names, \
-             updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at, verify_tls = excluded.verify_tls, \
+             ca_pem = excluded.ca_pem",
             params![
                 provider.id,
                 provider.kind,
@@ -121,7 +127,9 @@ impl<'connection> AiRepository<'connection> {
                 provider.max_tokens,
                 provider.header_names,
                 provider.created_at,
-                provider.updated_at
+                provider.updated_at,
+                provider.verify_tls,
+                provider.ca_pem
             ],
         )?;
         Ok(())
@@ -380,6 +388,8 @@ fn map_provider(row: &Row<'_>) -> rusqlite::Result<AiProvider> {
         header_names: row.get(8)?,
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
+        verify_tls: row.get(11)?,
+        ca_pem: row.get(12)?,
     })
 }
 
@@ -410,6 +420,8 @@ mod tests {
             header_names: "[]".to_owned(),
             created_at: 1,
             updated_at: 1,
+            verify_tls: true,
+            ca_pem: String::new(),
         }
     }
 
@@ -438,11 +450,24 @@ mod tests {
         );
         assert_eq!(listed[0].created_at, 1, "creation time is kept");
         assert!(!listed[0].enabled);
+        assert!(listed[0].verify_tls, "verification is on unless turned off");
         let mut unknown = provider("p3", "x");
         unknown.kind = "gemini".to_owned();
         assert!(ai.put_provider(&unknown).is_err());
         assert!(ai.delete_provider("p1").unwrap());
         assert!(!ai.delete_provider("p1").unwrap());
+    }
+
+    #[test]
+    fn the_certificate_policy_round_trips() {
+        let store = test_store();
+        let mut row = provider("p1", "Alpha");
+        row.verify_tls = false;
+        row.ca_pem = "-----BEGIN CERTIFICATE-----".to_owned();
+        store.ai().put_provider(&row).unwrap();
+        let read = store.ai().providers().unwrap();
+        assert!(!read[0].verify_tls);
+        assert_eq!(read[0].ca_pem, row.ca_pem);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod ago;
+pub mod ai_source;
 pub mod backend_source;
 pub mod broadcast;
 pub mod bulk_source;
@@ -53,6 +54,7 @@ use std::time::Duration;
 
 use gpui::App;
 
+use ai_source::{AiSource, BackendAiSource};
 use backend_source::BackendTabSource;
 use bulk_source::{BackendBulkSource, BulkSource};
 use clip_source::{BackendClipSource, ClipSource};
@@ -236,6 +238,7 @@ pub fn run(core: &AppCore) {
                     workspace: optional.workspace,
                     data: optional.data,
                     bulk: optional.bulk,
+                    ai: optional.ai,
                     settings,
                     tunnels,
                     files,
@@ -261,6 +264,7 @@ struct Optional {
     workspace: Option<Rc<dyn WorkspaceSource>>,
     data: Option<Rc<dyn DataSource>>,
     bulk: Option<Rc<dyn BulkSource>>,
+    ai: Option<Rc<dyn AiSource>>,
 }
 
 impl Optional {
@@ -278,6 +282,7 @@ impl Optional {
                 .map(|source| Rc::new(source) as Rc<dyn PastePresetsSource>),
             bulk: BackendBulkSource::local(core)
                 .map(|source| Rc::new(source) as Rc<dyn BulkSource>),
+            ai: BackendAiSource::local(core).map(|source| Rc::new(source) as Rc<dyn AiSource>),
         }
     }
 
@@ -304,6 +309,9 @@ impl Optional {
         }
         if self.mapped_keys.is_some() {
             actions = actions.with_mapped_keys();
+        }
+        if self.ai.is_some() {
+            actions = actions.with_ai();
         }
         actions
     }

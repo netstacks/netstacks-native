@@ -16,6 +16,7 @@ use gpui::{
     WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 
+use crate::ai_source::AiSource;
 use crate::bulk_source::BulkSource;
 use crate::clip_source::ClipSource;
 use crate::cosmic_theme::CosmicTheme;
@@ -99,6 +100,8 @@ pub struct Services {
     pub topology: Option<Rc<dyn TopologySource>>,
     /// The serial ports the session and quick-connect forms enumerate.
     pub serial: Option<Rc<dyn SerialPortSource>>,
+    /// The assistant's providers and data security (`docs/12` M3-T4).
+    pub ai: Option<Rc<dyn AiSource>>,
 }
 
 impl Services {
@@ -117,6 +120,7 @@ impl Services {
             enrichment: self.enrichment.is_some(),
             clips: self.clips.is_some(),
             paste_presets: self.paste_presets.is_some(),
+            ai: self.ai.is_some(),
         }
     }
 }
@@ -568,6 +572,7 @@ impl Workspace {
             recordings: self.services.recordings.clone(),
             session_logs: self.services.session_logs.clone(),
             mapped_keys: self.services.mapped_keys.clone(),
+            ai: self.services.ai.clone(),
             paste_presets: self.services.paste_presets.clone(),
             workspace: self.services.workspace.clone(),
             data: self.services.data.clone(),
@@ -599,6 +604,13 @@ impl Workspace {
                                 for shell in this.windows() {
                                     let _ = shell.update(cx, |shell, window, cx| {
                                         shell.catalog_changed(window, cx);
+                                    });
+                                }
+                            }
+                            SettingsWindowEvent::AiChanged => {
+                                for shell in this.windows() {
+                                    let _ = shell.update(cx, |shell, window, cx| {
+                                        shell.ai_changed(window, cx);
                                     });
                                 }
                             }
@@ -833,6 +845,9 @@ impl Workspace {
                 }
                 if let Some(bulk) = &services.bulk {
                     shell.set_bulk_source(Rc::clone(bulk), window, cx);
+                }
+                if let Some(ai) = &services.ai {
+                    shell.set_ai_source(Rc::clone(ai), window, cx);
                 }
                 if let Some(mapped_keys) = &services.mapped_keys {
                     shell.set_mapped_keys_source(Rc::clone(mapped_keys), window, cx);

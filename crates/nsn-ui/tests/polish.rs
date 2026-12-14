@@ -320,6 +320,7 @@ fn typing_works_after_launch_and_after_the_window_is_active_again(cx: &mut TestA
             bulk: None,
             serial: None,
             topology: None,
+            ai: None,
         },
         |_| WindowOptions::default(),
     );

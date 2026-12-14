@@ -59,6 +59,8 @@ impl Setting {
     /// # Errors
     ///
     /// Returns what is wrong with `stored` for this kind of setting.
+    // One arm per kind of setting.
+    #[allow(clippy::too_many_lines)]
     pub fn parse(&self, stored: &str) -> Result<Value, Refusal> {
         let trimmed = stored.trim();
         match self.kind {
@@ -92,7 +94,7 @@ impl Setting {
             Kind::FontFamily | Kind::UiFont | Kind::Path | Kind::Text => {
                 Ok(Value::Text(trimmed.to_owned()))
             }
-            Kind::StripPatterns => Ok(Value::Text(
+            Kind::StripPatterns | Kind::Lines => Ok(Value::Text(
                 stored
                     .lines()
                     .map(str::trim)
@@ -100,6 +102,16 @@ impl Setting {
                     .collect::<Vec<_>>()
                     .join("\n"),
             )),
+            Kind::CustomPatterns => {
+                if trimmed.is_empty() {
+                    return Ok(Value::Text(String::new()));
+                }
+                if serde_json::from_str::<Vec<nsn_backend::CustomPatternDraft>>(trimmed).is_ok() {
+                    Ok(Value::Text(trimmed.to_owned()))
+                } else {
+                    Err("The custom patterns are not readable.".to_owned())
+                }
+            }
             Kind::Url => {
                 if trimmed.is_empty() {
                     return Ok(Value::Text(String::new()));

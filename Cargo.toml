@@ -113,6 +113,14 @@ workspace = true
 [profile.release]
 panic = "unwind"
 
+# The layered layout takes 2.5 s for 500 devices unoptimised and 14 ms optimised
+# (`docs/01` §6.13); debug builds and the tests run it, so it is always optimised.
+[profile.dev.package.rust-sugiyama]
+opt-level = 3
+
+[profile.dev.package.petgraph]
+opt-level = 3
+
 # Used by ./terminal-dev.sh: dependencies optimized so the app runs at a usable
 # speed, our crates in plain debug so a change rebuilds quickly.
 [profile.dev-app]

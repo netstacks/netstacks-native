@@ -7,17 +7,22 @@
 //! the vault inside this module when a request starts and never leave it;
 //! conversation text is stored only after the sanitizer ran.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use nsn_ai::{
-    ContextInput, ContextSettings, DEFAULT_MAX_HISTORY, EventStream, HistoryTurn, HostedKind,
-    HttpProvider, KnownSecrets, Options, Provider, ProviderConfig, ProviderError, ProviderEvent,
-    RequestStatus, Role, SanitizedRequest, Sanitizer, SelfHostedKind, assemble, classify,
+    ContextInput, ContextSettings, CustomPattern, DEFAULT_MAX_HISTORY, EventStream, HistoryTurn,
+    HostedKind, HttpProvider, KnownSecrets, OptionalRules, Options, Provider, ProviderConfig,
+    ProviderError, ProviderEvent, RequestStatus, Role, SanitizedRequest, Sanitizer,
+    SanitizerConfig, SelfHostedKind, assemble, classify,
 };
-use nsn_backend::{Assistant, AssistantStream};
+use nsn_backend::{
+    Assistant, AssistantStream, DEFAULT_PROVIDER, SANITIZE_ALLOWLIST, SANITIZE_CUSTOM,
+    SANITIZE_HOSTNAMES, SANITIZE_IPV4, SANITIZE_IPV6, SANITIZE_MAC, SANITIZE_USERNAMES,
+    parse_custom_patterns,
+};
 use nsn_core::{
     AssistantConversation, AssistantEvent, AssistantMessage, AssistantRequest, AssistantRole,
     BackendError, CommandProposal, PreviewTurn, QuickPrompt, RequestPreview, SanitizerStatus,
@@ -31,8 +36,6 @@ use zeroize::Zeroize;
 
 use crate::db::{Db, correlation_id, now, vault_error};
 
-/// The settings key naming the provider used first.
-const DEFAULT_PROVIDER_KEY: &str = "ai.default_provider";
 /// The settings key for `Max Conversation Messages`.
 const MAX_HISTORY_KEY: &str = "ai.max_conversation_messages";
 /// The `ai_prompts` key of the role prompt override.
@@ -43,12 +46,12 @@ const TITLE_CHARS: usize = 60;
 const EVENT_BUFFER: usize = 32;
 
 /// The vault record holding a provider's API key.
-fn key_record(provider: &str) -> String {
+pub(crate) fn key_record(provider: &str) -> String {
     format!("ai.{provider}")
 }
 
 /// The vault record holding a custom provider's header values, as JSON.
-fn headers_record(provider: &str) -> String {
+pub(crate) fn headers_record(provider: &str) -> String {
     format!("ai.{provider}:headers")
 }
 
@@ -75,6 +78,7 @@ fn usable(row: &AiProvider, keys: Option<&HashSet<String>>) -> bool {
 
 /// The settings a request is assembled with, read together.
 struct Loaded {
+    sanitizer: SanitizerConfig,
     providers: Vec<AiProvider>,
     default_provider: Option<String>,
     max_history: usize,
@@ -102,6 +106,8 @@ struct Prepared {
     conversation: Option<String>,
     /// The sanitized title a new conversation gets.
     title: String,
+    /// The provider row's id, which its token counts are kept under.
+    provider_id: String,
 }
 
 struct Inner {
@@ -109,7 +115,7 @@ struct Inner {
     vault: Vault,
     known: KnownSecrets,
     usable: AtomicBool,
-    usage: Mutex<TokenUsage>,
+    usage: Mutex<BTreeMap<String, TokenUsage>>,
 }
 
 /// The assistant over the shared store and vault.
@@ -136,9 +142,29 @@ impl LocalAssistant {
                 vault,
                 known,
                 usable: AtomicBool::new(initial),
-                usage: Mutex::new(TokenUsage::default()),
+                usage: Mutex::new(BTreeMap::new()),
             }),
         }
+    }
+
+    /// The token counts of the provider with this row id.
+    pub(crate) fn usage_of(&self, provider: &str) -> TokenUsage {
+        self.inner
+            .usage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(provider)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Set every provider's token counts to zero.
+    pub(crate) fn reset_usage(&self) {
+        self.inner
+            .usage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// Whether a provider is enabled and usable right now; `ASSISTANT` follows it.
@@ -181,9 +207,37 @@ impl LocalAssistant {
                 let setting = |key: &str| -> Result<Option<String>, nsn_store::StoreError> {
                     Ok(store.settings().get(key)?.map(|row| row.value))
                 };
+                let flag = |key: &str| -> Result<bool, nsn_store::StoreError> {
+                    Ok(setting(key)?.is_some_and(|value| value.trim() == "true"))
+                };
                 Ok(Loaded {
+                    sanitizer: SanitizerConfig {
+                        optional: OptionalRules {
+                            ipv4: flag(SANITIZE_IPV4)?,
+                            ipv6: flag(SANITIZE_IPV6)?,
+                            mac: flag(SANITIZE_MAC)?,
+                            hostnames: flag(SANITIZE_HOSTNAMES)?,
+                            usernames: flag(SANITIZE_USERNAMES)?,
+                        },
+                        custom: setting(SANITIZE_CUSTOM)?
+                            .map_or_default(|stored| parse_custom_patterns(&stored))
+                            .into_iter()
+                            .map(|pattern| CustomPattern {
+                                name: pattern.name,
+                                regex: pattern.regex,
+                                replacement: pattern.replacement,
+                            })
+                            .collect(),
+                        allowlist: setting(SANITIZE_ALLOWLIST)?.map_or_default(|stored| {
+                            stored
+                                .lines()
+                                .map(|line| line.trim().to_owned())
+                                .filter(|line| !line.is_empty())
+                                .collect()
+                        }),
+                    },
                     providers: store.ai().providers()?,
-                    default_provider: setting(DEFAULT_PROVIDER_KEY)?,
+                    default_provider: setting(DEFAULT_PROVIDER)?,
                     max_history: setting(MAX_HISTORY_KEY)?
                         .and_then(|value| value.trim().parse().ok())
                         .unwrap_or(DEFAULT_MAX_HISTORY),
@@ -195,7 +249,7 @@ impl LocalAssistant {
     }
 
     /// A secret record as text, registered for redaction under `owner`.
-    async fn text_secret(
+    pub(crate) async fn text_secret(
         &self,
         record: &str,
         owner: &str,
@@ -271,7 +325,7 @@ impl LocalAssistant {
     }
 
     /// The custom headers' values: one JSON object in a vault record.
-    async fn headers(
+    pub(crate) async fn headers(
         &self,
         row: &AiProvider,
         names: &[String],
@@ -315,7 +369,10 @@ impl LocalAssistant {
             .engineer_profile
             .as_deref()
             .or(loaded.profile.as_deref());
-        let sanitizer = Sanitizer::mandatory_only(self.inner.known.clone());
+        // A custom pattern the engine refuses stops the request: the sanitizer
+        // fails closed rather than sending text a pattern was meant to catch.
+        let sanitizer = Sanitizer::new(&loaded.sanitizer, self.inner.known.clone())
+            .map_err(|_| invalid("custom patterns"))?;
         let identity: Vec<String> = context.session_label.iter().cloned().collect();
         let mut run = sanitizer.begin(&identity);
         let assembled = assemble(
@@ -348,6 +405,7 @@ impl LocalAssistant {
             propose_command: false,
         };
         let provider_name = selected.row.name.clone();
+        let provider_id = selected.row.id.clone();
         let config = config_of(selected)?;
         Ok(Prepared {
             request: assembled,
@@ -358,6 +416,7 @@ impl LocalAssistant {
             message,
             conversation: request.conversation_id.clone(),
             title,
+            provider_id,
         })
     }
 
@@ -408,12 +467,13 @@ impl LocalAssistant {
         run.text(text).into_inner()
     }
 
-    fn add_usage(&self, input: u64, output: u64, estimated: bool) {
-        let mut usage = self
+    fn add_usage(&self, provider: &str, input: u64, output: u64, estimated: bool) {
+        let mut all = self
             .inner
             .usage
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let usage = all.entry(provider.to_owned()).or_default();
         usage.input = usage.input.saturating_add(input);
         usage.output = usage.output.saturating_add(output);
         usage.estimated |= estimated;
@@ -447,18 +507,50 @@ fn title_of(message: &str) -> String {
     }
 }
 
-fn invalid(field: &str) -> BackendError {
+pub(crate) fn invalid(field: &str) -> BackendError {
     BackendError::InvalidInput {
         field: field.to_owned(),
     }
 }
 
+/// What a provider client is built from: a saved row and its secrets, or an
+/// unsaved draft being tested.
+pub(crate) struct ConfigParts<'a> {
+    pub(crate) kind: &'a str,
+    pub(crate) base_url: &'a str,
+    pub(crate) verify_tls: bool,
+    pub(crate) ca_pem: &'a str,
+    pub(crate) key: Option<Secret<String>>,
+    pub(crate) headers: Vec<(String, Secret<String>)>,
+}
+
 /// The provider client's configuration for a selected provider.
 fn config_of(selected: Selected) -> Result<ProviderConfig, BackendError> {
     let Selected { row, key, headers } = selected;
-    let base = row.base_url.trim();
-    let config = match row.kind.as_str() {
-        kind @ ("anthropic" | "openai" | "openrouter") => {
+    build_config(ConfigParts {
+        kind: &row.kind,
+        base_url: &row.base_url,
+        verify_tls: row.verify_tls,
+        ca_pem: &row.ca_pem,
+        key,
+        headers,
+    })
+}
+
+/// The provider client's configuration, with the transport and certificate
+/// rules applied (`docs/03` §4.5).
+pub(crate) fn build_config(parts: ConfigParts<'_>) -> Result<ProviderConfig, BackendError> {
+    let ConfigParts {
+        kind,
+        base_url,
+        verify_tls,
+        ca_pem,
+        key,
+        headers,
+    } = parts;
+    let base = base_url.trim();
+    let config = match kind {
+        "anthropic" | "openai" | "openrouter" => {
             let kind = match kind {
                 "anthropic" => HostedKind::Anthropic,
                 "openai" => HostedKind::OpenAi,
@@ -481,6 +573,16 @@ fn config_of(selected: Selected) -> Result<ProviderConfig, BackendError> {
             ProviderConfig::self_hosted(kind, base, key).map_err(|_| invalid("address"))?
         }
     };
+    let config = config
+        .verify_tls(verify_tls)
+        .map_err(|_| invalid("certificate verification"))?;
+    let config = if ca_pem.trim().is_empty() {
+        config
+    } else {
+        config
+            .with_ca_pem(ca_pem.as_bytes())
+            .map_err(|_| invalid("certificate authority"))?
+    };
     headers
         .into_iter()
         .try_fold(config, |config, (name, value)| {
@@ -491,7 +593,7 @@ fn config_of(selected: Selected) -> Result<ProviderConfig, BackendError> {
 }
 
 /// A provider failure as the typed backend error.
-fn provider_failure(error: &ProviderError) -> BackendError {
+pub(crate) fn provider_failure(error: &ProviderError) -> BackendError {
     BackendError::Provider {
         code: error.code(),
         title: error.title(),
@@ -584,7 +686,7 @@ async fn forward(
     assistant: LocalAssistant,
     mut stream: EventStream,
     sender: mpsc::Sender<Result<AssistantEvent, BackendError>>,
-    conversation: String,
+    (conversation, provider): (String, String),
 ) {
     let mut reply = String::new();
     let mut proposals: Vec<CommandProposal> = Vec::new();
@@ -624,7 +726,7 @@ async fn forward(
                 Some(AssistantEvent::Proposal(proposal))
             }
             ProviderEvent::Usage(usage) => {
-                assistant.add_usage(usage.input, usage.output, usage.estimated);
+                assistant.add_usage(&provider, usage.input, usage.output, usage.estimated);
                 None
             }
             ProviderEvent::Done => {
@@ -683,12 +785,15 @@ impl Assistant for LocalAssistant {
             message,
             conversation,
             title,
+            provider_id,
             ..
         } = prepared;
         self.inner
             .usage
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .entry(provider_id.clone())
+            .or_default()
             .requests += 1;
         let stream = provider
             .stream(sanitized_request, options)
@@ -718,7 +823,12 @@ impl Assistant for LocalAssistant {
             .await?;
 
         let (sender, events) = mpsc::channel(EVENT_BUFFER);
-        tokio::spawn(forward(self.clone(), stream, sender, id.clone()));
+        tokio::spawn(forward(
+            self.clone(),
+            stream,
+            sender,
+            (id.clone(), provider_id),
+        ));
         Ok(AssistantStream {
             conversation_id: id,
             sanitized,
@@ -857,18 +967,20 @@ impl Assistant for LocalAssistant {
     }
 
     async fn token_usage(&self) -> TokenUsage {
-        *self
-            .inner
+        self.inner
             .usage
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .fold(TokenUsage::default(), |total, one| TokenUsage {
+                requests: total.requests.saturating_add(one.requests),
+                input: total.input.saturating_add(one.input),
+                output: total.output.saturating_add(one.output),
+                estimated: total.estimated || one.estimated,
+            })
     }
 
     async fn reset_token_usage(&self) {
-        *self
-            .inner
-            .usage
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = TokenUsage::default();
+        self.reset_usage();
     }
 }

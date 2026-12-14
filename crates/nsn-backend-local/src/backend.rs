@@ -7,17 +7,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use nsn_ai::KnownSecrets;
 use nsn_backend::{
-    Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource, DataFiles,
-    Enrichment, FileService, HighlightStore, HostKeyStore, LayoutStore, MappedKeyService,
-    NetStacksImport, PastePresets, RecordingStore, SessionCatalog, SessionLogStore, SettingsStore,
-    SnippetStore, TerminalService, TopologyLibrary, TunnelService, VaultService, WakeHub,
-    WorkspaceState,
+    AiSettings, Assistant, Backend, BackendEvent, BulkExec, ClipboardHistory, CredentialSource,
+    DataFiles, Enrichment, FileService, HighlightStore, HostKeyStore, LayoutStore,
+    MappedKeyService, NetStacksImport, PastePresets, RecordingStore, SessionCatalog,
+    SessionLogStore, SettingsStore, SnippetStore, TerminalService, TopologyLibrary, TunnelService,
+    VaultService, WakeHub, WorkspaceState,
 };
 use nsn_core::{BackendIdentity, Capabilities};
 use nsn_term::Shell;
 use nsn_vault::{SharedStore, Vault};
 use tokio::sync::broadcast;
 
+use crate::ai_settings::LocalAiSettings;
 use crate::assistant::LocalAssistant;
 use crate::bulk_exec::LocalBulkExec;
 use crate::catalog::LocalCatalog;
@@ -106,6 +107,7 @@ pub struct LocalBackend {
     topology: LocalTopology,
     serial_available: Arc<AtomicBool>,
     assistant: LocalAssistant,
+    ai_settings: LocalAiSettings,
     events: broadcast::Sender<BackendEvent>,
 }
 
@@ -186,8 +188,16 @@ impl LocalBackend {
         let bulk_exec = LocalBulkExec::new(Arc::clone(&terminals));
         let files = LocalFiles::new(Arc::clone(&terminals), edit_root);
         let recordings = LocalRecordings::new(db.clone(), recordings, directory);
+        let db_for_ai = db.clone();
         let session_logs = LocalSessionLogs::new(db, session_logs, log_directory);
         let serial_available_clone = Arc::clone(&serial_available);
+        let ai_settings = LocalAiSettings::new(
+            db_for_ai,
+            vault.clone(),
+            assistant.clone(),
+            events.clone(),
+            Arc::clone(&serial_available),
+        );
         Self {
             serial_available,
             vault: LocalVault::new(
@@ -197,6 +207,7 @@ impl LocalBackend {
                 assistant.clone(),
             ),
             assistant,
+            ai_settings,
             catalog,
             clips,
             credentials,
@@ -273,6 +284,10 @@ impl Backend for LocalBackend {
 
     fn assistant(&self) -> Option<&dyn Assistant> {
         Some(&self.assistant)
+    }
+
+    fn ai_settings(&self) -> Option<&dyn AiSettings> {
+        Some(&self.ai_settings)
     }
 
     fn recordings(&self) -> Option<&dyn RecordingStore> {

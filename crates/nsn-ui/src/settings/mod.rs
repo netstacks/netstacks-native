@@ -15,6 +15,7 @@
 //! highlighting, enrichment, recordings, logs and mapped keys in M2; AI in
 //! M3; controllers in M5), with the kinds they need (a colour, a path).
 
+mod ai;
 mod enrichment;
 mod model;
 mod theme;
@@ -23,6 +24,7 @@ mod window;
 
 use gpui::SharedString;
 
+pub use ai::{ALLOWLIST_GROUP, OPTIONAL_GROUP, OPTIONAL_RULES, PATTERNS_GROUP};
 pub use enrichment::{EnrichSettings, matcher_key, source_key};
 pub use model::{SettingsChanged, SettingsModel};
 pub use theme::{CustomTheme, ThemeError};
@@ -70,11 +72,15 @@ pub enum Section {
     Security,
     /// Hover cards and detected identifiers.
     Enrichment,
+    /// The assistant's providers, keys and token usage.
+    AiProviders,
+    /// What the assistant's requests redact.
+    AiSecurity,
 }
 
 impl Section {
     /// Every section, in the order the window lists them.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::General,
         Self::Terminal,
         Self::Appearance,
@@ -89,6 +95,8 @@ impl Section {
         Self::Recordings,
         Self::SessionLogs,
         Self::Enrichment,
+        Self::AiProviders,
+        Self::AiSecurity,
         Self::Security,
     ];
 
@@ -111,6 +119,8 @@ impl Section {
             Self::SessionLogs => "Session Logs",
             Self::Security => "Security",
             Self::Enrichment => "Enrichment",
+            Self::AiProviders => "AI Providers",
+            Self::AiSecurity => "AI Data Security",
         }
     }
 
@@ -133,6 +143,8 @@ impl Section {
             Self::SessionLogs => "session-logs",
             Self::Security => "security",
             Self::Enrichment => "enrichment",
+            Self::AiProviders => "ai-providers",
+            Self::AiSecurity => "ai-security",
         }
     }
 
@@ -148,13 +160,14 @@ impl Section {
             Self::Profiles => IconName::Key,
             Self::JumpHosts => IconName::Connect,
             Self::Tunnels => IconName::Split,
-            Self::TrustedHosts => IconName::Shield,
             Self::Snippets => IconName::Snippets,
             Self::Highlighting => IconName::Regex,
             Self::Recordings => IconName::Record,
             Self::SessionLogs => IconName::File,
+            Self::TrustedHosts | Self::AiSecurity => IconName::Shield,
             Self::Security => IconName::Lock,
             Self::Enrichment => IconName::Info,
+            Self::AiProviders => IconName::Sparkle,
         }
     }
 
@@ -206,6 +219,28 @@ impl Section {
             ],
             Self::Security => &["vault", "master password", "lock", "remember", "idle"],
             Self::Enrichment => &["hover", "lookup", "dns", "oui", "asn", "detect", "popup"],
+            Self::AiProviders => &[
+                "assistant",
+                "ai",
+                "model",
+                "api key",
+                "anthropic",
+                "openai",
+                "ollama",
+                "openrouter",
+                "litellm",
+                "tokens",
+                "certificate",
+            ],
+            Self::AiSecurity => &[
+                "assistant",
+                "ai",
+                "sanitize",
+                "redact",
+                "privacy",
+                "allowlist",
+                "patterns",
+            ],
         }
     }
 
@@ -239,6 +274,8 @@ pub struct Served {
     pub vault: bool,
     /// Hover enrichment.
     pub enrichment: bool,
+    /// The assistant's provider settings.
+    pub ai: bool,
     /// The clipboard history.
     pub clips: bool,
     /// Paste presets.
@@ -259,6 +296,7 @@ impl Served {
             Section::SessionLogs => self.session_logs,
             Section::Security => self.vault,
             Section::Enrichment => self.enrichment,
+            Section::AiProviders | Section::AiSecurity => self.ai,
             Section::Clipboard => self.clips || self.paste_presets,
             Section::General | Section::Terminal | Section::Appearance | Section::Keyboard => true,
         }
@@ -342,6 +380,12 @@ pub enum Kind {
     /// A directory path: a text field with a **Choose…** button that opens the
     /// system's folder picker.
     Path,
+    /// Several lines of text, one entry per line; blank lines are dropped: a
+    /// multi-line editor.
+    Lines,
+    /// The sanitizer's custom patterns as JSON, or empty: edited by the Data
+    /// security page's own list, not by a field.
+    CustomPatterns,
 }
 
 /// Where a setting's value applies.
@@ -1126,6 +1170,7 @@ impl Registry {
     pub fn on_desktop(skin: Skin, actions: &ActionSet, cosmic: bool) -> Self {
         let mut settings = fixed_declarations();
         settings.extend(enrichment::declarations());
+        settings.extend(ai::declarations());
         // GNOME frosts its window by the desktop's own switch, not by a setting.
         if skin == Skin::Gnome {
             settings.retain(|setting| setting.key != keys::TRANSLUCENT_PANELS);

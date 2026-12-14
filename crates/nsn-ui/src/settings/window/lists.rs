@@ -110,6 +110,7 @@ impl SettingsWindow {
         self.reload_mapped_keys(window, cx);
         self.reload_clipboard(window, cx);
         self.reload_tunnels(window, cx);
+        self.reload_ai(window, cx);
         self.refresh_vault(window, cx);
     }
 
@@ -299,7 +300,7 @@ impl SettingsWindow {
         }
     }
 
-    fn open_vault_dialog(
+    pub(super) fn open_vault_dialog(
         &mut self,
         kind: VaultDialogKind,
         window: &mut Window,

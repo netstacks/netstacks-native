@@ -267,6 +267,8 @@ enum Scene {
     TopologyFolderMenu,
     TopologyNew,
     TopologyTabNoPreview,
+    TopologyExportMenu,
+    TopologyUnsaved,
     SidebarCollapsed,
     SidebarHidden,
     SidebarAutoHide,
@@ -341,6 +343,11 @@ enum SettingsScene {
     Data,
     FactoryReset,
     TrustedHostsImport,
+    AiTlsOff,
+    AiProviders,
+    AiCustom,
+    AiTlsWarning,
+    AiUsage,
 }
 
 struct Options {
@@ -456,6 +463,14 @@ fn options() -> Options {
             "tab-drop" => scene = Scene::TabDrop,
             "settings" => scene = Scene::Settings(SettingsScene::Section(Section::General)),
             "settings-search" => scene = Scene::Settings(SettingsScene::Search),
+            "settings-ai-providers" => scene = Scene::Settings(SettingsScene::AiProviders),
+            "settings-ai-custom" => scene = Scene::Settings(SettingsScene::AiCustom),
+            "settings-ai-tls-warning" => scene = Scene::Settings(SettingsScene::AiTlsWarning),
+            "settings-ai-tls-off" => scene = Scene::Settings(SettingsScene::AiTlsOff),
+            "settings-ai-usage" => scene = Scene::Settings(SettingsScene::AiUsage),
+            "settings-ai-security" => {
+                scene = Scene::Settings(SettingsScene::Section(Section::AiSecurity));
+            }
             "settings-keyboard-mapped" => scene = Scene::Settings(SettingsScene::MappedKeys),
             "mapped-key-form" => scene = Scene::Settings(SettingsScene::MappedKeyForm),
             "paste-preset-editor" => scene = Scene::Settings(SettingsScene::PastePresetEditor),
@@ -482,6 +497,8 @@ fn options() -> Options {
             "topology-folder-menu" => scene = Scene::TopologyFolderMenu,
             "topology-new" => scene = Scene::TopologyNew,
             "topology-tab-nopreview" => scene = Scene::TopologyTabNoPreview,
+            "topology-export-menu" => scene = Scene::TopologyExportMenu,
+            "topology-unsaved" => scene = Scene::TopologyUnsaved,
             "sidebar-collapsed" => scene = Scene::SidebarCollapsed,
             "sidebar-hidden" => scene = Scene::SidebarHidden,
             "sidebar-auto-hide" => scene = Scene::SidebarAutoHide,
@@ -1488,7 +1505,10 @@ fn act(
         | Scene::TopologyMenu
         | Scene::TopologyFolderMenu
         | Scene::TopologyNew => topology_scene(scene, skin, shell, window, cx),
-        Scene::TopologyTabNoPreview => shell.open_topology(
+        Scene::TopologyUnsaved => {
+            shell.open_unsaved_topology(discovered_topology(), window, cx);
+        }
+        Scene::TopologyTabNoPreview | Scene::TopologyExportMenu => shell.open_topology(
             TopologyLocation::Library("Sites/dc1.drawio".to_owned()),
             window,
             cx,
@@ -2155,6 +2175,8 @@ fn main() {
                     | Scene::TopologyFolderMenu
                     | Scene::TopologyNew
                     | Scene::TopologyTabNoPreview
+                    | Scene::TopologyExportMenu
+                    | Scene::TopologyUnsaved
             )
             .then(sample_library);
             let actions = if topologies.is_some() {
@@ -2164,7 +2186,14 @@ fn main() {
             };
             // The library scenes show the sidebar with no saved sessions, so the
             // Topologies section is in view under the empty state.
-            let empty = empty || (topologies.is_some() && scene != Scene::TopologyTabNoPreview);
+            let empty = empty
+                || (topologies.is_some()
+                    && !matches!(
+                        scene,
+                        Scene::TopologyTabNoPreview
+                            | Scene::TopologyExportMenu
+                            | Scene::TopologyUnsaved
+                    ));
             let actions = if scene == Scene::HostKeyPopover {
                 actions.with_host_keys()
             } else {
@@ -2284,6 +2313,17 @@ fn main() {
                     let _ = window.update(cx, |shell, window, cx| {
                         if let Some(dialog) = shell.netstacks_import_dialog() {
                             dialog.update(cx, |dialog, dialog_cx| dialog.submit(window, dialog_cx));
+                        }
+                    });
+                }
+                if scene == Scene::TopologyExportMenu {
+                    // The tab has read its file and drawn: open Export under its button.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    let _ = window.update(cx, |shell, window, cx| {
+                        if let Some(view) = shell.active_topology_view(cx) {
+                            view.update(cx, |view, view_cx| view.open_export_menu(window, view_cx));
                         }
                     });
                 }
@@ -2668,6 +2708,20 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         rows: RefCell::new(vec![
             (keys::FONT_SIZE.to_owned(), "15".to_owned()),
             (keys::COPY_ON_SELECT.to_owned(), "true".to_owned()),
+            (nsn_backend::SANITIZE_IPV4.to_owned(), "true".to_owned()),
+            (
+                nsn_backend::SANITIZE_HOSTNAMES.to_owned(),
+                "true".to_owned(),
+            ),
+            (
+                nsn_backend::SANITIZE_CUSTOM.to_owned(),
+                r#"[{"name":"Ticket numbers","regex":"TKT-[0-9]{6}","replacement":"[TICKET]"}]"#
+                    .to_owned(),
+            ),
+            (
+                nsn_backend::SANITIZE_ALLOWLIST.to_owned(),
+                "10.0.0.1".to_owned(),
+            ),
             (
                 nsn_ui::settings::chord_key(ChromeAction::Find, skin).expect("a key"),
                 if skin == Skin::MacOs {
@@ -2697,6 +2751,7 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         session_logs: Some(Rc::new(FakeSessionLogs)),
         mapped_keys: Some(Rc::new(FakeMappedKeys)),
         paste_presets: Some(Rc::new(FakePastePresets)),
+        ai: Some(Rc::new(FakeAi)),
         clips: Some(Rc::new(FakeClips)),
         workspace: Some(Rc::new(sample_workspace())),
         // The Layouts scene scrolls to the end of the page, so the Data group
@@ -2712,6 +2767,13 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
         Skin::MacOs => (1040., 560.),
         Skin::Windows11 => (1000., 700.),
         Skin::Gnome => (900., 680.),
+    };
+    // The AI pages are long; their scenes show a page whole, in a taller window.
+    let height = match scene {
+        SettingsScene::AiProviders | SettingsScene::Section(Section::AiSecurity) => 1300.,
+        SettingsScene::AiTlsOff => 1700.,
+        SettingsScene::AiCustom => 2200.,
+        _ => height,
     };
     if let Some(titlebar) = options.titlebar.as_mut() {
         titlebar.title = Some("Settings".into());
@@ -2796,6 +2858,29 @@ fn open_settings_scene(skin: Skin, theme: Theme, scene: SettingsScene, cx: &mut 
             SettingsScene::HighlightImport => {
                 view.select(Section::Highlighting, window, cx);
                 view.open_import_presets(window, cx);
+            }
+            SettingsScene::AiProviders => {
+                view.select(Section::AiProviders, window, cx);
+                // One of each state: configured, connected, an error, not configured.
+                view.test_ai_provider(nsn_backend::AiProviderKind::OpenAi, window, cx);
+                view.test_ai_provider(nsn_backend::AiProviderKind::Ollama, window, cx);
+            }
+            SettingsScene::AiCustom => {
+                view.select(Section::AiProviders, window, cx);
+                view.open_ai_card(nsn_backend::AiProviderKind::Custom, cx);
+            }
+            SettingsScene::AiTlsOff => {
+                view.select(Section::AiProviders, window, cx);
+                view.open_ai_card(nsn_backend::AiProviderKind::LiteLlm, cx);
+            }
+            SettingsScene::AiTlsWarning => {
+                view.select(Section::AiProviders, window, cx);
+                view.open_ai_card(nsn_backend::AiProviderKind::Custom, cx);
+                view.set_ai_verify(nsn_backend::AiProviderKind::Custom, false, window, cx);
+            }
+            SettingsScene::AiUsage => {
+                view.select(Section::AiProviders, window, cx);
+                view.scroll_page_to_end();
             }
         });
         if scene == SettingsScene::HighlightColour {
@@ -3563,6 +3648,13 @@ fn sample_library() -> Rc<FolderTopologySource> {
     Rc::new(source)
 }
 
+/// What discovery would hand over: a topology with no file yet.
+fn discovered_topology() -> Topology {
+    let mut topology = sample_topology();
+    "Discovery 2026-12-13".clone_into(&mut topology.name);
+    topology
+}
+
 /// The sample topology a tab reads: a spine-leaf pair with a firewall.
 fn sample_topology() -> Topology {
     let mut topology = Topology::new("dc1");
@@ -3603,4 +3695,163 @@ fn sample_topology() -> Topology {
         );
     }
     topology
+}
+/// The assistant's providers for the Settings > AI scenes (`docs/12` M3-T4):
+/// one of each state, so a page shows them all at once.
+struct FakeAi;
+
+fn ai_reply<T>(value: Result<T, nsn_ui::ai_source::AiFailure>) -> nsn_ui::ai_source::AiReply<T> {
+    let (sender, receiver) = oneshot::channel();
+    let _ = sender.send(value);
+    receiver
+}
+
+impl nsn_ui::ai_source::AiSource for FakeAi {
+    fn providers(&self) -> nsn_ui::ai_source::AiReply<Vec<nsn_backend::AiProviderInfo>> {
+        use nsn_backend::{AiProviderInfo, AiProviderKind, KeyState, Protection};
+        let info = |kind: AiProviderKind| AiProviderInfo {
+            kind,
+            enabled: false,
+            base_url: String::new(),
+            default_model: None,
+            models: Vec::new(),
+            max_tokens: None,
+            header_names: Vec::new(),
+            verify_tls: true,
+            ca_pem: String::new(),
+            key: KeyState::Missing,
+            is_default: false,
+            saved: false,
+            protection: Protection::Tls,
+        };
+        let mut anthropic = info(AiProviderKind::Anthropic);
+        anthropic.enabled = true;
+        anthropic.saved = true;
+        anthropic.key = KeyState::Saved;
+        anthropic.is_default = true;
+        anthropic.models = vec![
+            "claude-sonnet-5-5".to_owned(),
+            "claude-haiku-4-5".to_owned(),
+        ];
+        anthropic.default_model = Some("claude-sonnet-5-5".to_owned());
+        let mut openai = info(AiProviderKind::OpenAi);
+        openai.enabled = true;
+        openai.saved = true;
+        openai.key = KeyState::Saved;
+        let mut ollama = info(AiProviderKind::Ollama);
+        ollama.enabled = true;
+        ollama.saved = true;
+        "http://192.168.1.20:11434".clone_into(&mut ollama.base_url);
+        ollama.protection = Protection::PlainPrivate;
+        let mut litellm = info(AiProviderKind::LiteLlm);
+        litellm.enabled = true;
+        litellm.saved = true;
+        litellm.key = KeyState::Saved;
+        "https://litellm.lab.example.net".clone_into(&mut litellm.base_url);
+        litellm.verify_tls = false;
+        let mut custom = info(AiProviderKind::Custom);
+        custom.enabled = true;
+        custom.saved = true;
+        custom.key = KeyState::Saved;
+        "https://llm.example.net/v1".clone_into(&mut custom.base_url);
+        custom.header_names = vec!["X-Gateway-Token".to_owned()];
+        "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ0xhYiBDQQ==\n-----END CERTIFICATE-----"
+            .clone_into(&mut custom.ca_pem);
+        ai_reply(Ok(vec![
+            anthropic,
+            openai,
+            ollama,
+            info(AiProviderKind::OpenRouter),
+            litellm,
+            custom,
+        ]))
+    }
+
+    fn save(&self, _draft: nsn_backend::AiProviderDraft) -> nsn_ui::ai_source::AiReply<()> {
+        ai_reply(Ok(()))
+    }
+
+    fn remove_key(&self, _kind: nsn_backend::AiProviderKind) -> nsn_ui::ai_source::AiReply<()> {
+        ai_reply(Ok(()))
+    }
+
+    fn test(&self, draft: nsn_backend::AiProviderDraft) -> nsn_ui::ai_source::AiReply<Vec<String>> {
+        if draft.kind == nsn_backend::AiProviderKind::Ollama {
+            return ai_reply(Err(nsn_ui::ai_source::AiFailure {
+                kind: nsn_ui::sessions_source::FailureKind::Other,
+                title: "Cannot connect".to_owned(),
+                detail: "Nothing answered at http://192.168.1.20:11434. Check that the server is running and the address is right.".to_owned(),
+            }));
+        }
+        ai_reply(Ok(vec![
+            "gpt-5".to_owned(),
+            "gpt-5-mini".to_owned(),
+            "o4-mini".to_owned(),
+        ]))
+    }
+
+    fn set_default(&self, _kind: nsn_backend::AiProviderKind) -> nsn_ui::ai_source::AiReply<()> {
+        ai_reply(Ok(()))
+    }
+
+    fn usage(&self) -> nsn_ui::ai_source::AiReply<Vec<nsn_backend::ProviderUsage>> {
+        ai_reply(Ok(vec![
+            nsn_backend::ProviderUsage {
+                kind: nsn_backend::AiProviderKind::Anthropic,
+                usage: nsn_core::TokenUsage {
+                    requests: 14,
+                    input: 18_420,
+                    output: 3_105,
+                    estimated: false,
+                },
+            },
+            nsn_backend::ProviderUsage {
+                kind: nsn_backend::AiProviderKind::Ollama,
+                usage: nsn_core::TokenUsage {
+                    requests: 3,
+                    input: 1_200,
+                    output: 640,
+                    estimated: true,
+                },
+            },
+        ]))
+    }
+
+    fn reset_usage(&self) -> nsn_ui::ai_source::AiReply<()> {
+        ai_reply(Ok(()))
+    }
+
+    fn try_sanitizer(&self, trial: &nsn_backend::SanitizerTrial) -> nsn_backend::SanitizerOutcome {
+        let mut output = trial.sample.clone();
+        let mut redactions = 0;
+        if trial.ipv4 && output.contains("10.20.30.40") {
+            output = output.replace("10.20.30.40", "[IP-1]");
+            redactions += 1;
+        }
+        nsn_backend::SanitizerOutcome {
+            output,
+            redactions,
+            problems: Vec::new(),
+        }
+    }
+
+    fn mandatory_rules(&self) -> nsn_backend::MandatoryRules {
+        nsn_backend::MandatoryRules {
+            version: 2,
+            rules: vec![
+                nsn_backend::MandatoryRule {
+                    name: "Passwords and secrets",
+                    detail: "Enable, user and Type 5, 7 and 9 secrets.",
+                },
+                nsn_backend::MandatoryRule {
+                    name: "SNMP communities",
+                    detail: "Community strings on snmp-server lines.",
+                },
+                nsn_backend::MandatoryRule {
+                    name: "Private keys",
+                    detail: "PEM private key blocks.",
+                },
+            ],
+        }
+    }
 }

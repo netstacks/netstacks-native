@@ -902,6 +902,7 @@ fn harness_full<'a>(
         clips: clipboard_served.then(|| clips.clone() as Rc<_>),
         workspace: Some(workspace.clone()),
         data: files_served.then(|| data.clone() as Rc<_>),
+        ai: None,
     };
     let window_model = model.clone();
     let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -1002,7 +1003,12 @@ fn every_declared_setting_is_shown_in_its_one_section(cx: &mut TestAppContext) {
     let (h, cx) = harness(Skin::Windows11, &[], cx);
     let registry = Registry::new(Skin::Windows11, &app_actions(Skin::Windows11));
     let sections = h.view.read_with(cx, |view, _| view.sections());
-    assert_eq!(sections, Section::ALL.to_vec(), "every source is there");
+    // The AI pages need the provider settings, which `ai_settings.rs` serves.
+    let expected: Vec<Section> = Section::ALL
+        .into_iter()
+        .filter(|section| !matches!(section, Section::AiProviders | Section::AiSecurity))
+        .collect();
+    assert_eq!(sections, expected, "every source is there");
     for section in sections {
         h.select(section, cx);
         for setting in registry.section(section) {
@@ -1202,6 +1208,7 @@ fn a_rebound_shortcut_reaches_the_key_bindings_the_menus_and_the_palette(cx: &mu
             bulk: None,
             serial: None,
             topology: None,
+            ai: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1406,6 +1413,7 @@ fn the_vault_locks_after_the_idle_time_once_per_idle_spell(cx: &mut TestAppConte
             bulk: None,
             serial: None,
             topology: None,
+            ai: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1622,6 +1630,7 @@ fn the_application_theme_changes_every_open_window_at_once(cx: &mut TestAppConte
             bulk: None,
             serial: None,
             topology: None,
+            ai: None,
         },
         |_| WindowOptions::default(),
     );
@@ -1978,6 +1987,7 @@ fn window_opacity_applies_on_every_slider_move_to_every_window(cx: &mut TestAppC
             bulk: None,
             serial: None,
             topology: None,
+            ai: None,
             mapped_keys: None,
             paste_presets: None,
             workspace: None,

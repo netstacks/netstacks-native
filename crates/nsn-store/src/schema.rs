@@ -6,7 +6,7 @@ use crate::error::{Result, StoreError};
 use crate::store::OpenBusyRetry;
 
 /// The newest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 18;
 
 struct Migration {
     version: u32,
@@ -564,6 +564,19 @@ CREATE TABLE ai_prompts (
     text TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+",
+    },
+    Migration {
+        // Provider certificate policy (M3-T4): whether the server's
+        // certificate is verified (on unless the user turned it off for a
+        // self-hosted provider) and an extra certificate authority as PEM
+        // text. The certificate is public, not a secret.
+        version: 18,
+        rebuilds_tables: false,
+        sql: r"
+ALTER TABLE ai_providers ADD COLUMN verify_tls INTEGER NOT NULL DEFAULT 1
+    CHECK (verify_tls IN (0, 1));
+ALTER TABLE ai_providers ADD COLUMN ca_pem TEXT NOT NULL DEFAULT '';
 ",
     },
 ];
@@ -1160,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn version_17_adds_the_assistant_tables_and_keeps_every_row() {
+    fn version_17_and_18_add_the_assistant_tables_and_keep_every_row() {
         let temp = TempDir::new();
         let path = temp.path().join("v16.db");
         {
@@ -1177,7 +1190,7 @@ mod tests {
             insert_session(&connection, "old", "ssh", None, None, "disabled").unwrap();
         }
         let store = crate::Store::open(&path).unwrap();
-        assert_eq!(schema_version(&store.connection).unwrap(), 17);
+        assert_eq!(schema_version(&store.connection).unwrap(), 18);
         assert!(store.saved_sessions().get("old").unwrap().is_some());
         let tables = table_names(&store.connection).unwrap();
         for table in [

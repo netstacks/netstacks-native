@@ -27,8 +27,10 @@ use crate::topology_source::TopologySource;
 use crate::topology_tree::{
     TOPOLOGIES, TopoRef, TopoSort, build_section, fingerprint, folder_row, name_of, parent,
 };
-use crate::views::TopologyView;
+use crate::views::{TopologyEvent, TopologyView};
 use crate::widgets::{ContextMenuItem, MenuPlacement};
+use nsn_topology::EXTENSION;
+use nsn_topology::export::{Format, Scale};
 
 /// How often the library folder is read again, to see what other programs did.
 pub(crate) const POLL: Duration = Duration::from_secs(2);
@@ -43,6 +45,9 @@ pub(super) struct TopologiesUi {
     /// Every folder the sidebar has shown, so only a new folder starts open.
     seen_folders: BTreeSet<String>,
     sort: TopoSort,
+    /// Tabs of unsaved topologies the user closed, while the Discard changes
+    /// question is open: kept, so Keep can bring them back.
+    pending: Vec<TopologyTab>,
     /// What the listing looked like when the sidebar was last drawn.
     shown: Vec<(String, Option<i64>, u64)>,
     _poll: Task<()>,
@@ -51,7 +56,8 @@ pub(super) struct TopologiesUi {
 /// One topology tab: the strip's id for it, where it lives and its view.
 pub(super) struct TopologyTab {
     pub(super) id: u64,
-    location: TopologyLocation,
+    /// `None` while the topology is unsaved.
+    location: Option<TopologyLocation>,
     view: Entity<TopologyView>,
 }
 
@@ -97,6 +103,7 @@ impl ShellView {
             expanded: BTreeSet::new(),
             seen_folders: BTreeSet::new(),
             sort: TopoSort::default(),
+            pending: Vec::new(),
             shown: Vec::new(),
             _poll: poll,
         });
@@ -260,6 +267,15 @@ impl ShellView {
         let row = only.as_deref().and_then(TopoRef::parse);
         match action {
             ChromeAction::OpenTopology => Some(matches!(row, Some(TopoRef::Topology(_)))),
+            ChromeAction::ExportTopologyDrawio
+            | ChromeAction::ExportTopologySvg
+            | ChromeAction::ExportTopologyPng
+            | ChromeAction::ExportTopologyJson => Some(
+                matches!(row, Some(TopoRef::Topology(_)))
+                    || self
+                        .active_topology_view(cx)
+                        .is_some_and(|view| view.read(cx).name().is_some()),
+            ),
             ChromeAction::NewSubfolder if on_rows => Some(matches!(row, Some(TopoRef::Folder(_)))),
             ChromeAction::RenameSelection if on_rows => Some(row.is_some()),
             ChromeAction::ExpandAll | ChromeAction::CollapseAll | ChromeAction::DeleteSelection
@@ -399,7 +415,7 @@ impl ShellView {
     fn retarget_tabs(&mut self, old: &str, new: &str, folder: bool, cx: &mut Context<Self>) {
         let mut renamed = Vec::new();
         for tab in &mut self.topology_tabs {
-            let TopologyLocation::Library(path) = &tab.location else {
+            let Some(TopologyLocation::Library(path)) = &tab.location else {
                 continue;
             };
             let moved = if folder {
@@ -410,8 +426,8 @@ impl ShellView {
                 (path == old).then(|| new.to_owned())
             };
             if let Some(moved) = moved {
-                tab.location = TopologyLocation::Library(moved);
-                let location = tab.location.clone();
+                let location = TopologyLocation::Library(moved);
+                tab.location = Some(location.clone());
                 tab.view
                     .update(cx, |view, _| view.set_location(location.clone()));
                 renamed.push((tab.id, title_of(&location)));
@@ -454,6 +470,12 @@ impl ShellView {
                 }
             }
             ChromeAction::RevealTopologies => self.reveal_topology(cx),
+            ChromeAction::ExportTopologyDrawio => self.export_topology(Format::Drawio, window, cx),
+            ChromeAction::ExportTopologySvg => self.export_topology(Format::Svg, window, cx),
+            ChromeAction::ExportTopologyPng => {
+                self.export_topology(Format::Png(Scale::X2), window, cx);
+            }
+            ChromeAction::ExportTopologyJson => self.export_topology(Format::Json, window, cx),
             _ => {}
         }
     }
@@ -537,7 +559,8 @@ impl ShellView {
         };
         if !self.selection_is_topology(cx)
             && let Some(view) = self.active_topology_view(cx)
-            && let Some(path) = self.topology_path(view.read(cx).location())
+            && let Some(location) = view.read(cx).location()
+            && let Some(path) = self.topology_path(location)
         {
             cx.reveal_path(&path);
             return;
@@ -633,7 +656,7 @@ impl ShellView {
             .topology_tabs
             .iter()
             .filter(|tab| {
-                let TopologyLocation::Library(path) = &tab.location else {
+                let Some(TopologyLocation::Library(path)) = &tab.location else {
                     return false;
                 };
                 items.iter().any(|item| match item {
@@ -670,6 +693,12 @@ impl ShellView {
                 ],
                 _ => vec![
                     vec![A::OpenTopology],
+                    vec![
+                        A::ExportTopologyDrawio,
+                        A::ExportTopologySvg,
+                        A::ExportTopologyPng,
+                        A::ExportTopologyJson,
+                    ],
                     vec![A::RenameSelection, A::RevealTopologies],
                     vec![A::DeleteSelection],
                 ],
@@ -732,7 +761,7 @@ impl ShellView {
         if let Some(tab) = self
             .topology_tabs
             .iter()
-            .find(|tab| tab.location == location)
+            .find(|tab| tab.location.as_ref() == Some(&location))
         {
             let (id, view) = (tab.id, tab.view.clone());
             self.tab_strip
@@ -747,9 +776,10 @@ impl ShellView {
         let data = TabData::new(id, title_of(&location), TabConnectionState::Document);
         self.topology_tabs.push(TopologyTab {
             id,
-            location,
+            location: Some(location),
             view: view.clone(),
         });
+        Self::watch_topology(&view, id, window, cx);
         self.tab_strip
             .update(cx, |strip, strip_cx| strip.add(data, strip_cx));
         Self::focus_topology(&view, window, cx);
@@ -772,6 +802,10 @@ impl ShellView {
         let Some(position) = self.topology_tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
+        if self.topology_tabs[position].view.read(cx).is_unsaved() {
+            self.ask_to_discard(position, window, cx);
+            return;
+        }
         let had_focus = self.topology_tabs[position]
             .view
             .read(cx)
@@ -783,5 +817,210 @@ impl ShellView {
         }
         self.refresh_actions(window, cx);
         cx.notify();
+    }
+}
+
+// ----- unsaved topologies, Save and Export ------------------------------------------------
+
+/// The tab title of an unsaved topology.
+fn unsaved_title(name: &str) -> String {
+    format!("{name} \u{2022} Unsaved")
+}
+
+impl ShellView {
+    /// Open a tab for a topology that has no file yet, such as what discovery
+    /// (`docs/12` T15) or traceroute (T16) made. It is **unsaved**: it lives in
+    /// this window only, and nothing is written until the user chooses **Save
+    /// topology**. Closing its tab asks before discarding it.
+    ///
+    /// Returns the tab's view, or `None` when the window has no topology library.
+    pub fn open_unsaved_topology(
+        &mut self,
+        topology: nsn_topology::Topology,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TopologyView>> {
+        let source = self.topologies.as_ref().map(|ui| Rc::clone(&ui.source))?;
+        let theme = self.theme;
+        let title = unsaved_title(&topology.name);
+        let view = cx.new(|view_cx| TopologyView::unsaved(theme, topology, &source, view_cx));
+        let id = self.fresh_id();
+        let data = TabData::new(id, title, TabConnectionState::Document);
+        self.topology_tabs.push(TopologyTab {
+            id,
+            location: None,
+            view: view.clone(),
+        });
+        Self::watch_topology(&view, id, window, cx);
+        self.tab_strip
+            .update(cx, |strip, strip_cx| strip.add(data, strip_cx));
+        Self::focus_topology(&view, window, cx);
+        self.refresh_actions(window, cx);
+        cx.notify();
+        Some(view)
+    }
+
+    /// Follow what a topology tab asks for: **Save topology** opens the name dialog.
+    pub(super) fn watch_topology(
+        view: &Entity<TopologyView>,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe_in(
+            view,
+            window,
+            move |shell, view, event: &TopologyEvent, window, cx| match event {
+                TopologyEvent::SaveRequested => {
+                    let Some(topology) = view.read(cx).topology_to_save() else {
+                        return;
+                    };
+                    let folder = shell.topology_folder(cx);
+                    shell.open_topology_dialog(
+                        TopologyJob::Save {
+                            tab: id,
+                            folder,
+                            topology: Box::new(topology),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// The save went through: the tab now shows the file.
+    pub(super) fn topology_saved(
+        &mut self,
+        tab: u64,
+        folder: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let path = if folder.is_empty() {
+            format!("{name}.{EXTENSION}")
+        } else {
+            format!("{folder}/{name}.{EXTENSION}")
+        };
+        let location = TopologyLocation::Library(path);
+        let Some(entry) = self.topology_tabs.iter_mut().find(|entry| entry.id == tab) else {
+            return;
+        };
+        entry.location = Some(location.clone());
+        let title = title_of(&location);
+        entry
+            .view
+            .update(cx, |view, view_cx| view.saved(location, view_cx));
+        self.tab_strip.update(cx, |strip, strip_cx| {
+            strip.set_title(tab, title.into(), strip_cx);
+        });
+    }
+
+    /// The user closed the tab of an unsaved topology: keep its view aside and
+    /// ask. **Keep** brings the tab back, **Discard** drops the topology.
+    fn ask_to_discard(&mut self, position: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.topology_tabs.remove(position);
+        let (id, name) = (
+            tab.id,
+            tab.view.read(cx).name().unwrap_or_default().to_owned(),
+        );
+        if let Some(ui) = &mut self.topologies {
+            ui.pending.push(tab);
+        }
+        self.open_topology_dialog(TopologyJob::Discard { tab: id, name }, window, cx);
+        // Another dialog is open: do not lose the topology; keep the tab.
+        if self.topology_dialog().is_none() {
+            self.keep_topology_tab(id, window, cx);
+        }
+    }
+
+    /// **Keep** was chosen (or no question could be asked): the tab is back.
+    pub(super) fn keep_topology_tab(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ui) = &mut self.topologies else {
+            return;
+        };
+        let Some(position) = ui.pending.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let tab = ui.pending.remove(position);
+        let name = tab.view.read(cx).name().unwrap_or_default().to_owned();
+        let view = tab.view.clone();
+        let data = TabData::new(id, unsaved_title(&name), TabConnectionState::Document);
+        self.topology_tabs.push(tab);
+        self.tab_strip
+            .update(cx, |strip, strip_cx| strip.add(data, strip_cx));
+        Self::focus_topology(&view, window, cx);
+        self.refresh_actions(window, cx);
+        cx.notify();
+    }
+
+    /// **Discard** was chosen: the topology is gone, and was never on disk.
+    pub(super) fn discard_topology_tab(&mut self, id: u64) {
+        if let Some(ui) = &mut self.topologies {
+            ui.pending.retain(|tab| tab.id != id);
+        }
+    }
+
+    /// Ask where to write a topology in `format`, then write it: the selected
+    /// row's file when the sidebar has one, else the topology in the active tab.
+    fn export_topology(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.topologies.as_ref().map(|ui| Rc::clone(&ui.source)) else {
+            return;
+        };
+        let row = self
+            .only_selected(cx)
+            .filter(|_| self.selection_is_topology(cx))
+            .and_then(|id| match TopoRef::parse(&id) {
+                Some(TopoRef::Topology(path)) => Some(path.to_owned()),
+                _ => None,
+            });
+        let Some(path) = row else {
+            if let Some(view) = self.active_topology_view(cx) {
+                view.update(cx, |view, view_cx| view.export(format, window, view_cx));
+            }
+            return;
+        };
+        let name = name_of(&path).to_owned();
+        let start = std::env::home_dir().unwrap_or_default();
+        let picked =
+            cx.prompt_for_new_path(&start, Some(&format!("{name}.{}", format.extension())));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut target))) = picked.await else {
+                return;
+            };
+            if target.extension().is_none() {
+                target.set_extension(format.extension());
+            }
+            let shown = target.display().to_string();
+            let outcome = match source.read(TopologyLocation::Library(path)).await {
+                Ok(Ok(loaded)) => source
+                    .export(
+                        loaded.topology,
+                        format,
+                        nsn_topology::Direction::default(),
+                        target,
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err(SourceFailure::other("The export did not finish."))),
+                Ok(Err(failure)) => Err(failure),
+                Err(_) => Err(SourceFailure::other("The topology library did not answer.")),
+            };
+            let note = match outcome {
+                Ok(()) => format!("Exported {name} to {shown}"),
+                Err(failure) => failure.text,
+            };
+            let _ = this.update(cx, |shell, cx| {
+                shell.note = Some(SharedString::from(note));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

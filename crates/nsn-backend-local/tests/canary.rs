@@ -1457,6 +1457,8 @@ impl Rig {
                     header_names: headers.to_owned(),
                     created_at: 1,
                     updated_at: 1,
+                    verify_tls: true,
+                    ca_pem: String::new(),
                 })
                 .expect("provider");
             self.vault

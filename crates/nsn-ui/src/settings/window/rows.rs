@@ -72,6 +72,8 @@ pub(super) enum RowControl {
         field: Entity<TextField>,
         _subscriptions: [Subscription; 2],
     },
+    /// A setting whose page draws its own editor (the custom patterns).
+    Managed,
 }
 
 fn id(prefix: &str, key: &str) -> SharedString {
@@ -142,7 +144,10 @@ impl SettingsWindow {
                 self.choice_control(setting, settings, window, cx)
             }
             Kind::Path => self.path_control(setting, settings, window, cx),
-            Kind::StripPatterns => self.patterns_control(setting, settings, window, cx),
+            Kind::StripPatterns | Kind::Lines => {
+                self.patterns_control(setting, settings, window, cx)
+            }
+            Kind::CustomPatterns => RowControl::Managed,
             Kind::Percent { min, max, step } => {
                 self.percent_control(setting, settings, (min, max, step), window, cx)
             }
@@ -379,7 +384,11 @@ impl SettingsWindow {
             let mut area = TextArea::new(
                 id("setting", &key),
                 setting.label.clone(),
-                "\\.net\\.example\\.com$",
+                if setting.kind == Kind::Lines {
+                    "10.0.0.1"
+                } else {
+                    "\\.net\\.example\\.com$"
+                },
                 theme,
                 area_cx,
             )
@@ -792,7 +801,8 @@ impl SettingsWindow {
                         slider.show_position(notch, slider_cx);
                     });
                 }
-                Some(RowControl::Toggle(_) | RowControl::Chord(_)) | None => {}
+                Some(RowControl::Toggle(_) | RowControl::Chord(_) | RowControl::Managed) | None => {
+                }
             }
         }
         for setting in rebuild {
@@ -852,7 +862,9 @@ impl SettingsWindow {
             }
             (Some(RowControl::Colour { field, .. }), _) => Field::new(label.clone(), field.clone()),
             (Some(RowControl::Patterns { area, .. }), _) => {
-                let note = self.pattern_problem(&key, cx);
+                let note = (setting.kind == Kind::StripPatterns)
+                    .then(|| self.pattern_problem(&key, cx))
+                    .flatten();
                 Field::new(label.clone(), area.clone()).error(note)
             }
             (Some(RowControl::Path { field, .. }), _) => {
@@ -923,6 +935,12 @@ impl SettingsWindow {
             }
             if group == crate::settings::HOSTNAME_GROUP {
                 rows = rows.field(self.hostname_test_field(cx));
+            }
+            if group == crate::settings::PATTERNS_GROUP {
+                rows = self.custom_pattern_rows(rows, cx);
+            }
+            if group == crate::settings::ALLOWLIST_GROUP {
+                rows = self.sanitizer_test_rows(rows, cx);
             }
             form = form.section(Some(group), rows);
         }
@@ -1303,6 +1321,8 @@ fn choice_options(setting: &Setting, settings: &Settings, cx: &gpui::App) -> Vec
         | Kind::Colour
         | Kind::Percent { .. }
         | Kind::StripPatterns
+        | Kind::Lines
+        | Kind::CustomPatterns
         | Kind::Path => Vec::new(),
     }
 }

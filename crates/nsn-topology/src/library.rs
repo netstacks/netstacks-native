@@ -244,7 +244,7 @@ pub fn write_file(
         (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
         (None, Err(error)) => return Err(error.into()),
     }
-    let text = drawio::write(topology);
+    let text = crate::export::drawio(topology, crate::layout::Direction::default());
     let directory = path.parent().ok_or(LibraryError::InvalidName)?;
     let leaf = path
         .file_name()

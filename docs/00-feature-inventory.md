@@ -316,7 +316,7 @@ Old structure: macOS gets a native menu built in Rust (`../src-tauri/src/main.rs
 | MOP > Abort Execution... | Aborts MOP run. | Drop | Dropped | `App.tsx:6469` |
 | MOP > Complete Execution | Completes MOP run. | Drop | Dropped | `App.tsx:6474` |
 | AI > Toggle AI Chat Panel (Cmd+J) | Shows/hides the AI chat side panel. Becomes a popover. | Change | M3 | `App.tsx:6495` |
-| AI > AI Settings... | Opens Settings at AI. | Keep | M3 | `App.tsx:6481` |
+| AI > AI Settings... | Opens Settings at AI. | Keep | M3-done (T4) | `App.tsx:6481` |
 | AI > MCP Servers... | Opens Settings at MCP servers. Not carried over (no MCP in docs/00 tool list). | Drop | Dropped | `App.tsx:6485` |
 | AI > AI Memory... | Opens Settings at AI memory. | Change | M3 | `App.tsx:6491` |
 | Window > New Window (Cmd+Alt+N) | Native-only item; opens a second app window. Not in the HTML bar. | Keep | M1.5-done | `../src-tauri/src/main.rs:1580` |
@@ -1230,7 +1230,7 @@ Notes: per docs/00 §8 and docs/06 §7 the assistant is ONE popover (420 x 560, 
 | Tab-to-autocomplete in text fields (AITabInput) | Empty focused field shows "Tab sparkle" badge; Tab generates a value from field name and siblings; Esc cancels; never on passwords | Drop (a fill-in-the-form AI path contradicts the proposal-only assistant) | Dropped | `components/AITabInput.tsx:96` |
 | Inline ghost suggestion in terminal (InlineSuggestion) | Greyed completion after the typed text; Tab accepts; setting ai.inlineSuggestions | Drop (writes into the device line without a user action) | Dropped | `components/InlineSuggestion.tsx:1` |
 | Next-step suggestions strip after a command | Collapsible list of AI-proposed next commands with category icon and confidence; Dismiss; click inserts | Change (becomes proposal chips; input insertion only) | M3 | `components/NextStepSuggestions.tsx:55` |
-| AI settings tab, Engineer tab, Memory tab, Script generator | Providers, keys, behaviour, memory, script generation | Change for providers and keys (Settings window); Drop for Engineer, Memory, Script generator | M3 | `components/AISettingsTab.tsx:1` |
+| AI settings tab, Engineer tab, Memory tab, Script generator | Providers, keys, behaviour, memory, script generation | Change for providers and keys (Settings window); Drop for Engineer, Memory, Script generator | M3-done (T4: providers and keys; Engineer is T9) | `components/AISettingsTab.tsx:1` |
 
 ### 16.14 Dialogs and overlays
 
@@ -1259,7 +1259,7 @@ Notes: docs/06 §6 modal list: Quick connect, New or edit session, Unknown host 
 | Vault settings: Change Master Password | Fields Current, New (at least 8), Confirm; Change Password button; re-encrypts everything | Keep (Change password modal) | M1.5-done (T7) | `components/VaultSettings.tsx:352` |
 | Vault settings: Touch ID Unlock Enable / Disable | macOS only; confirm master password to enrol | Drop | Dropped | `components/VaultSettings.tsx:420` |
 | Vault settings: Wipe Vault | Confirm with master password, then alert "Wipe the vault?" with Wipe everything (danger) | Keep (Vault wipe modal) | M1-done | `components/VaultSettings.tsx:466` |
-| Onboarding wizard | Five steps: Welcome, Set up the AI assistant (provider select, API key or base URL, model with live list, Save & test), Connect NetBox (optional), A few concepts, You're all set; buttons Back, Next, Skip setup, Finish | Change (first run is the importer prompt; only the AI step survives, in the assistant popover or Settings) | M3 | `components/OnboardingWizard.tsx:146` |
+| Onboarding wizard | Five steps: Welcome, Set up the AI assistant (provider select, API key or base URL, model with live list, Save & test), Connect NetBox (optional), A few concepts, You're all set; buttons Back, Next, Skip setup, Finish | Change (first run is the importer prompt; only the AI step survives, in the assistant popover or Settings) | M3-done (T4: the AI step is Settings > AI Providers; the popover notice is T5) | `components/OnboardingWizard.tsx:146` |
 | Onboarding: Connect NetBox step, concepts step | NetBox setup, API Resources explainer | Drop | Dropped | `components/OnboardingWizard.tsx:229` |
 | Launch dialog | "Launch Group": options Open alongside, Replace current tabs, Open in new window, checkbox "Don't ask again", Cancel | Drop (owner, 2026-11-30 and open question 9: there is no tab-groups concept; saved layouts, M2-T14, replace it) | Dropped | `components/LaunchDialog.tsx:35` |
 | About modal | Version, "Built with" list, Open Source Licenses accordions; Close button autofocused | Keep (needs a Rust crates and licences list) | M4 | `components/AboutModal.tsx:50` |
@@ -1318,7 +1318,7 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Old tab | New section | Verdict | Target | Source |
 |---|---|---|---|---|
 | General (Appearance + Terminal option groups, Status Bar, Panels, Hostname Display, Onboarding, Reset) | General, Terminal, Appearance (split) | Change | Terminal opts, theme, palette button and restore windows M1.5-done (T7); the rest M2-done (T14, T15, T16, T17) | `components/SettingsPanel.tsx:548` |
-| AI | AI | Change | AI / M3 (controller-managed in M5) | `components/AISettingsTab.tsx:1225` |
+| AI | AI | Change | AI / M3-done (T4: AI Providers and AI Data Security; Context is T6, Engineer and Prompts T9; controller-managed in M5) | `components/AISettingsTab.tsx:1225` |
 | AI Engineer | AI | Keep (engineer profile) | AI / M3 | `components/AIEngineerSettingsTab.tsx:181` |
 | Prompts | AI (quick prompts only) | Change | AI / M3 | `components/PromptsSettingsTab.tsx:445` |
 | Snippets | General (snippets list) | Keep | M1.5-done | `components/SnippetsSettingsTab.tsx:113` |
@@ -1606,11 +1606,11 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 
 | Item | Old behaviour | Verdict | Target | Source |
 |---|---|---|---|---|
-| Providers: per-provider enable toggle (Anthropic, OpenAI, Ollama, OpenRouter, LiteLLM, custom), status badge (Configured, Testing, Connected, Error) | Choose enabled providers and a default | Keep (controller manages them in enterprise) | AI / M3 | `components/AISettingsTab.tsx:1249-1307` |
-| Provider: API Key (password, remove), Base URL (text) | Key stored in vault; endpoint | Keep (key as `Secret`) | AI / M3 | `components/AISettingsTab.tsx:1319-1350` |
-| Custom provider: API Format (select: OpenAI Compatible, Gemini / Vertex AI, Anthropic on Vertex AI), Model Name, Authentication (API Key or OAuth2), Token URL, Client ID, Custom Headers | Custom endpoint config | Keep (custom provider kept) | AI / M3 | `components/AISettingsTab.tsx:1395-1490` |
-| Provider: Models list (move up makes default, move down, remove, add, refresh from provider, Available Models), Max Tokens (number) | Model list and token cap | Keep | AI / M3 | `components/AISettingsTab.tsx:1499-1640` |
-| Provider: Set as default, Save buttons (default needs key) | Persist provider | Keep | AI / M3 | `components/AISettingsTab.tsx:1669-1677` |
+| Providers: per-provider enable toggle (Anthropic, OpenAI, Ollama, OpenRouter, LiteLLM, custom), status badge (Configured, Testing, Connected, Error) | Choose enabled providers and a default | Keep (controller manages them in enterprise) | AI / M3-done (T4) | `components/AISettingsTab.tsx:1249-1307` |
+| Provider: API Key (password, remove), Base URL (text) | Key stored in vault; endpoint | Keep (key as `Secret`) | AI / M3-done (T4) | `components/AISettingsTab.tsx:1319-1350` |
+| Custom provider: API Format (select: OpenAI Compatible, Gemini / Vertex AI, Anthropic on Vertex AI), Model Name, Authentication (API Key or OAuth2), Token URL, Client ID, Custom Headers | Custom endpoint config | Keep, narrowed (OpenAI-compatible only, API key and custom headers; no Gemini, Vertex or OAuth2, owner 2026-12-13) | AI / M3-done (T4) | `components/AISettingsTab.tsx:1395-1490` |
+| Provider: Models list (move up makes default, move down, remove, add, refresh from provider, Available Models), Max Tokens (number) | Model list and token cap | Keep | AI / M3-done (T4) | `components/AISettingsTab.tsx:1499-1640` |
+| Provider: Set as default, Save buttons (default needs key) | Persist provider | Keep | AI / M3-done (T4) | `components/AISettingsTab.tsx:1669-1677` |
 | AI Automation: Command Autocomplete (toggle, default on) | Suggest commands as you type, 300 ms pause | Undecided (assistant only proposes; autocomplete not in docs) | AI / M3 | `components/AISettingsTab.tsx:1715` |
 | AI Automation: Next Step Suggestions (toggle, default on) | Follow-up command suggestions | Undecided | AI / M3 | `components/AISettingsTab.tsx:1722` |
 | AI Automation: Show AI Reasoning (toggle, default off) | Folded Thinking block | Keep | AI / M3 | `components/AISettingsTab.tsx:1730` |
@@ -1623,14 +1623,14 @@ Old app: one Settings tab (tab kind `settings`) with a left list of 24 tabs (`li
 | Context: Include Editor Content (toggle) | Sends editor file | Drop (no editors) | Dropped | `components/AISettingsTab.tsx:1869` |
 | Context: Terminal Scrollback Lines (number 20-1000, default 200) | Lines included | Keep | AI / M3 | `components/AISettingsTab.tsx:1876` |
 | AI Agents: Model override (text), Temperature (0-1), Max Tokens, Max Iterations, System Prompt pointer | Background ReAct agents | Drop (agents dropped) | Dropped | `components/AISettingsTab.tsx:1900-1954` |
-| Token Usage: totals (Total, Input, Output, Requests), per-provider rows with Reset | Counts tokens since start | Undecided (propose Keep) | AI / M3 | `components/AISettingsTab.tsx:1960-2016` |
+| Token Usage: totals (Total, Input, Output, Requests), per-provider rows with Reset | Counts tokens since start | Undecided (propose Keep) | AI / M3-done (T4) | `components/AISettingsTab.tsx:1960-2016` |
 | AI Tools: Permission mode (select), Mode names (text x2), per-tool and per-category enable toggles | Autonomy modes and tool allow list | Drop (only "propose" mode) | Dropped | `components/AISettingsTab.tsx:2032-2126` |
 | Bash Command Deny List (text field, add, remove) | Blocks AI bash commands | Drop (no bash tool) | Dropped | `components/AISettingsTab.tsx:2164` |
 | AI Overlord: Provider (select), Model (text) | Watcher agent that flags issues | Drop (background agents dropped) | Dropped | `components/AISettingsTab.tsx:2218` |
-| AI Data Security: Mandatory patterns (19, read only), Organization rules (admin managed) | Sanitizer status | Keep (shown in popover and here) | AI / M3 | `components/AISettingsTab.tsx:2255-2292` |
-| Optional Redaction toggles: IPv4, IPv6, MAC, Hostnames/FQDNs, Usernames | Extra scrubbing | Keep | AI / M3 | `components/AISettingsTab.tsx:2301-2319` |
-| Custom Redaction Patterns (name, regex, replacement, add, remove) | User sanitizer rules | Keep | AI / M3 | `components/AISettingsTab.tsx:2321-2380` |
-| Allowlist (strings never redacted) | Sanitizer exceptions | Keep | AI / M3 | `components/AISettingsTab.tsx:2382` |
+| AI Data Security: Mandatory patterns (19, read only), Organization rules (admin managed) | Sanitizer status | Keep (shown in popover and here) | AI / M3-done (T4) | `components/AISettingsTab.tsx:2255-2292` |
+| Optional Redaction toggles: IPv4, IPv6, MAC, Hostnames/FQDNs, Usernames | Extra scrubbing | Keep | AI / M3-done (T4) | `components/AISettingsTab.tsx:2301-2319` |
+| Custom Redaction Patterns (name, regex, replacement, add, remove) | User sanitizer rules | Keep | AI / M3-done (T4) | `components/AISettingsTab.tsx:2321-2380` |
+| Allowlist (strings never redacted) | Sanitizer exceptions | Keep | AI / M3-done (T4) | `components/AISettingsTab.tsx:2382` |
 
 #### 16.15.21 AI Engineer tab
 

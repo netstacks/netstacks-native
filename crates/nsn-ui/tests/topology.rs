@@ -13,7 +13,10 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use nsn_topology::{Library, TopologyLocation};
+use nsn_topology::export::Format;
+use nsn_topology::{
+    DeviceDraft, DeviceKind, Endpoint, Library, Protocol, Topology, TopologyLocation,
+};
 use nsn_ui::dialogs::{PaletteDialog, TopologyDelete, TopologyJob};
 use nsn_ui::sessions_source::{
     CatalogData, FolderDraft, ProfileDraft, SessionDraft, SessionsSource, SourceFailure,
@@ -23,7 +26,7 @@ use nsn_ui::shell::{ShellView, TabCommand, TabEventSender, TabRequest, TabSource
 use nsn_ui::skin::{ActionSet, ChromeAction, DropTarget, SidebarEvent, TabConnectionState};
 use nsn_ui::tokens::{Skin, Theme, tokens};
 use nsn_ui::topology_source::FolderTopologySource;
-use nsn_ui::views::TopologyState;
+use nsn_ui::views::{TopologyState, TopologyView};
 use nsn_ui::widgets::Modal;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
@@ -569,8 +572,8 @@ fn a_renamed_topology_keeps_its_tab_under_the_new_name(cx: &mut TestAppContext) 
     assert_eq!(h.titles(cx).last().map(String::as_str), Some("core"));
     let views = h.shell.read_with(cx, |shell, _| shell.topology_views());
     assert_eq!(
-        views[0].read_with(cx, |view, _| view.location().clone()),
-        TopologyLocation::Library("core.drawio".to_owned())
+        views[0].read_with(cx, |view, _| view.location().cloned()),
+        Some(TopologyLocation::Library("core.drawio".to_owned()))
     );
 }
 
@@ -592,8 +595,8 @@ fn file_open_opens_a_drawio_file_in_place_without_copying_it(cx: &mut TestAppCon
         panic!("the file opened in a tab");
     };
     assert_eq!(
-        view.read_with(cx, |view, _| view.location().clone()),
-        TopologyLocation::File(file)
+        view.read_with(cx, |view, _| view.location().cloned()),
+        Some(TopologyLocation::File(file))
     );
     assert!(matches!(
         view.read_with(cx, |view, _| view.state().clone()),
@@ -666,8 +669,8 @@ fn the_palette_finds_topologies_and_show_topology_and_opens_a_hit(cx: &mut TestA
     flush(cx);
     let views = h.shell.read_with(cx, |shell, _| shell.topology_views());
     assert_eq!(
-        views[0].read_with(cx, |view, _| view.location().clone()),
-        TopologyLocation::Library("Sites/dc2.drawio".to_owned())
+        views[0].read_with(cx, |view, _| view.location().cloned()),
+        Some(TopologyLocation::Library("Sites/dc2.drawio".to_owned()))
     );
 }
 
@@ -678,4 +681,300 @@ fn show_topology_shows_the_sidebar(cx: &mut TestAppContext) {
     assert!(!h.shell.read_with(cx, ShellView::sidebar_shown));
     h.perform(ChromeAction::ShowTopology, cx);
     assert!(h.shell.read_with(cx, ShellView::sidebar_shown));
+}
+
+// ----- layout, export and save (M3-T11) -------------------------------------
+
+/// What discovery would hand over: two switches and a link, never on disk.
+fn discovered() -> Topology {
+    let mut topology = Topology::new("Discovery 2026-12-13");
+    let draft = |name: &str| DeviceDraft {
+        name: name.to_owned(),
+        kind: DeviceKind::Switch,
+        ..DeviceDraft::default()
+    };
+    let a = topology.add_device(draft("sw-marker-a"), 1);
+    let b = topology.add_device(draft("sw-marker-b"), 1);
+    topology
+        .add_link(
+            Endpoint::new(&a, "Gi0/1"),
+            Endpoint::new(&b, "Gi0/2"),
+            Protocol::Lldp,
+            1,
+        )
+        .expect("a link");
+    topology
+}
+
+fn open_unsaved(h: &Harness, cx: &mut VisualTestContext) -> Entity<TopologyView> {
+    let view = h
+        .shell
+        .update_in(cx, |shell, window, cx| {
+            shell.open_unsaved_topology(discovered(), window, cx)
+        })
+        .expect("the window has a library");
+    flush(cx);
+    view
+}
+
+/// Every file under `root`, relative, so a test can see what was written.
+fn files_under(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("folder").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else {
+                out.push(
+                    path.strip_prefix(root)
+                        .expect("inside")
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+#[gpui::test]
+fn the_export_menu_lists_the_formats_and_the_layout_menu_checks_the_direction(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(true, cx);
+    h.select("topology:Sites/dc1.drawio", cx);
+    h.perform(ChromeAction::OpenTopology, cx);
+    let view = h.shell.read_with(cx, |shell, _| shell.topology_views())[0].clone();
+    view.update_in(cx, TopologyView::open_export_menu);
+    flush(cx);
+    let menu = view.read_with(cx, |view, _| view.export_menu());
+    let names: Vec<String> = menu.read_with(cx, |menu, _| {
+        menu.accessibility().levels[0]
+            .iter()
+            .map(|item| item.name.to_string())
+            .collect()
+    });
+    assert_eq!(
+        names,
+        [
+            "Export as draw.io\u{2026}",
+            "Export as SVG\u{2026}",
+            "Export as PNG (1\u{d7})\u{2026}",
+            "Export as PNG (2\u{d7})\u{2026}",
+            "Export as JSON\u{2026}",
+        ]
+    );
+    let layout = view.read_with(cx, |view, _| view.layout_menu());
+    view.update_in(cx, |view, window, cx| {
+        view.set_direction(nsn_topology::Direction::LeftToRight, cx);
+        view.open_layout_menu(window, cx);
+    });
+    flush(cx);
+    let checked: Vec<(String, Option<bool>)> = layout.read_with(cx, |menu, _| {
+        menu.accessibility().levels[0]
+            .iter()
+            .map(|item| (item.name.to_string(), item.checked))
+            .collect()
+    });
+    assert_eq!(
+        checked,
+        [
+            ("Top to bottom".to_owned(), Some(false)),
+            ("Left to right".to_owned(), Some(true))
+        ]
+    );
+}
+
+#[gpui::test]
+fn an_export_from_the_tab_writes_each_format_and_says_so(cx: &mut TestAppContext) {
+    let (h, cx) = harness(true, cx);
+    h.select("topology:Sites/dc1.drawio", cx);
+    h.perform(ChromeAction::OpenTopology, cx);
+    let view = h.shell.read_with(cx, |shell, _| shell.topology_views())[0].clone();
+    let out = h.dir.path().join("out");
+    std::fs::create_dir(&out).expect("folder");
+    for (format, name, marker) in [
+        (Format::Drawio, "a.drawio", "<mxfile"),
+        (Format::Svg, "a.svg", "<svg"),
+        (Format::Json, "a.json", "netstacks-topology"),
+    ] {
+        let target = out.join(name);
+        view.update(cx, |view, cx| view.export_to(format, target.clone(), cx));
+        flush(cx);
+        let text = std::fs::read_to_string(&target).expect("written");
+        assert!(text.contains(marker), "{name}");
+    }
+    // A name with no extension gets the format's.
+    view.update(cx, |view, cx| {
+        view.export_to(
+            Format::Png(nsn_topology::export::Scale::X1),
+            out.join("b"),
+            cx,
+        );
+    });
+    flush(cx);
+    let png = std::fs::read(out.join("b.png")).expect("a png");
+    assert_eq!(&png[..4], b"\x89PNG");
+    assert!(
+        view.read_with(cx, |view, _| view.notice().map(str::to_owned))
+            .is_some_and(|notice| notice.starts_with("Exported to "))
+    );
+    // A folder that is not there is a failure the tab says, not a panic.
+    view.update(cx, |view, cx| {
+        view.export_to(Format::Svg, out.join("nope").join("c.svg"), cx);
+    });
+    flush(cx);
+    assert!(
+        view.read_with(cx, |view, _| view.notice().map(str::to_owned))
+            .is_some_and(|notice| notice.contains("could not be written"))
+    );
+}
+
+#[gpui::test]
+fn the_library_menu_offers_the_exports_and_an_export_chosen_there_writes_the_file(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(true, cx);
+    h.select("topology:Sites/dc1.drawio", cx);
+    h.emit(
+        SidebarEvent::ContextMenu {
+            id: Some("topology:Sites/dc1.drawio".to_owned()),
+            position: gpui::point(gpui::px(110.), gpui::px(300.)),
+        },
+        cx,
+    );
+    let menu = h.shell.read_with(cx, |shell, _| shell.context_menu());
+    let names: Vec<String> = menu.read_with(cx, |menu, _| {
+        menu.accessibility().levels[0]
+            .iter()
+            .map(|item| item.name.to_string())
+            .collect()
+    });
+    for wanted in [
+        "Export as draw.io\u{2026}",
+        "Export as SVG\u{2026}",
+        "Export as PNG\u{2026}",
+        "Export as JSON\u{2026}",
+    ] {
+        assert!(
+            names.iter().any(|name| name.starts_with(wanted)),
+            "{wanted}: {names:?}"
+        );
+    }
+    h.perform(ChromeAction::ExportTopologySvg, cx);
+    assert!(cx.did_prompt_for_new_path(), "the system chooser opened");
+    let target = h.dir.path().join("dc1.svg");
+    let chosen = target.clone();
+    cx.simulate_new_path_selection(move |_directory| Some(chosen));
+    flush(cx);
+    assert!(
+        std::fs::read_to_string(&target)
+            .expect("written")
+            .contains("<svg")
+    );
+    // The folder still holds only the library's own files.
+    assert!(
+        !files_under(&h.root)
+            .iter()
+            .any(|name| name.contains(".svg"))
+    );
+}
+
+#[gpui::test]
+fn an_unsaved_topology_is_in_memory_until_saved_and_a_taken_name_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let (h, cx) = harness(true, cx);
+    let before = files_under(&h.root);
+    let view = open_unsaved(&h, cx);
+    assert!(view.read_with(cx, |view, _| view.is_unsaved()));
+    assert_eq!(view.read_with(cx, |view, _| view.location().cloned()), None);
+    assert!(
+        h.titles(cx)
+            .last()
+            .is_some_and(|title| title.contains("Unsaved")),
+        "{:?}",
+        h.titles(cx)
+    );
+    // Nothing was written anywhere under the data folder.
+    assert_eq!(files_under(h.dir.path()).len(), before.len());
+    assert_eq!(files_under(&h.root), before);
+
+    // Save topology asks for a name; a name in use is refused.
+    view.update(cx, |_view, cx| {
+        cx.emit(nsn_ui::views::TopologyEvent::SaveRequested);
+    });
+    flush(cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.topology_dialog())
+        .expect("the save dialog opened");
+    assert!(matches!(
+        dialog.read_with(cx, |dialog, _| dialog.job().clone()),
+        TopologyJob::Save { .. }
+    ));
+    let name = dialog
+        .read_with(cx, |dialog, _| dialog.name_field())
+        .expect("a name field");
+    name.update(cx, |field, cx| field.set_text("LAB", cx));
+    confirm(&h.dialog_modal(cx), cx);
+    assert!(dialog.read_with(cx, |dialog, _| dialog.error()).is_some());
+    assert_eq!(
+        files_under(&h.root),
+        before,
+        "a refused save writes nothing"
+    );
+    assert!(view.read_with(cx, |view, _| view.is_unsaved()));
+
+    name.update(cx, |field, cx| field.set_text("Discovered", cx));
+    confirm(&h.dialog_modal(cx), cx);
+    assert!(h.on_disk("Discovered.drawio"));
+    assert!(!view.read_with(cx, |view, _| view.is_unsaved()));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.location().cloned()),
+        Some(TopologyLocation::Library("Discovered.drawio".to_owned()))
+    );
+    assert_eq!(h.titles(cx).last().map(String::as_str), Some("Discovered"));
+    let text = std::fs::read_to_string(h.root.join("Discovered.drawio")).expect("file");
+    assert!(text.contains("sw-marker-a") && text.contains("<mxGeometry x="));
+}
+
+#[gpui::test]
+fn closing_an_unsaved_tab_asks_and_discard_leaves_nothing_on_disk(cx: &mut TestAppContext) {
+    let (h, cx) = harness(true, cx);
+    let before = files_under(h.dir.path());
+    let view = open_unsaved(&h, cx);
+    let strip = h.shell.read_with(cx, |shell, _| shell.tab_strip());
+    let tabs = strip.read_with(cx, |strip, _| strip.tabs().len());
+    let id = strip.read_with(cx, |strip, _| strip.tabs().last().expect("tab").id);
+    strip.update(cx, |strip, cx| strip.close(id, cx));
+    flush(cx);
+    let dialog = h
+        .shell
+        .read_with(cx, |shell, _| shell.topology_dialog())
+        .expect("asked before discarding");
+    assert!(matches!(
+        dialog.read_with(cx, |dialog, _| dialog.job().clone()),
+        TopologyJob::Discard { .. }
+    ));
+    // Keep: the tab comes back, still unsaved.
+    h.dialog_modal(cx).update_in(cx, Modal::dismiss);
+    flush(cx);
+    assert_eq!(strip.read_with(cx, |strip, _| strip.tabs().len()), tabs);
+    assert!(view.read_with(cx, |view, _| view.is_unsaved()));
+    // Discard: the tab goes and no file was ever made.
+    let id = strip.read_with(cx, |strip, _| strip.tabs().last().expect("tab").id);
+    strip.update(cx, |strip, cx| strip.close(id, cx));
+    flush(cx);
+    confirm(&h.dialog_modal(cx), cx);
+    assert_eq!(strip.read_with(cx, |strip, _| strip.tabs().len()), tabs - 1);
+    assert_eq!(
+        h.shell
+            .read_with(cx, |shell, _| shell.topology_views().len()),
+        0
+    );
+    assert_eq!(files_under(h.dir.path()), before);
 }

@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ai_settings;
 mod assistant;
 mod backend;
 mod bulk_exec;

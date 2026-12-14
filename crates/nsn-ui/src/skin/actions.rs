@@ -249,6 +249,14 @@ actions!(
         OpenTopology,
         /// Show the topology file or folder in the file manager.
         RevealTopologies,
+        /// Export the selected topology as a draw.io file.
+        ExportTopologyDrawio,
+        /// Export the selected topology as SVG.
+        ExportTopologySvg,
+        /// Export the selected topology as PNG.
+        ExportTopologyPng,
+        /// Export the selected topology as JSON.
+        ExportTopologyJson,
         /// Show the sidebar and give the topology library the keyboard.
         ShowTopology,
         /// Start recording the active terminal's session.
@@ -263,6 +271,8 @@ actions!(
         SessionLogsSettings,
         /// Open the settings window on its Keyboard page, at the Mapped Keys group.
         MappedKeysSettings,
+        /// Open the settings window on its AI Providers page.
+        AiSettings,
         /// Turn multi-send on or off for the active tab.
         ToggleMultiSend,
         /// Turn multi-send on or off for every pane of the active tab.
@@ -531,6 +541,14 @@ pub enum ChromeAction {
     OpenTopology,
     /// Show the topology file or folder in the file manager.
     RevealTopologies,
+    /// Export the selected topology as a draw.io file.
+    ExportTopologyDrawio,
+    /// Export the selected topology as SVG.
+    ExportTopologySvg,
+    /// Export the selected topology as PNG.
+    ExportTopologyPng,
+    /// Export the selected topology as JSON.
+    ExportTopologyJson,
     /// Show the sidebar and give the topology library the keyboard.
     ShowTopology,
     /// Start recording the active terminal's session.
@@ -545,6 +563,8 @@ pub enum ChromeAction {
     SessionLogsSettings,
     /// Open the settings window on its Keyboard page, at the Mapped Keys group.
     MappedKeysSettings,
+    /// Open the settings window on its AI Providers page.
+    AiSettings,
     /// Turn multi-send on or off for the active tab.
     ToggleMultiSend,
     /// Turn multi-send on or off for every pane of the active tab.
@@ -709,6 +729,10 @@ impl ChromeAction {
                     "Reveal in Files"
                 }
             }
+            Self::ExportTopologyDrawio => "Export as draw.io…",
+            Self::ExportTopologySvg => "Export as SVG…",
+            Self::ExportTopologyPng => "Export as PNG…",
+            Self::ExportTopologyJson => "Export as JSON…",
             Self::ShowTopology => "Show Topology",
             Self::StartRecording => "Start Recording",
             Self::StopRecording => "Stop Recording",
@@ -716,6 +740,7 @@ impl ChromeAction {
             Self::StopSessionLog => "Stop Session Log",
             Self::SessionLogsSettings => "Session Logs…",
             Self::MappedKeysSettings => "Mapped Keys…",
+            Self::AiSettings => "AI Settings…",
             Self::ToggleMultiSend => "Toggle Multi-Send",
             Self::ToggleMultiSendAll => "Toggle Multi-Send on All",
             Self::BroadcastCommand => "Broadcast Command…",
@@ -842,6 +867,10 @@ impl ChromeAction {
         Self::OpenTopologyFile,
         Self::OpenTopology,
         Self::RevealTopologies,
+        Self::ExportTopologyDrawio,
+        Self::ExportTopologySvg,
+        Self::ExportTopologyPng,
+        Self::ExportTopologyJson,
         Self::ShowTopology,
         Self::StartRecording,
         Self::StopRecording,
@@ -849,6 +878,7 @@ impl ChromeAction {
         Self::StopSessionLog,
         Self::SessionLogsSettings,
         Self::MappedKeysSettings,
+        Self::AiSettings,
         Self::ToggleMultiSend,
         Self::ToggleMultiSendAll,
         Self::BroadcastCommand,
@@ -1071,6 +1101,10 @@ impl ChromeAction {
             Self::OpenTopologyFile => Box::new(OpenTopologyFile),
             Self::OpenTopology => Box::new(OpenTopology),
             Self::RevealTopologies => Box::new(RevealTopologies),
+            Self::ExportTopologyDrawio => Box::new(ExportTopologyDrawio),
+            Self::ExportTopologySvg => Box::new(ExportTopologySvg),
+            Self::ExportTopologyPng => Box::new(ExportTopologyPng),
+            Self::ExportTopologyJson => Box::new(ExportTopologyJson),
             Self::ShowTopology => Box::new(ShowTopology),
             Self::StartRecording => Box::new(StartRecording),
             Self::StopRecording => Box::new(StopRecording),
@@ -1078,6 +1112,7 @@ impl ChromeAction {
             Self::StopSessionLog => Box::new(StopSessionLog),
             Self::SessionLogsSettings => Box::new(SessionLogsSettings),
             Self::MappedKeysSettings => Box::new(MappedKeysSettings),
+            Self::AiSettings => Box::new(AiSettings),
             Self::ToggleMultiSend => Box::new(ToggleMultiSend),
             Self::ToggleMultiSendAll => Box::new(ToggleMultiSendAll),
             Self::BroadcastCommand => Box::new(BroadcastCommand),
@@ -1321,6 +1356,13 @@ impl ActionSet {
         self
     }
 
+    /// The AI Settings… action, for a backend that serves provider settings.
+    #[must_use]
+    pub fn with_ai(mut self) -> Self {
+        self.actions.insert(ChromeAction::AiSettings);
+        self
+    }
+
     /// Import from `NetStacks` Terminal…, for a backend that can read the old
     /// application's database.
     #[must_use]
@@ -1341,6 +1383,10 @@ impl ActionSet {
             ChromeAction::OpenTopologyFile,
             ChromeAction::OpenTopology,
             ChromeAction::RevealTopologies,
+            ChromeAction::ExportTopologyDrawio,
+            ChromeAction::ExportTopologySvg,
+            ChromeAction::ExportTopologyPng,
+            ChromeAction::ExportTopologyJson,
             ChromeAction::ShowTopology,
         ]);
         self
@@ -2204,6 +2250,7 @@ pub(crate) fn menu_plan() -> Vec<(&'static str, Vec<Vec<ChromeAction>>)> {
                 ChromeAction::LockVault,
             ]],
         ),
+        ("AI", vec![vec![ChromeAction::AiSettings]]),
         (
             "Tools",
             vec![

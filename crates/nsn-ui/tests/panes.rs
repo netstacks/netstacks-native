@@ -671,6 +671,7 @@ fn workspace(
             bulk: None,
             serial: None,
             topology: None,
+            ai: None,
         },
         |_| WindowOptions::default(),
     )

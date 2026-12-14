@@ -11,7 +11,7 @@ binding; the spikes in `spikes/` are throwaway and are not product code.
 - `docs/02-toolkit-decision.md`: GPUI, pinned to a Zed revision; only `nsn-ui` imports it.
 - `docs/03-security.md`: vault, secrets in memory and logs, sanitizer, host keys.
 - `docs/06-ui.md`: tokens, skins, modal and popover rules.
-- `docs/12-m3-packet.md`: the current work packet, with its stop line (`docs/08` M0, `docs/09` M1 and `docs/10` M1.5 are complete; `docs/11` M2 is built and awaits the owner's Mac check; `docs/12` M3 was approved on 2026-12-13 and is under way).
+- `docs/12-m3-packet.md`: the current work packet, with its stop line (`docs/08` M0, `docs/09` M1 and `docs/10` M1.5 are complete; `docs/11` M2 is built and awaits the owner's Mac check; `docs/12` M3 was approved on 2026-12-13). **The project is shelved as of 2026-12-13** (owner); see `docs/05` §1 status before starting any work.
 
 ## Hard rules
 

@@ -31,7 +31,7 @@ pub use terminal::{
     GridFit, MappedChords, TERMINAL_CONTEXT, TerminalAccessibility, TerminalView,
     TerminalViewEvent, TokenTarget, default_terminal_theme,
 };
-pub use topology::{TopologyState, TopologyView};
+pub use topology::{TopologyEvent, TopologyState, TopologyView};
 pub use tunnels::TunnelsView;
 
 pub(crate) fn resolve_font_family(

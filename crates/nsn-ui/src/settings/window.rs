@@ -18,6 +18,8 @@
 //! profiles, trusted hosts, snippets) and the vault's actions reuse the
 //! application's dialogs.
 
+mod ai;
+mod ai_security;
 mod clipboard;
 mod data;
 mod highlighting;
@@ -48,6 +50,7 @@ use nsn_core::{
 };
 
 use super::{Section, Served, SettingsModel, SettingsTarget};
+use crate::ai_source::AiSource;
 use crate::clip_source::ClipSource;
 use crate::data_source::DataSource;
 use crate::dialogs::{
@@ -111,6 +114,8 @@ pub struct SettingsServices {
     pub vault: Option<Rc<dyn VaultSource>>,
     /// Standalone SSH tunnels.
     pub tunnels: Option<Rc<dyn TunnelsSource>>,
+    /// The assistant's providers and data security (`docs/12` M3-T4).
+    pub ai: Option<Rc<dyn AiSource>>,
 }
 
 impl SettingsServices {
@@ -129,6 +134,7 @@ impl SettingsServices {
             enrichment: self.enrichment.is_some(),
             clips: self.clips.is_some(),
             paste_presets: self.paste_presets.is_some(),
+            ai: self.ai.is_some(),
         }
     }
 }
@@ -142,6 +148,9 @@ pub enum SettingsWindowEvent {
     Playback(Recording),
     /// Open a saved layout in a new window (`docs/11` M2-T14).
     OpenLayout(String),
+    /// A provider was saved, removed or made the default: windows refresh
+    /// what the status line says about the assistant (`docs/12` M3-T4).
+    AiChanged,
 }
 
 /// The modal the settings window is showing.
@@ -217,6 +226,8 @@ pub struct SettingsWindow {
     session_log_filter: Entity<TextField>,
     /// The saved sessions a rule can be limited to, as `(id, name)`.
     saved_sessions: Vec<(String, String)>,
+    /// The AI pages' state, when the backend serves provider settings.
+    ai: Option<ai::AiState>,
     /// The field that narrows the rule list.
     highlight_filter: Entity<TextField>,
     /// The category the rule list is narrowed to.
@@ -458,6 +469,7 @@ impl SettingsWindow {
             unpinned_clips: 0,
             session_log_filter,
             saved_sessions: Vec::new(),
+            ai: None,
             highlight_filter,
             highlight_category,
             rule_focus: BTreeMap::new(),
@@ -473,6 +485,7 @@ impl SettingsWindow {
             _subscriptions: Vec::new(),
         };
         this.build_controls(window, cx);
+        this.build_ai(window, cx);
         subscriptions.push(Self::watch_keystrokes(window, cx));
         this.watch_vault(window, cx);
         let mut this = Self {
@@ -566,6 +579,7 @@ impl SettingsWindow {
         if !self.search.read(cx).text().is_empty() {
             self.search.update(cx, TextField::clear);
         }
+        self.clear_ai_secrets(cx);
         self.recording = None;
         self.section = section;
         self.page_scroll.set_offset(gpui::Point::default());
@@ -575,6 +589,9 @@ impl SettingsWindow {
         }
         if section == Section::SessionLogs {
             self.reload_session_logs(window, cx);
+        }
+        if matches!(section, Section::AiProviders | Section::AiSecurity) {
+            self.reload_ai(window, cx);
         }
         cx.notify();
     }
@@ -681,6 +698,8 @@ impl SettingsWindow {
             Section::Snippets => return self.snippets_form(cx),
             Section::Highlighting => return self.highlighting_form(cx),
             Section::Recordings => return self.recordings_form(cx),
+            Section::AiProviders => return self.providers_form(cx),
+            Section::AiSecurity => form = self.mandatory_rules_section(),
             _ => {}
         }
         form = self.registry_groups(section, form, cx);

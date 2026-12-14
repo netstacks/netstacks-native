@@ -1,5 +1,11 @@
 # 12. M3 work packet: Assistant and topology
 
+> **Status, 2026-12-13: shelved (owner).** Work stopped part-way through M3 (`docs/05` §1 status says why).
+> - **Built and gated:** T1, T2, T3 and T10.
+> - **Merged as they stood:** T4 (Settings > AI) and T11 (layout and export). Their agents were stopped mid-task, before review and before their gallery and docs were finished. They pass the four gates, but their status paragraphs below may describe more than was done. Treat them as unreviewed.
+> - **Not started:** T5 to T9 and T12 to T17. A popover start for T5 was discarded.
+> - **The AI direction this packet describes is superseded.** The owner wants agentic AI. If work resumes, the ideas to start from are in `docs/design/agent-tools-note.md`, and the old app's agent system is described in `docs/design/old-agent-inventory.md`.
+
 > **Status, 2026-12-13: approved, M3 is under way.** The owner approved this packet ("move yes") on 2026-12-13 and answered every open question on 2026-12-13; the answers are in "Owner decisions" and no question is open. M2's code is complete on `main` (`docs/11`) and sits at its stop line, waiting for the owner's Mac check (`./terminal-dev.sh --pull`); M3 does not wait for it.
 >
 > This packet turns M3 of `docs/05` §1 into tasks. The goal is **an assistant that proposes and never executes, and a network map that NetStacks discovers and draw.io edits**. Two owner directions shape it:

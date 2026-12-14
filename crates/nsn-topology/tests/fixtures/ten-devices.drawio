@@ -1,0 +1,120 @@
+<mxfile host="NetStacks" agent="NetStacks">
+  <diagram id="ns-page-00000001" name="Campus">
+    <mxGraphModel dx="0" dy="0" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <object label="" id="ns-meta" netstacks_topology_id="ns-topo-00000001" netstacks_format="1" netstacks_discovered_at="2026-09-21T14:13:20Z" netstacks_ids_written="ns-dev-00000001,ns-dev-00000002,ns-dev-00000003,ns-dev-00000004,ns-dev-00000005,ns-dev-00000006,ns-dev-00000007,ns-dev-00000008,ns-dev-00000009,ns-dev-00000010,ns-link-00000001,ns-link-00000002,ns-link-00000003,ns-link-00000004,ns-link-00000005,ns-link-00000006,ns-link-00000007,ns-link-00000008,ns-link-00000009,ns-link-00000010,ns-link-00000011" netstacks_ids_removed="">
+          <mxCell style="text;html=1;" vertex="1" visible="0" parent="1">
+            <mxGeometry x="0" y="0" width="1" height="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="core-1" id="ns-dev-00000001" netstacks_device_id="ns-dev-00000001" netstacks_kind="switch" netstacks_address="10.0.0.1" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="sketch=0;html=1;pointerEvents=1;dashed=0;fillColor=#036897;strokeColor=#ffffff;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;outlineConnect=0;shape=mxgraph.cisco.switches.workgroup_switch;" vertex="1" parent="1">
+            <mxGeometry x="520" y="105" width="101" height="50" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="core-2" id="ns-dev-00000002" netstacks_device_id="ns-dev-00000002" netstacks_kind="switch" netstacks_address="10.0.0.2" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="sketch=0;html=1;pointerEvents=1;dashed=0;fillColor=#036897;strokeColor=#ffffff;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;outlineConnect=0;shape=mxgraph.cisco.switches.workgroup_switch;" vertex="1" parent="1">
+            <mxGeometry x="615" y="255" width="101" height="50" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="dist-1" id="ns-dev-00000003" netstacks_device_id="ns-dev-00000003" netstacks_kind="router" netstacks_address="10.0.0.3" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="sketch=0;html=1;pointerEvents=1;dashed=0;fillColor=#036897;strokeColor=#ffffff;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;outlineConnect=0;shape=mxgraph.cisco.routers.router;" vertex="1" parent="1">
+            <mxGeometry x="721" y="405" width="78" height="53" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="dist-2" id="ns-dev-00000004" netstacks_device_id="ns-dev-00000004" netstacks_kind="router" netstacks_address="10.0.0.4" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="sketch=0;html=1;pointerEvents=1;dashed=0;fillColor=#036897;strokeColor=#ffffff;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;outlineConnect=0;shape=mxgraph.cisco.routers.router;" vertex="1" parent="1">
+            <mxGeometry x="341" y="405" width="78" height="53" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="edge-fw" id="ns-dev-00000005" netstacks_device_id="ns-dev-00000005" netstacks_kind="firewall" netstacks_address="10.0.0.5" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="sketch=0;html=1;pointerEvents=1;dashed=0;fillColor=#036897;strokeColor=#ffffff;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;outlineConnect=0;shape=mxgraph.cisco.security.firewall;" vertex="1" parent="1">
+            <mxGeometry x="936" y="255" width="29" height="67" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Internet" id="ns-dev-00000006" netstacks_device_id="ns-dev-00000006" netstacks_kind="cloud" netstacks_address="10.0.0.6" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="html=1;outlineConnect=0;fillColor=#CCCCCC;strokeColor=#6881B3;gradientColor=none;gradientDirection=north;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;shape=mxgraph.networks.cloud;" vertex="1" parent="1">
+            <mxGeometry x="906" y="405" width="90" height="60" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="db-1 &amp;lt;primary&amp;gt; &amp;amp; &quot;quoted&quot;" id="ns-dev-00000007" netstacks_device_id="ns-dev-00000007" netstacks_kind="server" netstacks_address="10.0.0.7" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="sketch=0;html=1;pointerEvents=1;dashed=0;fillColor=#036897;strokeColor=#ffffff;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;outlineConnect=0;shape=mxgraph.cisco.servers.standard_host;" vertex="1" parent="1">
+            <mxGeometry x="739" y="555" width="43" height="62" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="ap-lobby" id="ns-dev-00000008" netstacks_device_id="ns-dev-00000008" netstacks_kind="access-point" netstacks_address="10.0.0.8" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="sketch=0;html=1;pointerEvents=1;dashed=0;fillColor=#036897;strokeColor=#ffffff;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;outlineConnect=0;shape=mxgraph.cisco.misc.access_point;" vertex="1" parent="1">
+            <mxGeometry x="533" y="555" width="75" height="34" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="lb-1" id="ns-dev-00000009" netstacks_device_id="ns-dev-00000009" netstacks_kind="load-balancer" netstacks_address="10.0.0.9" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="html=1;outlineConnect=0;fillColor=#CCCCCC;strokeColor=#6881B3;gradientColor=none;gradientDirection=north;strokeWidth=2;verticalLabelPosition=bottom;verticalAlign=top;align=center;shape=mxgraph.networks.load_balancer;" vertex="1" parent="1">
+            <mxGeometry x="330" y="555" width="100" height="30" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="old-sw" id="ns-dev-00000010" netstacks_device_id="ns-dev-00000010" netstacks_kind="unknown" netstacks_address="10.0.0.10" netstacks_platform="test" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="vanished">
+          <mxCell style="rounded=1;whiteSpace=wrap;html=1;verticalLabelPosition=bottom;verticalAlign=top;dashed=1;opacity=40;" vertex="1" parent="1">
+            <mxGeometry x="150" y="555" width="80" height="60" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Te1/0/1 — Te1/0/1" id="ns-link-00000001" netstacks_link_id="ns-link-00000001" netstacks_a_device="ns-dev-00000001" netstacks_a_interface="Te1/0/1" netstacks_b_device="ns-dev-00000002" netstacks_b_interface="Te1/0/1" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000001" target="ns-dev-00000002">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Te1/0/2 — Gi0/0" id="ns-link-00000002" netstacks_link_id="ns-link-00000002" netstacks_a_device="ns-dev-00000001" netstacks_a_interface="Te1/0/2" netstacks_b_device="ns-dev-00000003" netstacks_b_interface="Gi0/0" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000001" target="ns-dev-00000003">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Te1/0/3 — Gi0/0" id="ns-link-00000003" netstacks_link_id="ns-link-00000003" netstacks_a_device="ns-dev-00000001" netstacks_a_interface="Te1/0/3" netstacks_b_device="ns-dev-00000004" netstacks_b_interface="Gi0/0" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000001" target="ns-dev-00000004">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Te1/0/2 — Gi0/1" id="ns-link-00000004" netstacks_link_id="ns-link-00000004" netstacks_a_device="ns-dev-00000002" netstacks_a_interface="Te1/0/2" netstacks_b_device="ns-dev-00000003" netstacks_b_interface="Gi0/1" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000002" target="ns-dev-00000003">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Te1/0/3 — Gi0/1" id="ns-link-00000005" netstacks_link_id="ns-link-00000005" netstacks_a_device="ns-dev-00000002" netstacks_a_interface="Te1/0/3" netstacks_b_device="ns-dev-00000004" netstacks_b_interface="Gi0/1" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000002" target="ns-dev-00000004">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Te1/0/4 — Gi0/0" id="ns-link-00000006" netstacks_link_id="ns-link-00000006" netstacks_a_device="ns-dev-00000001" netstacks_a_interface="Te1/0/4" netstacks_b_device="ns-dev-00000005" netstacks_b_interface="Gi0/0" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000001" target="ns-dev-00000005">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Gi0/1 — ge-0/0/0" id="ns-link-00000007" netstacks_link_id="ns-link-00000007" netstacks_a_device="ns-dev-00000005" netstacks_a_interface="Gi0/1" netstacks_b_device="ns-dev-00000006" netstacks_b_interface="ge-0/0/0" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000005" target="ns-dev-00000006">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Gi0/2 — eth0" id="ns-link-00000008" netstacks_link_id="ns-link-00000008" netstacks_a_device="ns-dev-00000003" netstacks_a_interface="Gi0/2" netstacks_b_device="ns-dev-00000007" netstacks_b_interface="eth0" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000003" target="ns-dev-00000007">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Gi0/2 — eth0" id="ns-link-00000009" netstacks_link_id="ns-link-00000009" netstacks_a_device="ns-dev-00000004" netstacks_a_interface="Gi0/2" netstacks_b_device="ns-dev-00000008" netstacks_b_interface="eth0" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000004" target="ns-dev-00000008">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Gi0/3 — port1" id="ns-link-00000010" netstacks_link_id="ns-link-00000010" netstacks_a_device="ns-dev-00000004" netstacks_a_interface="Gi0/3" netstacks_b_device="ns-dev-00000009" netstacks_b_interface="port1" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="present">
+          <mxCell style="endArrow=none;html=1;" edge="1" parent="1" source="ns-dev-00000004" target="ns-dev-00000009">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+        <object label="Gi0/4 — Fa0/1" id="ns-link-00000011" netstacks_link_id="ns-link-00000011" netstacks_a_device="ns-dev-00000004" netstacks_a_interface="Gi0/4" netstacks_b_device="ns-dev-00000010" netstacks_b_interface="Fa0/1" netstacks_protocol="lldp" netstacks_first_seen="2026-09-21T14:13:20Z" netstacks_last_seen="2026-09-21T14:13:20Z" netstacks_state="vanished">
+          <mxCell style="endArrow=none;html=1;dashed=1;opacity=40;" edge="1" parent="1" source="ns-dev-00000004" target="ns-dev-00000010">
+            <mxGeometry relative="1" as="geometry"/>
+          </mxCell>
+        </object>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

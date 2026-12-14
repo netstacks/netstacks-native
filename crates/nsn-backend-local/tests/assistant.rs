@@ -159,6 +159,8 @@ fn provider(id: &str, kind: &str, base_url: &str) -> AiProvider {
         header_names: "[]".to_owned(),
         created_at: 1,
         updated_at: 1,
+        verify_tls: true,
+        ca_pem: String::new(),
     }
 }
 
